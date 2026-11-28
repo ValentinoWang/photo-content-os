@@ -11,13 +11,14 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from collections.abc import Mapping
 import copy
 import math
 from pathlib import Path
 import json
 import subprocess
-from typing import Any
 
+from creative.schemas import AudioOperation, AudioPlan, AudioSegment, AudioSourceFact, EDLDocument, SpeechRegion
 from edl_contract import AUDIO_CLIP_FIELDS, EDLContractError, normalise_duck_regions, parse_time_range
 
 if __package__ and "." in __package__:
@@ -37,7 +38,7 @@ else:
     )
 
 
-def audio_operations(document: dict[str, Any]) -> list[dict[str, Any]]:
+def audio_operations(document: EDLDocument) -> list[AudioOperation]:
     """Inventory explicit audio requests before an adapter can discard fields."""
     operations = []
     for index, clip in enumerate(document.get("clips", [])):
@@ -51,7 +52,7 @@ def audio_operations(document: dict[str, Any]) -> list[dict[str, Any]]:
     return operations
 
 
-def reject_audio_request(document: dict[str, Any], *, backend: str) -> None:
+def reject_audio_request(document: EDLDocument, *, backend: str) -> None:
     from edit_backends.interface import BackendError
     operations = audio_operations(document)
     if operations:
@@ -59,7 +60,7 @@ def reject_audio_request(document: dict[str, Any], *, backend: str) -> None:
         raise BackendError(f"audio_request_unsupported:{backend}:{paths}; 请改用标准剪辑交接或移除音频请求")
 
 
-def probe_audio_source(path: Path) -> dict[str, Any]:
+def probe_audio_source(path: Path) -> AudioSourceFact:
     """Read bounded probe facts; unreadable media is never reported as silent."""
     try:
         result = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
@@ -74,7 +75,7 @@ def probe_audio_source(path: Path) -> dict[str, Any]:
         raise EDLContractError("audio_probe_failed", "声音素材探测失败；请确认素材可读后重新生成", str(path)) from exc
 
 
-def _source_facts(source_info: dict[str, dict[str, Any]], source: str) -> dict[str, Any]:
+def _source_facts(source_info: Mapping[str, AudioSourceFact], source: str) -> AudioSourceFact:
     info = source_info.get(source)
     if not isinstance(info, dict) or not isinstance(info.get("duration_sec"), (int, float)) or isinstance(info["duration_sec"], bool) or not math.isfinite(info["duration_sec"]) or info["duration_sec"] <= 0:
         _fail("audio_source_info_required", "缺少可信素材时长；请重新探测素材", source)
@@ -96,7 +97,7 @@ def _factor_value(points: list[list[float]], time: float) -> float:
     return points[-1][1]
 
 
-def gain_at(segment: dict[str, Any], time: float) -> float:
+def gain_at(segment: AudioSegment, time: float) -> float:
     if time < segment["timeline_start_sec"] or time > segment["timeline_end_sec"]:
         return 0.0
     return math.prod(_factor_value(factor["points"], time) for factor in segment["gain_envelope"]["factors"])
@@ -129,8 +130,8 @@ def _segment(*, identity, kind, source, start, end, source_start, volume, fade_i
     return segment
 
 
-def compile_audio_plan(edl: dict[str, Any], *, source_info: dict[str, dict[str, Any]] | None = None,
-                       speech_regions: list[dict[str, float]] | None = None) -> dict[str, Any]:
+def compile_audio_plan(edl: EDLDocument, *, source_info: Mapping[str, AudioSourceFact] | None = None,
+                       speech_regions: list[SpeechRegion] | None = None) -> AudioPlan:
     """Compile normalized EDL; optional trusted probe facts enable source preflight.
 
     source_info maps the chosen source to duration_sec and has_audio. A plan

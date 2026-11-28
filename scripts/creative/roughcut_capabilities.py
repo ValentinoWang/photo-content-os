@@ -1,10 +1,13 @@
 """Roughcut capability authority, independent of installation and job success."""
+from __future__ import annotations
+
 import sys as _sys
 from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 from copy import deepcopy
+from creative.schemas import EditorCapabilities, EditorChoice
 
 
 class CapabilityError(ValueError):
@@ -56,7 +59,7 @@ _MATRIX = {
 }
 
 
-def capabilities_for_choice(choice: dict, *, ready: bool | None = None) -> dict:
+def capabilities_for_choice(choice: EditorChoice, *, ready: bool | None = None) -> EditorCapabilities:
     """Retain the saved method; unknown readiness never means a usable editor."""
     if (not isinstance(choice, dict) or choice.get('editor') not in
             ('concat', 'otio_kdenlive', 'chatcut', 'openchatcut', 'openfilm') or

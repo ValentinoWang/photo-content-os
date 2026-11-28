@@ -13,13 +13,14 @@ import json
 import shlex
 import shutil
 import subprocess
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
 
 from edl_contract import load_and_normalise, parse_time_range, require_flat_timeline
 from media import safe_project_file
 from creative.audio_plan import compile_audio_plan, probe_audio_source
+from creative.schemas import AudioPlan, EDLDocument, PreviewRenderPlan
 
 
 class PreviewError(RuntimeError):
@@ -79,7 +80,7 @@ def _factor_expression(points: list[list[float]], timeline_start: float) -> str:
     return f"if(lt({time},{points[0][0]:.9f}),{points[0][1]:.12g},{expression})"
 
 
-def _audio_filters(plan: dict[str, Any], indices: dict[str, int]) -> list[str]:
+def _audio_filters(plan: AudioPlan, indices: Mapping[str, int]) -> list[str]:
     if plan["source_validation"] != "passed":
         return []
     length = round(plan["duration_sec"] * AUDIO_RATE)
@@ -117,7 +118,7 @@ def _audio_filters(plan: dict[str, Any], indices: dict[str, int]) -> list[str]:
 
 
 def build_plan(
-    edl: dict[str, Any],
+    edl: EDLDocument,
     *,
     project: Path,
     output: Path,
@@ -126,7 +127,7 @@ def build_plan(
     fps: int = 30,
     require_sources: bool = True,
     video: Path | None = None,
-) -> dict[str, Any]:
+) -> PreviewRenderPlan:
     # The preview concatenates clips end to end, so a layered EDL would render
     # overlays inline as extra shots instead of composited on top of the cut.
     require_flat_timeline(edl, backend="本地预览粗剪")
@@ -196,7 +197,7 @@ def build_plan(
     }
 
 
-def execute_plan(plan: dict[str, Any]) -> None:
+def execute_plan(plan: PreviewRenderPlan) -> None:
     if plan.get("audio_plan", {}).get("source_validation") != "passed":
         raise PreviewError("audio_source_info_required: 请确认素材可读并重新生成预览计划")
     if shutil.which("ffmpeg") is None:

@@ -11,6 +11,7 @@ if _SCRIPTS_ROOT_DIR not in _sys.path:
 import argparse
 from pathlib import Path
 
+from creative.schemas import ManifestDocument, ManifestItem, SimilarityPair
 from llm import creator_context_block
 from media import (
     ANALYSIS_DIR,
@@ -79,7 +80,7 @@ def average_hash(image_path: Path, hash_size: int = 8) -> int | None:
     return value
 
 
-def keyframe_hashes(project: Path, item: dict[str, object], limit: int = 3) -> list[int]:
+def keyframe_hashes(project: Path, item: ManifestItem, limit: int = 3) -> list[int]:
     hashes: list[int] = []
     for relative in (item.get("keyframes") or [])[:limit]:
         frame_path = project / str(relative)
@@ -93,9 +94,9 @@ def keyframe_hashes(project: Path, item: dict[str, object], limit: int = 3) -> l
 
 def visual_similarity_groups(
     project: Path,
-    items: list[dict[str, object]],
+    items: list[ManifestItem],
     threshold: int = VISUAL_SIMILARITY_THRESHOLD,
-) -> tuple[list[list[dict[str, object]]], list[dict[str, object]]]:
+) -> tuple[list[list[ManifestItem]], list[SimilarityPair]]:
     hashed = [(item, keyframe_hashes(project, item)) for item in items if item.get("keyframes")]
     hashed = [(item, hashes) for item, hashes in hashed if hashes]
     parents = {str(item.get("relative_path")): str(item.get("relative_path")) for item, _ in hashed}
@@ -133,7 +134,7 @@ def visual_similarity_groups(
     return groups, pairs
 
 
-def visual_similarity_markdown(groups: list[list[dict[str, object]]], pairs: list[dict[str, object]]) -> str:
+def visual_similarity_markdown(groups: list[list[ManifestItem]], pairs: list[SimilarityPair]) -> str:
     lines = [
         "## 视觉相似候选组",
         "",
@@ -166,7 +167,7 @@ def visual_similarity_markdown(groups: list[list[dict[str, object]]], pairs: lis
     return "\n".join(lines)
 
 
-def l3_structure_item_block(item: dict[str, object]) -> str:
+def l3_structure_item_block(item: ManifestItem) -> str:
     frames = item.get("keyframes") or []
     keyframes = ", ".join(str(frame) for frame in frames[:6]) if frames else "无"
     return "\n".join(
@@ -190,10 +191,10 @@ def l3_structure_item_block(item: dict[str, object]) -> str:
 
 def l3_structure_prompt(
     project: Path,
-    manifest: dict[str, object],
+    manifest: ManifestDocument,
     include_derived: bool,
-    similarity_groups: list[list[dict[str, object]]],
-    similarity_pairs: list[dict[str, object]],
+    similarity_groups: list[list[ManifestItem]],
+    similarity_pairs: list[SimilarityPair],
     user_intent_notes: str,
     creator_context: str = "",
 ) -> str:
@@ -209,7 +210,7 @@ def l3_structure_prompt(
     return f"{L3_STRUCTURE_PROMPT_HEADER}- 项目绝对路径：{project}\n- 素材数量：{len(items)}\n\n{intent_section}{context_section}{similarity_section}\n## 项目素材清单\n\n{body}"
 
 
-def keyframe_block(item: dict[str, object]) -> str:
+def keyframe_block(item: ManifestItem) -> str:
     frames = item.get("keyframes") or []
     if not frames:
         return "无。请先运行 extract_keyframes.py，或仅根据素材信息保守判断。"

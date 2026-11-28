@@ -12,8 +12,8 @@ import argparse
 import json
 import re
 from pathlib import Path
-from typing import Any
 
+from creative.schemas import ContextEvidenceItem, JsonObject, ManifestDocument, ManifestItem, TranscriptSegment
 from llm import (
     DEFAULT_CREATIVE_MODEL,
     DEFAULT_REASONING_EFFORT,
@@ -64,25 +64,25 @@ MAX_SUMMARY_CHARS = MAX_PROMPT_SUMMARY_CHARS
 
 
 
-def parse_frontmatter(text: str) -> dict[str, Any]:
+def parse_frontmatter(text: str) -> JsonObject:
     return parse_markdown_frontmatter_or_empty(text)
 
 
-def summary_text(project: Path, item: dict[str, Any]) -> str:
+def summary_text(project: Path, item: ManifestItem) -> str:
     return _shared_summary_text(project, item, max_chars=MAX_SUMMARY_CHARS)
 
 
-def transcript_segments(project: Path, item: dict[str, Any]) -> list[dict[str, Any]]:
+def transcript_segments(project: Path, item: ManifestItem) -> list[TranscriptSegment]:
     return _shared_transcript_segments(project, item, max_segments=60, max_chars=MAX_TRANSCRIPT_CHARS)
 
 
-def context_items(project: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
+def context_items(project: Path, manifest: ManifestDocument) -> list[ContextEvidenceItem]:
     items = [
         item
         for item in manifest.get("items", [])
         if isinstance(item, dict) and (eligible_item(item) or is_raw360_item(item))
     ]
-    output: list[dict[str, Any]] = []
+    output: list[ContextEvidenceItem] = []
     for item in items[:MAX_ITEMS]:
         output.append(
             {

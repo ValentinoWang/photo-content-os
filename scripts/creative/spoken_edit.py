@@ -22,7 +22,16 @@ import subprocess
 import tempfile
 from bisect import bisect_left
 from pathlib import Path
-from typing import Any
+
+from creative.schemas import (
+    AnimationSpec,
+    EditCandidate,
+    EditSuggestionsPayload,
+    ScriptAlignmentReceipt,
+    SpokenHandoff,
+    TranscriptDocument,
+    UnmatchedAnimation,
+)
 
 
 _spec = importlib.util.spec_from_file_location("spoken_transcription", Path(__file__).resolve().parents[1] / "pipeline" / "transcribe_audio.py")
@@ -36,7 +45,7 @@ class SuggestionError(ValueError):
     pass
 
 
-def positive_number(value: Any, name: str, *, allow_zero: bool = False) -> float:
+def positive_number(value: object, name: str, *, allow_zero: bool = False) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise SuggestionError(f"{name} must be finite")
     if value < 0 or (value == 0 and not allow_zero):
@@ -113,7 +122,7 @@ def detect_silences(audio: Path, *, threshold_db: float = -35, min_duration: flo
     return parse_silences(result.stderr, duration=duration, min_duration=min_duration)
 
 
-def validate_transcript(document: dict[str, Any], *, duration: float) -> dict[str, Any]:
+def validate_transcript(document: TranscriptDocument, *, duration: float) -> TranscriptDocument:
     if not isinstance(document, dict) or not isinstance(document.get("segments"), list):
         raise SuggestionError("a transcript with segments is required")
     normalized = _transcription.transcript_document(
@@ -130,15 +139,15 @@ def validate_transcript(document: dict[str, Any], *, duration: float) -> dict[st
 
 
 def candidate(kind: str, start: float, end: float, text: str, confidence: float, *,
-              reason: str, auto_cut_allowed: bool = False, **extra: Any) -> dict[str, Any]:
+              reason: str, auto_cut_allowed: bool = False, **extra: object) -> EditCandidate:
     return {"type": kind, "start": start, "end": end, "duration": end - start,
             "evidence_text": text, "confidence": confidence, "reason": reason,
             "needs_review": True, "auto_cut_allowed": auto_cut_allowed,
             "cut": {"start": start, "end": end} if auto_cut_allowed else None, **extra}
 
 
-def repetition_suggestions(document: dict[str, Any], *, max_gap: float = 8,
-                           min_chars: int = 4) -> list[dict[str, Any]]:
+def repetition_suggestions(document: TranscriptDocument, *, max_gap: float = 8,
+                           min_chars: int = 4) -> list[EditCandidate]:
     """Exact lexical alignment creates candidates, never claims speaker intent."""
     positive_number(max_gap, "maximum repeat gap", allow_zero=True)
     if type(min_chars) is not int or min_chars < 1:
@@ -222,7 +231,7 @@ def repetition_suggestions(document: dict[str, Any], *, max_gap: float = 8,
     return suggestions
 
 
-def animation_suggestions(document: dict[str, Any], animations: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+def animation_suggestions(document: TranscriptDocument, animations: list[AnimationSpec]) -> tuple[list[EditCandidate], list[UnmatchedAnimation]]:
     if not isinstance(animations, list):
         raise SuggestionError("animations must be an array")
     suggestions, unmatched = [], []
@@ -268,8 +277,8 @@ def animation_suggestions(document: dict[str, Any], animations: list[dict[str, A
     return suggestions, unmatched
 
 
-def script_alignment(document: dict[str, Any], handoff: dict[str, Any] | None, *,
-                     threshold: float, min_chars: int) -> tuple[dict, list[dict], list[tuple[float, float]]]:
+def script_alignment(document: TranscriptDocument, handoff: SpokenHandoff | None, *,
+                     threshold: float, min_chars: int) -> tuple[ScriptAlignmentReceipt, list[EditCandidate], list[tuple[float, float]]]:
     """Align ordered script sentences without inventing ASR words or speaker intent.
 
     Exact normalized sentence coverage is deliberately conservative. Among equally
@@ -402,10 +411,10 @@ def script_alignment(document: dict[str, Any], handoff: dict[str, Any] | None, *
     return receipt, suggestions, protected
 
 
-def generate_suggestions(audio: Path, transcript: dict[str, Any], *, animations: list[dict[str, Any]] | None = None,
+def generate_suggestions(audio: Path, transcript: TranscriptDocument, *, animations: list[AnimationSpec] | None = None,
                          threshold_db: float = -35, min_silence: float = 0.4,
                          max_repeat_gap: float = 8, min_repeat_chars: int = 4,
-                         handoff: dict[str, Any] | None = None, min_script_alignment: float = 0.8) -> dict[str, Any]:
+                         handoff: SpokenHandoff | None = None, min_script_alignment: float = 0.8) -> EditSuggestionsPayload:
     audio = audio.expanduser().resolve(strict=True)
     digest = source_sha256(audio)
     duration = probe_duration(audio)
