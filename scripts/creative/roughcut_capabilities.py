@@ -20,6 +20,11 @@ def _cell(mode, support, reason=None):
 # Promote audio here only after the corresponding editor execution is accepted.
 _TECHNIQUES = ('jcut', 'bed', 'duck', 'pause', 'action')
 _MATRIX = {
+    'concat': {
+        'can_generate': False, 'block_reason': 'multi_source_unverified',
+        'techniques': {tech: _cell('manual', 'unverified', 'multi_source_unverified') for tech in _TECHNIQUES},
+        'swap': _cell('manual', 'unverified', 'audio_unverified'),
+    },
     'otio_kdenlive': {
         'can_generate': True, 'block_reason': None,
         'techniques': {tech: _cell('auto', 'implemented') if tech in ('pause', 'action')
@@ -54,7 +59,7 @@ _MATRIX = {
 def capabilities_for_choice(choice: dict, *, ready: bool | None = None) -> dict:
     """Retain the saved method; unknown readiness never means a usable editor."""
     if (not isinstance(choice, dict) or choice.get('editor') not in
-            ('otio_kdenlive', 'chatcut', 'openchatcut', 'openfilm') or
+            ('concat', 'otio_kdenlive', 'chatcut', 'openchatcut', 'openfilm') or
             choice.get('method') not in ('external', 'guide', 'self')):
         raise CapabilityError('editor_choice_invalid')
     if ready is not None and type(ready) is not bool:

@@ -1,8 +1,8 @@
 /* Layout compiled from approved studio-handoff.html / studio-handoff.css. Tokens belong to styles.css. */
-.handoff .card{background:var(--panel);border:1px solid var(--rule);border-radius:10px;min-height:0;display:flex;flex-direction:column}
-.handoff .card h2{font-size:13px;color:var(--ink-2);margin:0;padding:12px 14px;border-bottom:1px solid var(--rule);display:flex;gap:8px;align-items:center}
+.handoff .card{background:var(--panel);border:1px solid var(--rule);border-radius:var(--r-lg);min-height:0;display:flex;flex-direction:column;box-shadow:var(--shadow-card)}
+.handoff .card h2{font-size:14px;font-weight:700;color:var(--ink);margin:0;padding:13px 16px;border-bottom:1px solid var(--rule);display:flex;gap:8px;align-items:center}
 .handoff .card h2 small{margin-left:auto;color:var(--ink-3);font-weight:400;font-size:12px}/* 时间线 */
-.handoff .tl{margin:0 24px 18px;padding:12px 14px 14px;background:var(--panel);border:1px solid var(--rule);border-radius:10px}
+.handoff .tl{margin:0 24px 18px;padding:14px 16px 16px;background:var(--panel);border:1px solid var(--rule);border-radius:var(--r-lg);box-shadow:var(--shadow-card)}
 .handoff .tl header{display:flex;gap:12px;align-items:center;font-size:12.5px;color:var(--ink-3);margin-bottom:8px}
 .handoff .tl header b{color:var(--ink-2)}
 .handoff .track{display:grid;grid-template-columns:64px minmax(0,1fr);gap:10px;align-items:center;margin-top:6px}
@@ -357,7 +357,7 @@
 .handoff .software-option .license{grid-area:lic;justify-self:start;margin:2px 0 0}
 .handoff .software-option .capabilities{grid-area:caps;display:flex;flex-wrap:wrap;gap:4px 12px;margin:0;font-size:12.5px}
 .handoff .software-option .software-links{grid-area:links;margin:0;gap:10px;font-size:12.5px}
-.handoff .software-option:has([aria-pressed=true]){background:var(--ac-bg);box-shadow:inset 3px 0 0 var(--ac)}
+.handoff .software-option:has([aria-pressed=true]){background:var(--ac-bg);box-shadow:var(--inset-bar-ac)}
 @media(max-width:1180px){
 .handoff .software-option{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name act" "status status" "lic lic" "caps caps" "links links";gap:6px 12px}}/* openfilm 内置剪辑器 */
 .handoff .nle{margin:0 24px 24px;display:grid;gap:12px}

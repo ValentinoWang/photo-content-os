@@ -27,8 +27,8 @@ export function draftEditorNote(choice, checks, capability=null) {
  if(choice?.method==='guide')return '在剪映里照清单剪';
  if(choice?.method==='self')return '用 OpenFilm';
  if(choice?.editor==='chatcut'&&!checks.some(c=>c.id==='chatcut_mcp'&&c.status==='ready'))return 'ChatCut 还没连上';
- if(capability?.block_reason==='multi_source_unverified')return ({chatcut:'ChatCut',openchatcut:'OpenChatCut'}[choice?.editor]||'')+' 还出不了这件作品';
- return {otio_kdenlive:'用 Kdenlive',chatcut:'用 ChatCut',openfilm:'用 OpenFilm',openchatcut:'用 OpenChatCut'}[choice?.editor]||'无法读取本机记录';
+ if(capability?.block_reason==='multi_source_unverified')return ({concat:'Concat',chatcut:'ChatCut',openchatcut:'OpenChatCut'}[choice?.editor]||'')+' 还出不了这件作品';
+ return {concat:'用 Concat',otio_kdenlive:'用 Kdenlive',chatcut:'用 ChatCut',openfilm:'用 OpenFilm',openchatcut:'用 OpenChatCut'}[choice?.editor]||'无法读取本机记录';
 }
 export function checkedTime(iso, now=new Date()) {
  if(!iso)return '';
@@ -90,6 +90,8 @@ export function formatRepairNote(raw, escFn = s => String(s ?? '')) {
  if (!text) return '';
  if (/^python3?\s+scripts\//.test(text)) return `终端运行 <code class="cmd-chip" data-design-data>${escFn(text)}</code>`;
  const clean = text
+  .replace(/\bconcat_app_unavailable\b/g, '本机未检测到 Concat.app，请安装开源 Concat（或设置 CONTENT_OS_CONCAT_APP）后重新检查')
+  .replace(/\bconcat_app_not_executable\b/g, '检测到 Concat 应用但二进制不可执行，请检查安装权限')
   .replace(/剪映[：:]\s*app_missing_or_version_unknown/g, '本机未检测到剪映应用，需要时可手动安装后重新检查')
   .replace(/Kdenlive[：:]\s*kdenlive_version_unknown/g, '本机未检测到 Kdenlive，安装后即可自动生成可编辑时间线')
   .replace(/\bapp_missing_or_version_unknown\b/g, '未检测到本机应用')

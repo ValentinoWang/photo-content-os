@@ -543,6 +543,28 @@ class StudioApplication:
                     summary = check.summary
                 public.append(dict(id=check.id, status='ready' if check.ok else check.state, summary=summary,
                                    repair=check.action if not check.ok else None))
+            try:
+                from edit_backends.registry import get_backend
+                concat_backend = get_backend('concat')
+                try:
+                    concat_probe = concat_backend.probe()
+                finally:
+                    concat_backend.close()
+                concat_ready = concat_probe.get('status') == 'online'
+                concat_ver = str(concat_probe.get('version') or '')
+                public.append(dict(
+                    id='concat',
+                    status='ready' if concat_ready else str(concat_probe.get('status') or 'unavailable'),
+                    summary='Concat · ' + (concat_ver or '未知版本') if concat_ready else 'Concat 还没安装',
+                    repair=None if concat_ready else str(concat_probe.get('reason') or 'concat_app_unavailable'),
+                ))
+            except Exception as exc:
+                public.append(dict(
+                    id='concat',
+                    status='unknown',
+                    summary='Concat 状态读不到',
+                    repair=f'concat_probe_failed:{type(exc).__name__}',
+                ))
             for name, title in [('chatcut', 'ChatCut Desktop'), ('jianying', '剪映'), ('kdenlive', 'Kdenlive')]:
                 tool = metadata['tools'][name]
                 ready = tool['status'] == 'online'

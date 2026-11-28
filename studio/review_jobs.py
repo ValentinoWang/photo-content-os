@@ -149,8 +149,9 @@ class ReviewJobs:
             process.terminate()
 
     def prepare(self):
-        script = Path(__file__).resolve().parents[1] / 'scripts/pipeline/prepare_studio_media.py'
-        self.preparation = self.spawn([str(script.parent.parent / '.venv/bin/python'), str(script), '--state-dir', str(self.review.store.state_dir)],
+        repo_root = Path(__file__).resolve().parents[1]
+        script = repo_root / 'scripts/pipeline/prepare_studio_media.py'
+        self.preparation = self.spawn([str(repo_root / '.venv/bin/python'), str(script), '--state-dir', str(self.review.store.state_dir)],
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
     def close(self):

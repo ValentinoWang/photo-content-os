@@ -264,9 +264,9 @@ class RoughcutService:
             raise RoughcutError('editor_diagnostics_unreadable')
         by_id={c['id']:c['status'] for c in checks}
         result={}
-        for name,key in [('otio_kdenlive','kdenlive'),('openchatcut','edit_tool_openchatcut'),('guide','jianying')]:
+        for name,key in [('concat','concat'),('otio_kdenlive','kdenlive'),('openchatcut','edit_tool_openchatcut'),('guide','jianying')]:
             status=by_id.get(key)
-            installed=True if status=='ready' else False if status in ('missing','not_installed','not_found') else None
+            installed=True if status=='ready' else False if status in ('missing','not_installed','not_found','unavailable') else None
             result[name]=dict(status='ready' if installed is True else 'absent' if installed is False else 'unknown',installed=installed,connected=None,checked_at=self.app.doctor_checked_at)
         chat=self.app.chatcut_mcp.state
         if not isinstance(chat,dict) or type(chat.get('available')) is not bool:
@@ -285,7 +285,7 @@ class RoughcutService:
             choice={'error':dict(code='editor_choice_unreadable',message='无法读取本机记录')}
         available=self._availability()
         options=[]
-        for id,editor,method in [('kdenlive','otio_kdenlive','external'),('chatcut','chatcut','external'),('openchatcut','openchatcut','external'),('guide',choice.get('editor','otio_kdenlive'),'guide')]:
+        for id,editor,method in [('concat','concat','external'),('kdenlive','otio_kdenlive','external'),('chatcut','chatcut','external'),('openchatcut','openchatcut','external'),('guide',choice.get('editor','otio_kdenlive'),'guide')]:
             availability=available['guide' if method=='guide' else editor]
             ready=True if availability['status']=='ready' else False if availability['status'] in ('absent','disconnected') else None
             option_choice=dict(editor=editor,method=method)

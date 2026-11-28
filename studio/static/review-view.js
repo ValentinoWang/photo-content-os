@@ -79,7 +79,7 @@ export function createStudio(ctx) {
   const checks=state.diagnostics?.checks||[],ready=id=>checks.some(c=>c.id===id&&c.status==='ready');
   const tools=ready('edit_tool_openchatcut')&&ready('edit_tool_openfilm');
   const egress=musicSettings.egress;
-  const rows=[['剪映',ready('jianying')?'可用':'没装好'],['ChatCut',ready('chatcut_mcp')?'可用':'没连上'],['OpenChatCut、OpenFilm',tools?'装在本仓库里，可用':'没装好'],['创意和看图模型',ready('creative_provider')?'Codex 可用':ready('creative_model')?'可用':'没配置'],['音乐下载',egress.state==='configured'?'经广州服务器，可用':egress.state==='unreadable'?D(egress.reason):'没配置出口']];
+  const rows=[['Concat（开源主力）',ready('concat')?'可用':'没装好'],['剪映',ready('jianying')?'可用':'没装好'],['ChatCut',ready('chatcut_mcp')?'可用':'没连上'],['OpenChatCut、OpenFilm',tools?'装在本仓库里，可用':'没装好'],['创意和看图模型',ready('creative_provider')?'Codex 可用':ready('creative_model')?'可用':'没配置'],['音乐下载',egress.state==='configured'?'经广州服务器，可用':egress.state==='unreadable'?D(egress.reason):'没配置出口']];
   const readyCount=rows.filter(([,v])=>/可用/.test(v)).length;
   const head=`<div class="cap-head"><h3>本机能力</h3>${statusBadge(`${readyCount}/${rows.length} 就绪`,readyCount===rows.length?'ok':'warn')}</div>`;
   return head+rows.map(([name,value])=>`<div class="cap-row"><span>${name}</span>${statusBadge(/可用/.test(value)?'可用':value)}</div>`).join('');
@@ -189,9 +189,10 @@ export function createStudio(ctx) {
    body=`<h3>音乐下载</h3>${factStrip([['down','粘贴链接，单首下载'],['one','不批量抓取']])}${row('下载出口',info.egress.state==='absent'?'网易云音乐、汽水音乐要经出口服务器下载，先配置出口':'网易云音乐、汽水音乐经广州服务器下载',label(info.egress,'egress'))}${row('汽水音乐','匿名取不到音乐','可用')}${row('网易云账号','没登录也能下免费歌曲；会员歌曲下载不了',info.account.state==='configured'?'已登录':label(info.account))}${row('抖音','','暂不支持')}`;
   }
   if(tab==='tools'){
-   const toolChecks=checks.filter(c=>/chatcut|jianying|kdenlive|edit_tool/.test(c.id));
+   const order=['concat','kdenlive','chatcut_mcp','edit_tool_openchatcut','edit_tool_openfilm','jianying'];
+   const toolChecks=checks.filter(c=>/concat|chatcut|jianying|kdenlive|edit_tool/.test(c.id)).sort((a,b)=>(order.indexOf(a.id)+1||99)-(order.indexOf(b.id)+1||99));
    const okTools=toolChecks.filter(c=>c.status==='ready').length;
-   body=`<div class="set-head"><h3>剪辑软件</h3>${statusBadge(`${okTools}/${toolChecks.length} 可用`,okTools===toolChecks.length?'ok':'warn')}</div><p>每件作品出草稿时，用你给它选的剪辑软件，没选过的默认用 Kdenlive。选了 ChatCut 但没连上时，不会悄悄换成别的，会在工作台提醒你。</p>${toolChecks.map(c=>row(D(c.summary),formatRepairNote(c.repair,esc),c.status==='ready'?'可用':'没连上')).join('')}<div class="set-actions">${button('重新检查','data-recheck',true)}</div>`;
+   body=`<div class="set-head"><h3>剪辑软件</h3>${statusBadge(`${okTools}/${toolChecks.length} 可用`,okTools===toolChecks.length?'ok':'warn')}</div><p>每件作品出草稿时，用你给它选的剪辑软件，没选过的默认用 Kdenlive。选了 ChatCut 但没连上时，不会悄悄换成别的，会在工作台提醒你。</p>${toolChecks.map(c=>row(D(c.summary),formatRepairNote(c.repair,esc),c.status==='ready'?'可用':c.id==='concat'?'没装好':'没连上')).join('')}<div class="set-actions">${button('重新检查','data-recheck',true)}</div>`;
   }
   if(tab==='doctor') {
    const {good,optional,issues:bad}=diagnosticGroups(checks,catalog.pieces,D),total=good.length+bad.length;

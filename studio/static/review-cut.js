@@ -51,17 +51,18 @@ export function createCutView(ctx){
  {id:'action',name:'动作做完再切',fam:'cut',desc:'起跑、冲刺这类镜头，动作最猛的那一下落在切点前 0.25 秒，做完才切走。'}];
  const T=Object.fromEntries(TECH.map(t=>[t.id,t])),DOES={auto:'出草稿时直接做好',handoff:'要你在剪辑软件里做'};
  let SEC={};
- const EDITORS=[{key:'otio_kdenlive',id:'kdenlive',name:'Kdenlive',line:'出一份能直接打开的时间线，在 Kdenlive 里精剪。'},
+ const EDITORS=[{key:'concat',id:'concat',name:'Concat（开源主力）',line:'开源桌面剪辑器，经 MCP 建工程并支持时间线回读精修。'},
+ {key:'otio_kdenlive',id:'kdenlive',name:'Kdenlive',line:'出一份能直接打开的时间线，在 Kdenlive 里精剪。'},
  {key:'chatcut',id:'chatcut',name:'ChatCut',line:'在 ChatCut 里打开，接着用它精剪。'},
  {key:'openchatcut',id:'openchatcut',name:'OpenChatCut',line:'开源的网页剪辑工具，装在本仓库里。'},
  {key:'guide',id:'guide',name:'剪映',line:'不出工程，给你剪点清单和交接说明，照着在剪映里自己剪。'}];
  const modeOf=id=>caps?.selected?.techniques[id]?.mode==='auto'?'auto':'handoff';
  const doesOf=t=>modeOf(t.id),doesTag=t=>`<span class="does does--${doesOf(t)}">${DOES[doesOf(t)]}</span>`;
  const editorNote=k=>k==='unreadable'?'读不到这件作品用什么出草稿':draftEditorNote(caps.choice,caps.editors.filter(e=>e.id==='chatcut').map(e=>({id:'chatcut_mcp',status:e.availability.connected===true?'ready':'unavailable'})),caps.selected);
- const editorLabel=()=>st.editor==='chatcut'?'用 ChatCut':st.editor==='openchatcut'?'用 OpenChatCut':editorNote(st.editor);
+ const editorLabel=()=>st.editor==='concat'?'用 Concat':st.editor==='chatcut'?'用 ChatCut':st.editor==='openchatcut'?'用 OpenChatCut':editorNote(st.editor);
  const editorStatus=e=>{const a=caps.editors.find(x=>x.id===e.id)?.availability;
   if(!a||['unknown','unreadable'].includes(a.status))return '';
-  return e.id==='kdenlive'?(a.installed?'已安装 · 可选':'没装'):e.id==='chatcut'?(a.connected?'已连上 · 还出不了多镜头草稿':'没连上'):e.id==='guide'?(a.installed?'剪映已安装':'剪映没装，也能照清单剪'):(a.installed?'已安装 · 还出不了多镜头草稿':'');};
+  return e.id==='concat'?(a.installed?'已安装 · 口播已通':'未安装'):e.id==='kdenlive'?(a.installed?'已安装 · 可选':'没装'):e.id==='chatcut'?(a.connected?'已连上 · 暂不支持多镜头':'没连上'):e.id==='guide'?(a.installed?'剪映已安装':'剪映没装，也能照清单剪'):(a.installed?'已安装 · 暂不支持多镜头':'');};
  const names=ids=>ids.map(id=>'「'+T[id].name+'」').join('');
  const diffText=(off,add)=>[off.length?'关掉了'+names(off):'',add.length?'打开了'+names(add):''].filter(Boolean).join('，');
  const preset=k=>STYLES[k];let RECOMMEND='trip';const SHOWN=['trip','race','calm'];
