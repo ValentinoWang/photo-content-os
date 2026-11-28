@@ -1,9 +1,9 @@
 project:
   name: photo-content-os
   profile: core
-# 远端只有 main 一条分支：日常合并和发布都在它上面。以后开了 dev，再把 integration 改成 dev。
+# 已建立 dev 集成分支，发布仍在 main。
 branches:
-  integration: main
+  integration: dev
   release: main
 acceptance:
   # 只列用户看不到的仓库工具。后端、脚本、门禁脚本和本文件都没列进来，照旧按完整验收走。
