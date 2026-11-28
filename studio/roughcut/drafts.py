@@ -45,6 +45,7 @@ if str(SCRIPTS) not in sys.path:
 from edl_contract import normalise_edl, parse_time_range
 from creative.render_preview import build_plan, execute_plan
 from edit_backends.editors.kdenlive_adapter import Backend
+from edit_backends.editors.concat_adapter import Backend as ConcatBackend
 from edit_backends.editors.kdenlive_readback import audio_graph_differences
 from edit_backends.editors.otio_kdenlive import prepare_edl_audio
 from edit_backends import handoff_pack
@@ -355,7 +356,7 @@ def generate_draft(*, workspace, plan, planner_inputs, sources_by_media, music_s
     The caller owns confirmation, revision checks and artifact publication.
     """
     method,editor = editor_choice.get('method'),editor_choice.get('editor')
-    if method!='guide' and (method!='external' or editor!='otio_kdenlive'):
+    if method!='guide' and (method!='external' or editor not in ('otio_kdenlive', 'concat')):
         raise DraftError('draft_backend_unsupported')
     arguments=dict(plan=plan,planner_inputs=planner_inputs,sources_by_media=sources_by_media,
         music_sources=music_sources,project_id=project_id,project_revision=project_revision)
@@ -386,6 +387,11 @@ def generate_draft(*, workspace, plan, planner_inputs, sources_by_media, music_s
             handoff_pack.generate(project_id=project_id,project_revision=project_revision,edl_path=edl_path,
                 storyboard_path=storyboard,output_root=directory/'edit-handoff',materials_path=None,revision_basis_path=None)
             handoff_pack.validate(directory/'edit-handoff'/str(project_revision)/'manifest.json')
+        elif editor=='concat':
+            concat_receipt=ConcatBackend().generate_from_edl(
+                edl_path=edl_path,output_dir=directory/'concat',media_root=media,
+                project_id=project_id,project_revision=project_revision)
+            receipt['readback']=concat_receipt['readback']
         else:
             Backend().generate_from_edl(edl_path=edl_path,output_dir=directory/'kdenlive',media_root=media,
                 project_id=project_id,project_revision=project_revision)
@@ -410,6 +416,8 @@ def generate_draft(*, workspace, plan, planner_inputs, sources_by_media, music_s
             package=directory/'edit-handoff'/str(project_revision)
             specs += [(package/'manifest.json','guide','application/json'),
                       (package/'剪辑交接说明.md','guide','text/markdown; charset=utf-8')]
+        elif editor=='concat':
+            specs += [(directory/'concat/concat-project/concat.json','draft','application/vnd.concat.project+json')]
         else:
             specs += [(directory/'kdenlive/timeline.kdenlive','draft','application/xml')]
         result=dict(editor=editor,method=method,project_revision=project_revision,

@@ -20,10 +20,15 @@ def _started_at(pid: int) -> str | None:
 class ConcatMCP:
     """Single caller; the context manager initializes and reaps its own child."""
 
-    def __init__(self, app: Path, root: Path, log_path: Path, *,
+    def __init__(self, app: Path, root: Path | list[Path] | tuple[Path, ...], log_path: Path, *,
                  timeout: float = 15, close_timeout: float = 2):
         self._app = app
-        self._root = root.resolve()
+        if isinstance(root, (list, tuple)):
+            roots = [Path(r).expanduser().resolve() for r in root]
+        else:
+            roots = [Path(root).expanduser().resolve()]
+        self._roots = list(dict.fromkeys(roots))
+        self._root = self._roots[0]
         self._log_path = log_path
         self._timeout = timeout
         self._close_timeout = close_timeout
@@ -45,7 +50,7 @@ class ConcatMCP:
                 self._process = subprocess.Popen(
                     [str(self._app / "Contents/MacOS/concat"), "--mcp", "headless"],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
-                    bufsize=0, env={**os.environ, "CONCAT_MCP_ROOTS": str(self._root)},
+                    bufsize=0, env={**os.environ, "CONCAT_MCP_ROOTS": os.pathsep.join(str(r) for r in self._roots)},
                 )
             self._started_at = _started_at(self.pid)
             self._record("process", {"pid": self.pid, "started_at": self._started_at,

@@ -56,3 +56,13 @@
 
 - **AGPL-3.0 合规**：Concat 采用 AGPL-3.0 协议；二次开发限定在本机桌面端运行，所有对 Fork 源码的改动保留在公开/可追溯的 Fork 仓库与许可证头中，不混入闭源私有密钥或业务数据。
 - **进程与安全边界**：Concat 仅在用户本机 Mac 运行；MCP 仍受 `CONCAT_MCP_ROOTS` 白名单约束，只允许读写当前作品目录；回传接口只绑定 `127.0.0.1` 并校验 `project_id + project_revision + CSRF/nonce`。
+
+## 5. 本轮 100% 落地清单（2026-11-28）
+
+| 缺口 / 阶段 | 落地位置 | 核心改动 |
+| --- | --- | --- |
+| **P0 · 多素材 Vlog EDL 适配器** | `scripts/edit_backends/editors/concat_adapter.py`、`concat_mcp.py`、`studio/roughcut/drafts.py`、`application.py`、`roughcut_capabilities.py` | 实现 `generate_from_edl`（多镜头视频 + 照片代理 + J-Cut 提前进声 + 现场声铺底 + 多首配乐 + 音量 Ducking 关键帧 + 帧级回读校验），解锁 `concat` 粗剪能力与一键打开精修 |
+| **P0 · 中文字幕/标题排印 + SRT 导入** | `Concat/src/crates/concat-mcp/src/tools.rs` | 新增原生 `captions_import_srt` MCP 工具（UTF-8 SRT 解析，不再误导入为音频）；CJK 标题自动采用 `PingFang SC` + 竖屏安全字号 `0.058` + `maxWidth: 0.86`；CJK 字幕统一 `PingFang SC` |
+| **P1 · 免锁只读回读 + 一键回传制作台** | `Concat/src/crates/concat-api/src/{message.rs,lib.rs}`、`concat-mcp/src/tools.rs`、`concat/ui/{title-bar.slint,app.slint}`、`concat/src/panes/export.rs`、`studio/server.py` | 新增 `project.snapshot` / `timeline_read(readonly=true)`，窗口打开工程时回读零锁冲突；顶栏新增「导出并回传制作台」读取 `.studio-return.json`，回传本机 `127.0.0.1` `POST /api/concat/return` 并执行 nonce + `ffprobe` 核验 |
+| **P1 · 直出透明动效原位热替换** | `Concat/src/crates/concat-mcp/src/tools.rs`、`scripts/edit_backends/editors/concat_adapter.py` | 暴露 `media_relink` MCP 工具（基于 `clips.replace`）与适配器 `relink_overlay()`，原位替换重渲的 ProRes 4444 MOV 而不改动时间线入出点 |
+| **P2 · 简体中文默认界面 + 字幕轨裁切修复** | `Concat/src/crates/concat/src/studio.rs`、`ui/workspace/timeline-pane.slint`、`locales/{en,zh-Hans}.json` | 默认启用 `zh-Hans` 简体中文界面；桌面时间线滚动锚定顶部消除字幕轨上缘半截裁切；新增 `scripts/package-macos-local.sh` 打包安装 `/Applications/Concat.app` |

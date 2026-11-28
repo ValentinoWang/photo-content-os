@@ -809,7 +809,7 @@ class RoughcutService:
         validate('draft_result',generated['result'],code='draft_failed')
         if any(generated['result'][k]!=choice[k] for k in ('editor','method')) or generated['result']['project_revision']!=context['project']['revision']:
             raise RoughcutError('draft_failed')
-        project=next((a['id'] for a in artifacts if a['content_type']=='application/xml'),None)
+        project=next((a['id'] for a in artifacts if a['content_type'] in ('application/xml','application/vnd.concat.project+json')),None)
         if choice['method']=='external' and project is None:raise RoughcutError('draft_failed')
         preview_asset=next((a for a in artifacts if a['kind']=='preview' and a['content_type']=='video/mp4'),None)
         duration=generated.get('duration_sec')
@@ -851,7 +851,7 @@ class RoughcutService:
             self._require_plan_current(record,context)
             draft=record.get('draft_published')
             choice=self._draft_choice(identity,value['editorChoiceRevision'])
-            if (not draft or choice!=draft['choice'] or choice['method']!='external' or choice['editor']!='otio_kdenlive' or
+            if (not draft or choice!=draft['choice'] or choice['method']!='external' or choice['editor'] not in ('otio_kdenlive','concat') or
                 draft['plan_revision']!=record['published']['revision'] or draft['result']['edl_digest']!=value['edlDigest'] or not draft['project_artifact_id']):
                 raise RoughcutError('roughcut_inputs_stale')
             item=draft['artifact_index'][draft['project_artifact_id']]
@@ -859,11 +859,13 @@ class RoughcutService:
             self._check_artifact_stamp(path,item)
             try:
                 if self.editor_opener:opened=self.editor_opener(project_dir=path.parent)
+                elif choice['editor']=='concat':
+                    opened=self._draft_module().ConcatBackend().open_for_refine(project_dir=path.parent)
                 else:
                     if self.editor_backend is None:self.editor_backend=self._draft_module().Backend()
                     opened=self.editor_backend.open_for_refine(project_dir=path.parent)
             except Exception as exc:raise RoughcutError('draft_failed') from exc
-            if opened!={'editor_backend':'otio_kdenlive','opened':True,'local_only':True}:raise RoughcutError('draft_failed')
+            if opened!={'editor_backend':choice['editor'],'opened':True,'local_only':True}:raise RoughcutError('draft_failed')
             return dict(ok=True,**opened,revision=record['revision'],plan_revision=draft['plan_revision'])
 
     @staticmethod

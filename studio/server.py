@@ -1078,7 +1078,81 @@ class StudioApplication:
             def do_DELETE(self) -> None:  # noqa: N802
                 self._write_request('DELETE')
 
+            def _concat_return_request(self, method: str) -> bool:
+                parsed = urllib.parse.urlparse(self.path)
+                if method != "POST" or parsed.path != "/api/concat/return":
+                    return False
+                try:
+                    self._assert_local()
+                    body = self._body()
+                    project_id = body.get("projectId")
+                    project_revision = body.get("projectRevision")
+                    output_path = body.get("outputPath")
+                    nonce = str(body.get("nonce") or "")
+                    header_nonce = str(self.headers.get("X-Concat-Return-Nonce") or "")
+                    if not isinstance(project_id, str) or not project_id.strip():
+                        raise ProjectStoreError("body_invalid", "缺少作品标识")
+                    if type(project_revision) is not int or project_revision < 1:
+                        raise ProjectStoreError("revision_invalid", "作品版本无效")
+                    if not isinstance(output_path, str) or not output_path.strip():
+                        raise ProjectStoreError("body_invalid", "缺少导出文件路径")
+                    if not nonce or nonce != header_nonce:
+                        raise ProjectStoreError("csrf_invalid", "回传校验令牌无效")
+                    target = Path(output_path).expanduser().resolve()
+                    manifest_candidates = list(target.parent.glob("*/.studio-return.json"))
+                    if (target.parent / ".studio-return.json").is_file():
+                        manifest_candidates.insert(0, target.parent / ".studio-return.json")
+                    matched_manifest = None
+                    for candidate in manifest_candidates:
+                        try:
+                            data = json.loads(candidate.read_text(encoding="utf-8"))
+                        except (OSError, json.JSONDecodeError):
+                            continue
+                        if (data.get("projectId") == project_id
+                                and data.get("projectRevision") == project_revision
+                                and data.get("nonce") == nonce):
+                            matched_manifest = candidate
+                            break
+                    if matched_manifest is None:
+                        raise ProjectStoreError("csrf_invalid", "未找到匹配的回传凭据")
+                    if not target.is_file() or target.stat().st_size == 0:
+                        raise ProjectStoreError("body_invalid", "导出的成片文件不存在或为空")
+                    import subprocess as _sp
+                    probe_proc = _sp.run(
+                        ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(target)],
+                        capture_output=True, text=True, timeout=20, check=False,
+                    )
+                    if probe_proc.returncode != 0:
+                        raise ProjectStoreError("body_invalid", "导出的成片无法解析")
+                    probed = json.loads(probe_proc.stdout)
+                    streams = probed.get("streams") or []
+                    has_video = any(s.get("codec_type") == "video" for s in streams)
+                    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+                    duration = float((probed.get("format") or {}).get("duration") or 0.0)
+                    if not has_video or duration <= 0:
+                        raise ProjectStoreError("body_invalid", "成片缺少有效画面流")
+                    receipt = {
+                        "schema": "concat_return_receipt_v1",
+                        "project_id": project_id,
+                        "project_revision": project_revision,
+                        "output_path": str(target),
+                        "checks": {
+                            "playable": "passed",
+                            "video_stream": "passed" if has_video else "failed",
+                            "audio_stream": "passed" if has_audio else "missing",
+                            "duration_sec": round(duration, 3),
+                        },
+                    }
+                    receipt_path = target.parent / "concat-return-receipt.json"
+                    receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    self._json(HTTPStatus.OK, {"ok": True, "receipt": receipt, "receiptPath": str(receipt_path)})
+                except (ProjectStoreError, ValueError, OSError, json.JSONDecodeError) as exc:
+                    self._handle_error(exc)
+                return True
+
             def _write_request(self, method: str) -> None:
+                if self._concat_return_request(method):
+                    return
                 if self._roughcut_request(method):
                     return
                 try:

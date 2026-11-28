@@ -314,16 +314,18 @@
 .handoff .return-zone h2{font-size:16px}
 .handoff .return-zone p{margin:0 auto 14px;max-width:100%;text-wrap:balance}
 .handoff .capabilities{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;margin:12px 0}
-.handoff .capabilities li.cap{display:flex;align-items:baseline;gap:6px;color:var(--ink-2)}
-.handoff .capabilities li.cap::before{flex:0 0 12px;font:600 12px var(--f-mo);text-align:center}
+.handoff .capabilities li.cap{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border:1px solid var(--rule);border-radius:var(--r-pill);background:var(--panel-2);box-shadow:none;color:var(--ink-2);font-size:12px;line-height:1.4;white-space:nowrap}
+.handoff .capabilities li.cap::before{flex:0 0 11px;font:700 11.5px var(--f-mo);text-align:center}
+.handoff .cap[data-cap=ok]{background:var(--panel);border-color:var(--rule-2)}
 .handoff .cap[data-cap=ok]::before{content:"✓";color:var(--ok)}
-.handoff .capabilities li.cap[data-cap=no]{color:var(--ink-3)}
+.handoff .capabilities li.cap[data-cap=no]{background:transparent;border-style:dashed;border-color:var(--rule);color:var(--ink-3)}
 .handoff .cap[data-cap=no]::before{content:"–";color:var(--ink-3)}
+.handoff .cap[data-cap=pending]{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn)}
 .handoff .cap[data-cap=pending]::before{content:"?";color:var(--warn)}
 .handoff .cap[data-cap=note]::before{content:"·";color:var(--ink-3)}
-.handoff .capabilities li.cap small{color:var(--ink-3);font-size:12px}
-.handoff .software-option .license{display:inline-block;margin:6px 0 0;padding:2px 8px;border-radius:999px;border:1px solid var(--rule-2);font:11.5px var(--f-mo);color:var(--ink-2)}
-.handoff .software-option .software-status{margin:8px 0 0;font-size:13px}
+.handoff .capabilities li.cap small{color:var(--ink-3);font-size:11.5px}
+.handoff .software-option .license{display:inline-block;margin:0;padding:2px 8px;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--rule);font:11.5px var(--f-mo);color:var(--ink-3)}
+.handoff .software-option .software-status{margin:0;font-size:13px}
 @media(max-width:1180px){
 .handoff .mode-body{grid-template-columns:1fr}
 .handoff .mode-summary{position:static;order:-1}
@@ -346,18 +348,21 @@
 .handoff .return-zone p{text-align:center}
 .handoff [data-design-id="external-software"] .capabilities{grid-template-columns:1fr}
 .handoff .mode-main>.tl{margin:0 0 18px}/* ===== 第七轮：软件改成高密度行；软件自有工作流 = openfilm 内置剪辑器（Claude，2026-10-12） ===== */
-.handoff .software-option{display:grid;grid-template-columns:minmax(120px,.8fr) minmax(200px,1.2fr) minmax(0,2.6fr) auto auto;grid-template-areas:"name status caps links act" "name lic caps links act";align-items:center;gap:2px 16px;padding:11px 14px;border:0;border-bottom:1px solid var(--rule);border-radius:0;background:var(--panel)}
+.handoff .software-option{display:grid;grid-template-columns:minmax(112px,.7fr) minmax(170px,1.05fr) minmax(0,2.5fr) auto auto;grid-template-areas:"name status caps links act" "name lic caps links act";align-items:center;align-content:center;gap:4px 16px;padding:13px 16px;border:0;border-bottom:1px solid var(--rule);border-radius:0;background:var(--panel);transition:background .14s}
+.handoff .software-option:hover{background:var(--panel-2)}
 .handoff .software-option:last-child{border-bottom:0}
 .handoff .software-option>header{display:contents}
 .handoff .software-option>header>div{grid-area:name;min-width:0}
-.handoff .software-option>header>button{grid-area:act;justify-self:end;padding:6px 12px}
-.handoff .software-option h4{margin:0;font-size:14.5px}
+.handoff .software-option>header>button{grid-area:act;justify-self:end;padding:6px 14px;min-width:68px}
+.handoff .software-option>header>button.pri:disabled{opacity:1;background:var(--panel);color:var(--ac-soft);border-color:var(--ac-2);font-weight:600;cursor:default}
+.handoff .software-option h4{margin:0;font-size:14.5px;font-weight:700;color:var(--ink)}
 .handoff .software-option .software-kind{display:block;margin-top:2px;font-size:12px;color:var(--ink-3)}
-.handoff .software-option .software-status{grid-area:status;margin:0;font-size:12.5px;font-weight:500;color:var(--ink-2)}
-.handoff .software-option .license{grid-area:lic;justify-self:start;margin:2px 0 0}
-.handoff .software-option .capabilities{grid-area:caps;display:flex;flex-wrap:wrap;gap:4px 12px;margin:0;font-size:12.5px}
+.handoff .software-option .software-status{grid-area:status;align-self:end;margin:0;font-size:12.5px;font-weight:600;color:var(--ink-2)}
+.handoff .software-option .license{grid-area:lic;align-self:start;justify-self:start;margin:0}
+.handoff .software-option .capabilities{grid-area:caps;display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0;font-size:12px}
 .handoff .software-option .software-links{grid-area:links;margin:0;gap:10px;font-size:12.5px}
 .handoff .software-option:has([aria-pressed=true]){background:var(--ac-bg);box-shadow:var(--inset-bar-ac)}
+.handoff .software-option:has([aria-pressed=true]) .license{background:var(--panel);border-color:var(--ac-2);color:var(--ac-soft)}
 @media(max-width:1180px){
 .handoff .software-option{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name act" "status status" "lic lic" "caps caps" "links links";gap:6px 12px}}/* openfilm 内置剪辑器 */
 .handoff .nle{margin:0 24px 24px;display:grid;gap:12px}

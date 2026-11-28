@@ -7,14 +7,17 @@
 :where(.r226-cut) .pick-row small{margin-top:3px;font-size:12px}
 :where(.r226-cut) .pick-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:14px 18px 8px}
 :where(.r226-cut) .pick-head h3{font-size:14px;font-weight:700}
-:where(.r226-cut) .styles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(150px,.55fr);gap:14px}
+:where(.r226-cut) .section-title{margin:2px 0 12px;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+:where(.r226-cut) .section-title>span{background:none;border:0;padding:0;border-radius:0;font:400 12.5px/1.5 var(--f-tx);color:var(--ink-3)}
+:where(.r226-cut) .styles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(156px,.58fr);gap:14px}
 :where(.r226-cut) .style{position:relative;border:1px solid var(--rule);border-radius:var(--r-lg);background:var(--panel);padding:0;text-align:left;display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--shadow-card);transition:border-color .15s,box-shadow .18s,transform .15s}
-:where(.r226-cut) .style-body{padding:12px 15px 14px;display:flex;flex-direction:column;gap:6px}
-:where(.r226-cut) .pv{background:var(--bg);padding:8px 8px 7px;border-bottom:1px solid var(--rule)}
-:where(.r226-cut) .pv-thumbs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px}
-:where(.r226-cut) .pv-thumbs img{width:100%;aspect-ratio:16/10;object-fit:cover;display:block;border-radius:2px;opacity:.88}
+:where(.r226-cut) .style-body{padding:14px 16px 16px;display:flex;flex-direction:column;gap:8px;flex:1}
+:where(.r226-cut) .pv{background:var(--panel-2);padding:10px 10px 8px;border-bottom:1px solid var(--rule);transition:background .15s}
+:where(.r226-cut) .style[aria-checked="true"] .pv{background:var(--ac-bg);border-bottom-color:var(--ac-2)}
+:where(.r226-cut) .pv-thumbs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:3px}
+:where(.r226-cut) .pv-thumbs img{width:100%;aspect-ratio:16/10;object-fit:cover;display:block;border-radius:4px;opacity:.92}
 :where(.r226-cut) .style[aria-checked="true"] .pv-thumbs img{opacity:1}
-:where(.r226-cut) .pv-bar{position:relative;height:9px;margin-top:6px;border-radius:2px;overflow:hidden;background:var(--bg)}
+:where(.r226-cut) .pv-bar{position:relative;height:6px;margin-top:8px;border-radius:var(--r-pill);overflow:hidden;background:var(--rule)}
 :where(.r226-cut) .pv-bar i{position:absolute;top:0;bottom:0;background:var(--sec-quiet)}
 :where(.r226-cut) .pv-bar i.b{background:var(--sec-build)}
 :where(.r226-cut) .pv-bar i.p{background:var(--sec-peak)}
@@ -56,22 +59,22 @@
 :where(.r226-cut) .lib-body .tabs{align-self:flex-start;max-width:100%;overflow-x:auto;flex-shrink:0}
 :where(.r226-cut) .lib-grid.styles{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}
 :where(.r226-cut) .lib-empty{color:var(--ink-3);font:12.5px/1.6 var(--f-tx);padding:20px 0}
-:where(.r226-cut) .style:hover{border-color:var(--ac-2);background:var(--panel-2);box-shadow:var(--shadow-hover);transform:translateY(-1px)}
-:where(.r226-cut) .style[aria-checked="true"]{border-color:var(--ac);box-shadow:var(--ring-sel);background:linear-gradient(0deg,var(--panel),var(--ac-bg))}
+:where(.r226-cut) .style:hover{border-color:var(--ac-2);background:var(--panel);box-shadow:var(--shadow-hover);transform:translateY(-1px)}
+:where(.r226-cut) .style[aria-checked="true"]{border-color:var(--ac);box-shadow:var(--ring-sel),var(--shadow-hover);background:var(--panel)}
 :where(.r226-cut) .style-top{display:flex;align-items:center;gap:8px}
-:where(.r226-cut) .style-top b{font-size:14px}
-:where(.r226-cut) .style p{color:var(--ink-3);font:12px/1.55 var(--f-tx)}
-:where(.r226-cut) .style .rh{color:var(--ink-3);font:12px var(--f-tx)}
-:where(.r226-cut) .style .uses{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px}
-:where(.r226-cut) .radio{width:14px;height:14px;border-radius:50%;border:1.5px solid var(--rule-2);flex:0 0 14px;display:inline-block}
-:where(.r226-cut) .style[aria-checked="true"] .radio{border-color:var(--ac);box-shadow:var(--ring-radio)}
-:where(.r226-cut) .why{color:var(--ink-3);font:12px/1.6 var(--f-tx);margin-top:8px}
-:where(.r226-cut) .why b{color:var(--ink-2);font-weight:500}
+:where(.r226-cut) .style-top b{font-size:14.5px;font-weight:700;color:var(--ink)}
+:where(.r226-cut) .style p{color:var(--ink-2);font:12.5px/1.55 var(--f-tx)}
+:where(.r226-cut) .style .rh{color:var(--ink-3);font:12px var(--f-mo);padding-top:2px}
+:where(.r226-cut) .style .uses{display:flex;flex-wrap:wrap;gap:5px;margin-top:auto;padding-top:4px}
+:where(.r226-cut) .radio{width:15px;height:15px;border-radius:50%;border:1.5px solid var(--ink-3);opacity:.55;flex:0 0 15px;display:inline-block;transition:border-color .14s,opacity .14s,box-shadow .14s}
+:where(.r226-cut) .style[aria-checked="true"] .radio{opacity:1;border-color:var(--ac);box-shadow:var(--ring-radio)}
+:where(.r226-cut) .why{color:var(--ink-3);font:12.5px/1.6 var(--f-tx);margin-top:10px}
+:where(.r226-cut) .why b{color:var(--ink-2);font-weight:600}
 :where(.r226-cut) .changed{margin-top:8px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;font:12px var(--f-tx);color:var(--ink-2)}
-:where(.r226-cut) .tq-tag{display:inline-flex;align-items:center;gap:5px;border-radius:4px;padding:2px 7px;background:var(--panel-2);color:var(--ink-2);font:11px var(--f-tx);white-space:nowrap}
-:where(.r226-cut) .tq-tag::before{content:"";width:7px;height:7px;border-radius:2px;background:var(--fam-cut)}
+:where(.r226-cut) .tq-tag{display:inline-flex;align-items:center;gap:5px;border-radius:var(--r-pill);border:1px solid var(--rule);padding:2px 8px;background:var(--panel-2);color:var(--ink-2);font:11.5px/1.4 var(--f-tx);white-space:nowrap}
+:where(.r226-cut) .tq-tag::before{content:"";width:6px;height:6px;border-radius:2px;background:var(--fam-cut)}
 :where(.r226-cut) .tq-tag.snd::before{background:var(--fam-snd);border-radius:50%}
-:where(.r226-cut) .tq-tag.off{color:var(--ink-3);text-decoration:line-through}
+:where(.r226-cut) .tq-tag.off{background:transparent;border-style:dashed;color:var(--ink-3);text-decoration:line-through;opacity:.65}
 :where(.r226-cut) .tq-tag.off::before{opacity:.35}
 :where(.r226-cut) .hero{grid-template-columns:minmax(0,600px) minmax(0,1fr)}
 :where(.r226-cut) .hero .stage-wrap{background:var(--panel)}

@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from creative.review_output_video import read_srt_cues
+from edl_contract import parse_time_range
 from .concat_mcp import ConcatMCP
 from ..interface import BackendError, CloseResult, Description, Probe
 from .kdenlive_render import FPS, frames, plan_ranges, probe_media, remap_span, seconds, srt_timestamp
@@ -22,6 +23,7 @@ from ..precut import executable_cuts
 _PROJECT = "concat-project"
 _RECEIPT = "render-result.json"
 _LOG = "concat-mcp.jsonl"
+_RETURN_MANIFEST = ".studio-return.json"
 if __package__:
     from ..constants import (
         MIN_RETAINED_SECONDS,
@@ -250,9 +252,65 @@ def _owned_project(directory: Path) -> tuple[Path, dict]:
     return project, receipt
 
 
-def _read_timeline(mcp: ConcatMCP, project: Path) -> dict:
+def _read_timeline(mcp: ConcatMCP, project: Path, *, readonly: bool = False) -> dict:
+    if readonly:
+        try:
+            return mcp.call("timeline_read", {"path": str(project), "readonly": True})
+        except BackendError as exc:
+            msg = str(exc)
+            if "unknown field" not in msg and "notOpen" not in msg and "invalid arguments" not in msg:
+                raise
     mcp.call("project_open", {"path": str(project)})
     return mcp.call("timeline_read", {"path": str(project)})
+
+
+def _place_trimmed_clip(call, *, media_id: str, media_duration: float, track_id: str,
+                        timeline_start: float, source_start: float, duration: float) -> str:
+    clip = call("clip_add", mediaId=media_id, trackId=track_id, start=timeline_start)["createdId"]
+    tail = source_start + duration - media_duration
+    if tail < -1e-6:
+        call("clip_trim", clipId=clip, edge="end", delta=tail)
+    if source_start > 1e-6:
+        call("clip_trim", clipId=clip, edge="start", delta=source_start)
+        call("clips_move", moves=[{"clipId": clip, "trackId": track_id, "start": timeline_start}])
+    return clip
+
+
+def _apply_duck_keyframes(call, *, clip_id: str, timeline_start: float, duration: float,
+                          base_volume: float, duck_regions: list[dict]) -> None:
+    if not duck_regions or duration <= 0:
+        return
+    points: dict[float, float] = {}
+    for region in duck_regions:
+        start = float(region["start_sec"])
+        end = float(region["end_sec"])
+        gain = float(region.get("gain", 0.25)) * base_volume
+        ramp = max(0.0, float(region.get("ramp_sec", 0.15)))
+        t0 = max(timeline_start, start - ramp)
+        t1 = max(timeline_start, min(timeline_start + duration, start))
+        t2 = max(t1, min(timeline_start + duration, end))
+        t3 = min(timeline_start + duration, end + ramp)
+        for t, v in ((t0, base_volume), (t1, gain), (t2, gain), (t3, base_volume)):
+            at = round(max(0.0, min(1.0, (t - timeline_start) / duration)), 6)
+            points[at] = v
+    for at, value in sorted(points.items()):
+        call("keyframe_set", clipId=clip_id, property="volume", at=at, value=value)
+
+
+def _write_studio_return_manifest(project: Path, *, project_id: str, project_revision: int,
+                                  studio_origin: str | None = None, return_nonce: str | None = None) -> Path:
+    manifest = {
+        "schema": "concat_studio_return_v1",
+        "projectId": project_id,
+        "projectRevision": project_revision,
+        "studioOrigin": (studio_origin or os.environ.get("CONTENT_OS_STUDIO_ORIGIN") or "http://127.0.0.1:53481").rstrip("/"),
+        "returnPath": "/api/concat/return",
+        "nonce": return_nonce or "",
+        "outputFile": str((project.parent / "studio-return.mp4").resolve()),
+    }
+    target = project / _RETURN_MANIFEST
+    write_json(target, manifest)
+    return target
 
 
 class Backend:
@@ -409,6 +467,214 @@ class Backend:
                     for start, end in cuts]
         return actual, cuts, executed
 
+    def generate_from_edl(self, *, edl_path: Path, output_dir: Path, media_root: Path,
+                          project_id: str, project_revision: int,
+                          studio_origin: str | None = None, return_nonce: str | None = None,
+                          timeout_seconds: float = 120) -> dict:
+        """Build a multi-source editable Concat project directly from a normalized Vlog EDL."""
+        if (not isinstance(project_id, str) or not project_id.strip()
+                or type(project_revision) is not int or project_revision < 1):
+            raise BackendError("render_project_identity_invalid")
+        edl_path = Path(edl_path).expanduser().resolve()
+        output_dir = Path(output_dir).expanduser().resolve()
+        media_root = Path(media_root).expanduser().resolve()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        project = output_dir / _PROJECT
+        if project.exists():
+            raise BackendError("output_directory_already_exists")
+        edl = json.loads(edl_path.read_text(encoding="utf-8"))
+        clips = edl.get("clips") or []
+        if not clips:
+            raise BackendError("edl_clips_missing")
+        app = _app()
+        _require_app(app)
+
+        first_source = Path(clips[0]["source_file"]).expanduser().resolve()
+        video = next((row for row in probe_media(first_source)["streams"]
+                      if row.get("codec_type") == "video"), None)
+        width, height = _display_dimensions(video) if video else (1920, 1080)
+
+        receipt = {
+            "editor_backend": "concat", "status": "failed", "mode": "multi_source_edl",
+            "project_id": project_id, "project_revision": project_revision,
+            "edl_path": str(edl_path), "edl_digest": sha256_file(edl_path),
+            "source": str(first_source), "project_dir": str(project),
+            "call_log": str(output_dir / _LOG), "readback": None,
+        }
+        try:
+            roots = [output_dir, media_root]
+            for row in clips:
+                roots.append(Path(row["source_file"]).expanduser().resolve().parent)
+            for row in edl.get("audio_beds") or []:
+                roots.append(Path(row["source"]).expanduser().resolve().parent)
+            for row in edl.get("music") or []:
+                roots.append(Path(row["source"]).expanduser().resolve().parent)
+
+            with ConcatMCP(app, roots, output_dir / _LOG, timeout=max(15.0, min(60.0, timeout_seconds))) as mcp:
+                state = mcp.call("project_create", {
+                    "location": str(project.parent), "name": project.name,
+                    "video": {"width": width, "height": height, "rateNum": FPS, "rateDen": 1},
+                })
+
+                def call(tool, **args):
+                    return mcp.call(tool, {"path": str(project), **args})
+
+                tracks = sorted(state["timeline"]["tracks"], key=lambda row: row["index"])
+                video_track = tracks[0]["id"]
+                imported_cache: dict[str, tuple[str, float]] = {}
+
+                def ensure_media(path_str: str) -> tuple[str, float]:
+                    resolved = str(Path(path_str).expanduser().resolve())
+                    if resolved not in imported_cache:
+                        res = call("media_import", file=resolved)
+                        mid = res["createdId"]
+                        dur = float(next(r["duration"] for r in res["media"] if r["id"] == mid))
+                        imported_cache[resolved] = (mid, dur)
+                    return imported_cache[resolved]
+
+                jcut_track: str | None = None
+                for clip in clips:
+                    start, end = parse_time_range(clip["time_range"])
+                    dur = end - start
+                    src_start = float(clip["source_start_sec"])
+                    mid, mdur = ensure_media(clip["source_file"])
+                    cid = _place_trimmed_clip(
+                        call, media_id=mid, media_duration=mdur, track_id=video_track,
+                        timeline_start=start, source_start=src_start, duration=dur,
+                    )
+                    if clip.get("audio_mute"):
+                        call("clip_update", clipId=cid, patch={"muted": True})
+                    lead = float(clip.get("audio_lead_sec") or 0.0)
+                    if lead > 1 / FPS and src_start > 1 / FPS and not clip.get("audio_mute"):
+                        actual_lead = min(lead, src_start, start)
+                        if actual_lead > 1 / FPS:
+                            if jcut_track is None:
+                                jcut_track = call("track_add", bottom=True)["createdId"]
+                            lead_cid = _place_trimmed_clip(
+                                call, media_id=mid, media_duration=mdur, track_id=jcut_track,
+                                timeline_start=start - actual_lead,
+                                source_start=src_start - actual_lead,
+                                duration=actual_lead,
+                            )
+                            call("clip_update", clipId=lead_cid, patch={"opacity": 0.0, "fadeIn": 0.03})
+
+                beds = edl.get("audio_beds") or []
+                if beds:
+                    bed_track = call("track_add", bottom=True)["createdId"]
+                    for bed in beds:
+                        b_start = float(bed["timeline_start_sec"])
+                        b_end = float(bed["timeline_end_sec"])
+                        b_dur = b_end - b_start
+                        if b_dur <= 1 / FPS:
+                            continue
+                        mid, mdur = ensure_media(bed["source"])
+                        bid = _place_trimmed_clip(
+                            call, media_id=mid, media_duration=mdur, track_id=bed_track,
+                            timeline_start=b_start, source_start=float(bed.get("source_start_sec", 0.0)),
+                            duration=b_dur,
+                        )
+                        patch = {"volume": float(bed.get("volume", 1.0))}
+                        if bed.get("fade_in_sec"):
+                            patch["fadeIn"] = float(bed["fade_in_sec"])
+                        if bed.get("fade_out_sec"):
+                            patch["fadeOut"] = float(bed["fade_out_sec"])
+                        call("clip_update", clipId=bid, patch=patch)
+
+                music_rows = edl.get("music") or []
+                if music_rows:
+                    music_track = call("track_add", bottom=True)["createdId"]
+                    for song in music_rows:
+                        m_start = float(song["timeline_start_sec"])
+                        m_end = float(song["timeline_end_sec"])
+                        m_dur = m_end - m_start
+                        if m_dur <= 1 / FPS:
+                            continue
+                        mid, mdur = ensure_media(song["source"])
+                        mcid = _place_trimmed_clip(
+                            call, media_id=mid, media_duration=mdur, track_id=music_track,
+                            timeline_start=m_start, source_start=float(song.get("source_start_sec", 0.0)),
+                            duration=m_dur,
+                        )
+                        base_vol = float(song.get("volume", 1.0))
+                        patch = {"volume": base_vol}
+                        if song.get("fade_in_sec"):
+                            patch["fadeIn"] = float(song["fade_in_sec"])
+                        if song.get("fade_out_sec"):
+                            patch["fadeOut"] = float(song["fade_out_sec"])
+                        call("clip_update", clipId=mcid, patch=patch)
+                        _apply_duck_keyframes(
+                            call, clip_id=mcid, timeline_start=m_start, duration=m_dur,
+                            base_volume=base_vol, duck_regions=song.get("duck_regions") or [],
+                        )
+
+                call("project_save")
+                actual = call("timeline_read")
+                mcp.call("project_close", {"path": str(project), "save": False})
+
+            _write_studio_return_manifest(
+                project, project_id=project_id, project_revision=project_revision,
+                studio_origin=studio_origin, return_nonce=return_nonce,
+            )
+
+            media_map = {row["id"]: str(Path(row["path"]).resolve()) for row in actual["media"]}
+            video_rows = sorted(
+                (c for c in actual["timeline"]["clips"] if c.get("track") == video_track),
+                key=lambda c: c["start"],
+            )
+            if len(video_rows) != len(clips):
+                raise BackendError("concat_edl_readback_clip_count_mismatch")
+            pictures = []
+            for row, clip in zip(video_rows, clips):
+                exp_start, exp_end = parse_time_range(clip["time_range"])
+                exp_src = str(Path(clip["source_file"]).expanduser().resolve())
+                got_src = media_map.get(row["media"])
+                if (got_src != exp_src
+                        or abs(float(row["start"]) - exp_start) > 1 / FPS + 1e-4
+                        or abs(float(row["end"]) - exp_end) > 1 / FPS + 1e-4):
+                    raise BackendError("concat_edl_readback_mismatch")
+                pictures.append({
+                    "slot": clip["slot"], "source": got_src,
+                    "start": float(row["start"]), "end": float(row["end"]),
+                    "source_start": float(row["sourceStart"]),
+                })
+            receipt.update(
+                status="candidate",
+                duration=float(actual["timeline"]["duration"]),
+                readback={
+                    "pictures": pictures,
+                    "clip_count": len(actual["timeline"]["clips"]),
+                    "track_count": len(actual["timeline"]["tracks"]),
+                    "duration": float(actual["timeline"]["duration"]),
+                    "frame_tolerance_sec": 1 / FPS,
+                },
+            )
+        except (OSError, ValueError, TypeError, KeyError, StopIteration) as exc:
+            receipt["reason"] = str(exc) or f"concat_edl_failed:{type(exc).__name__}"
+            write_json(output_dir / _RECEIPT, receipt)
+            if isinstance(exc, BackendError):
+                raise
+            raise BackendError(receipt["reason"]) from exc
+        write_json(output_dir / _RECEIPT, receipt)
+        return receipt
+
+    def relink_overlay(self, *, project_dir: Path, clip_id: str, file: Path) -> dict:
+        """Hot-replace a rendered overlay media file in place without disturbing timeline in/out."""
+        project, _ = _owned_project(project_dir)
+        target_file = Path(file).expanduser().resolve()
+        if not target_file.is_file():
+            raise BackendError("concat_relink_file_missing")
+        app = _app()
+        _require_app(app)
+        with ConcatMCP(app, [project.parent, target_file.parent], project.parent / _LOG) as mcp:
+            mcp.call("project_open", {"path": str(project)})
+            state = mcp.call("media_relink", {
+                "path": str(project), "clipId": clip_id, "file": str(target_file),
+            })
+            mcp.call("project_save", {"path": str(project)})
+            mcp.call("project_close", {"path": str(project), "save": False})
+        return {"editor_backend": "concat", "relinked": True, "clip_id": clip_id,
+                "file": str(target_file), "media_count": len(state.get("media", []))}
+
     def open_for_refine(self, *, project_dir: Path) -> dict:
         project, _ = _owned_project(project_dir)
         app = _app()
@@ -430,8 +696,12 @@ class Backend:
             native = project / "concat.json"
             digest = sha256_file(native)
             with ConcatMCP(app, project.parent, project.parent / _LOG) as mcp:
-                state = _read_timeline(mcp, project)
-                mcp.call("project_close", {"path": str(project), "save": False})
+                state = _read_timeline(mcp, project, readonly=True)
+                try:
+                    mcp.call("project_close", {"path": str(project), "save": False})
+                except BackendError as close_exc:
+                    if "notOpen" not in str(close_exc):
+                        raise
             if sha256_file(native) != digest:
                 raise BackendError("concat_project_changed_during_readback")
             source = Path(receipt["source"])

@@ -21,9 +21,9 @@ def _cell(mode, support, reason=None):
 _TECHNIQUES = ('jcut', 'bed', 'duck', 'pause', 'action')
 _MATRIX = {
     'concat': {
-        'can_generate': False, 'block_reason': 'multi_source_unverified',
-        'techniques': {tech: _cell('manual', 'unverified', 'multi_source_unverified') for tech in _TECHNIQUES},
-        'swap': _cell('manual', 'unverified', 'audio_unverified'),
+        'can_generate': True, 'block_reason': None,
+        'techniques': {tech: _cell('auto', 'implemented') for tech in _TECHNIQUES},
+        'swap': _cell('auto', 'implemented'),
     },
     'otio_kdenlive': {
         'can_generate': True, 'block_reason': None,

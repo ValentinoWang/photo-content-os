@@ -62,7 +62,7 @@ export function createCutView(ctx){
  const editorLabel=()=>st.editor==='concat'?'用 Concat':st.editor==='chatcut'?'用 ChatCut':st.editor==='openchatcut'?'用 OpenChatCut':editorNote(st.editor);
  const editorStatus=e=>{const a=caps.editors.find(x=>x.id===e.id)?.availability;
   if(!a||['unknown','unreadable'].includes(a.status))return '';
-  return e.id==='concat'?(a.installed?'已安装 · 口播已通':'未安装'):e.id==='kdenlive'?(a.installed?'已安装 · 可选':'没装'):e.id==='chatcut'?(a.connected?'已连上 · 暂不支持多镜头':'没连上'):e.id==='guide'?(a.installed?'剪映已安装':'剪映没装，也能照清单剪'):(a.installed?'已安装 · 暂不支持多镜头':'');};
+  return e.id==='concat'?(a.installed?'已安装 · 可选':'未安装'):e.id==='kdenlive'?(a.installed?'已安装 · 可选':'没装'):e.id==='chatcut'?(a.connected?'已连上 · 暂不支持多镜头':'没连上'):e.id==='guide'?(a.installed?'剪映已安装':'剪映没装，也能照清单剪'):(a.installed?'已安装 · 暂不支持多镜头':'');};
  const names=ids=>ids.map(id=>'「'+T[id].name+'」').join('');
  const diffText=(off,add)=>[off.length?'关掉了'+names(off):'',add.length?'打开了'+names(add):''].filter(Boolean).join('，');
  const preset=k=>STYLES[k];let RECOMMEND='trip';const SHOWN=['trip','race','calm'];
@@ -128,7 +128,7 @@ function draftStatusHTML(){
   return `<div class="attention draft-status full" role="status" data-tone="${done?'success':'neutral'}" data-design-id="${id}"><div><strong>${title}</strong><p>${body}</p></div>${actions?`<div class="actions">${actions}</div>`:''}</div>`;
 }
 function editorPop(){
-  return `<div class="editor-pop" role="dialog" aria-label="这件作品用什么出草稿" data-design-id="R226-EDITOR"><div class="tl2-head"><p class="ep-h">这件作品用什么出草稿</p><button class="pl-x" data-editor-x aria-label="关闭" data-design-id="R226-EDITOR-CLOSE">×</button></div><div role="radiogroup">${EDITORS.map(e=>`<button class="ep-opt" role="radio" aria-checked="${st.editor===e.key}" data-editor-pick="${e.key}"><i class="radio"></i><span><b>${e.name}</b><small>${e.line}</small></span><em class="${(e.id==='guide'||e.id==='kdenlive'&&caps.editors.find(x=>x.id===e.id)?.availability.installed)?'':'warn'}" data-design-data>${editorStatus(e)}</em></button>`).join('')}</div><p class="ep-foot">只改这件作品；没选过的作品默认用 Kdenlive。</p></div>`;
+  return `<div class="editor-pop" role="dialog" aria-label="这件作品用什么出草稿" data-design-id="R226-EDITOR"><div class="tl2-head"><p class="ep-h">这件作品用什么出草稿</p><button class="pl-x" data-editor-x aria-label="关闭" data-design-id="R226-EDITOR-CLOSE">×</button></div><div role="radiogroup">${EDITORS.map(e=>`<button class="ep-opt" role="radio" aria-checked="${st.editor===e.key}" data-editor-pick="${e.key}"><i class="radio"></i><span><b>${e.name}</b><small>${e.line}</small></span><em class="${(e.id==='guide'||(e.id==='kdenlive'||e.id==='concat')&&caps.editors.find(x=>x.id===e.id)?.availability.installed)?'':'warn'}" data-design-data>${editorStatus(e)}</em></button>`).join('')}</div><p class="ep-foot">只改这件作品；没选过的作品默认用 Kdenlive。</p></div>`;
 }
 function shownPresets(){const ids=[...library.presets.filter(p=>p.origin==='mine').slice(0,1).map(p=>p.id),RECOMMEND,...SHOWN].filter(id=>STYLES[id]);if(!ids.slice(0,3).includes(st.style))ids.splice(2,0,st.style);return [...new Set(ids)].slice(0,3);}
 function presetCard(k){
