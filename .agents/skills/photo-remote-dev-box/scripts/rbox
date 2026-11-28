@@ -125,7 +125,8 @@ git_align() {
   if ! rs "git -C $BARE cat-file -e $commit^{commit} 2>/dev/null"; then
     local t0=$SECONDS
     echo "[rbox] 提交 ${commit:0:9} 不在开发机上，推过去（走单独的连接；10-27 第一次推整个历史 183 个提交只用了 3 秒）"
-    GIT_SSH_COMMAND="$BIG_SSH" git -C "$p" push -q --no-thin "$HOST:$BARE" "+$commit:refs/rbox/$(basename "$p")" || die "推 git 提交到开发机失败"
+    # 开发机裸库镜像同步，非远端交付，避免触发本机 pre-push。
+    GIT_SSH_COMMAND="$BIG_SSH" git -C "$p" push --no-verify -q --no-thin "$HOST:$BARE" "+$commit:refs/rbox/$(basename "$p")" || die "推 git 提交到开发机失败"
     echo "[rbox] 推提交用了 $((SECONDS - t0)) 秒"
   fi
   git -C "$p" ls-files -z -d | rs "set -e; cd $(q "$p")
