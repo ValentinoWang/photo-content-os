@@ -17,7 +17,6 @@ from runtime_paths import repository_root as _repository_root
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SYSTEM_ROOT = SCRIPT_DIR.parent
-REPOSITORY_ROOT = _repository_root(Path(__file__))
 if __package__:
     from .constants import (
         PROMPT_VERSION,
@@ -36,7 +35,7 @@ def run(command: list[str]) -> None:
     print("+ " + shlex.join(command))
     completed = subprocess.run(
         command,
-        cwd=REPOSITORY_ROOT,
+        cwd=_repository_root(Path(__file__)),
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -94,7 +93,7 @@ def main() -> int:
     project = project_path(args.project_dir)
     outline = SYSTEM_ROOT / "docs" / "media-workflow.md"
     if outline.is_file():
-        run([sys.executable, script("check_outline_contract.py"), str(REPOSITORY_ROOT)])
+        run([sys.executable, script("check_outline_contract.py"), str(_repository_root(Path(__file__)))])
     if not is_inbox(project):
         run([sys.executable, script("intake/ensure_project_structure.py"), str(project)])
     run([sys.executable, script("media_ops/scan_media_manifest.py"), str(project)])

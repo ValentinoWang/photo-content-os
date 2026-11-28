@@ -25,6 +25,7 @@ if __package__:
         PREVIEW_MAX_WIDTH,
         PREVIEW_FPS,
         LOCAL_CLIP_SOURCE,
+        CLIP_DIR,
     )
 else:
     try:
@@ -41,6 +42,7 @@ else:
             PREVIEW_MAX_WIDTH,
             PREVIEW_FPS,
             LOCAL_CLIP_SOURCE,
+            CLIP_DIR,
         )
     except ImportError:
         from constants import (
@@ -56,10 +58,10 @@ else:
             PREVIEW_MAX_WIDTH,
             PREVIEW_FPS,
             LOCAL_CLIP_SOURCE,
+            CLIP_DIR,
         )
 # Top-level folders that are not recipe categories: media, upstream demo sources, upstream code kept verbatim.
 # Upstream motion previews are 62 MB, so they live outside git; fetch-clips restores them by SHA-256.
-CLIP_DIR = Path(os.environ.get("SHOT_RECIPE_CLIP_DIR", Path.home() / ".photo-content-os/media/shot_recipes/clips"))
 
 
 # Reviewed against the card action and timing for the pinned source.

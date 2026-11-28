@@ -45,8 +45,8 @@ else:
             BEAT_WAIT_TIMEOUT_SEC,
             BEAT_POLL_MAX_SEC,
         )
-CHOICE_LOCK = threading.RLock()
-AUDIO_TRANSCRIPT = Draft202012Validator(json.loads((ROOT/'schemas/audio-transcript.schema.json').read_text()))
+from studio.roughcut.constants import AUDIO_TRANSCRIPT
+_choice_lock = threading.RLock()
 
 
 @dataclass(frozen=True)
@@ -1202,7 +1202,7 @@ class RoughcutService:
 
 
 def for_application(app):
-    with CHOICE_LOCK:
+    with _choice_lock:
         if not hasattr(app,'roughcut'):
             app.roughcut=RoughcutService(app)
         return app.roughcut

@@ -35,6 +35,9 @@ if __package__:
         RAW360_SUFFIXES,
         RAW360_PATH_TOKENS,
         RAW360_SOURCE_TYPES,
+        SamplingPreset,
+        RENAME_PREVIEW_SAMPLING,
+        OUTPUT_REVIEW_SAMPLING,
     )
 else:
     from constants import (
@@ -52,6 +55,9 @@ else:
         RAW360_SUFFIXES,
         RAW360_PATH_TOKENS,
         RAW360_SOURCE_TYPES,
+        SamplingPreset,
+        RENAME_PREVIEW_SAMPLING,
+        OUTPUT_REVIEW_SAMPLING,
     )
 
 
@@ -956,45 +962,6 @@ def timestamp_label(seconds: float) -> str:
     if hours:
         return f"{hours:02d}-{minutes:02d}-{sec:02d}-{ms:03d}"
     return f"{minutes:02d}-{sec:02d}-{ms:03d}"
-
-
-@dataclass(frozen=True)
-class SamplingPreset:
-    """Numeric knobs for sample_times(). Each caller's preset is independent --
-    do not fold RENAME_PREVIEW_SAMPLING and OUTPUT_REVIEW_SAMPLING into one
-    shared value; they intentionally disagree (frame budget, the duration<=0
-    fallback timestamp, the seconds-per-sampled-frame step, and how close to
-    the clip's edges the first/last sample may land)."""
-
-    max_frames: int
-    zero_duration_fallback: float
-    step_seconds: float
-    edge_margin_seconds: float
-    edge_margin_ratio: float
-    single_frame_floor: float | None
-
-
-# plan_additions_merge.py and rename_media_file.py: sparse preview frames
-# (up to 5, one per ~3s), used only to help a human/LLM recognize the clip.
-RENAME_PREVIEW_SAMPLING = SamplingPreset(
-    max_frames=5,
-    zero_duration_fallback=0.5,
-    step_seconds=3.0,
-    edge_margin_seconds=0.5,
-    edge_margin_ratio=0.15,
-    single_frame_floor=0.2,
-)
-
-# review_output_video.py: dense uniform frames (up to 48, one per 0.75s) for
-# frame-level output review; duration<=0 falls back to 0.0, not 0.5.
-OUTPUT_REVIEW_SAMPLING = SamplingPreset(
-    max_frames=48,
-    zero_duration_fallback=0.0,
-    step_seconds=0.75,
-    edge_margin_seconds=0.25,
-    edge_margin_ratio=0.1,
-    single_frame_floor=None,
-)
 
 
 def sample_times(duration: float, preset: SamplingPreset) -> list[float]:

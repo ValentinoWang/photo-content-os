@@ -21,14 +21,11 @@ from intake.project_bootstrap import normalize_label
 from intake.project_bootstrap import parse_batch_note as _shared_parse_batch_note
 
 
-from runtime_paths import obsidian_root
-from runtime_paths import workspace_root as _shared_workspace_root
-
-DEFAULT_OBSIDIAN_ROOT = obsidian_root()
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
-WORKSPACE_ROOT = _shared_workspace_root(Path(__file__))
 if __package__ and "." in __package__:
     from ..constants import (
+        DEFAULT_OBSIDIAN_ROOT,
+        WORKSPACE_ROOT,
         LINK_RELATIVE_PATH,
         FIELD_TO_KEY,
         REQUIRED_PROJECT_FILES,
@@ -40,6 +37,8 @@ else:
     if _sdir not in _sys.path:
         _sys.path.insert(0, _sdir)
     from constants import (
+        DEFAULT_OBSIDIAN_ROOT,
+        WORKSPACE_ROOT,
         LINK_RELATIVE_PATH,
         FIELD_TO_KEY,
         REQUIRED_PROJECT_FILES,

@@ -18,13 +18,10 @@ from typing import Any
 from media import ANALYSIS_DIR, MEDIA_EXTS, now_iso, safe_slug, write_json_atomic
 from media import write_text_atomic as _shared_write_text_atomic
 from intake.project_bootstrap import ensure_formal_project_for_batch
-from runtime_paths import workspace_root as _shared_workspace_root
-
-
-WORKSPACE_ROOT = _shared_workspace_root(Path(__file__))
 
 if __package__ and "." in __package__:
     from ..constants import (
+        WORKSPACE_ROOT,
         BATCH_NOTE_NAME,
         LOCAL_LINK_DIR,
         PROJECT_INBOX_DIR,
@@ -46,6 +43,7 @@ else:
     if _sdir not in _sys.path:
         _sys.path.insert(0, _sdir)
     from constants import (
+        WORKSPACE_ROOT,
         BATCH_NOTE_NAME,
         LOCAL_LINK_DIR,
         PROJECT_INBOX_DIR,

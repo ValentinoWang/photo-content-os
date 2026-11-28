@@ -21,8 +21,7 @@ sys.path.insert(0, str(HERE))
 from importlib import import_module  # noqa: E402
 
 bc = import_module('build-compare')
-
-PREV_DIR = {'before': 'before', 'v1': 'after-v1', 'after': 'after'}
+from constants import PREV_DIR  # noqa: E402
 
 
 def main():

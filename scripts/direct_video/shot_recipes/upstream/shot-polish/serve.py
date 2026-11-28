@@ -13,7 +13,9 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-STORES = {'/api/decisions': HERE / 'decisions.json', '/api/final-review': HERE / 'final-review.json'}
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from constants import STORES  # noqa: E402
 
 
 class Handler(SimpleHTTPRequestHandler):

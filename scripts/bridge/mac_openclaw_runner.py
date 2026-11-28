@@ -41,7 +41,6 @@ from llm import (
 )
 from media import analysis_dir, manifest_path as _manifest_path, read_yaml_mapping, write_yaml_atomic
 from bridge.queue_identity import RESULT_OUTBOX, TASK_INBOX, VOLATILE_TASK_FIELDS
-from runtime_paths import obsidian_root, runtime_python, workspace_root as _shared_workspace_root
 from validate_content_os_task import (
     ValidationError,
     load_yaml as load_validator_yaml,
@@ -52,14 +51,15 @@ from validate_content_os_task import (
 
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
-WORKSPACE_ROOT = _shared_workspace_root(Path(__file__))
-DEFAULT_VAULT_ROOT = obsidian_root()
 
 if __package__ and "." in __package__:
     from ..constants import (
         CAPABILITIES,
         CONTENT_OS_SPEC_VERSION,
         REQUIRED_ACTIONS,
+        WORKSPACE_ROOT,
+        DEFAULT_VAULT_ROOT,
+        OTIO_KDENLIVE_PYTHON,
     )
 else:
     import sys as _sys
@@ -71,9 +71,11 @@ else:
         CAPABILITIES,
         CONTENT_OS_SPEC_VERSION,
         REQUIRED_ACTIONS,
+        WORKSPACE_ROOT,
+        DEFAULT_VAULT_ROOT,
+        OTIO_KDENLIVE_PYTHON,
     )
 REQUIRED_CREATIVE_PROVIDER = DEFAULT_CREATIVE_PROVIDER
-OTIO_KDENLIVE_PYTHON = runtime_python()
 
 
 

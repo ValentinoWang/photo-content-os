@@ -58,8 +58,7 @@ class ReadbackState(str, Enum):
     FAILED = "failed"
 
 
-LIFECYCLE_VALUES = frozenset(state.value for state in LifecycleState)
-READBACK_VALUES = frozenset(state.value for state in ReadbackState)
+from studio.settings.constants import LIFECYCLE_VALUES, READBACK_VALUES
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _LOCATION_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")

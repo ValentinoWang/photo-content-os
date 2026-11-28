@@ -15,17 +15,13 @@
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-CARDS = ROOT / 'workbench' / 'src' / 'cards'
-
-CAT_ORDER = ['opening', 'camera', 'transition', 'typography', 'ui-entrance',
-             'interaction', 'data', 'effects', 'rhythm', 'outro']
-CAT_EN = {'opening': 'Opening', 'camera': 'Camera & Space', 'transition': 'Transition',
-          'typography': 'Typography', 'ui-entrance': 'UI Entrance', 'interaction': 'Interaction',
-          'data': 'Data', 'effects': 'Effects', 'rhythm': 'Rhythm', 'outro': 'Outro'}
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from constants import CARDS, CAT_EN, CAT_ORDER, ROOT  # noqa: E402
 
 
 def load_meta():

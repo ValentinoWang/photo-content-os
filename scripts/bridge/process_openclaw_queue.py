@@ -29,13 +29,11 @@ from bridge.queue_identity import VOLATILE_TASK_FIELDS, request_fingerprint
 
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
-from runtime_paths import obsidian_root, workspace_root as _shared_workspace_root
-
-WORKSPACE_ROOT = _shared_workspace_root(Path(__file__))
-DEFAULT_OBSIDIAN_ROOT = obsidian_root()
 
 if __package__ and "." in __package__:
     from ..constants import (
+        WORKSPACE_ROOT,
+        DEFAULT_OBSIDIAN_ROOT,
         QUEUE_DIR_NAME,
         CLOUD_TO_MAC_DIR,
         MAC_TO_CLOUD_DIR,
@@ -56,6 +54,8 @@ else:
     if _sdir not in _sys.path:
         _sys.path.insert(0, _sdir)
     from constants import (
+        WORKSPACE_ROOT,
+        DEFAULT_OBSIDIAN_ROOT,
         QUEUE_DIR_NAME,
         CLOUD_TO_MAC_DIR,
         MAC_TO_CLOUD_DIR,

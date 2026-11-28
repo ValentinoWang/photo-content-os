@@ -25,16 +25,13 @@ import yaml
 
 from media import now_iso, read_yaml_mapping, safe_slug, write_json_atomic
 from bridge.queue_identity import RESULT_OUTBOX, TASK_INBOX, VOLATILE_TASK_FIELDS, request_fingerprint
-from runtime_paths import obsidian_root, workspace_root as _shared_workspace_root
-
-
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
-WORKSPACE_ROOT = _shared_workspace_root(Path(__file__))
-DEFAULT_VAULT_ROOT = obsidian_root()
 if __package__ and "." in __package__:
     from ..constants import (
         QUEUE_DIR_NAME,
         CONTENT_OS_SPEC_VERSION,
+        WORKSPACE_ROOT,
+        DEFAULT_VAULT_ROOT,
     )
 else:
     import sys as _sys
@@ -45,6 +42,8 @@ else:
     from constants import (
         QUEUE_DIR_NAME,
         CONTENT_OS_SPEC_VERSION,
+        WORKSPACE_ROOT,
+        DEFAULT_VAULT_ROOT,
     )
 
 

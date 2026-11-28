@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 import base64
+from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import re
+import sys
 import uuid
 
 # --- media.py ---
@@ -1422,3 +1425,164 @@ PROJECT_SYSTEM_PROMPT = """你是 Photo Content OS 的项目总览分析代理�
 基于项目 manifest、单素材 summary、转写摘要和项目 prompt 做宏观创作判断：真实主题、叙事结构、可剪素材、风险、平台标题方向和人工复核点。不要套用固定项目模板，不要把旧项目叙事线、关键词分组或脚本规则迁移到当前项目。输出 Markdown，并明确区分画面证据、声音证据和推断。"""
 SUPPORTED_DIRECT_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 CACHE_VERSION = "content_summary_cache_v1"
+
+
+# --- media.py sampling presets ---
+@dataclass(frozen=True)
+class SamplingPreset:
+    """Numeric knobs for sample_times(). Each caller's preset is independent --
+    do not fold RENAME_PREVIEW_SAMPLING and OUTPUT_REVIEW_SAMPLING into one
+    shared value; they intentionally disagree (frame budget, the duration<=0
+    fallback timestamp, the seconds-per-sampled-frame step, and how close to
+    the clip's edges the first/last sample may land)."""
+
+    max_frames: int
+    zero_duration_fallback: float
+    step_seconds: float
+    edge_margin_seconds: float
+    edge_margin_ratio: float
+    single_frame_floor: float | None
+
+
+# plan_additions_merge.py and rename_media_file.py: sparse preview frames
+# (up to 5, one per ~3s), used only to help a human/LLM recognize the clip.
+RENAME_PREVIEW_SAMPLING = SamplingPreset(
+    max_frames=5,
+    zero_duration_fallback=0.5,
+    step_seconds=3.0,
+    edge_margin_seconds=0.5,
+    edge_margin_ratio=0.15,
+    single_frame_floor=0.2,
+)
+
+# review_output_video.py: dense uniform frames (up to 48, one per 0.75s) for
+# frame-level output review; duration<=0 falls back to 0.0, not 0.5.
+OUTPUT_REVIEW_SAMPLING = SamplingPreset(
+    max_frames=48,
+    zero_duration_fallback=0.0,
+    step_seconds=0.75,
+    edge_margin_seconds=0.25,
+    edge_margin_ratio=0.1,
+    single_frame_floor=None,
+)
+
+# --- runtime default paths shared by bridge / intake scripts ---
+_CONFIGURED_MEDIA_ROOT = os.environ.get("LOCAL_MEDIA_ROOT", "").strip()
+WORKSPACE_ROOT = (
+    Path(_CONFIGURED_MEDIA_ROOT).expanduser().resolve()
+    if _CONFIGURED_MEDIA_ROOT
+    else (Path.home() / "Desktop" / "照片筛选").resolve()
+)
+_CONFIGURED_OBSIDIAN_ROOT = os.environ.get("OBSIDIAN_ROOT", "").strip()
+DEFAULT_OBSIDIAN_ROOT = (
+    Path(_CONFIGURED_OBSIDIAN_ROOT).expanduser()
+    if _CONFIGURED_OBSIDIAN_ROOT
+    else (
+        Path.home() / DEFAULT_OBSIDIAN_RELATIVE
+        if sys.platform == "darwin"
+        else Path.home() / "Obsidian" / "自媒体"
+    )
+)
+DEFAULT_VAULT_ROOT = DEFAULT_OBSIDIAN_ROOT
+OTIO_KDENLIVE_PYTHON = (
+    Path(__file__).resolve().parent.parent
+    / RUNTIME_NAME
+    / ("Scripts/python.exe" if sys.platform.lower().startswith("win") or os.name == "nt" else "bin/python")
+)
+
+
+# --- capture_nfd_gallery.py ---
+@dataclass(frozen=True)
+class PageSpec:
+    id: str
+    title: str
+    nav_key: str
+    group_id: str
+    group_title: str
+    route: str
+    kind: str
+    is_primary_entry: bool
+    control_label: str
+
+
+PAGE_SPECS: tuple[PageSpec, ...] = (
+    PageSpec(
+        id="studio-home",
+        title="工作台",
+        nav_key="home",
+        group_id="nav-home",
+        group_title="工作台",
+        route="/#view=home",
+        kind="页面",
+        is_primary_entry=True,
+        control_label="工作台",
+    ),
+    PageSpec(
+        id="studio-inbox",
+        title="整理台",
+        nav_key="inbox",
+        group_id="nav-inbox",
+        group_title="整理台",
+        route="/#view=inbox",
+        kind="页面",
+        is_primary_entry=True,
+        control_label="整理台",
+    ),
+    PageSpec(
+        id="studio-projects",
+        title="项目",
+        nav_key="projects",
+        group_id="nav-projects",
+        group_title="项目",
+        route="/#view=projects",
+        kind="页面",
+        is_primary_entry=True,
+        control_label="项目",
+    ),
+    PageSpec(
+        id="studio-library",
+        title="素材库",
+        nav_key="library",
+        group_id="nav-library",
+        group_title="素材库",
+        route="/#view=library",
+        kind="页面",
+        is_primary_entry=True,
+        control_label="素材库",
+    ),
+    PageSpec(
+        id="studio-music",
+        title="音乐库",
+        nav_key="music",
+        group_id="nav-music",
+        group_title="音乐库",
+        route="/#view=music",
+        kind="页面",
+        is_primary_entry=True,
+        control_label="音乐库",
+    ),
+    PageSpec(
+        id="studio-settings",
+        title="设置与诊断",
+        nav_key="settings",
+        group_id="nav-settings",
+        group_title="设置与诊断",
+        route="/#view=settings",
+        kind="页面",
+        is_primary_entry=True,
+        control_label="设置与诊断",
+    ),
+    PageSpec(
+        id="studio-project-detail",
+        title="项目详情",
+        nav_key="projects",
+        group_id="nav-projects",
+        group_title="项目",
+        route="/#view=piece",
+        kind="子页面",
+        is_primary_entry=False,
+        control_label="演示作品",
+    ),
+)
+
+PAGE_SPECS_BY_ID: dict[str, PageSpec] = {spec.id: spec for spec in PAGE_SPECS}

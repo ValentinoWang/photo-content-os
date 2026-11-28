@@ -83,101 +83,10 @@ else:
     )
 
 
-@dataclass(frozen=True)
-class PageSpec:
-    id: str
-    title: str
-    nav_key: str
-    group_id: str
-    group_title: str
-    route: str
-    kind: str
-    is_primary_entry: bool
-    control_label: str
-
-
-
-PAGE_SPECS: tuple[PageSpec, ...] = (
-    PageSpec(
-        id="studio-home",
-        title="工作台",
-        nav_key="home",
-        group_id="nav-home",
-        group_title="工作台",
-        route="/#view=home",
-        kind="页面",
-        is_primary_entry=True,
-        control_label="工作台",
-    ),
-    PageSpec(
-        id="studio-inbox",
-        title="整理台",
-        nav_key="inbox",
-        group_id="nav-inbox",
-        group_title="整理台",
-        route="/#view=inbox",
-        kind="页面",
-        is_primary_entry=True,
-        control_label="整理台",
-    ),
-    PageSpec(
-        id="studio-projects",
-        title="项目",
-        nav_key="projects",
-        group_id="nav-projects",
-        group_title="项目",
-        route="/#view=projects",
-        kind="页面",
-        is_primary_entry=True,
-        control_label="项目",
-    ),
-    PageSpec(
-        id="studio-library",
-        title="素材库",
-        nav_key="library",
-        group_id="nav-library",
-        group_title="素材库",
-        route="/#view=library",
-        kind="页面",
-        is_primary_entry=True,
-        control_label="素材库",
-    ),
-    PageSpec(
-        id="studio-music",
-        title="音乐库",
-        nav_key="music",
-        group_id="nav-music",
-        group_title="音乐库",
-        route="/#view=music",
-        kind="页面",
-        is_primary_entry=True,
-        control_label="音乐库",
-    ),
-    PageSpec(
-        id="studio-settings",
-        title="设置与诊断",
-        nav_key="settings",
-        group_id="nav-settings",
-        group_title="设置与诊断",
-        route="/#view=settings",
-        kind="页面",
-        is_primary_entry=True,
-        control_label="设置与诊断",
-    ),
-    PageSpec(
-        id="studio-project-detail",
-        title="项目详情",
-        nav_key="projects",
-        group_id="nav-projects",
-        group_title="项目",
-        route="/#view=piece",
-        kind="子页面",
-        is_primary_entry=False,
-        control_label="演示作品",
-    ),
-)
-
-PAGE_SPECS_BY_ID: dict[str, PageSpec] = {spec.id: spec for spec in PAGE_SPECS}
+if __package__ and "." in __package__:
+    from ..constants import PAGE_SPECS, PAGE_SPECS_BY_ID, PageSpec
+else:
+    from constants import PAGE_SPECS, PAGE_SPECS_BY_ID, PageSpec
 
 
 def utc_now_iso() -> str:

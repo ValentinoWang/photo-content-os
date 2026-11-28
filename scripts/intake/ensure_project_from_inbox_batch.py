@@ -13,11 +13,14 @@ import json
 from pathlib import Path
 
 from intake.project_bootstrap import ensure_formal_project_for_batch
-from runtime_paths import workspace_root as _shared_workspace_root
+
+if __package__ and "." in __package__:
+    from ..constants import WORKSPACE_ROOT
+else:
+    from constants import WORKSPACE_ROOT
 
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
-WORKSPACE_ROOT = _shared_workspace_root(Path(__file__))
 
 
 def main() -> int:

@@ -42,7 +42,7 @@ else:
             CODE_NOTICE,
         )
 CATALOG = SCHEMAS['roughcut-api.schema.json']['x-error-catalog']
-HELD_LOCKS = threading.local()
+_held_locks = threading.local()
 
 
 def digest(value):
@@ -206,7 +206,7 @@ class RoughcutStore:
         path = self.root / 'roughcut/locks' / (hashlib.sha256((kind + ':' + identity).encode()).hexdigest() + '.lock')
         safe_path(path, self.root, 'roughcut_state_unreadable', absent=True)
         with _thread_lock(path):
-            held = getattr(HELD_LOCKS, 'paths', set())
+            held = getattr(_held_locks, 'paths', set())
             if path in held:
                 yield
                 return
@@ -215,11 +215,11 @@ class RoughcutStore:
                 fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
                 with os.fdopen(fd, 'a+b') as handle:
                     fcntl.flock(handle, fcntl.LOCK_EX)
-                    HELD_LOCKS.paths = held | {path}
+                    _held_locks.paths = held | {path}
                     try:
                         yield
                     finally:
-                        HELD_LOCKS.paths = held
+                        _held_locks.paths = held
                         fcntl.flock(handle, fcntl.LOCK_UN)
             except OSError as exc:
                 raise RoughcutError('roughcut_state_unreadable') from exc
