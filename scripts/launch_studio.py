@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 import webbrowser
 from pathlib import Path
@@ -12,10 +13,14 @@ SYSTEM_ROOT = Path(__file__).resolve().parent.parent
 if str(SYSTEM_ROOT) not in sys.path:
     sys.path.insert(0, str(SYSTEM_ROOT))
 
+from studio.logging_setup import configure_logging  # noqa: E402
 from studio.server import serve  # noqa: E402
+
+LOGGER = logging.getLogger(__name__)
 
 
 def main() -> int:
+    configure_logging()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=Path, default=Path.home() / ".photo-content-os" / "studio")
     parser.add_argument("--host", default="127.0.0.1", choices=("127.0.0.1", "localhost", "::1"))
@@ -24,6 +29,7 @@ def main() -> int:
     args = parser.parse_args()
 
     def ready(url: str) -> None:
+        LOGGER.info("Photo Content OS Studio ready at %s", url)
         print(f"Photo Content OS Studio: {url}")
         print(f"Local state: {args.state_dir.expanduser().resolve()}")
         if not args.no_browser:
