@@ -212,7 +212,7 @@ Obsidian 项目ID：
 绑定到 Content OS 项目包时执行：
 
 ```bash
-python3 scripts/link_batch_to_content_project.py \
+python3 scripts/intake/link_batch_to_content_project.py \
   "inbox/YYYYMMDD_事件名_待整理"
 ```
 
@@ -686,7 +686,7 @@ _画质差
 _随便待选
 ```
 
-`scripts/validate_media_decisions.py` 会检查这些规则；一键脚本会在抽帧前先生成 `ai-analysis/media-decision-warnings.md`，有 ERROR 时停止后续分析。
+`scripts/media_ops/validate_media_decisions.py` 会检查这些规则；一键脚本会在抽帧前先生成 `ai-analysis/media-decision-warnings.md`，有 ERROR 时停止后续分析。
 
 ---
 

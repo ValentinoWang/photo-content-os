@@ -21,7 +21,7 @@ projects/主题集合/项目目录/
 ## 第一步：补齐项目结构
 
 ```bash
-python3 scripts/ensure_project_structure.py "projects/主题集合/项目目录"
+python3 scripts/intake/ensure_project_structure.py "projects/主题集合/项目目录"
 ```
 
 ## 第二步：分析项目素材

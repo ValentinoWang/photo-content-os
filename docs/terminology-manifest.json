@@ -164,7 +164,7 @@
       "status": "decided",
       "definition": "你添加的一个能读写的目录：移动硬盘、NAS，或阿里云盘、百度网盘、iCloud 云盘的同步文件夹。作品的完整包拷进去后读回来核对。",
       "ui_entry": ["设置与诊断 › 存放位置 › 副本位置（设计稿）", "作品 › 保存与归档（设计稿）"],
-      "code_names": ["studio/archive_location_config.py 的 location"],
+      "code_names": ["studio/settings/archive_location_config.py 的 location"],
       "aliases_to_retire": ["物理位置", "归档位置", "归档去处", "登记位置"]
     },
     {
@@ -179,7 +179,7 @@
         "已冷归档": "原始素材已移出 Mac，云盘和硬盘各有一份（原文档：冷归档期）"
       },
       "ui_entry": ["作品 › 保存与归档（设计稿）", "项目 › 使用中 / 已冷归档 筛选（设计稿）"],
-      "code_names": ["studio/archive_location_config.py 的全局 lifecycle（要改成按作品记）"],
+      "code_names": ["studio/settings/archive_location_config.py 的全局 lifecycle（要改成按作品记）"],
       "aliases_to_retire": ["归档生命周期", "素材已归档（指有素材时）"]
     }
   ]

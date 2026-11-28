@@ -8,7 +8,7 @@
 当前成片复核已经有本地入口：
 
 ```text
-scripts/review_output_video.py
+scripts/creative/review_output_video.py
 ```
 
 它可以做：
@@ -145,7 +145,7 @@ review_frames/ = 问题时间点截图证据
 第一步不要新开一条复杂系统。直接扩展 `review_output_video.py`，新增可选参数：
 
 ```bash
-python3 scripts/review_output_video.py \
+python3 scripts/creative/review_output_video.py \
   --task-id rhythm_sync_review \
   --project-id 2026-tsinghua-graduation-pov \
   --idea-id tsinghua_graduation_pov \

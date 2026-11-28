@@ -123,12 +123,12 @@ scripts/
 
 | 目的 | 脚本 / 命令 |
 | --- | --- |
-| 补齐项目结构 | `python3 scripts/ensure_project_structure.py "项目目录"` |
+| 补齐项目结构 | `python3 scripts/intake/ensure_project_structure.py "项目目录"` |
 | 分析正式项目 | `./scripts/run_analyze_project.sh "项目目录"` |
-| 只扫描素材清单 | `python3 scripts/scan_media_manifest.py "项目目录"` |
+| 只扫描素材清单 | `python3 scripts/media_ops/scan_media_manifest.py "项目目录"` |
 | 合并补充素材 | `./scripts/run_additions_merge.sh "项目目录"` |
 | 预览补充素材合并计划 | `./scripts/run_additions_merge.sh "项目目录" --plan` |
-| 重命名单个素材 | `python3 scripts/rename_media_file.py "项目目录" "项目内相对路径"` |
+| 重命名单个素材 | `python3 scripts/media_ops/rename_media_file.py "项目目录" "项目内相对路径"` |
 | 执行腾讯云派发任务 | `python3 mac_openclaw_runner.py run-task task_YYYYMMDD_NNN` |
 | 检查本地 / Obsidian 文档同步 | `python3 scripts/check_obsidian_doc_sync.py` |
 
@@ -311,10 +311,10 @@ batch-notes.md
 | 入口 | 命令 | 结果 |
 | --- | --- | --- |
 | 云端已派 task | `python3 mac_openclaw_runner.py run-task task_YYYYMMDD_NNN` | 直接按 task 生成结果 |
-| 没有 task，但批次说明有 Obsidian 项目ID | `python3 scripts/link_batch_to_content_project.py "inbox/YYYYMMDD_事件名_待整理"` | 生成 `ai-analysis/content_os_link.yaml`，给后续分析和匹配读取 |
-| 旧任务层需要进入本地素材处理 | `python3 scripts/enqueue_openclaw_queue_job.py task_YYYYMMDD_NNN --process` | 从 `98_Agent任务队列` 生成本机 `openclaw-queue` JSON，并立即交给执行层 |
-| 云端 ready 队列自动开工 | `python3 scripts/enqueue_openclaw_queue_job.py --all-ready --process` 或 `--watch --process --interval 10` | 云端任务单同步到 `98_Agent任务队列` 后自动桥接；缺少 Inbox 批次壳时自动创建 |
-| 腾讯云只下发轻量 run 绑定 | `python3 scripts/process_openclaw_queue.py --once` 或 `--watch --interval 10` | 生成 `openclaw/link.json`、`status.json` 和 `openclaw-queue/mac_to_cloud/*.result.json` |
+| 没有 task，但批次说明有 Obsidian 项目ID | `python3 scripts/intake/link_batch_to_content_project.py "inbox/YYYYMMDD_事件名_待整理"` | 生成 `ai-analysis/content_os_link.yaml`，给后续分析和匹配读取 |
+| 旧任务层需要进入本地素材处理 | `python3 scripts/bridge/enqueue_openclaw_queue_job.py task_YYYYMMDD_NNN --process` | 从 `98_Agent任务队列` 生成本机 `openclaw-queue` JSON，并立即交给执行层 |
+| 云端 ready 队列自动开工 | `python3 scripts/bridge/enqueue_openclaw_queue_job.py --all-ready --process` 或 `--watch --process --interval 10` | 云端任务单同步到 `98_Agent任务队列` 后自动桥接；缺少 Inbox 批次壳时自动创建 |
+| 腾讯云只下发轻量 run 绑定 | `python3 scripts/bridge/process_openclaw_queue.py --once` 或 `--watch --interval 10` | 生成 `openclaw/link.json`、`status.json` 和 `openclaw-queue/mac_to_cloud/*.result.json` |
 
 正式跨设备同步走 Obsidian vault 里的 `98_Agent任务队列`，Mac 再桥接到本机 `openclaw-queue`。不要同步整个 `inbox`，原始照片和视频仍然留在 Mac 本地。
 
@@ -508,8 +508,8 @@ iCloud 照片：高度精选，只放真正值得长期回看的代表照、情�
 重复照片补充包进入 `additions` 时，不使用普通分类合并脚本，而使用：
 
 ```bash
-python3 scripts/select_repeat_photo_groups.py "正式项目目录" --plan
-python3 scripts/select_repeat_photo_groups.py "正式项目目录" --apply
+python3 scripts/intake/select_repeat_photo_groups.py "正式项目目录" --plan
+python3 scripts/intake/select_repeat_photo_groups.py "正式项目目录" --apply
 ```
 
 `select_repeat_photo_groups.py` 的职责：
@@ -526,7 +526,7 @@ python3 scripts/select_repeat_photo_groups.py "正式项目目录" --apply
 合照发放不再依赖 AI 判断“备用”，而使用明确姓名清单生成副本：
 
 ```bash
-python3 scripts/distribute_group_photos_by_name.py "正式项目目录"
+python3 scripts/media_ops/distribute_group_photos_by_name.py "正式项目目录"
 ```
 
 `distribute_group_photos_by_name.py` 读取 `group-photo-distribution/合照发放清单.csv`，把同一张合照复制到 `by-name/姓名/`，姓名为空或待确认的条目进入 `pending-names/`。
@@ -548,7 +548,7 @@ library 只登记复用索引
 登记脚本：
 
 ```bash
-python3 scripts/register_reusable_asset.py "正式项目目录" "项目内素材相对路径"
+python3 scripts/intake/register_reusable_asset.py "正式项目目录" "项目内素材相对路径"
 ```
 
 `register_reusable_asset.py` 会更新：
@@ -673,7 +673,7 @@ raw-vault/
 主工作流必须先补齐项目空目录，再做扫描分析。这样新项目或半整理项目不会缺少加工区、输出区和同步检查区。
 
 ```bash
-python3 scripts/ensure_project_structure.py "正式项目目录"
+python3 scripts/intake/ensure_project_structure.py "正式项目目录"
 ```
 
 `run_analyze_project.sh` 在扫描前会自动调用它。它只做结构准备，不移动、不复制、不改名素材。

@@ -89,7 +89,7 @@ Mac OpenClaw 应该自动创建正式项目壳，而不是让 Inbox 目录长期
 手动执行：
 
 ```bash
-python3 scripts/ensure_project_from_inbox_batch.py "inbox/YYYYMMDD_事件名"
+python3 scripts/intake/ensure_project_from_inbox_batch.py "inbox/YYYYMMDD_事件名"
 ```
 
 自动队列执行时，`process_openclaw_queue.py` 也会调用同一套逻辑：
@@ -116,7 +116,7 @@ python3 scripts/ensure_project_from_inbox_batch.py "inbox/YYYYMMDD_事件名"
 `inbox` 是到货区，不是长期副本区。确认批次进入正式项目后，执行：
 
 ```bash
-python3 scripts/promote_inbox_batch_to_project.py "inbox/YYYYMMDD_事件名"
+python3 scripts/intake/promote_inbox_batch_to_project.py "inbox/YYYYMMDD_事件名"
 ```
 
 执行后：
@@ -136,7 +136,7 @@ python3 scripts/promote_inbox_batch_to_project.py "inbox/YYYYMMDD_事件名"
 Mac 可运行：
 
 ```bash
-python3 scripts/link_batch_to_content_project.py "inbox/YYYYMMDD_事件名"
+python3 scripts/intake/link_batch_to_content_project.py "inbox/YYYYMMDD_事件名"
 ```
 
 结果：

@@ -43,13 +43,13 @@ review-capabilities.registry.json
 算法实现入口是：
 
 ```text
-scripts/review_output_video.py
+scripts/creative/review_output_video.py
 ```
 
 校验入口是：
 
 ```bash
-python3 scripts/validate_review_capability_registry.py
+python3 scripts/tooling/validate_review_capability_registry.py
 ```
 
 ## 算法层 1：技术门禁

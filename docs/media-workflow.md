@@ -127,8 +127,8 @@ HyperFrames
 ## 自动化入口
 
 ```bash
-python3 scripts/ensure_project_structure.py "正式项目目录"
-python3 scripts/link_batch_to_content_project.py "inbox/YYYYMMDD_事件名_待整理"
+python3 scripts/intake/ensure_project_structure.py "正式项目目录"
+python3 scripts/intake/link_batch_to_content_project.py "inbox/YYYYMMDD_事件名_待整理"
 ./scripts/run_analyze_project.sh "正式项目目录"
 python3 scripts/check_outline_contract.py "/Users/vsiyo/Desktop/照片筛选"
 ```

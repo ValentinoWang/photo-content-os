@@ -95,13 +95,13 @@ review_output_video
 手动处理当前 ready 队列：
 
 ```bash
-python3 scripts/enqueue_openclaw_queue_job.py --all-ready --process
+python3 scripts/bridge/enqueue_openclaw_queue_job.py --all-ready --process
 ```
 
 常驻监听：
 
 ```bash
-python3 scripts/enqueue_openclaw_queue_job.py --watch --process --interval 10
+python3 scripts/bridge/enqueue_openclaw_queue_job.py --watch --process --interval 10
 ```
 
 ## 执行链路

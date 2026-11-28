@@ -11,7 +11,7 @@
 运行：
 
 ```bash
-python3 scripts/archive_project.py \
+python3 scripts/intake/archive_project.py \
   "projects/主题集合/YYYYMMDD_项目名"
 ```
 
@@ -20,7 +20,7 @@ python3 scripts/archive_project.py \
 目标副本回读：
 
 ```bash
-python3 scripts/archive_project.py \
+python3 scripts/intake/archive_project.py \
   "项目目录" --manifest "项目目录/archive/YYYY_Completed_Projects/项目名/archive_manifest.json" \
   --verify-target "/Volumes/归档盘/项目名" --write-receipt "项目目录/归档回读回执.json"
 ```
@@ -28,7 +28,7 @@ python3 scripts/archive_project.py \
 恢复演练必须指向一个尚不存在的新目录：
 
 ```bash
-python3 scripts/archive_project.py \
+python3 scripts/intake/archive_project.py \
   "项目目录" --manifest "归档清单.json" --restore-from "/Volumes/归档盘/项目名" \
   --restore-to "项目目录_RESTORE_YYYYMMDD"
 ```
@@ -36,7 +36,7 @@ python3 scripts/archive_project.py \
 Mac 瘦身只生成计划，不执行删除：
 
 ```bash
-python3 scripts/archive_project.py \
+python3 scripts/intake/archive_project.py \
   "项目目录" --prune-plan --receipt "阿里云回读回执.json" --receipt "移动硬盘回读回执.json"
 ```
 

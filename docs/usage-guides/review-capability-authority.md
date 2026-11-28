@@ -40,9 +40,9 @@ GitHub repo
 
 | 能力 | 单一实现位置 | 远端服务器能做什么 | 远端服务器不能做什么 |
 | --- | --- | --- | --- |
-| `local_output_review` | `scripts/review_output_video.py` | 派发 `local_output_review` 任务，读取 Mac 回写结果 | 另写 ffprobe、抽帧、黑白场、压缩、构图评分 |
-| `rhythm_sync_review` | `scripts/review_output_video.py --rhythm-sync` | 读取 `rhythm_sync_result.yaml`，用于版本选择和返修建议 | 另写音画事件检测、卡点评分、版本排序 |
-| `vlm_semantic_output_review` | `scripts/review_output_video.py --run-vlm-review` | 读取 VLM 语义结果 | 用另一套提示词直接覆盖 Mac 侧语义结论 |
+| `local_output_review` | `scripts/creative/review_output_video.py` | 派发 `local_output_review` 任务，读取 Mac 回写结果 | 另写 ffprobe、抽帧、黑白场、压缩、构图评分 |
+| `rhythm_sync_review` | `scripts/creative/review_output_video.py --rhythm-sync` | 读取 `rhythm_sync_result.yaml`，用于版本选择和返修建议 | 另写音画事件检测、卡点评分、版本排序 |
+| `vlm_semantic_output_review` | `scripts/creative/review_output_video.py --run-vlm-review` | 读取 VLM 语义结果 | 用另一套提示词直接覆盖 Mac 侧语义结论 |
 | `remote_review_orchestration` | `mac_openclaw_runner.py` + 队列脚本 | 创建任务、校验 task、推进状态、消费 result | 直接接触 Mac 私有素材并形成最终审核结论 |
 
 ## 变更流程
@@ -52,7 +52,7 @@ GitHub repo
 3. 本机运行：
 
 ```bash
-python3 scripts/validate_review_capability_registry.py
+python3 scripts/tooling/validate_review_capability_registry.py
 python3 -m unittest tests/test_review_capability_registry.py
 python3 -m unittest tests/test_output_video_review.py
 python3 -m unittest tests/test_mac_openclaw_runner.py

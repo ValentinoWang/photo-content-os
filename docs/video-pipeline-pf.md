@@ -35,7 +35,7 @@ runtime 的唯一 JSON 回执和项目 `candidate_ref` 使用 `{candidate,previe
 
 ## 安装仓库内剪辑工具
 
-先运行 `bash scripts/setup_edit_tools.sh`（Windows：`powershell -ExecutionPolicy Bypass -File scripts/setup_edit_tools.ps1`），再运行 `.venv/bin/python scripts/doctor.py`。也可直接运行 `python3 scripts/setup_edit_tools.py`。
+先运行 `bash scripts/setup_edit_tools.sh`（Windows：`powershell -ExecutionPolicy Bypass -File scripts/setup_edit_tools.ps1`），再运行 `.venv/bin/python scripts/doctor.py`。也可直接运行 `python3 scripts/tooling/setup_edit_tools.py`。
 
 `third_party/edit-tools.lock.json` 锁定 OpenChatCut 0.2.16 的完整 Git 提交、OpenFilm 0.1.5、Node 24.13.0 与 Playwright 1.61.1 的 Chromium。安装器校验 Node 下载摘要，用 `npm ci` 安装锁文件依赖；源码、依赖与浏览器均放在 Git 忽略的 `.tools/`。重复执行保留匹配的工具，发现版本漂移或安装损坏会明确报告并重装。不会安装或升级系统应用。
 
