@@ -1,0 +1,16 @@
+{
+  "source_commit": "12e27593b1d82f8f77e8d5276b6c32ee1b19e522",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-11-28/pco-rbox-dev-fix/acceptance/unit/result.md",
+      "result_sha256": "acaac2f723c659a34f4a0874a7001cb102c5d04e388853b4bbc86e8b550d1f9d",
+      "source_identity": "12e27593b1d82f8f77e8d5276b6c32ee1b19e522",
+      "layer": "machine/unit",
+      "run_id": "rbox-dev-1"
+    }
+  ],
+  "patch_id": "4fa7d089a66fde71e94944aa82cebcf22fc35e84",
+  "preimage": {
+    ".agents/skills/photo-remote-dev-box/scripts/rbox": "39691a2a3811d750a0b35ada0bd14c0f0803cec3"
+  }
+}
