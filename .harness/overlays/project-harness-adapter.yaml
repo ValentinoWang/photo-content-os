@@ -92,3 +92,6 @@ reuse_ownership:
     rule: http-client
     scope: [scripts, studio]
     exceptions: []
+
+test_pruning:
+  check_dirs: ["scripts/qa"]
