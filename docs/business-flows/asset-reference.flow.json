@@ -1,0 +1,291 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "asset-reference",
+  "title": "引用素材库素材",
+  "summary": "用户从素材库选择素材并加入项目。",
+  "trigger": {
+    "who": "用户",
+    "text": "用户从素材库选择素材并填写用途。"
+  },
+  "inputs": [
+    {
+      "id": "in",
+      "text": "所选素材、用途和项目当前版本。",
+      "evidence": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out",
+      "text": "项目中保存的素材引用。",
+      "evidence": []
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap",
+      "text": "读取素材库并把素材引用写入项目。",
+      "evidence": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "kind": "start",
+      "actor": "用户",
+      "label": "选择素材",
+      "text": "用户从素材库选择素材并填写用途。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "_write_request",
+          "lines": "1416-1416",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "接收项目写入",
+          "note": "接收素材和用途并处理项目写入。",
+          "span_sha256": "3985ab5b63e9debf1573618947af8ca6de951c2ee4a71f36be777dc2d8b34285"
+        }
+      ],
+      "inputs": [
+        "in"
+      ],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s2",
+      "kind": "check",
+      "actor": "系统",
+      "label": "核对请求",
+      "text": "系统检查项目版本和素材编号是否提供。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "_write_request",
+          "lines": "1416-1416",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "接收项目写入",
+          "note": "要求有效的版本和素材编号。",
+          "span_sha256": "3985ab5b63e9debf1573618947af8ca6de951c2ee4a71f36be777dc2d8b34285"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s3",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s3",
+      "kind": "read",
+      "actor": "系统",
+      "label": "读取素材库",
+      "text": "系统读取素材库索引；索引不可用时返回错误。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "load_asset_index",
+          "lines": "469-469",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "读取素材索引",
+          "note": "读取失败时返回素材库不可用。",
+          "span_sha256": "c5d175be34a993bd7204e25306a1e3bb5194d70399d47a072cfa5925d45766c9"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_asset_library_api.py",
+          "symbol": "test_unavailable_index_does_not_disclose_its_absolute_location",
+          "lines": "98-98",
+          "sha256": "31fe12c18c3090e25086e62789def70569b51f51ea1b8ecb2031ed2f1249180b",
+          "label": "保护索引错误",
+          "note": "索引不可用时不暴露本地位置。",
+          "span_sha256": "1ab69772a6f8997e8545d81653c833321673a2dc1de40101ecf9d48c33ed36fb"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s4",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s4",
+      "kind": "check",
+      "actor": "系统",
+      "label": "查找素材",
+      "text": "系统查找所选素材；不存在时停止。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "_write_request",
+          "lines": "1423-1423",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "接收项目写入",
+          "note": "未找到素材时返回错误。",
+          "span_sha256": "3985ab5b63e9debf1573618947af8ca6de951c2ee4a71f36be777dc2d8b34285"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s5",
+          "when": "素材存在"
+        },
+        {
+          "to": "s8",
+          "when": "素材不存在"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s5",
+      "kind": "check",
+      "actor": "系统",
+      "label": "核对项目",
+      "text": "系统检查用途、项目版本和是否已经加入同一素材。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "add_asset_reference",
+          "lines": "549-549",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "加入素材引用",
+          "note": "拒绝无效用途、过期版本和重复素材。",
+          "span_sha256": "e4b09dab6e093a83e81fdcce5776af0e229672be14af01a502c76cff34453c7f"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_full_checklist_acceptance.py",
+          "symbol": "test_project_batch_confirmation_and_asset_reference_are_versioned",
+          "lines": "252-252",
+          "sha256": "1a67f1a64af6ad23bf30652a5b657b364a5e893095bded2356c3526233414d36",
+          "label": "保护版本检查",
+          "note": "引用素材时检查项目版本。",
+          "span_sha256": "63300813c5f823b42c03ef76e08cfaaa71c700f568c5b191b85058a043eb8ab9"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s6",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s6",
+      "kind": "write",
+      "actor": "系统",
+      "label": "保存引用",
+      "text": "系统保存素材名称、类别、用途和来源摘要，并更新项目记录。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "add_asset_reference",
+          "lines": "549-549",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "加入素材引用",
+          "note": "保存引用并更新项目版本与操作记录。",
+          "span_sha256": "e4b09dab6e093a83e81fdcce5776af0e229672be14af01a502c76cff34453c7f"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s7",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s7",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "返回项目",
+      "text": "系统返回更新后的项目与素材引用。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "_write_request",
+          "lines": "1426-1426",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "接收项目写入",
+          "note": "写入成功后返回项目。",
+          "span_sha256": "3985ab5b63e9debf1573618947af8ca6de951c2ee4a71f36be777dc2d8b34285"
+        }
+      ],
+      "inputs": [],
+      "outputs": [
+        "out"
+      ],
+      "capabilities": [],
+      "next": [],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s8",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "提示未找到",
+      "text": "系统提示素材不存在，结束本次操作。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "_write_request",
+          "lines": "1423-1423",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "接收项目写入",
+          "note": "素材不存在时返回错误。",
+          "span_sha256": "3985ab5b63e9debf1573618947af8ca6de951c2ee4a71f36be777dc2d8b34285"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "9c8dbfb4402564af3eb02d7341f8e567a18cb7de",
+    "at": "2026-11-29T18:03:58.458399Z"
+  }
+}

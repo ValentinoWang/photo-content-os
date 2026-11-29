@@ -1,0 +1,452 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "project-trash",
+  "title": "删除与恢复作品",
+  "summary": "用户预览并删除作品，按条件恢复作品或移除无法恢复的记录。",
+  "trigger": {
+    "who": "用户",
+    "text": "用户选择要删除的作品，提交各作品的当前版本。"
+  },
+  "inputs": [
+    {
+      "id": "in",
+      "text": "选择作品及其版本，可选择同时处理符合条件的空文件夹。",
+      "evidence": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out",
+      "text": "删除结果、可撤销信息和恢复或移出列表的结果。",
+      "evidence": []
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap",
+      "text": "检查文件夹并安全删除和恢复作品。",
+      "evidence": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "kind": "start",
+      "actor": "用户",
+      "label": "选择作品",
+      "text": "用户选择要删除的作品，提交各作品的当前版本。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "delete_projects",
+          "lines": "382-382",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "处理作品删除",
+          "note": "按作品和版本发起删除。",
+          "span_sha256": "957b8de607efd55d09d92f26ced3d794b2859a83ba1725a053e29eba6f74e478"
+        }
+      ],
+      "inputs": [
+        "in"
+      ],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s2",
+      "kind": "read",
+      "actor": "系统",
+      "label": "预览条件",
+      "text": "系统读取作品及文件夹情况，显示能否同时移走文件夹。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/work_trash.py",
+          "symbol": "preview",
+          "lines": "245-245",
+          "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
+          "label": "预览删除条件",
+          "note": "逐项返回文件夹是否可移动及原因。",
+          "span_sha256": "74514e5edccaa263384c47fa445d2e484bcde025db6f665d17474813e303c72f"
+        },
+        {
+          "type": "source",
+          "path": "studio/work_trash.py",
+          "symbol": "eligibility",
+          "lines": "208-208",
+          "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
+          "label": "检查文件夹条件",
+          "note": "检查位置、素材、共享和回收站可用性。",
+          "span_sha256": "42586cc985e6fd40e994908e4e5455bc835bc14806511b6d8f7ead5eb1209f07"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s3",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s3",
+      "kind": "human",
+      "actor": "用户",
+      "label": "确认删除",
+      "text": "用户确认删除，并可选择符合条件的文件夹。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/work_trash.py",
+          "symbol": "delete",
+          "lines": "271-271",
+          "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
+          "label": "删除所选作品",
+          "note": "支持只移除作品记录或同时移动指定文件夹。",
+          "span_sha256": "ee2ec8737c10d45fbd85636078d8e3095324cc9573dc85c9175735e9f626701a"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s4",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s4",
+      "kind": "check",
+      "actor": "系统",
+      "label": "核对删除",
+      "text": "系统核对作品版本；所选文件夹不安全或版本过期的作品单独失败。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/work_trash.py",
+          "symbol": "delete",
+          "lines": "271-271",
+          "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
+          "label": "删除所选作品",
+          "note": "逐项校验并隔离失败。",
+          "span_sha256": "ee2ec8737c10d45fbd85636078d8e3095324cc9573dc85c9175735e9f626701a"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_r275_work_delete.py",
+          "symbol": "test_g3_batch_failure_isolated_and_undo_only_contains_successes",
+          "lines": "159-159",
+          "sha256": "bb4bf764ec9f09b327d4ebb72a7a9188f12b13d0b8b6279fa981cb0f95ef5100",
+          "label": "隔离批量失败",
+          "note": "批量中失败项不阻止其他作品处理。",
+          "span_sha256": "e2115db673116862b9e06dcea969b5fd5c46d4584c0d4ed13ef448d00c75349f"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s5",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s5",
+      "kind": "write",
+      "actor": "系统",
+      "label": "保存删除",
+      "text": "系统按选择将符合条件的文件夹移进系统废纸篓，核验后记录删除；保存失败时回退移动。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/work_trash.py",
+          "symbol": "delete",
+          "lines": "271-271",
+          "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
+          "label": "删除所选作品",
+          "note": "移动后验证文件夹并保存删除记录。",
+          "span_sha256": "ee2ec8737c10d45fbd85636078d8e3095324cc9573dc85c9175735e9f626701a"
+        },
+        {
+          "type": "source",
+          "path": "studio/work_trash.py",
+          "symbol": "transaction",
+          "lines": "260-260",
+          "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
+          "label": "回退文件移动",
+          "note": "保存失败时还原已移动文件夹。",
+          "span_sha256": "b96a45ec5e9d7e982f8e9443f3341cae02a775adca5958b3144c1b57c8d19ae7"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_r275_work_delete.py",
+          "symbol": "test_json_commit_failure_rolls_back_folder_moves_and_restores",
+          "lines": "321-321",
+          "sha256": "bb4bf764ec9f09b327d4ebb72a7a9188f12b13d0b8b6279fa981cb0f95ef5100",
+          "label": "回退保存失败",
+          "note": "存储提交失败时回退文件夹移动。",
+          "span_sha256": "3e789fc7c4b5df07a4741d8dc4d45bab521860f910dfe881d32c212d34431242"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s6",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s6",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "显示结果",
+      "text": "系统逐项显示删除结果，并提供成功作品的撤销信息。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/work_trash.py",
+          "symbol": "delete",
+          "lines": "271-271",
+          "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
+          "label": "删除所选作品",
+          "note": "返回逐项结果及可撤销批次。",
+          "span_sha256": "ee2ec8737c10d45fbd85636078d8e3095324cc9573dc85c9175735e9f626701a"
+        }
+      ],
+      "inputs": [],
+      "outputs": [
+        "out"
+      ],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s7",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s7",
+      "kind": "read",
+      "actor": "系统",
+      "label": "查看已删除",
+      "text": "系统列出近期删除的作品及当前是否可以恢复。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/work_trash.py",
+          "symbol": "deleted",
+          "lines": "359-359",
+          "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
+          "label": "列出已删除作品",
+          "note": "显示恢复条件与不能恢复的原因。",
+          "span_sha256": "d9d8c282b6afcd15ed2ed245e11310415ef3da17051319ac3711a289ced66e73"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s8",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s8",
+      "kind": "human",
+      "actor": "用户",
+      "label": "选择处理",
+      "text": "用户选择恢复作品，或移出无法恢复的记录。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/work_trash.py",
+          "symbol": "restore",
+          "lines": "373-373",
+          "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
+          "label": "恢复删除作品",
+          "note": "按作品版本和批次恢复。",
+          "span_sha256": "ab73c206d73889e280cf161af2d64eb3fa34f58f6fcacc31faa88d32d0535009"
+        },
+        {
+          "type": "source",
+          "path": "studio/work_trash.py",
+          "symbol": "dismiss",
+          "lines": "417-417",
+          "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
+          "label": "移出删除记录",
+          "note": "仅允许移出不可恢复的记录。",
+          "span_sha256": "e7ca145c8beb20a65058b1d4aa5ff91c4e0acdcaf6bc6ee5a5b4a26a8a16b338"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_r275_work_delete.py",
+          "symbol": "test_g4_restore_folder_and_fingerprint_after_store_reload",
+          "lines": "173-173",
+          "sha256": "bb4bf764ec9f09b327d4ebb72a7a9188f12b13d0b8b6279fa981cb0f95ef5100",
+          "label": "保护文件夹恢复",
+          "note": "重新加载后仍可核验并恢复文件夹。",
+          "span_sha256": "9f00ff26b05ea72cda40d39bb2430e55dca05d5fccbeb3d18d085e0ee1c11267"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_r275_work_delete.py",
+          "symbol": "test_g4_unrecoverable_distinct_reasons_and_dismiss_keeps_record",
+          "lines": "192-192",
+          "sha256": "bb4bf764ec9f09b327d4ebb72a7a9188f12b13d0b8b6279fa981cb0f95ef5100",
+          "label": "保留删除记录",
+          "note": "不可恢复时可移出列表但保留记录。",
+          "span_sha256": "ae86563dda32b0233fa78d120cf42802e2e45c03a2d4efcafb7d107ea4625ece"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s9",
+          "when": "选择恢复"
+        },
+        {
+          "to": "s10",
+          "when": "选择移出记录"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s9",
+      "kind": "write",
+      "actor": "系统",
+      "label": "恢复作品",
+      "text": "系统核对版本及恢复条件，必要时恢复并核验文件夹，再恢复作品。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/work_trash.py",
+          "symbol": "restore",
+          "lines": "373-373",
+          "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
+          "label": "恢复删除作品",
+          "note": "验证位置和文件夹内容后恢复作品。",
+          "span_sha256": "ab73c206d73889e280cf161af2d64eb3fa34f58f6fcacc31faa88d32d0535009"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_r275_work_delete.py",
+          "symbol": "test_g4_restore_folder_and_fingerprint_after_store_reload",
+          "lines": "173-173",
+          "sha256": "bb4bf764ec9f09b327d4ebb72a7a9188f12b13d0b8b6279fa981cb0f95ef5100",
+          "label": "保护文件夹恢复",
+          "note": "重新加载后仍可核验并恢复文件夹。",
+          "span_sha256": "9f00ff26b05ea72cda40d39bb2430e55dca05d5fccbeb3d18d085e0ee1c11267"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s11",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s10",
+      "kind": "write",
+      "actor": "系统",
+      "label": "移出记录",
+      "text": "系统仅对无法恢复的作品标记移出近期删除列表。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/work_trash.py",
+          "symbol": "dismiss",
+          "lines": "417-417",
+          "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
+          "label": "移出删除记录",
+          "note": "检查不可恢复原因后隐藏记录。",
+          "span_sha256": "e7ca145c8beb20a65058b1d4aa5ff91c4e0acdcaf6bc6ee5a5b4a26a8a16b338"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_r275_work_delete.py",
+          "symbol": "test_g4_unrecoverable_distinct_reasons_and_dismiss_keeps_record",
+          "lines": "192-192",
+          "sha256": "bb4bf764ec9f09b327d4ebb72a7a9188f12b13d0b8b6279fa981cb0f95ef5100",
+          "label": "保留删除记录",
+          "note": "不可恢复时可移出列表但保留记录。",
+          "span_sha256": "ae86563dda32b0233fa78d120cf42802e2e45c03a2d4efcafb7d107ea4625ece"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s11",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s11",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "返回处理结果",
+      "text": "系统返回各作品的处理结果；失败作品保留原状态。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/work_trash.py",
+          "symbol": "restore",
+          "lines": "373-373",
+          "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
+          "label": "恢复删除作品",
+          "note": "逐项报告恢复成功或失败。",
+          "span_sha256": "ab73c206d73889e280cf161af2d64eb3fa34f58f6fcacc31faa88d32d0535009"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "plan_vs_code": null
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "9c8dbfb4402564af3eb02d7341f8e567a18cb7de",
+    "at": "2026-11-29T18:03:58.458399Z"
+  }
+}

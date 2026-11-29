@@ -116,7 +116,7 @@
       "title": "删除与恢复作品",
       "summary": "用户预览并删除作品，按条件恢复作品或移除无法恢复的记录。",
       "trigger": "用户",
-      "status": "listed",
+      "status": "drafted",
       "sources": {
         "contract": "unchecked",
         "source": "partial",
@@ -124,14 +124,14 @@
         "doc": "unchecked",
         "receipt": "unchecked"
       },
-      "file": null
+      "file": "project-trash.flow.json"
     },
     {
       "id": "asset-reference",
       "title": "引用素材库素材",
       "summary": "用户从素材库选择素材并加入项目。",
       "trigger": "用户",
-      "status": "listed",
+      "status": "drafted",
       "sources": {
         "contract": "unchecked",
         "source": "partial",
@@ -139,14 +139,14 @@
         "doc": "unchecked",
         "receipt": "unchecked"
       },
-      "file": null
+      "file": "asset-reference.flow.json"
     },
     {
       "id": "reference-manage",
       "title": "登记参考内容",
       "summary": "用户为项目登记仅供参考的内容。",
       "trigger": "用户",
-      "status": "listed",
+      "status": "drafted",
       "sources": {
         "contract": "unchecked",
         "source": "partial",
@@ -154,7 +154,7 @@
         "doc": "unchecked",
         "receipt": "unchecked"
       },
-      "file": null
+      "file": "reference-manage.flow.json"
     },
     {
       "id": "media-analysis",

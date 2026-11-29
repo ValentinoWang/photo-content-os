@@ -1,0 +1,301 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "reference-manage",
+  "title": "登记参考内容",
+  "summary": "用户为项目登记仅供参考的内容。",
+  "trigger": {
+    "who": "用户",
+    "text": "用户填写参考内容的标题、链接、平台和备注。"
+  },
+  "inputs": [
+    {
+      "id": "in",
+      "text": "参考内容标题、链接、平台、备注和可选的项目版本。",
+      "evidence": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out",
+      "text": "项目中仅供参考的内容记录。",
+      "evidence": []
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap",
+      "text": "校验并登记参考内容，阻止它进入可剪候选。",
+      "evidence": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "kind": "start",
+      "actor": "用户",
+      "label": "填写参考",
+      "text": "用户填写参考内容的标题、链接、平台和备注。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "_write_request",
+          "lines": "1632-1632",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "接收项目写入",
+          "note": "接收项目参考内容信息。",
+          "span_sha256": "3985ab5b63e9debf1573618947af8ca6de951c2ee4a71f36be777dc2d8b34285"
+        }
+      ],
+      "inputs": [
+        "in"
+      ],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s2",
+      "kind": "check",
+      "actor": "系统",
+      "label": "校验链接",
+      "text": "系统检查标题和链接，缺少标题或链接格式无效时停止。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "add_reference",
+          "lines": "490-490",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "登记参考内容",
+          "note": "要求标题及以网页协议开头的链接。",
+          "span_sha256": "3cb11e173d42d2f5827b6db2148b9aed340a705261efa39df7e536bdb8432e75"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s3",
+          "when": "内容有效"
+        },
+        {
+          "to": "s8",
+          "when": "内容无效"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s3",
+      "kind": "read",
+      "actor": "系统",
+      "label": "查找项目",
+      "text": "系统读取当前项目并在提供版本时检查是否过期。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "add_reference",
+          "lines": "490-490",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "登记参考内容",
+          "note": "找到项目并核对提供的版本。",
+          "span_sha256": "3cb11e173d42d2f5827b6db2148b9aed340a705261efa39df7e536bdb8432e75"
+        },
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "_revision",
+          "lines": "306-306",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "核对项目版本",
+          "note": "提供版本时检查是否一致。",
+          "span_sha256": "a1d21a7d273737cb34427f62b8ed694ed23d5cf0d8c6ab34172092359c6287d4"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s4",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s4",
+      "kind": "write",
+      "actor": "系统",
+      "label": "保存参考",
+      "text": "系统保存参考内容，并标记它仅供参考、不可剪辑。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "add_reference",
+          "lines": "490-490",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "登记参考内容",
+          "note": "保存参考信息及不可剪辑标记。",
+          "span_sha256": "3cb11e173d42d2f5827b6db2148b9aed340a705261efa39df7e536bdb8432e75"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_p2_project_store.py",
+          "symbol": "test_reference_ids_are_rejected_from_editing_candidates",
+          "lines": "145-145",
+          "sha256": "20ac8698c32f1100039f229c17b2d57e0aa01ddb0592a257d85ea4fedf4f6627",
+          "label": "保护参考边界",
+          "note": "验证参考内容不能作为可剪素材。",
+          "span_sha256": "f76fb35e17e39f5932a2b8d870ee0a159e5f133f9b1e4c12268b8ef3378e85be"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s5",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s5",
+      "kind": "write",
+      "actor": "系统",
+      "label": "更新项目",
+      "text": "系统更新项目版本并记录本次登记。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "_touch",
+          "lines": "314-314",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "记录项目变更",
+          "note": "更新版本、时间和操作记录。",
+          "span_sha256": "0cb8738c997380ff21a547f622cf65c81c9c4b11451407abb2935e417c98c453"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s6",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s6",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "返回参考",
+      "text": "系统返回包含参考内容的更新后项目。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "_write_request",
+          "lines": "1632-1632",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "接收项目写入",
+          "note": "登记成功后返回更新后的项目。",
+          "span_sha256": "3985ab5b63e9debf1573618947af8ca6de951c2ee4a71f36be777dc2d8b34285"
+        }
+      ],
+      "inputs": [],
+      "outputs": [
+        "out"
+      ],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s7",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s7",
+      "kind": "check",
+      "actor": "系统",
+      "label": "阻止误用",
+      "text": "后续选择可剪素材时，系统拒绝已登记的参考内容。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "reject_known_reference_ids",
+          "lines": "579-579",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "阻止参考素材剪辑",
+          "note": "检查候选编号并拒绝参考内容。",
+          "span_sha256": "55f20bd602d2ae6509f219dd755dc2d7b54e728a0a97bafe2494d85651d75b1e"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_p2_project_store.py",
+          "symbol": "test_reference_ids_are_rejected_from_editing_candidates",
+          "lines": "145-145",
+          "sha256": "20ac8698c32f1100039f229c17b2d57e0aa01ddb0592a257d85ea4fedf4f6627",
+          "label": "保护参考边界",
+          "note": "验证参考内容不能作为可剪素材。",
+          "span_sha256": "f76fb35e17e39f5932a2b8d870ee0a159e5f133f9b1e4c12268b8ef3378e85be"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s8",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "提示内容无效",
+      "text": "系统提示填写有效标题和链接，结束本次操作。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "add_reference",
+          "lines": "490-490",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "登记参考内容",
+          "note": "无效标题或链接会返回错误。",
+          "span_sha256": "3cb11e173d42d2f5827b6db2148b9aed340a705261efa39df7e536bdb8432e75"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "9c8dbfb4402564af3eb02d7341f8e567a18cb7de",
+    "at": "2026-11-29T18:03:58.458399Z"
+  }
+}
