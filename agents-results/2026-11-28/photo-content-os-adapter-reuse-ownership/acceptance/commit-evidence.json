@@ -1,0 +1,16 @@
+{
+  "source_commit": "b3ab20b6925113caf8c54ae047044000781c37b4",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-11-28/photo-content-os-adapter-reuse-ownership/acceptance/unit/result.md",
+      "result_sha256": "7929be41152e3b1eb1fd5090925f8f4edb9af3120808dd504c7eabd9c75533f5",
+      "source_identity": "b3ab20b6925113caf8c54ae047044000781c37b4",
+      "layer": "machine/unit",
+      "run_id": "b3ab20b"
+    }
+  ],
+  "patch_id": "addb0c5432315322e059d8d9053ec168e6fdc565",
+  "preimage": {
+    ".harness/overlays/project-harness-adapter.yaml": "1dcd627a1844efb579e0b3671b0edc16d549f00a"
+  }
+}
