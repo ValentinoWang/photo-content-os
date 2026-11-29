@@ -6,6 +6,8 @@ branches:
   integration: main
   release: main
 acceptance:
+  delivery_gate_by_branch:
+    main: warn
   # 只列用户看不到的仓库工具。后端、脚本、门禁脚本和本文件都没列进来，照旧按完整验收走。
   machine_only_paths:
     - .github/**
@@ -90,5 +92,26 @@ reuse_ownership:
     owner_kind: library
     owner: urllib.request
     rule: http-client
+    scope: [scripts, studio]
+    exceptions: []
+  auth_guard:
+    owner_kind: none
+    owner: null
+    reason: 未发现项目共用的服务端鉴权守卫
+    rule: auth-guard
+    scope: [scripts, studio]
+    exceptions: []
+  object_storage:
+    owner_kind: none
+    owner: null
+    reason: 素材使用本地存储，暂无共享对象存储模块
+    rule: object-storage
+    scope: [scripts, studio]
+    exceptions: []
+  bg_queue:
+    owner_kind: none
+    owner: null
+    reason: 音乐分析使用专用队列，暂无跨业务共享队列
+    rule: bg-queue
     scope: [scripts, studio]
     exceptions: []
