@@ -1,0 +1,324 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "media-analysis",
+  "title": "分析项目素材",
+  "summary": "用户扫描项目素材，按预算提取证据，并可选择生成摘要。",
+  "trigger": {
+    "who": "用户",
+    "text": "用户选择项目和分析层级，发起素材分析。"
+  },
+  "inputs": [
+    {
+      "id": "in",
+      "text": "项目素材与分析层级和可选转写设置",
+      "evidence": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out",
+      "text": "素材清单、分层计划、关键帧及可选转写和摘要",
+      "evidence": []
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap",
+      "text": "扫描、分层和提取素材证据",
+      "evidence": []
+    }
+  ],
+  "steps": [
+    {
+      "kind": "start",
+      "label": "发起素材分析",
+      "text": "用户选择项目、分析层级及是否转写，发起分析。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/run_analyze_project.py",
+          "symbol": "main",
+          "lines": "77-175",
+          "sha256": "5dd7791ea3a4b1149c7cb3ad88221c4f821c89b44af5074a3013d4fe68842417",
+          "label": "执行素材分析",
+          "note": "按选项依次执行扫描、分层、取证和摘要。",
+          "span_sha256": "41b1f79b1f75b094a9a08f94bff01193ab1295a7230ea1f33a6ef5e7b03007c9"
+        }
+      ],
+      "id": "s1",
+      "actor": "用户",
+      "inputs": [
+        "in"
+      ],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "check",
+      "label": "检查转写许可",
+      "text": "系统检查在线转写是否得到明确允许；不允许时停止。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/run_analyze_project.py",
+          "symbol": "main",
+          "lines": "77-175",
+          "sha256": "5dd7791ea3a4b1149c7cb3ad88221c4f821c89b44af5074a3013d4fe68842417",
+          "label": "执行素材分析",
+          "note": "按选项依次执行扫描、分层、取证和摘要。",
+          "span_sha256": "41b1f79b1f75b094a9a08f94bff01193ab1295a7230ea1f33a6ef5e7b03007c9"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_pf_video_pipeline.py",
+          "symbol": "test_paid_provider_fails_before_any_local_work",
+          "lines": "198-204",
+          "sha256": "288a651725659858467aa1fa213a8b1e738a91b2947615f78be04637cc11c027",
+          "label": "阻止未经许可转写",
+          "note": "验证在线转写未获明确许可时在本地工作前失败。",
+          "span_sha256": "d560bc78cb51033120f9a1a23ff8419f1e24eaf46a0aea24865d8f5d609a2c7e"
+        }
+      ],
+      "id": "s2",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s3",
+          "when": "许可有效"
+        },
+        {
+          "to": "s9",
+          "when": "缺少在线许可"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "write",
+      "label": "准备项目结构",
+      "text": "系统为正式项目补齐结构；收件区批次跳过该步骤。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/run_analyze_project.py",
+          "symbol": "main",
+          "lines": "77-175",
+          "sha256": "5dd7791ea3a4b1149c7cb3ad88221c4f821c89b44af5074a3013d4fe68842417",
+          "label": "执行素材分析",
+          "note": "按选项依次执行扫描、分层、取证和摘要。",
+          "span_sha256": "41b1f79b1f75b094a9a08f94bff01193ab1295a7230ea1f33a6ef5e7b03007c9"
+        }
+      ],
+      "id": "s3",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s4",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "read",
+      "label": "扫描项目素材",
+      "text": "系统扫描素材并记录类型、状态和分析资格。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/media_ops/scan_media_manifest.py",
+          "symbol": "scan_project",
+          "lines": "144-245",
+          "sha256": "545d27082c3c705937402bce4ceebb39433bd2446b8e8bc700cc2d65f899cfe9",
+          "label": "扫描项目素材",
+          "note": "识别素材及其分析资格。",
+          "span_sha256": "a114a32f3b751330fbfbded50429099dcf22f39fadce304c3ddb99f347160d7c"
+        }
+      ],
+      "id": "s4",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s5",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "check",
+      "label": "安排分析预算",
+      "text": "系统按素材资格、项目选择与预算安排分析层级。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/pipeline/analysis_tiering.py",
+          "symbol": "plan_manifest",
+          "lines": "193-263",
+          "sha256": "d1a60c30efd312b72f7aaf20529be65f49b3584129220c43d14f06dc56e6018d",
+          "label": "安排分析预算",
+          "note": "在图片和音频预算内为素材分层。",
+          "span_sha256": "97fbf0748e4d0613a8bb9aa6110cb5cfb62b7bda72f87fa350e61a84d9bfbc01"
+        }
+      ],
+      "id": "s5",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s6",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "write",
+      "label": "提取素材证据",
+      "text": "系统依照层级提取关键帧，按需提取音频和转写。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/run_analyze_project.py",
+          "symbol": "main",
+          "lines": "77-175",
+          "sha256": "5dd7791ea3a4b1149c7cb3ad88221c4f821c89b44af5074a3013d4fe68842417",
+          "label": "执行素材分析",
+          "note": "按选项依次执行扫描、分层、取证和摘要。",
+          "span_sha256": "41b1f79b1f75b094a9a08f94bff01193ab1295a7230ea1f33a6ef5e7b03007c9"
+        },
+        {
+          "type": "source",
+          "path": "scripts/pipeline/extract_keyframes.py",
+          "symbol": "main",
+          "lines": "129-187",
+          "sha256": "c85e9b51b48cea25cd47b9934e0f3e142501262e5e2d1ca7c229aa28f239dfcc",
+          "label": "提取素材关键帧",
+          "note": "跳过仅元数据层级或复用已有关键帧。",
+          "span_sha256": "0a7de6bf8cb2c90c7807fe1c1fc886678ae38ebd5b09f0c3954d2cb46e3c0c2d"
+        }
+      ],
+      "id": "s6",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s7",
+          "when": "需要摘要且层级允许"
+        },
+        {
+          "to": "s8",
+          "when": "跳过摘要或仅需元数据"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "ai",
+      "label": "生成可选摘要",
+      "text": "系统准备分析提示；需要摘要且层级允许时调用模型生成。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/run_analyze_project.py",
+          "symbol": "main",
+          "lines": "77-175",
+          "sha256": "5dd7791ea3a4b1149c7cb3ad88221c4f821c89b44af5074a3013d4fe68842417",
+          "label": "执行素材分析",
+          "note": "按选项依次执行扫描、分层、取证和摘要。",
+          "span_sha256": "41b1f79b1f75b094a9a08f94bff01193ab1295a7230ea1f33a6ef5e7b03007c9"
+        }
+      ],
+      "id": "s7",
+      "actor": "AI",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s8",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "deliver",
+      "label": "交付分析结果",
+      "text": "系统提供素材清单、分层计划和已生成的证据及摘要位置。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/run_analyze_project.py",
+          "symbol": "main",
+          "lines": "77-175",
+          "sha256": "5dd7791ea3a4b1149c7cb3ad88221c4f821c89b44af5074a3013d4fe68842417",
+          "label": "执行素材分析",
+          "note": "按选项依次执行扫描、分层、取证和摘要。",
+          "span_sha256": "41b1f79b1f75b094a9a08f94bff01193ab1295a7230ea1f33a6ef5e7b03007c9"
+        }
+      ],
+      "id": "s8",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [
+        "out"
+      ],
+      "capabilities": [],
+      "next": [],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s9",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "提示处理失败",
+      "text": "系统报告检查或处理失败，本次流程停止。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/run_analyze_project.py",
+          "symbol": "main",
+          "lines": "77-175",
+          "sha256": "5dd7791ea3a4b1149c7cb3ad88221c4f821c89b44af5074a3013d4fe68842417",
+          "label": "执行素材分析",
+          "note": "按选项依次执行扫描、分层、取证和摘要。",
+          "span_sha256": "41b1f79b1f75b094a9a08f94bff01193ab1295a7230ea1f33a6ef5e7b03007c9"
+        }
+      ],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "5f0a533b15761d220d8a07093f3dae17039bd1b7",
+    "at": "2026-11-29T18:14:52Z"
+  }
+}

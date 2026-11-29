@@ -1,0 +1,310 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "media-additions",
+  "title": "合并补拍素材",
+  "summary": "用户查看补拍合并计划并将选定素材合并进项目。",
+  "trigger": {
+    "who": "用户",
+    "text": "用户把补拍素材放入项目新增素材区并发起检查。"
+  },
+  "inputs": [
+    {
+      "id": "in",
+      "text": "正式项目和新增拍摄素材",
+      "evidence": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out",
+      "text": "合并计划、已迁入素材和整理记录",
+      "evidence": []
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap",
+      "text": "制定计划并执行补拍合并",
+      "evidence": []
+    }
+  ],
+  "steps": [
+    {
+      "kind": "start",
+      "label": "发起补拍整理",
+      "text": "用户将新增素材放入项目新增素材区，发起合并计划。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/plan_additions_merge.py",
+          "symbol": "build_plan",
+          "lines": "225-305",
+          "sha256": "b29fa0b572441fad10c342688b2b23aa815559c24afb6c973eb515bdaa2798a7",
+          "label": "制定补拍计划",
+          "note": "按素材信息生成建议位置、名称和待复核状态。",
+          "span_sha256": "4526a023b5cafffc0c3cb3f845ccf5118075eb60403b4498255c6e1214f17634"
+        }
+      ],
+      "id": "s1",
+      "actor": "用户",
+      "inputs": [
+        "in"
+      ],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "read",
+      "label": "扫描新增素材",
+      "text": "系统扫描新增素材并识别关联的实况照片和预览证据。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/plan_additions_merge.py",
+          "symbol": "build_plan",
+          "lines": "225-305",
+          "sha256": "b29fa0b572441fad10c342688b2b23aa815559c24afb6c973eb515bdaa2798a7",
+          "label": "制定补拍计划",
+          "note": "按素材信息生成建议位置、名称和待复核状态。",
+          "span_sha256": "4526a023b5cafffc0c3cb3f845ccf5118075eb60403b4498255c6e1214f17634"
+        }
+      ],
+      "id": "s2",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s3",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "check",
+      "label": "制定合并建议",
+      "text": "系统建议目标位置和名称，标出未解决或需要复核的项目。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/plan_additions_merge.py",
+          "symbol": "build_plan",
+          "lines": "225-305",
+          "sha256": "b29fa0b572441fad10c342688b2b23aa815559c24afb6c973eb515bdaa2798a7",
+          "label": "制定补拍计划",
+          "note": "按素材信息生成建议位置、名称和待复核状态。",
+          "span_sha256": "4526a023b5cafffc0c3cb3f845ccf5118075eb60403b4498255c6e1214f17634"
+        }
+      ],
+      "id": "s3",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s4",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "write",
+      "label": "保存合并计划",
+      "text": "系统保存供用户查看和调整的计划及辅助说明。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/plan_additions_merge.py",
+          "symbol": "write_plan",
+          "lines": "351-400",
+          "sha256": "b29fa0b572441fad10c342688b2b23aa815559c24afb6c973eb515bdaa2798a7",
+          "label": "保存合并计划",
+          "note": "写出计划、说明和复核提示。",
+          "span_sha256": "627869ec0cd0bae06a4c1907c1fcec17b0ecb34779c384e27832e04ce715cae7"
+        }
+      ],
+      "id": "s4",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s5",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "human",
+      "label": "复核合并计划",
+      "text": "用户查看计划并确认要合并的素材和目标位置。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/apply_additions_merge.py",
+          "symbol": "selected_items",
+          "lines": "46-50",
+          "sha256": "1e69177cee904aecdbe4dd5d2578d8ba0ab06718676631f9e04ff0c616192a6b",
+          "label": "选择确认素材",
+          "note": "默认选已批准条目，也可明确选择待处理条目。",
+          "span_sha256": "14ada1392625db581e8ac0affa620c7c53309c07179bb05df1b0e5223b692d05"
+        }
+      ],
+      "id": "s5",
+      "actor": "用户",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s6",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "check",
+      "label": "检查合并条件",
+      "text": "系统选择获准条目，逐项检查复核状态、路径、来源和目标；检查失败时停止。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/apply_additions_merge.py",
+          "symbol": "apply_plan",
+          "lines": "82-115",
+          "sha256": "1e69177cee904aecdbe4dd5d2578d8ba0ab06718676631f9e04ff0c616192a6b",
+          "label": "执行补拍合并",
+          "note": "逐项检查来源和目标后移动选中素材。",
+          "span_sha256": "f2e464c17f16c3ee382a037709b96b7e0206c39e97aa1c3a64099e794776e87c"
+        }
+      ],
+      "id": "s6",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s7",
+          "when": "检查通过"
+        },
+        {
+          "to": "s9",
+          "when": "检查失败"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "write",
+      "label": "合并选定素材",
+      "text": "系统逐项移动选定素材，并记录实际合并结果。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/apply_additions_merge.py",
+          "symbol": "apply_plan",
+          "lines": "82-115",
+          "sha256": "1e69177cee904aecdbe4dd5d2578d8ba0ab06718676631f9e04ff0c616192a6b",
+          "label": "执行补拍合并",
+          "note": "逐项检查来源和目标后移动选中素材。",
+          "span_sha256": "f2e464c17f16c3ee382a037709b96b7e0206c39e97aa1c3a64099e794776e87c"
+        },
+        {
+          "type": "source",
+          "path": "scripts/intake/apply_additions_merge.py",
+          "symbol": "append_merge_log",
+          "lines": "53-79",
+          "sha256": "1e69177cee904aecdbe4dd5d2578d8ba0ab06718676631f9e04ff0c616192a6b",
+          "label": "记录补拍合并",
+          "note": "将已移动素材和目标写入整理记录。",
+          "span_sha256": "2b462bc04122bd0eb002ec592201d52550c9d45dc42b1f9a68db348527785ab6"
+        }
+      ],
+      "id": "s7",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s8",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "deliver",
+      "label": "交付合并结果",
+      "text": "系统报告合并数量，按设置重新分析项目。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/apply_additions_merge.py",
+          "symbol": "main",
+          "lines": "118-153",
+          "sha256": "1e69177cee904aecdbe4dd5d2578d8ba0ab06718676631f9e04ff0c616192a6b",
+          "label": "完成补拍合并",
+          "note": "写入整理记录，并在需要时重新分析项目。",
+          "span_sha256": "1c8d13801269a2d1344cc01de83e293de34ab135caa495d3e7474ef3fdea6075"
+        }
+      ],
+      "id": "s8",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [
+        "out"
+      ],
+      "capabilities": [],
+      "next": [],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s9",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "提示处理失败",
+      "text": "系统报告检查或合并失败，本次流程停止；先前已移动的素材可能保留在项目中。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/apply_additions_merge.py",
+          "symbol": "apply_plan",
+          "lines": "82-115",
+          "sha256": "1e69177cee904aecdbe4dd5d2578d8ba0ab06718676631f9e04ff0c616192a6b",
+          "label": "执行补拍合并",
+          "note": "逐项检查来源和目标后移动选中素材。",
+          "span_sha256": "f2e464c17f16c3ee382a037709b96b7e0206c39e97aa1c3a64099e794776e87c"
+        }
+      ],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "5f0a533b15761d220d8a07093f3dae17039bd1b7",
+    "at": "2026-11-29T18:14:52Z"
+  }
+}

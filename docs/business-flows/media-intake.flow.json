@@ -1,0 +1,334 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "media-intake",
+  "title": "接收拍摄素材",
+  "summary": "用户将收件区拍摄批次接入正式项目，并保留迁入记录。",
+  "trigger": {
+    "who": "用户",
+    "text": "用户准备收件区的拍摄批次并发起项目准备或迁入。"
+  },
+  "inputs": [
+    {
+      "id": "in",
+      "text": "收件区拍摄批次、批次说明和目标项目",
+      "evidence": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out",
+      "text": "准备好的项目、迁入素材和迁入记录",
+      "evidence": []
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap",
+      "text": "准备项目并安全迁入拍摄批次",
+      "evidence": []
+    }
+  ],
+  "steps": [
+    {
+      "kind": "start",
+      "label": "发起素材接收",
+      "text": "用户准备拍摄批次和说明，发起接收或迁入。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/project_bootstrap.py",
+          "symbol": "ensure_formal_project_for_batch",
+          "lines": "373-418",
+          "sha256": "ee532a944da8d13ecf9ba3ef091f049479a62b7d0bb774c91be6db70287d7a84",
+          "label": "准备正式项目",
+          "note": "读取批次说明并选择或创建项目。",
+          "span_sha256": "c09fb1fb2453f4c7cbb9000bf1d9f0d8838bb0ed917fc00cb4c3ffb1f4ef678c"
+        }
+      ],
+      "id": "s1",
+      "actor": "用户",
+      "inputs": [
+        "in"
+      ],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "write",
+      "label": "准备正式项目",
+      "text": "系统复用有效项目或创建项目结构，记录批次与项目的关联。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/project_bootstrap.py",
+          "symbol": "ensure_formal_project_for_batch",
+          "lines": "373-418",
+          "sha256": "ee532a944da8d13ecf9ba3ef091f049479a62b7d0bb774c91be6db70287d7a84",
+          "label": "准备正式项目",
+          "note": "读取批次说明并选择或创建项目。",
+          "span_sha256": "c09fb1fb2453f4c7cbb9000bf1d9f0d8838bb0ed917fc00cb4c3ffb1f4ef678c"
+        }
+      ],
+      "id": "s2",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s3",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "human",
+      "label": "确认迁入批次",
+      "text": "用户确认批次要进入正式项目并发起迁入。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/promote_inbox_batch_to_project.py",
+          "symbol": "promote_batch",
+          "lines": "755-900",
+          "sha256": "05d871815982addff11f9d315fda2c303ec522c9f20aa4a77e32597678232612",
+          "label": "迁入拍摄批次",
+          "note": "检查迁入计划并记录搬运过程，失败时尝试回滚。",
+          "span_sha256": "f53114a3f1fa100547ced85688290ae81a2b66c436ade5678474e785d12956df"
+        }
+      ],
+      "id": "s3",
+      "actor": "用户",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s4",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "check",
+      "label": "检查批次归属",
+      "text": "系统确认批次属于收件区，并恢复未完成的迁入或返回已有结果。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/promote_inbox_batch_to_project.py",
+          "symbol": "promote_batch",
+          "lines": "755-900",
+          "sha256": "05d871815982addff11f9d315fda2c303ec522c9f20aa4a77e32597678232612",
+          "label": "迁入拍摄批次",
+          "note": "检查迁入计划并记录搬运过程，失败时尝试回滚。",
+          "span_sha256": "f53114a3f1fa100547ced85688290ae81a2b66c436ade5678474e785d12956df"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_promote_inbox_batch_to_project.py",
+          "symbol": "test_refuses_a_batch_outside_the_inbox_root",
+          "lines": "69-74",
+          "sha256": "bc822678b20af891a26a7fe190103500f9a7615a8a60b5a6eab7fa8b89992fd4",
+          "label": "阻止区外批次",
+          "note": "验证收件区外的批次不能迁入。",
+          "span_sha256": "ca8828da05e799f6978a3a1cfb8d2ad7b3eff59ebc62b7adc404b5a16d47ebcf"
+        }
+      ],
+      "id": "s4",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s5",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "check",
+      "label": "核对迁入计划",
+      "text": "系统检查来源、目标位置和冲突；发现冲突时停止迁入。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/promote_inbox_batch_to_project.py",
+          "symbol": "validate_move_plan",
+          "lines": "230-304",
+          "sha256": "05d871815982addff11f9d315fda2c303ec522c9f20aa4a77e32597678232612",
+          "label": "核对迁入计划",
+          "note": "迁入前检查来源、路径和目标冲突。",
+          "span_sha256": "fdca3f149161bdebdef6ee47adbd74cd7d76e44c42388893a8a0beb44386a036"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_promote_inbox_batch_to_project.py",
+          "symbol": "test_preflight_collision_rejects_before_any_source_move",
+          "lines": "75-89",
+          "sha256": "bc822678b20af891a26a7fe190103500f9a7615a8a60b5a6eab7fa8b89992fd4",
+          "label": "阻止冲突迁入",
+          "note": "验证目标冲突时不移动来源。",
+          "span_sha256": "024a9158edb5a8780dcecae753c834ae0b48e8d1b22f56954d9ea7aa110aa89f"
+        }
+      ],
+      "id": "s5",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s6",
+          "when": "检查通过"
+        },
+        {
+          "to": "s9",
+          "when": "发现冲突"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "write",
+      "label": "迁入并记账",
+      "text": "系统记录操作并迁入素材，写入迁入凭据和项目整理记录。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/promote_inbox_batch_to_project.py",
+          "symbol": "promote_batch",
+          "lines": "755-900",
+          "sha256": "05d871815982addff11f9d315fda2c303ec522c9f20aa4a77e32597678232612",
+          "label": "迁入拍摄批次",
+          "note": "检查迁入计划并记录搬运过程，失败时尝试回滚。",
+          "span_sha256": "f53114a3f1fa100547ced85688290ae81a2b66c436ade5678474e785d12956df"
+        }
+      ],
+      "id": "s6",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s7",
+          "when": null
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "check",
+      "label": "处理迁入结果",
+      "text": "迁入出错时系统尝试回滚；成功则清理收件批次并返回凭据。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/promote_inbox_batch_to_project.py",
+          "symbol": "promote_batch",
+          "lines": "755-900",
+          "sha256": "05d871815982addff11f9d315fda2c303ec522c9f20aa4a77e32597678232612",
+          "label": "迁入拍摄批次",
+          "note": "检查迁入计划并记录搬运过程，失败时尝试回滚。",
+          "span_sha256": "f53114a3f1fa100547ced85688290ae81a2b66c436ade5678474e785d12956df"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_promote_inbox_batch_to_project.py",
+          "symbol": "test_second_move_failure_rolls_back_and_retry_succeeds",
+          "lines": "90-117",
+          "sha256": "bc822678b20af891a26a7fe190103500f9a7615a8a60b5a6eab7fa8b89992fd4",
+          "label": "回滚失败迁入",
+          "note": "验证中途失败后恢复来源并可重试。",
+          "span_sha256": "e62ac6942f93256d2e73e0474f1b22af0530f14e25b3b6a15e114ea7d711be8d"
+        }
+      ],
+      "id": "s7",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s8",
+          "when": "迁入成功"
+        },
+        {
+          "to": "s9",
+          "when": "迁入失败"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "kind": "deliver",
+      "label": "交付迁入结果",
+      "text": "系统返回项目、迁入数量和记录，供后续整理使用。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/promote_inbox_batch_to_project.py",
+          "symbol": "promote_batch",
+          "lines": "755-900",
+          "sha256": "05d871815982addff11f9d315fda2c303ec522c9f20aa4a77e32597678232612",
+          "label": "迁入拍摄批次",
+          "note": "检查迁入计划并记录搬运过程，失败时尝试回滚。",
+          "span_sha256": "f53114a3f1fa100547ced85688290ae81a2b66c436ade5678474e785d12956df"
+        }
+      ],
+      "id": "s8",
+      "actor": "系统",
+      "inputs": [],
+      "outputs": [
+        "out"
+      ],
+      "capabilities": [],
+      "next": [],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s9",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "提示处理失败",
+      "text": "系统报告检查或处理失败，本次流程停止。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/intake/promote_inbox_batch_to_project.py",
+          "symbol": "validate_move_plan",
+          "lines": "230-304",
+          "sha256": "05d871815982addff11f9d315fda2c303ec522c9f20aa4a77e32597678232612",
+          "label": "核对迁入计划",
+          "note": "迁入前检查来源、路径和目标冲突。",
+          "span_sha256": "fdca3f149161bdebdef6ee47adbd74cd7d76e44c42388893a8a0beb44386a036"
+        }
+      ],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "5f0a533b15761d220d8a07093f3dae17039bd1b7",
+    "at": "2026-11-29T18:14:52Z"
+  }
+}

@@ -161,7 +161,7 @@
       "title": "分析项目素材",
       "summary": "用户扫描素材、按预算提取证据并可选生成摘要。",
       "trigger": "用户",
-      "status": "listed",
+      "status": "drafted",
       "sources": {
         "contract": "unchecked",
         "source": "partial",
@@ -169,14 +169,14 @@
         "doc": "unchecked",
         "receipt": "unchecked"
       },
-      "file": null
+      "file": "media-analysis.flow.json"
     },
     {
       "id": "media-intake",
       "title": "接收拍摄素材",
       "summary": "用户将拍摄批次整理入收件区或正式项目。",
       "trigger": "用户",
-      "status": "listed",
+      "status": "drafted",
       "sources": {
         "contract": "unchecked",
         "source": "partial",
@@ -184,14 +184,14 @@
         "doc": "unchecked",
         "receipt": "unchecked"
       },
-      "file": null
+      "file": "media-intake.flow.json"
     },
     {
       "id": "media-additions",
       "title": "合并补拍素材",
       "summary": "用户检查并合并项目的新增素材。",
       "trigger": "用户",
-      "status": "listed",
+      "status": "drafted",
       "sources": {
         "contract": "unchecked",
         "source": "partial",
@@ -199,7 +199,7 @@
         "doc": "unchecked",
         "receipt": "unchecked"
       },
-      "file": null
+      "file": "media-additions.flow.json"
     },
     {
       "id": "media-delete",
