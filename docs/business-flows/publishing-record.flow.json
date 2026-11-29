@@ -1,0 +1,303 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "publishing-record",
+  "title": "记录发布与复盘",
+  "summary": "用户填写发布信息与复盘，系统校验后保存版本化记录。",
+  "trigger": {
+    "who": "用户",
+    "text": "提交发布或复盘信息。"
+  },
+  "inputs": [
+    {
+      "id": "in",
+      "text": "发布时间、公开链接、指标和复盘内容。",
+      "evidence": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out",
+      "text": "当前发布信息及历史快照。",
+      "evidence": []
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap",
+      "text": "校验公开信息并保存快照",
+      "evidence": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "kind": "start",
+      "actor": "用户",
+      "label": "填写发布复盘",
+      "text": "用户填写发布或复盘信息并提交。",
+      "inputs": [
+        "in"
+      ],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "record_publishing",
+          "lines": "676-676",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存发布复盘",
+          "note": "保存发布快照、当前记录和审计信息。",
+          "span_sha256": "910b43e85c24d69087ebd327a1e78f259fa562aba995e3ceb85cf714bfabe758"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s2",
+      "kind": "check",
+      "actor": "系统",
+      "label": "校验发布内容",
+      "text": "系统检查时间、链接、指标及复盘内容。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s3",
+          "when": "检查通过"
+        },
+        {
+          "to": "fail",
+          "when": "检查未通过"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "_publishing_payload",
+          "lines": "615-615",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "核对发布信息",
+          "note": "检查公开链接、指标、时间和复盘内容。",
+          "span_sha256": "421ff1c26243ea5924ba70ef21380cd63d79a7c3b006d42119010bf4b2e88e66"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_p2_project_store.py",
+          "symbol": "test_record_publishing_is_versioned_and_only_accepts_public_metadata",
+          "lines": "189-189",
+          "sha256": "20ac8698c32f1100039f229c17b2d57e0aa01ddb0592a257d85ea4fedf4f6627",
+          "label": "保护发布校验",
+          "note": "覆盖过期版本和不允许的发布字段。",
+          "span_sha256": "36f32c7a696c17cba3c92f1bdb5c435c558b8a7bc8671d45d703cf89eb87f78f"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s3",
+      "kind": "read",
+      "actor": "系统",
+      "label": "核对项目版本",
+      "text": "系统读取项目并核对提交时的版本。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s4",
+          "when": "检查通过"
+        },
+        {
+          "to": "fail",
+          "when": "检查未通过"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "record_publishing",
+          "lines": "676-676",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存发布复盘",
+          "note": "保存发布快照、当前记录和审计信息。",
+          "span_sha256": "910b43e85c24d69087ebd327a1e78f259fa562aba995e3ceb85cf714bfabe758"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_p2_project_store.py",
+          "symbol": "test_record_publishing_is_versioned_and_only_accepts_public_metadata",
+          "lines": "189-189",
+          "sha256": "20ac8698c32f1100039f229c17b2d57e0aa01ddb0592a257d85ea4fedf4f6627",
+          "label": "保护发布校验",
+          "note": "覆盖过期版本和不允许的发布字段。",
+          "span_sha256": "36f32c7a696c17cba3c92f1bdb5c435c558b8a7bc8671d45d703cf89eb87f78f"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s4",
+      "kind": "write",
+      "actor": "系统",
+      "label": "生成历史快照",
+      "text": "系统为本次发布复盘生成带版本的快照。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s5",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "record_publishing",
+          "lines": "676-676",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存发布复盘",
+          "note": "保存发布快照、当前记录和审计信息。",
+          "span_sha256": "910b43e85c24d69087ebd327a1e78f259fa562aba995e3ceb85cf714bfabe758"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s5",
+      "kind": "write",
+      "actor": "系统",
+      "label": "更新当前记录",
+      "text": "系统保存快照并更新项目中的当前发布信息。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s6",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "record_publishing",
+          "lines": "676-676",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存发布复盘",
+          "note": "保存发布快照、当前记录和审计信息。",
+          "span_sha256": "910b43e85c24d69087ebd327a1e78f259fa562aba995e3ceb85cf714bfabe758"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s6",
+      "kind": "write",
+      "actor": "系统",
+      "label": "记录操作摘要",
+      "text": "系统更新项目版本并记录操作摘要。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s7",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "record_publishing",
+          "lines": "676-676",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存发布复盘",
+          "note": "保存发布快照、当前记录和审计信息。",
+          "span_sha256": "910b43e85c24d69087ebd327a1e78f259fa562aba995e3ceb85cf714bfabe758"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s7",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "交付复盘记录",
+      "text": "系统返回更新后的项目和发布记录。",
+      "inputs": [],
+      "outputs": [
+        "out"
+      ],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "record_publishing",
+          "lines": "676-676",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存发布复盘",
+          "note": "保存发布快照、当前记录和审计信息。",
+          "span_sha256": "910b43e85c24d69087ebd327a1e78f259fa562aba995e3ceb85cf714bfabe758"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "fail",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "提示未完成",
+      "text": "系统提示检查未通过，停止本次操作。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "_publishing_payload",
+          "lines": "615-615",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "核对发布信息",
+          "note": "检查公开链接、指标、时间和复盘内容。",
+          "span_sha256": "421ff1c26243ea5924ba70ef21380cd63d79a7c3b006d42119010bf4b2e88e66"
+        }
+      ],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "eff1c628c1742b149e49baa46afa04c6f83ada55",
+    "at": "2026-11-29T16:21:42Z"
+  }
+}

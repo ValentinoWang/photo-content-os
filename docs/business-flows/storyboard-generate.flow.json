@@ -1,0 +1,289 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "storyboard-generate",
+  "title": "生成分镜与剪辑方案",
+  "summary": "系统根据创作要求与素材匹配生成分镜及结构化剪辑方案。",
+  "trigger": {
+    "who": "用户",
+    "text": "发起分镜与剪辑方案生成。"
+  },
+  "inputs": [
+    {
+      "id": "in",
+      "text": "创作要求、素材匹配报告、可选脚本和素材证据。",
+      "evidence": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out",
+      "text": "分镜文档和经过规范化的剪辑方案。",
+      "evidence": []
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap",
+      "text": "依据素材生成并校验方案",
+      "evidence": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "kind": "start",
+      "actor": "用户",
+      "label": "发起分镜生成",
+      "text": "用户指定项目和素材匹配报告，发起生成。",
+      "inputs": [
+        "in"
+      ],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/creative/generate_storyboard_edl.py",
+          "symbol": "generate",
+          "lines": "208-208",
+          "sha256": "83c6bde441c79de68d2aca020b17147d2ef692c45a858df53ad963d662d99fef",
+          "label": "生成分镜方案",
+          "note": "组织上下文并生成、校验和写入分镜与剪辑方案。",
+          "span_sha256": "39a3c76764b02f9615a33ff1e0f4512a5027f0be0aeeee0fbd85d9980233ae86"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s2",
+      "kind": "read",
+      "actor": "系统",
+      "label": "读取创作依据",
+      "text": "系统读取创作要求、脚本和素材匹配报告。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s3",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/creative/generate_storyboard_edl.py",
+          "symbol": "build_user_prompt",
+          "lines": "100-100",
+          "sha256": "83c6bde441c79de68d2aca020b17147d2ef692c45a858df53ad963d662d99fef",
+          "label": "整理分镜依据",
+          "note": "读取创作要求、素材匹配和素材证据。",
+          "span_sha256": "12830309fcd65b6cbfb2ad7aa4ef9e7bf508a1d2ef657348b387b5271560d44c"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s3",
+      "kind": "read",
+      "actor": "系统",
+      "label": "整理素材证据",
+      "text": "系统整理可用素材、摘要和转写信息。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s4",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/creative/generate_storyboard_edl.py",
+          "symbol": "build_user_prompt",
+          "lines": "100-100",
+          "sha256": "83c6bde441c79de68d2aca020b17147d2ef692c45a858df53ad963d662d99fef",
+          "label": "整理分镜依据",
+          "note": "读取创作要求、素材匹配和素材证据。",
+          "span_sha256": "12830309fcd65b6cbfb2ad7aa4ef9e7bf508a1d2ef657348b387b5271560d44c"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s4",
+      "kind": "ai",
+      "actor": "AI",
+      "label": "生成分镜方案",
+      "text": "系统根据整理的依据请求生成分镜与剪辑方案。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s5",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/creative/generate_storyboard_edl.py",
+          "symbol": "generate",
+          "lines": "208-208",
+          "sha256": "83c6bde441c79de68d2aca020b17147d2ef692c45a858df53ad963d662d99fef",
+          "label": "生成分镜方案",
+          "note": "组织上下文并生成、校验和写入分镜与剪辑方案。",
+          "span_sha256": "39a3c76764b02f9615a33ff1e0f4512a5027f0be0aeeee0fbd85d9980233ae86"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s5",
+      "kind": "check",
+      "actor": "系统",
+      "label": "校验生成结果",
+      "text": "系统检查分镜及剪辑方案并规范化内容。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s6",
+          "when": "检查通过"
+        },
+        {
+          "to": "fail",
+          "when": "检查未通过"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/creative/generate_storyboard_edl.py",
+          "symbol": "validate_outputs",
+          "lines": "192-192",
+          "sha256": "83c6bde441c79de68d2aca020b17147d2ef692c45a858df53ad963d662d99fef",
+          "label": "核对分镜方案",
+          "note": "检查模型结果并规范化剪辑方案。",
+          "span_sha256": "3b4a7f99bd9d330c47cbdef98a45bb19a88af76040f976281974ce4992ae7fd3"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_p0_storyboard_contract.py",
+          "symbol": "test_storyboard_model_identity_is_required",
+          "lines": "43-43",
+          "sha256": "29148459d95332521529c2ee11120ba9506242bb3cb41b030ffef757b840b8cf",
+          "label": "保护分镜来源",
+          "note": "生成来源不一致时拒绝。",
+          "span_sha256": "40f8db8072bffdb85510cae92d0fa0db4b2aa5ebbbc6cdf0c4b42f562612fcc2"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s6",
+      "kind": "write",
+      "actor": "系统",
+      "label": "保存分镜方案",
+      "text": "系统分别写入分镜文档和剪辑方案。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s7",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/creative/generate_storyboard_edl.py",
+          "symbol": "generate",
+          "lines": "208-208",
+          "sha256": "83c6bde441c79de68d2aca020b17147d2ef692c45a858df53ad963d662d99fef",
+          "label": "生成分镜方案",
+          "note": "组织上下文并生成、校验和写入分镜与剪辑方案。",
+          "span_sha256": "39a3c76764b02f9615a33ff1e0f4512a5027f0be0aeeee0fbd85d9980233ae86"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s7",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "交付制作方案",
+      "text": "系统交付供后续制作使用的分镜与剪辑方案。",
+      "inputs": [],
+      "outputs": [
+        "out"
+      ],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/creative/generate_storyboard_edl.py",
+          "symbol": "generate",
+          "lines": "208-208",
+          "sha256": "83c6bde441c79de68d2aca020b17147d2ef692c45a858df53ad963d662d99fef",
+          "label": "生成分镜方案",
+          "note": "组织上下文并生成、校验和写入分镜与剪辑方案。",
+          "span_sha256": "39a3c76764b02f9615a33ff1e0f4512a5027f0be0aeeee0fbd85d9980233ae86"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "fail",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "提示未完成",
+      "text": "系统提示检查未通过，停止本次操作。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/creative/generate_storyboard_edl.py",
+          "symbol": "validate_outputs",
+          "lines": "192-192",
+          "sha256": "83c6bde441c79de68d2aca020b17147d2ef692c45a858df53ad963d662d99fef",
+          "label": "核对分镜方案",
+          "note": "检查模型结果并规范化剪辑方案。",
+          "span_sha256": "3b4a7f99bd9d330c47cbdef98a45bb19a88af76040f976281974ce4992ae7fd3"
+        }
+      ],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "eff1c628c1742b149e49baa46afa04c6f83ada55",
+    "at": "2026-11-29T16:21:42Z"
+  }
+}

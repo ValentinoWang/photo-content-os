@@ -1,0 +1,303 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "document-edit",
+  "title": "修改项目文档",
+  "summary": "用户修改所选文档区块，系统保留版本并提示下游内容过期。",
+  "trigger": {
+    "who": "用户",
+    "text": "选择文档区块并提交修改。"
+  },
+  "inputs": [
+    {
+      "id": "in",
+      "text": "项目版本、文档、所选区块与修改内容。",
+      "evidence": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out",
+      "text": "更新后的文档版本和下游过期提示。",
+      "evidence": []
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap",
+      "text": "保护选区并记录版本",
+      "evidence": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "kind": "start",
+      "actor": "用户",
+      "label": "选择文档区块",
+      "text": "用户选择要修改的文档区块并提交内容。",
+      "inputs": [
+        "in"
+      ],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "patch_document",
+          "lines": "441-441",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存文档修改",
+          "note": "核对选择和锁定状态，更新版本并标记下游过期。",
+          "span_sha256": "e751557f4b695fcf8aea82caef6e91e965a9cff54ce7175ed654e74ccd5e3e99"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s2",
+      "kind": "check",
+      "actor": "系统",
+      "label": "核对选择内容",
+      "text": "系统核对文档类型、选区及替换内容是否一致。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s3",
+          "when": "检查通过"
+        },
+        {
+          "to": "fail",
+          "when": "检查未通过"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "patch_document",
+          "lines": "441-441",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存文档修改",
+          "note": "核对选择和锁定状态，更新版本并标记下游过期。",
+          "span_sha256": "e751557f4b695fcf8aea82caef6e91e965a9cff54ce7175ed654e74ccd5e3e99"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_p2_project_store.py",
+          "symbol": "test_patch_only_selected_unlocked_blocks",
+          "lines": "37-37",
+          "sha256": "20ac8698c32f1100039f229c17b2d57e0aa01ddb0592a257d85ea4fedf4f6627",
+          "label": "保护文档选区",
+          "note": "覆盖锁定区块与无效选区。",
+          "span_sha256": "d156f0779f0638365a2afabf2dabea6f40cca80b99297d5a7e8a421218439fda"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s3",
+      "kind": "read",
+      "actor": "系统",
+      "label": "读取当前项目",
+      "text": "系统读取项目并核对项目版本。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s4",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "patch_document",
+          "lines": "441-441",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存文档修改",
+          "note": "核对选择和锁定状态，更新版本并标记下游过期。",
+          "span_sha256": "e751557f4b695fcf8aea82caef6e91e965a9cff54ce7175ed654e74ccd5e3e99"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s4",
+      "kind": "check",
+      "actor": "系统",
+      "label": "检查区块锁定",
+      "text": "系统检查选区存在且没有锁定区块。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s5",
+          "when": "检查通过"
+        },
+        {
+          "to": "fail",
+          "when": "检查未通过"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "patch_document",
+          "lines": "441-441",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存文档修改",
+          "note": "核对选择和锁定状态，更新版本并标记下游过期。",
+          "span_sha256": "e751557f4b695fcf8aea82caef6e91e965a9cff54ce7175ed654e74ccd5e3e99"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_p2_project_store.py",
+          "symbol": "test_patch_only_selected_unlocked_blocks",
+          "lines": "37-37",
+          "sha256": "20ac8698c32f1100039f229c17b2d57e0aa01ddb0592a257d85ea4fedf4f6627",
+          "label": "保护文档选区",
+          "note": "覆盖锁定区块与无效选区。",
+          "span_sha256": "d156f0779f0638365a2afabf2dabea6f40cca80b99297d5a7e8a421218439fda"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s5",
+      "kind": "write",
+      "actor": "系统",
+      "label": "保存修改版本",
+      "text": "系统写入所选区块，记录新的文档版本。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s6",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "patch_document",
+          "lines": "441-441",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存文档修改",
+          "note": "核对选择和锁定状态，更新版本并标记下游过期。",
+          "span_sha256": "e751557f4b695fcf8aea82caef6e91e965a9cff54ce7175ed654e74ccd5e3e99"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s6",
+      "kind": "write",
+      "actor": "系统",
+      "label": "标记下游过期",
+      "text": "系统更新文档关联并标记受影响的下游内容。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap"
+      ],
+      "next": [
+        {
+          "to": "s7",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "patch_document",
+          "lines": "441-441",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存文档修改",
+          "note": "核对选择和锁定状态，更新版本并标记下游过期。",
+          "span_sha256": "e751557f4b695fcf8aea82caef6e91e965a9cff54ce7175ed654e74ccd5e3e99"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s7",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "交付更新结果",
+      "text": "系统返回修改后的项目。",
+      "inputs": [],
+      "outputs": [
+        "out"
+      ],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "patch_document",
+          "lines": "441-441",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存文档修改",
+          "note": "核对选择和锁定状态，更新版本并标记下游过期。",
+          "span_sha256": "e751557f4b695fcf8aea82caef6e91e965a9cff54ce7175ed654e74ccd5e3e99"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "fail",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "提示未完成",
+      "text": "系统提示检查未通过，停止本次操作。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "patch_document",
+          "lines": "441-441",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存文档修改",
+          "note": "核对选择和锁定状态，更新版本并标记下游过期。",
+          "span_sha256": "e751557f4b695fcf8aea82caef6e91e965a9cff54ce7175ed654e74ccd5e3e99"
+        }
+      ],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "eff1c628c1742b149e49baa46afa04c6f83ada55",
+    "at": "2026-11-29T16:21:42Z"
+  }
+}

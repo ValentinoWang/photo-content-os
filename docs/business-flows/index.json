@@ -1,0 +1,461 @@
+{
+  "schema": "bflow.index/v1",
+  "project": "photo-content-os",
+  "captured": {
+    "commit": "eff1c628c1742b149e49baa46afa04c6f83ada55",
+    "at": "2026-11-29T16:21:42Z"
+  },
+  "flows": [
+    {
+      "id": "project-create",
+      "title": "建立创作项目",
+      "summary": "用户创建本地创作项目，并可同时连接素材目录。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "partial",
+        "source": "yes",
+        "test": "partial",
+        "doc": "partial",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "document-edit",
+      "title": "修改项目文档",
+      "summary": "用户修改所选文档区块，系统保留版本并提示下游内容过期。",
+      "trigger": "用户",
+      "status": "drafted",
+      "sources": {
+        "contract": "partial",
+        "source": "yes",
+        "test": "partial",
+        "doc": "partial",
+        "receipt": "unchecked"
+      },
+      "file": "document-edit.flow.json"
+    },
+    {
+      "id": "publishing-record",
+      "title": "记录发布与复盘",
+      "summary": "用户填写发布信息与复盘，系统校验后保存版本化记录。",
+      "trigger": "用户",
+      "status": "drafted",
+      "sources": {
+        "contract": "partial",
+        "source": "yes",
+        "test": "partial",
+        "doc": "partial",
+        "receipt": "unchecked"
+      },
+      "file": "publishing-record.flow.json"
+    },
+    {
+      "id": "inbox-batch-confirm",
+      "title": "确认素材分批",
+      "summary": "用户查看分批计划并确认一批素材归入当前项目。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "partial",
+        "source": "yes",
+        "test": "partial",
+        "doc": "partial",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "material-match",
+      "title": "生成素材匹配报告",
+      "summary": "系统对照创作要求和素材证据生成可用于制作的匹配报告。",
+      "trigger": "用户",
+      "status": "drafted",
+      "sources": {
+        "contract": "partial",
+        "source": "yes",
+        "test": "partial",
+        "doc": "partial",
+        "receipt": "unchecked"
+      },
+      "file": "material-match.flow.json"
+    },
+    {
+      "id": "storyboard-generate",
+      "title": "生成分镜与剪辑方案",
+      "summary": "系统根据创作要求与素材匹配生成分镜及结构化剪辑方案。",
+      "trigger": "用户",
+      "status": "drafted",
+      "sources": {
+        "contract": "partial",
+        "source": "yes",
+        "test": "partial",
+        "doc": "partial",
+        "receipt": "unchecked"
+      },
+      "file": "storyboard-generate.flow.json"
+    },
+    {
+      "id": "project-update",
+      "title": "维护创作项目",
+      "summary": "用户修改项目资料并连接本地素材目录。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "project-trash",
+      "title": "删除与恢复作品",
+      "summary": "用户预览并删除作品，按条件恢复作品或移除无法恢复的记录。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "asset-reference",
+      "title": "引用素材库素材",
+      "summary": "用户从素材库选择素材并加入项目。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "reference-manage",
+      "title": "登记参考内容",
+      "summary": "用户为项目登记仅供参考的内容。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "media-analysis",
+      "title": "分析项目素材",
+      "summary": "用户扫描素材、按预算提取证据并可选生成摘要。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "media-intake",
+      "title": "接收拍摄素材",
+      "summary": "用户将拍摄批次整理入收件区或正式项目。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "media-additions",
+      "title": "合并补拍素材",
+      "summary": "用户检查并合并项目的新增素材。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "media-delete",
+      "title": "筛选与恢复素材",
+      "summary": "用户查看删除建议，确认后移入回收站并可按回执恢复。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "shot-selection",
+      "title": "筛选与审阅镜头",
+      "summary": "系统分析镜头并由用户审阅和决定取舍。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "music-import",
+      "title": "导入与分析音乐",
+      "summary": "用户导入音乐，系统建立曲库并分析音乐信息。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "roughcut-arrange",
+      "title": "编排粗剪方案",
+      "summary": "用户选择音乐和技法，系统异步编排并展示方案。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "roughcut-draft",
+      "title": "生成粗剪交接",
+      "summary": "用户依据当前粗剪方案生成草稿和交接产物。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "video-edit-return",
+      "title": "剪辑与成片回传",
+      "summary": "用户打开剪辑工程、修改导出并回传成片供检查。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "direct-video-create",
+      "title": "制作直出视频",
+      "summary": "用户准备口播与镜头，生成、修改并合成直出视频。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "direct-style-manage",
+      "title": "管理直出风格",
+      "summary": "用户创建或修改风格草稿，选择并采用可用风格。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "upstream-task-execute",
+      "title": "处理上游制作任务",
+      "summary": "上游任务经本机确认与校验后执行并回传结果。",
+      "trigger": "外部",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "archive-project",
+      "title": "归档项目",
+      "summary": "用户整理交付后的项目及归档位置。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "settings-setup",
+      "title": "配置制作环境",
+      "summary": "用户配置模型、分析预算、连接和初次设置。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "video-review",
+      "title": "检查成片",
+      "summary": "系统根据成片证据检查结果并交付复核信息。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "edit-log-generate",
+      "title": "生成剪辑复盘",
+      "summary": "系统汇总制作依据和可核实修改生成剪辑记录。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "asset-register",
+      "title": "登记可复用素材",
+      "summary": "用户将可复用素材登记进素材库。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "avatar-generate",
+      "title": "生成数字人口播片段",
+      "summary": "用户提供来源和口播输入，生成数字人口播片段。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "subtitle-prepare",
+      "title": "制作与校验字幕",
+      "summary": "用户根据转写制作或处理字幕并供剪辑使用。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    },
+    {
+      "id": "music-generate",
+      "title": "生成背景音乐",
+      "summary": "用户指定音乐要求并生成可使用的音乐。",
+      "trigger": "用户",
+      "status": "listed",
+      "sources": {
+        "contract": "unchecked",
+        "source": "partial",
+        "test": "unchecked",
+        "doc": "unchecked",
+        "receipt": "unchecked"
+      },
+      "file": null
+    }
+  ],
+  "unreadable": []
+}
