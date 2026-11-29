@@ -161,7 +161,7 @@ def load_json(path: Path) -> dict[str, Any]:
     return read_json_object(task_manifest_path(path), error=QueueError, label="task JSON")
 
 
-def validate_creation_run_id(value: Any) -> str:
+def validate_creation_run_id(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise QueueError("missing required field: creation_run_id")
     creation_run_id = value.strip()

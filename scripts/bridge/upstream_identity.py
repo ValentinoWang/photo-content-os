@@ -14,6 +14,7 @@ from enum import Enum
 from typing import Protocol
 
 from bridge.openclaw_product_contract import Compatibility, compatibility
+from bridge.schemas import PairingResult
 
 
 class PairingStatus(str, Enum):
@@ -68,7 +69,7 @@ else:
     )
 
 
-def _empty_result(status: PairingStatus) -> dict[str, object]:
+def _empty_result(status: PairingStatus) -> PairingResult:
     return {
         "upstream_principal_id": None,
         "roles": [],
@@ -135,7 +136,7 @@ def _session_ref(value: object) -> str:
     return normalized_ref
 
 
-def _project_readback(record: object, expected_principal_id: str) -> dict[str, object]:
+def _project_readback(record: object, expected_principal_id: str) -> PairingResult:
     if not isinstance(record, Mapping):
         raise UpstreamIdentityContractError("identity_readback_invalid")
 
@@ -166,7 +167,7 @@ def pair_upstream_identity(
     client: UpstreamIdentityClient,
     *,
     compatibility_checker: Callable[..., Compatibility] | None = None,
-) -> dict[str, object]:
+) -> PairingResult:
     """Pair only after explicit confirmation and project the safe readback shape.
 
     The injected client is called at most once for each lookup, creation and
