@@ -1,0 +1,379 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "inbox-batch-confirm",
+  "title": "确认素材分批",
+  "summary": "用户预览当前项目素材分批，确认一批后保存确认记录。",
+  "trigger": {
+    "who": "用户",
+    "text": "用户预览并确认当前项目的一批素材。"
+  },
+  "inputs": [
+    {
+      "id": "in-plan",
+      "text": "项目素材清单、所选批次和项目版本。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "inbox_batch_plan",
+          "lines": "495-515",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "生成分批计划",
+          "note": "读取当前项目的媒体清单并生成预览。",
+          "span_sha256": "60830f1df08c613561c2f86eafe926e95103aaccc6cebdbe0dd75a8d7a802af7"
+        }
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out-confirm",
+      "text": "项目及分批确认记录。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "confirm_inbox_batch",
+          "lines": "498-550",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "确认素材分批",
+          "note": "校验目标和版本，记录确认或返回已有确认。",
+          "span_sha256": "9df63a26093fd10bbb2b907a97361866a95e38edee5d1e04aac89d22f2f90fa0"
+        }
+      ]
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap-preview",
+      "text": "从素材清单生成分批计划。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "inbox_batch_plan",
+          "lines": "495-515",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "生成分批计划",
+          "note": "读取当前项目的媒体清单并生成预览。",
+          "span_sha256": "60830f1df08c613561c2f86eafe926e95103aaccc6cebdbe0dd75a8d7a802af7"
+        }
+      ]
+    },
+    {
+      "id": "cap-store",
+      "text": "安全保存项目记录。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "_transaction",
+          "lines": "271-277",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存项目变更",
+          "note": "持锁读取和保存项目存储。",
+          "span_sha256": "6bde6ac1cc111edd209e3aff048ec4b1ab04c3078921709f7c67995b0a045792"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "kind": "start",
+      "actor": "用户",
+      "label": "发起分批预览",
+      "text": "用户在当前项目发起素材分批预览。",
+      "inputs": [
+        "in-plan"
+      ],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "inbox_batch_plan",
+          "lines": "495-515",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "生成分批计划",
+          "note": "读取当前项目的媒体清单并生成预览。",
+          "span_sha256": "60830f1df08c613561c2f86eafe926e95103aaccc6cebdbe0dd75a8d7a802af7"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s2",
+      "kind": "read",
+      "actor": "系统",
+      "label": "读取素材清单",
+      "text": "系统读取已连接目录内的媒体清单。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s3",
+          "when": "清单可用"
+        },
+        {
+          "to": "s9",
+          "when": "目录或清单不可用"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "inbox_batch_plan",
+          "lines": "495-515",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "生成分批计划",
+          "note": "读取当前项目的媒体清单并生成预览。",
+          "span_sha256": "60830f1df08c613561c2f86eafe926e95103aaccc6cebdbe0dd75a8d7a802af7"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s3",
+      "kind": "check",
+      "actor": "系统",
+      "label": "生成分批计划",
+      "text": "系统根据媒体清单生成分批计划和摘要。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-preview"
+      ],
+      "next": [
+        {
+          "to": "s4",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "inbox_batch_plan",
+          "lines": "495-515",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "生成分批计划",
+          "note": "读取当前项目的媒体清单并生成预览。",
+          "span_sha256": "60830f1df08c613561c2f86eafe926e95103aaccc6cebdbe0dd75a8d7a802af7"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s4",
+      "kind": "human",
+      "actor": "用户",
+      "label": "确认所选批次",
+      "text": "用户查看计划，选择一批并确认归入当前项目。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s5",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "test",
+          "path": "tests/test_full_checklist_acceptance.py",
+          "symbol": "test_project_batch_confirmation_and_asset_reference_are_versioned",
+          "lines": "252-306",
+          "sha256": "1a67f1a64af6ad23bf30652a5b657b364a5e893095bded2356c3526233414d36",
+          "label": "确认分批并保存",
+          "note": "测试预览后按当前版本确认分批。",
+          "span_sha256": "63300813c5f823b42c03ef76e08cfaaa71c700f568c5b191b85058a043eb8ab9"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s5",
+      "kind": "check",
+      "actor": "系统",
+      "label": "核对计划和批次",
+      "text": "系统重新生成计划，核对摘要及所选批次；计划变化或批次不存在时停止。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s6",
+          "when": "计划和批次有效"
+        },
+        {
+          "to": "s9",
+          "when": "计划变化或批次不存在"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "_write_request",
+          "lines": "1377-1399",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "核对分批请求",
+          "note": "重新读取计划并核对摘要和批次。",
+          "span_sha256": "3985ab5b63e9debf1573618947af8ca6de951c2ee4a71f36be777dc2d8b34285"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s6",
+      "kind": "check",
+      "actor": "系统",
+      "label": "核对项目与版本",
+      "text": "系统检查确认内容、目标项目和项目版本，目前只允许归入当前项目。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s7",
+          "when": "检查通过"
+        },
+        {
+          "to": "s9",
+          "when": "检查不通过"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "confirm_inbox_batch",
+          "lines": "498-550",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "确认素材分批",
+          "note": "校验目标和版本，记录确认或返回已有确认。",
+          "span_sha256": "9df63a26093fd10bbb2b907a97361866a95e38edee5d1e04aac89d22f2f90fa0"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s7",
+      "kind": "write",
+      "actor": "系统",
+      "label": "保存确认记录",
+      "text": "系统对同一计划和批次复用已有确认，否则保存确认记录并更新项目版本。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-store"
+      ],
+      "next": [
+        {
+          "to": "s8",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "confirm_inbox_batch",
+          "lines": "498-550",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "确认素材分批",
+          "note": "校验目标和版本，记录确认或返回已有确认。",
+          "span_sha256": "9df63a26093fd10bbb2b907a97361866a95e38edee5d1e04aac89d22f2f90fa0"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_full_checklist_acceptance.py",
+          "symbol": "test_project_batch_confirmation_and_asset_reference_are_versioned",
+          "lines": "252-306",
+          "sha256": "1a67f1a64af6ad23bf30652a5b657b364a5e893095bded2356c3526233414d36",
+          "label": "确认分批并保存",
+          "note": "测试预览后按当前版本确认分批。",
+          "span_sha256": "63300813c5f823b42c03ef76e08cfaaa71c700f568c5b191b85058a043eb8ab9"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s8",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "返回确认结果",
+      "text": "系统返回项目资料和分批确认记录。",
+      "inputs": [],
+      "outputs": [
+        "out-confirm"
+      ],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "confirm_inbox_batch",
+          "lines": "498-550",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "确认素材分批",
+          "note": "校验目标和版本，记录确认或返回已有确认。",
+          "span_sha256": "9df63a26093fd10bbb2b907a97361866a95e38edee5d1e04aac89d22f2f90fa0"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s9",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "提示确认失败",
+      "text": "系统提示目录、清单、计划、批次或项目版本的问题，本次确认停止。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/server.py",
+          "symbol": "inbox_batch_plan",
+          "lines": "495-515",
+          "sha256": "e816d57728682a1942d01df36112b18add5606e9fbc3803e4e4f9065259a8345",
+          "label": "生成分批计划",
+          "note": "读取当前项目的媒体清单并生成预览。",
+          "span_sha256": "60830f1df08c613561c2f86eafe926e95103aaccc6cebdbe0dd75a8d7a802af7"
+        },
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "confirm_inbox_batch",
+          "lines": "498-550",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "确认素材分批",
+          "note": "校验目标和版本，记录确认或返回已有确认。",
+          "span_sha256": "9df63a26093fd10bbb2b907a97361866a95e38edee5d1e04aac89d22f2f90fa0"
+        }
+      ],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "4f3f78b956b5be353ad68a97c22520b01c799a03",
+    "at": "2026-11-29T17:55:27Z"
+  }
+}

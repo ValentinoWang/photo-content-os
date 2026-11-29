@@ -11,7 +11,7 @@
       "title": "建立创作项目",
       "summary": "用户创建本地创作项目，并可同时连接素材目录。",
       "trigger": "用户",
-      "status": "listed",
+      "status": "drafted",
       "sources": {
         "contract": "partial",
         "source": "yes",
@@ -19,7 +19,7 @@
         "doc": "partial",
         "receipt": "unchecked"
       },
-      "file": null
+      "file": "project-create.flow.json"
     },
     {
       "id": "document-edit",
@@ -56,7 +56,7 @@
       "title": "确认素材分批",
       "summary": "用户查看分批计划并确认一批素材归入当前项目。",
       "trigger": "用户",
-      "status": "listed",
+      "status": "drafted",
       "sources": {
         "contract": "partial",
         "source": "yes",
@@ -64,7 +64,7 @@
         "doc": "partial",
         "receipt": "unchecked"
       },
-      "file": null
+      "file": "inbox-batch-confirm.flow.json"
     },
     {
       "id": "material-match",
@@ -101,7 +101,7 @@
       "title": "维护创作项目",
       "summary": "用户修改项目资料并连接本地素材目录。",
       "trigger": "用户",
-      "status": "listed",
+      "status": "drafted",
       "sources": {
         "contract": "unchecked",
         "source": "partial",
@@ -109,7 +109,7 @@
         "doc": "unchecked",
         "receipt": "unchecked"
       },
-      "file": null
+      "file": "project-update.flow.json"
     },
     {
       "id": "project-trash",

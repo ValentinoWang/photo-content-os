@@ -1,0 +1,289 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "project-create",
+  "title": "建立创作项目",
+  "summary": "用户填写项目资料，可同时连接本地素材目录，系统保存初始项目。",
+  "trigger": {
+    "who": "用户",
+    "text": "用户提交新项目资料。"
+  },
+  "inputs": [
+    {
+      "id": "in-details",
+      "text": "项目名称、平台、账号和可选素材目录。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "create_project",
+          "lines": "399-413",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "建立创作项目",
+          "note": "校验输入、初始化项目并保存。",
+          "span_sha256": "a32b8e8cf43ecb642c1dada47d88f8627674018c91a3a7efb2dba042631498a4"
+        }
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out-project",
+      "text": "保存后的新项目及其公开资料。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "create_project",
+          "lines": "399-413",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "建立创作项目",
+          "note": "校验输入、初始化项目并保存。",
+          "span_sha256": "a32b8e8cf43ecb642c1dada47d88f8627674018c91a3a7efb2dba042631498a4"
+        }
+      ]
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap-store",
+      "text": "安全保存项目记录。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "_transaction",
+          "lines": "271-277",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存项目变更",
+          "note": "持锁读取和保存项目存储。",
+          "span_sha256": "6bde6ac1cc111edd209e3aff048ec4b1ab04c3078921709f7c67995b0a045792"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "kind": "start",
+      "actor": "用户",
+      "label": "提交项目资料",
+      "text": "用户填写项目名称、平台和账号，可选择素材目录后创建项目。",
+      "inputs": [
+        "in-details"
+      ],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "create_project",
+          "lines": "399-413",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "建立创作项目",
+          "note": "校验输入、初始化项目并保存。",
+          "span_sha256": "a32b8e8cf43ecb642c1dada47d88f8627674018c91a3a7efb2dba042631498a4"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s2",
+      "kind": "check",
+      "actor": "系统",
+      "label": "检查项目名称",
+      "text": "系统检查名称不为空且不超过长度限制。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s3",
+          "when": "名称有效"
+        },
+        {
+          "to": "s7",
+          "when": "名称无效"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "create_project",
+          "lines": "399-413",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "建立创作项目",
+          "note": "校验输入、初始化项目并保存。",
+          "span_sha256": "a32b8e8cf43ecb642c1dada47d88f8627674018c91a3a7efb2dba042631498a4"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s3",
+      "kind": "check",
+      "actor": "系统",
+      "label": "检查素材目录",
+      "text": "若提供素材目录，系统检查目录存在并记录连接；未提供则保留未连接状态。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s4",
+          "when": "未提供目录或目录有效"
+        },
+        {
+          "to": "s7",
+          "when": "目录不存在"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "create_project",
+          "lines": "399-413",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "建立创作项目",
+          "note": "校验输入、初始化项目并保存。",
+          "span_sha256": "a32b8e8cf43ecb642c1dada47d88f8627674018c91a3a7efb2dba042631498a4"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s4",
+      "kind": "write",
+      "actor": "系统",
+      "label": "初始化项目",
+      "text": "系统建立项目标识、初始版本、文档、发布和分析状态及创建记录。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s5",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "create_project",
+          "lines": "399-413",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "建立创作项目",
+          "note": "校验输入、初始化项目并保存。",
+          "span_sha256": "a32b8e8cf43ecb642c1dada47d88f8627674018c91a3a7efb2dba042631498a4"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s5",
+      "kind": "write",
+      "actor": "系统",
+      "label": "保存项目记录",
+      "text": "系统持锁写入项目存储。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-store"
+      ],
+      "next": [
+        {
+          "to": "s6",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "create_project",
+          "lines": "399-413",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "建立创作项目",
+          "note": "校验输入、初始化项目并保存。",
+          "span_sha256": "a32b8e8cf43ecb642c1dada47d88f8627674018c91a3a7efb2dba042631498a4"
+        },
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "_transaction",
+          "lines": "271-277",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存项目变更",
+          "note": "持锁读取和保存项目存储。",
+          "span_sha256": "6bde6ac1cc111edd209e3aff048ec4b1ab04c3078921709f7c67995b0a045792"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s6",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "返回新项目",
+      "text": "系统返回新项目资料，隐藏本地目录的实际路径。",
+      "inputs": [],
+      "outputs": [
+        "out-project"
+      ],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "_public",
+          "lines": "245-248",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "返回项目资料",
+          "note": "返回项目公开资料并隐藏本地路径。",
+          "span_sha256": "46eedb76021850fda95ab8827acb340fe140e89ed328cb83f09a1ee465dcf097"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s7",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "提示创建失败",
+      "text": "系统提示名称或素材目录不符合要求，本次创建停止。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "create_project",
+          "lines": "399-413",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "建立创作项目",
+          "note": "校验输入、初始化项目并保存。",
+          "span_sha256": "a32b8e8cf43ecb642c1dada47d88f8627674018c91a3a7efb2dba042631498a4"
+        }
+      ],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "4f3f78b956b5be353ad68a97c22520b01c799a03",
+    "at": "2026-11-29T17:55:27Z"
+  }
+}

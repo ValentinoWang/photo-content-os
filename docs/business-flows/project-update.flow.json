@@ -1,0 +1,386 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "project-update",
+  "title": "维护创作项目",
+  "summary": "用户修改项目资料或连接本地素材目录，系统保存变更并返回项目。",
+  "trigger": {
+    "who": "用户",
+    "text": "用户提交项目资料变更或连接素材目录。"
+  },
+  "inputs": [
+    {
+      "id": "in-changes",
+      "text": "项目资料或要连接的本地素材目录及项目版本。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "update_project",
+          "lines": "415-423",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "修改项目资料",
+          "note": "检查版本与可编辑字段后保存资料。",
+          "span_sha256": "e730b4a1fb1162033cd43733b4d77ceaefb5ac6b833e03872cda7760d52e61f0"
+        }
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out-updated",
+      "text": "保存后的项目公开资料。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "_public",
+          "lines": "245-248",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "返回项目资料",
+          "note": "返回项目公开资料并隐藏本地路径。",
+          "span_sha256": "46eedb76021850fda95ab8827acb340fe140e89ed328cb83f09a1ee465dcf097"
+        }
+      ]
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap-store",
+      "text": "安全保存项目记录。",
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "_transaction",
+          "lines": "271-277",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存项目变更",
+          "note": "持锁读取和保存项目存储。",
+          "span_sha256": "6bde6ac1cc111edd209e3aff048ec4b1ab04c3078921709f7c67995b0a045792"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "kind": "start",
+      "actor": "用户",
+      "label": "提交项目变更",
+      "text": "用户提交项目资料修改或选择本地素材目录。",
+      "inputs": [
+        "in-changes"
+      ],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "update_project",
+          "lines": "415-423",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "修改项目资料",
+          "note": "检查版本与可编辑字段后保存资料。",
+          "span_sha256": "e730b4a1fb1162033cd43733b4d77ceaefb5ac6b833e03872cda7760d52e61f0"
+        },
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "connect_workspace",
+          "lines": "425-433",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "连接素材目录",
+          "note": "检查目录并记录连接，重置分析状态。",
+          "span_sha256": "ee828cbebe50f9c0f503f3d6168f4c08e94e2e93f0c22c52953f0fbdaef81c4d"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s2",
+      "kind": "check",
+      "actor": "系统",
+      "label": "区分变更类型",
+      "text": "系统按用户选择分别处理资料修改或目录连接。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s3",
+          "when": "修改资料"
+        },
+        {
+          "to": "s4",
+          "when": "连接目录"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "update_project",
+          "lines": "415-423",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "修改项目资料",
+          "note": "检查版本与可编辑字段后保存资料。",
+          "span_sha256": "e730b4a1fb1162033cd43733b4d77ceaefb5ac6b833e03872cda7760d52e61f0"
+        },
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "connect_workspace",
+          "lines": "425-433",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "连接素材目录",
+          "note": "检查目录并记录连接，重置分析状态。",
+          "span_sha256": "ee828cbebe50f9c0f503f3d6168f4c08e94e2e93f0c22c52953f0fbdaef81c4d"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s3",
+      "kind": "check",
+      "actor": "系统",
+      "label": "检查资料字段",
+      "text": "系统只接受可修改的资料字段，名称不能为空。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s5",
+          "when": "资料有效"
+        },
+        {
+          "to": "s8",
+          "when": "资料无效"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "update_project",
+          "lines": "415-423",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "修改项目资料",
+          "note": "检查版本与可编辑字段后保存资料。",
+          "span_sha256": "e730b4a1fb1162033cd43733b4d77ceaefb5ac6b833e03872cda7760d52e61f0"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s4",
+      "kind": "check",
+      "actor": "系统",
+      "label": "检查素材目录",
+      "text": "系统检查所选本地素材目录是否存在。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s5",
+          "when": "目录存在"
+        },
+        {
+          "to": "s8",
+          "when": "目录不存在"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "connect_workspace",
+          "lines": "425-433",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "连接素材目录",
+          "note": "检查目录并记录连接，重置分析状态。",
+          "span_sha256": "ee828cbebe50f9c0f503f3d6168f4c08e94e2e93f0c22c52953f0fbdaef81c4d"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s5",
+      "kind": "check",
+      "actor": "系统",
+      "label": "核对项目版本",
+      "text": "系统查找项目并核对提交的版本，避免覆盖较新的修改。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s6",
+          "when": "项目与版本有效"
+        },
+        {
+          "to": "s8",
+          "when": "项目或版本无效"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "update_project",
+          "lines": "415-423",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "修改项目资料",
+          "note": "检查版本与可编辑字段后保存资料。",
+          "span_sha256": "e730b4a1fb1162033cd43733b4d77ceaefb5ac6b833e03872cda7760d52e61f0"
+        },
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "connect_workspace",
+          "lines": "425-433",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "连接素材目录",
+          "note": "检查目录并记录连接，重置分析状态。",
+          "span_sha256": "ee828cbebe50f9c0f503f3d6168f4c08e94e2e93f0c22c52953f0fbdaef81c4d"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_p2_project_store.py",
+          "symbol": "test_diff_rollback_and_optimistic_lock",
+          "lines": "62-80",
+          "sha256": "20ac8698c32f1100039f229c17b2d57e0aa01ddb0592a257d85ea4fedf4f6627",
+          "label": "阻止旧版本修改",
+          "note": "测试旧版本和无效版本不能更新项目。",
+          "span_sha256": "d323ab2361d0656aeabf31fad74a2e3e6cfb59c1c9cf3129a17f90d30f6d8332"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s6",
+      "kind": "write",
+      "actor": "系统",
+      "label": "保存项目变更",
+      "text": "系统保存资料或目录连接；连接目录时重置分析状态，并记录变更和新版本。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-store"
+      ],
+      "next": [
+        {
+          "to": "s7",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "update_project",
+          "lines": "415-423",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "修改项目资料",
+          "note": "检查版本与可编辑字段后保存资料。",
+          "span_sha256": "e730b4a1fb1162033cd43733b4d77ceaefb5ac6b833e03872cda7760d52e61f0"
+        },
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "connect_workspace",
+          "lines": "425-433",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "连接素材目录",
+          "note": "检查目录并记录连接，重置分析状态。",
+          "span_sha256": "ee828cbebe50f9c0f503f3d6168f4c08e94e2e93f0c22c52953f0fbdaef81c4d"
+        },
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "_transaction",
+          "lines": "271-277",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "保存项目变更",
+          "note": "持锁读取和保存项目存储。",
+          "span_sha256": "6bde6ac1cc111edd209e3aff048ec4b1ab04c3078921709f7c67995b0a045792"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s7",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "返回更新项目",
+      "text": "系统返回更新后的项目资料，隐藏本地目录的实际路径。",
+      "inputs": [],
+      "outputs": [
+        "out-updated"
+      ],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "_public",
+          "lines": "245-248",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "返回项目资料",
+          "note": "返回项目公开资料并隐藏本地路径。",
+          "span_sha256": "46eedb76021850fda95ab8827acb340fe140e89ed328cb83f09a1ee465dcf097"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s8",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "提示更新失败",
+      "text": "系统提示字段、目录或项目版本的问题，本次更新停止。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "update_project",
+          "lines": "415-423",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "修改项目资料",
+          "note": "检查版本与可编辑字段后保存资料。",
+          "span_sha256": "e730b4a1fb1162033cd43733b4d77ceaefb5ac6b833e03872cda7760d52e61f0"
+        },
+        {
+          "type": "source",
+          "path": "studio/project_store.py",
+          "symbol": "connect_workspace",
+          "lines": "425-433",
+          "sha256": "7da16d5b3e46c95e445d3e3987663a2ba5014f21b1c1dca93f27220b68d6e3fe",
+          "label": "连接素材目录",
+          "note": "检查目录并记录连接，重置分析状态。",
+          "span_sha256": "ee828cbebe50f9c0f503f3d6168f4c08e94e2e93f0c22c52953f0fbdaef81c4d"
+        }
+      ],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "4f3f78b956b5be353ad68a97c22520b01c799a03",
+    "at": "2026-11-29T17:55:27Z"
+  }
+}
