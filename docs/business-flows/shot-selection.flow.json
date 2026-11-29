@@ -1,0 +1,354 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "shot-selection",
+  "title": "筛选与审阅镜头",
+  "summary": "系统分析镜头并由用户审阅和决定取舍。",
+  "trigger": {
+    "who": "用户",
+    "text": "用户对作品发起镜头挑选。"
+  },
+  "inputs": [
+    {
+      "id": "in-request",
+      "text": "作品中的照片与视频。",
+      "evidence": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out-result",
+      "text": "镜头分析、用户决定和确认状态。",
+      "evidence": []
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap-process",
+      "text": "画面质量分析、模型挑选和审阅记录。",
+      "evidence": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "kind": "start",
+      "actor": "用户",
+      "label": "发起挑选",
+      "text": "用户对作品发起镜头挑选。",
+      "inputs": [
+        "in-request"
+      ],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/review_jobs.py",
+          "symbol": "ReviewJobs.shots",
+          "lines": "29-29",
+          "sha256": "6b22591b3c47a581cc360039870fabf26453e47ee31efe934a40e575bb58fa97",
+          "label": "启动镜头挑选",
+          "note": "支持开始、重启、继续和停止。",
+          "span_sha256": "c6ebfb9fccc085cf41bc2f05a50e9c147fa3cb3f67961d5a3bed9802b31df426"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s2",
+      "kind": "check",
+      "actor": "系统",
+      "label": "检查任务",
+      "text": "系统检查操作和已有任务，避免同一作品重复运行。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s3",
+          "when": "任务可启动"
+        },
+        {
+          "to": "s9",
+          "when": "操作无效、任务冲突或运行环境不可用"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/review_jobs.py",
+          "symbol": "ReviewJobs.shots",
+          "lines": "29-29",
+          "sha256": "6b22591b3c47a581cc360039870fabf26453e47ee31efe934a40e575bb58fa97",
+          "label": "启动镜头挑选",
+          "note": "已有任务运行或环境不可用时拒绝启动。",
+          "span_sha256": "c6ebfb9fccc085cf41bc2f05a50e9c147fa3cb3f67961d5a3bed9802b31df426"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_studio_review.py",
+          "symbol": "test_jobs_stop_resume_and_exclusion",
+          "lines": "168-168",
+          "sha256": "a5105c76c62c6fbe6126be1e529262592aea254159e5c9e5cfd5f208e1d7fcf6",
+          "label": "阻止重复挑选",
+          "note": "任务运行时拒绝重复启动，并可停止和继续。",
+          "span_sha256": "aea72c420736c9e2a60a27c6fd39f764eab404193ebb6ebe68db5a9a70dfb9e8"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s3",
+      "kind": "read",
+      "actor": "系统",
+      "label": "收集素材",
+      "text": "系统收集作品中的视频和照片，建立本次分析记录。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s4",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/pipeline/select_shots.py",
+          "symbol": "run_selection",
+          "lines": "616-616",
+          "sha256": "8d87d786ecf877f84db8ff7f20c3109e2a068a1a7f1b4d454306387b7047669a",
+          "label": "分析作品镜头",
+          "note": "按素材类型读取视频片段或照片。",
+          "span_sha256": "451d74b4d5dbf960bb365b97960f7cd809e6149afd9696d5f7326476824297f0"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s4",
+      "kind": "check",
+      "actor": "系统",
+      "label": "分析画面",
+      "text": "系统检查画面质量与运动，评分并整理相似镜头。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s5",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/pipeline/select_shots.py",
+          "symbol": "run_selection",
+          "lines": "616-616",
+          "sha256": "8d87d786ecf877f84db8ff7f20c3109e2a068a1a7f1b4d454306387b7047669a",
+          "label": "分析作品镜头",
+          "note": "无法判定的镜头标为未知，保留分析结果。",
+          "span_sha256": "451d74b4d5dbf960bb365b97960f7cd809e6149afd9696d5f7326476824297f0"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_select_shots_r208.py",
+          "symbol": "test_unknown_never_becomes_selected",
+          "lines": "77-77",
+          "sha256": "47c81b4252ac592532df2b5c5a1d6d0d5fea6f8c0d07980667b42f08cf7bebd3",
+          "label": "阻止未知镜头入选",
+          "note": "未知画面不自动成为入选镜头。",
+          "span_sha256": "6e1b93527a92e190dc53d05a5f2a0988c6cd46f005468e9a6ab249978d33eb81"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s5",
+      "kind": "ai",
+      "actor": "AI",
+      "label": "挑选镜头",
+      "text": "系统将可供挑选的画面交给模型分析，并生成预览。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s6",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/pipeline/select_shots.py",
+          "symbol": "run_selection",
+          "lines": "616-616",
+          "sha256": "8d87d786ecf877f84db8ff7f20c3109e2a068a1a7f1b4d454306387b7047669a",
+          "label": "分析作品镜头",
+          "note": "模型阶段完成后生成镜头预览。",
+          "span_sha256": "451d74b4d5dbf960bb365b97960f7cd809e6149afd9696d5f7326476824297f0"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s6",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "展示结果",
+      "text": "系统展示镜头、分析进度和已有审阅决定。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s7",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/media_review.py",
+          "symbol": "MediaReview.shots",
+          "lines": "189-189",
+          "sha256": "ea6647c078b8c2120f6e2803659732a888e71823cb2c04bf2bd3a7357ba34a15",
+          "label": "展示镜头结果",
+          "note": "不完整的结果会标出尚未完成。",
+          "span_sha256": "888df76ec5f12e00d859d2f39f1e8415013e3586efb49dbaa9d557a3243b37a4"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s7",
+      "kind": "human",
+      "actor": "用户",
+      "label": "审阅镜头",
+      "text": "用户调整可修改镜头的取舍，或在分析完成后确认选择。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s8",
+          "when": "审阅决定通过核对"
+        },
+        {
+          "to": "s9",
+          "when": "版本冲突、结果未完成或决定无效"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/media_review.py",
+          "symbol": "MediaReview.decide",
+          "lines": "253-253",
+          "sha256": "ea6647c078b8c2120f6e2803659732a888e71823cb2c04bf2bd3a7357ba34a15",
+          "label": "保存镜头决定",
+          "note": "版本变化、结果未完成或不可修改的镜头会被拒绝。",
+          "span_sha256": "b06c1bb07c798a7563272845b211a218260078e665b9d4226342db32a0d0d370"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_studio_review.py",
+          "symbol": "test_merge_cas_confirmation_and_invalidation",
+          "lines": "114-114",
+          "sha256": "a5105c76c62c6fbe6126be1e529262592aea254159e5c9e5cfd5f208e1d7fcf6",
+          "label": "核对镜头确认",
+          "note": "未完成和版本冲突不能确认或覆盖，修改后确认失效。",
+          "span_sha256": "5756c6bcefb4419b306be5e9af3135ec66ac9db8cc1b14841842c82a74282348"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s8",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "返回审阅结果",
+      "text": "系统保存决定并返回最新选择和确认状态。",
+      "inputs": [],
+      "outputs": [
+        "out-result"
+      ],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/media_review.py",
+          "symbol": "MediaReview.decide",
+          "lines": "253-253",
+          "sha256": "ea6647c078b8c2120f6e2803659732a888e71823cb2c04bf2bd3a7357ba34a15",
+          "label": "保存镜头决定",
+          "note": "修改选择会清除先前确认。",
+          "span_sha256": "b06c1bb07c798a7563272845b211a218260078e665b9d4226342db32a0d0d370"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s9",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "返回处理失败",
+      "text": "启动或审阅未通过检查时，系统停止该操作并返回原因。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/review_jobs.py",
+          "symbol": "ReviewJobs.shots",
+          "lines": "29-29",
+          "sha256": "6b22591b3c47a581cc360039870fabf26453e47ee31efe934a40e575bb58fa97",
+          "label": "启动镜头挑选",
+          "note": "已有任务运行或环境不可用时拒绝启动。",
+          "span_sha256": "c6ebfb9fccc085cf41bc2f05a50e9c147fa3cb3f67961d5a3bed9802b31df426"
+        },
+        {
+          "type": "source",
+          "path": "studio/media_review.py",
+          "symbol": "MediaReview.decide",
+          "lines": "253-253",
+          "sha256": "ea6647c078b8c2120f6e2803659732a888e71823cb2c04bf2bd3a7357ba34a15",
+          "label": "保存镜头决定",
+          "note": "版本变化、结果未完成或不可修改的镜头会被拒绝。",
+          "span_sha256": "b06c1bb07c798a7563272845b211a218260078e665b9d4226342db32a0d0d370"
+        }
+      ],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "2130826dfffca9ca1b6b6ac0c1267a4252c8f691",
+    "at": "2026-11-29T18:23:32.298812Z"
+  }
+}

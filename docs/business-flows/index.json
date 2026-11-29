@@ -206,7 +206,7 @@
       "title": "筛选与恢复素材",
       "summary": "用户查看删除建议，确认后移入回收站并可按回执恢复。",
       "trigger": "用户",
-      "status": "listed",
+      "status": "drafted",
       "sources": {
         "contract": "unchecked",
         "source": "partial",
@@ -214,14 +214,14 @@
         "doc": "unchecked",
         "receipt": "unchecked"
       },
-      "file": null
+      "file": "media-delete.flow.json"
     },
     {
       "id": "shot-selection",
       "title": "筛选与审阅镜头",
       "summary": "系统分析镜头并由用户审阅和决定取舍。",
       "trigger": "用户",
-      "status": "listed",
+      "status": "drafted",
       "sources": {
         "contract": "unchecked",
         "source": "partial",
@@ -229,14 +229,14 @@
         "doc": "unchecked",
         "receipt": "unchecked"
       },
-      "file": null
+      "file": "shot-selection.flow.json"
     },
     {
       "id": "music-import",
       "title": "导入与分析音乐",
       "summary": "用户导入音乐，系统建立曲库并分析音乐信息。",
       "trigger": "用户",
-      "status": "listed",
+      "status": "drafted",
       "sources": {
         "contract": "unchecked",
         "source": "partial",
@@ -244,7 +244,7 @@
         "doc": "unchecked",
         "receipt": "unchecked"
       },
-      "file": null
+      "file": "music-import.flow.json"
     },
     {
       "id": "roughcut-arrange",

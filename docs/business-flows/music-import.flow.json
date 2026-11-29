@@ -1,0 +1,380 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "music-import",
+  "title": "导入与分析音乐",
+  "summary": "用户导入音乐，系统建立曲库并分析音乐信息。",
+  "trigger": {
+    "who": "用户",
+    "text": "用户提交音乐链接或选择本机音乐文件夹。"
+  },
+  "inputs": [
+    {
+      "id": "in-request",
+      "text": "音乐链接或本机音频文件夹。",
+      "evidence": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out-result",
+      "text": "曲库、导入结果和音乐分析状态。",
+      "evidence": []
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap-process",
+      "text": "曲目入库、去重和音乐分析。",
+      "evidence": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "kind": "start",
+      "actor": "用户",
+      "label": "提交音乐",
+      "text": "用户提交音乐链接或选择本机音乐文件夹。",
+      "inputs": [
+        "in-request"
+      ],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/review_jobs.py",
+          "symbol": "ReviewJobs.import_music",
+          "lines": "88-88",
+          "sha256": "6b22591b3c47a581cc360039870fabf26453e47ee31efe934a40e575bb58fa97",
+          "label": "导入音乐任务",
+          "note": "接收链接或用户主目录内的文件夹。",
+          "span_sha256": "a4482164a03722d38a210b94610df1d7cb57029feffee3ab463191bf754c4c29"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s2",
+      "kind": "check",
+      "actor": "系统",
+      "label": "检查来源",
+      "text": "系统检查文件夹位置或链接格式，并建立后台导入任务。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s3",
+          "when": "来源有效"
+        },
+        {
+          "to": "s9",
+          "when": "来源无效"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/review_jobs.py",
+          "symbol": "ReviewJobs.import_music",
+          "lines": "88-88",
+          "sha256": "6b22591b3c47a581cc360039870fabf26453e47ee31efe934a40e575bb58fa97",
+          "label": "导入音乐任务",
+          "note": "无效来源直接拒绝。",
+          "span_sha256": "a4482164a03722d38a210b94610df1d7cb57029feffee3ab463191bf754c4c29"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s3",
+      "kind": "read",
+      "actor": "系统",
+      "label": "读取音乐",
+      "text": "系统逐个读取文件夹里的音频，或解析并下载链接音乐。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s4",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/video_tools/import_music.py",
+          "symbol": "import_folder",
+          "lines": "44-44",
+          "sha256": "6fb21309998115b0440a25d5ec7e2c28b6d0a092a84f14da07db30312208749c",
+          "label": "读取文件夹音乐",
+          "note": "逐项导入并记录单项失败。",
+          "span_sha256": "4fd2e93d9c8db7953592137223fd1f65d6afcfb01fcf81a71f567d4c1d87fb3c"
+        },
+        {
+          "type": "source",
+          "path": "scripts/music_library/library.py",
+          "symbol": "MusicLibrary.import_link",
+          "lines": "120-120",
+          "sha256": "c1abef5be8415d2cfd040b00b0c8e84105dbdd66fda0d8002f79d516d0f32f3c",
+          "label": "解析链接音乐",
+          "note": "检查已有曲目和尝试记录，再解析或下载音乐。",
+          "span_sha256": "c6726f4c36acc96317806cbeab553de6b54945300ed33bec1d2189bcc307ff87"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s4",
+      "kind": "check",
+      "actor": "系统",
+      "label": "核对曲目",
+      "text": "系统按来源和内容检查重复，并测量音频；试听片段不入库。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s5",
+          "when": "是符合要求的新曲目"
+        },
+        {
+          "to": "s6",
+          "when": "曲目内容已在库里"
+        },
+        {
+          "to": "s9",
+          "when": "音频不符合入库要求"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/music_library/library.py",
+          "symbol": "MusicLibrary._store",
+          "lines": "188-188",
+          "sha256": "c1abef5be8415d2cfd040b00b0c8e84105dbdd66fda0d8002f79d516d0f32f3c",
+          "label": "核对并保存曲目",
+          "note": "相同内容合并来源，时长不符时拒绝入库。",
+          "span_sha256": "279dc33e957cffcd425934dd17dd321e6376a804efc7bcf852dafce98785fc34"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_music_library.py",
+          "symbol": "test_duration_mismatch_cannot_import_preview",
+          "lines": "345-345",
+          "sha256": "8c238e4e3a9169f8e56b68fdd31355ba7a8575da58b48e3308841d32b63d3e4d",
+          "label": "阻止试听片段入库",
+          "note": "音频时长不符时拒绝入库。",
+          "span_sha256": "f2ac9bbb3bbf4fa3ca709305c4a4722c814e3d121eaba4faece35d83c0cd2821"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_music_library.py",
+          "symbol": "test_same_hash_keeps_one_track_with_all_sources",
+          "lines": "145-145",
+          "sha256": "8c238e4e3a9169f8e56b68fdd31355ba7a8575da58b48e3308841d32b63d3e4d",
+          "label": "合并重复曲目来源",
+          "note": "相同音频只保留一首并记录各来源。",
+          "span_sha256": "e6817868712ed826b2cac837b9824a8049b5cfe73fb8758542fba29120f82fb8"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s5",
+      "kind": "write",
+      "actor": "系统",
+      "label": "保存曲目",
+      "text": "系统保存音频和曲目信息，索引写入失败时回滚新目录。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s6",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/music_library/library.py",
+          "symbol": "MusicLibrary._store",
+          "lines": "188-188",
+          "sha256": "c1abef5be8415d2cfd040b00b0c8e84105dbdd66fda0d8002f79d516d0f32f3c",
+          "label": "核对并保存曲目",
+          "note": "曲目与索引作为一次入库处理。",
+          "span_sha256": "279dc33e957cffcd425934dd17dd321e6376a804efc7bcf852dafce98785fc34"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s6",
+      "kind": "write",
+      "actor": "系统",
+      "label": "安排分析",
+      "text": "系统将缺少分析的曲目排队，合并重复的分析请求。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s7",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/music_analysis.py",
+          "symbol": "AnalysisQueue.enqueue",
+          "lines": "270-270",
+          "sha256": "451b96cd63ca0884a8a9ca953dd5a51a1ade48449b6fa4f3a38d46daa2a47a29",
+          "label": "安排音乐分析",
+          "note": "同一曲目的待办可合并，避免重复执行。",
+          "span_sha256": "a34156d841de770e6cffb8b3d0c301a14a3fc94c0a29319745064d35a9406a74"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_r223_music_analysis.py",
+          "symbol": "test_queue_serial_dedup_status_and_partial_reanalysis",
+          "lines": "190-190",
+          "sha256": "9d04970ddd2061e3a3789b5865a25e790ee0bb8075506da3c3b2d68c798d03fd",
+          "label": "合并重复分析",
+          "note": "测试排队去重和部分重分析。",
+          "span_sha256": "bf45b2c0aed99527554663587b3c56c05704c11b8b6c42473fe9fa5024a39a64"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s7",
+      "kind": "check",
+      "actor": "系统",
+      "label": "分析音乐",
+      "text": "系统解码音频，分别分析节拍和标签并记录结果或失败。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s8",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/music_analysis/worker.py",
+          "symbol": "process",
+          "lines": "168-168",
+          "sha256": "36f02e75023cd05fa0d10436d503bb5278a0dd38ec674e10e4a436668ccf8532",
+          "label": "分析音乐内容",
+          "note": "音频不可读或分析失败时保留失败状态。",
+          "span_sha256": "59c2beff1473a856b05b49d092f9e10a3699d09520ae5f74ec5c8739638876bb"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s8",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "展示音乐",
+      "text": "系统展示导入结果、曲目信息及分析状态。",
+      "inputs": [],
+      "outputs": [
+        "out-result"
+      ],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/media_review.py",
+          "symbol": "MediaReview.tracks",
+          "lines": "342-342",
+          "sha256": "ea6647c078b8c2120f6e2803659732a888e71823cb2c04bf2bd3a7357ba34a15",
+          "label": "展示音乐分析",
+          "note": "读取已保存分析并叠加排队状态。",
+          "span_sha256": "5bdddd482560229fbd9bff0dff6957639a49f815ec1a0370d674a6fffba409e8"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s9",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "返回导入失败",
+      "text": "来源无效或音频不符合入库要求时，系统停止对应导入并返回原因。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "studio/review_jobs.py",
+          "symbol": "ReviewJobs.import_music",
+          "lines": "88-88",
+          "sha256": "6b22591b3c47a581cc360039870fabf26453e47ee31efe934a40e575bb58fa97",
+          "label": "导入音乐任务",
+          "note": "无效来源直接拒绝。",
+          "span_sha256": "a4482164a03722d38a210b94610df1d7cb57029feffee3ab463191bf754c4c29"
+        },
+        {
+          "type": "source",
+          "path": "scripts/music_library/library.py",
+          "symbol": "MusicLibrary._store",
+          "lines": "188-188",
+          "sha256": "c1abef5be8415d2cfd040b00b0c8e84105dbdd66fda0d8002f79d516d0f32f3c",
+          "label": "核对并保存曲目",
+          "note": "相同内容合并来源，时长不符时拒绝入库。",
+          "span_sha256": "279dc33e957cffcd425934dd17dd321e6376a804efc7bcf852dafce98785fc34"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_music_library.py",
+          "symbol": "test_duration_mismatch_cannot_import_preview",
+          "lines": "345-345",
+          "sha256": "8c238e4e3a9169f8e56b68fdd31355ba7a8575da58b48e3308841d32b63d3e4d",
+          "label": "阻止试听片段入库",
+          "note": "音频时长不符时拒绝入库。",
+          "span_sha256": "f2ac9bbb3bbf4fa3ca709305c4a4722c814e3d121eaba4faece35d83c0cd2821"
+        }
+      ],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "2130826dfffca9ca1b6b6ac0c1267a4252c8f691",
+    "at": "2026-11-29T18:23:32.298812Z"
+  }
+}

@@ -1,0 +1,411 @@
+{
+  "schema": "bflow.flow/v1",
+  "id": "media-delete",
+  "title": "筛选与恢复素材",
+  "summary": "用户查看删除建议，确认后移入回收站并可按回执恢复。",
+  "trigger": {
+    "who": "用户",
+    "text": "用户请求查看项目素材的删除建议。"
+  },
+  "inputs": [
+    {
+      "id": "in-request",
+      "text": "项目素材清单与用户选中的候选。",
+      "evidence": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out-result",
+      "text": "回收回执、待处理项目及恢复结果。",
+      "evidence": []
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap-process",
+      "text": "生成建议、可恢复回收和核验。",
+      "evidence": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "kind": "start",
+      "actor": "用户",
+      "label": "发起筛选",
+      "text": "用户请求查看项目素材的删除建议。",
+      "inputs": [
+        "in-request"
+      ],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s2",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/media_ops/media_delete_recommendations.py",
+          "symbol": "generate_delete_recommendations",
+          "lines": "194-194",
+          "sha256": "9c82ce29f20811865a488a4f8fe427396cdfb18309730d34a6e11c01de8e4375",
+          "label": "生成删除建议",
+          "note": "从素材清单生成可供审阅的候选。",
+          "span_sha256": "796b210d28dce63e209424658bf1da211cf7c92c483a1e3666e8f923f53a861f"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s2",
+      "kind": "read",
+      "actor": "系统",
+      "label": "读取素材",
+      "text": "系统读取素材清单和可核对的内容信息。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s3",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/media_ops/media_delete_recommendations.py",
+          "symbol": "generate_delete_recommendations",
+          "lines": "194-194",
+          "sha256": "9c82ce29f20811865a488a4f8fe427396cdfb18309730d34a6e11c01de8e4375",
+          "label": "生成删除建议",
+          "note": "缺少内容摘要的素材不会成为候选。",
+          "span_sha256": "796b210d28dce63e209424658bf1da211cf7c92c483a1e3666e8f923f53a861f"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s3",
+      "kind": "check",
+      "actor": "系统",
+      "label": "生成建议",
+      "text": "系统按损坏、低清代理、重复内容和过短视频生成建议。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s4",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/media_ops/media_delete_recommendations.py",
+          "symbol": "generate_delete_recommendations",
+          "lines": "194-194",
+          "sha256": "9c82ce29f20811865a488a4f8fe427396cdfb18309730d34a6e11c01de8e4375",
+          "label": "生成删除建议",
+          "note": "每个候选保留理由和素材证据。",
+          "span_sha256": "796b210d28dce63e209424658bf1da211cf7c92c483a1e3666e8f923f53a861f"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s4",
+      "kind": "human",
+      "actor": "用户",
+      "label": "确认候选",
+      "text": "用户审阅建议并选出要移入回收站的素材，再进行二次确认。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [
+        {
+          "to": "s5",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/media_ops/media_delete_recommendations.py",
+          "symbol": "confirm_delete_selection",
+          "lines": "333-333",
+          "sha256": "9c82ce29f20811865a488a4f8fe427396cdfb18309730d34a6e11c01de8e4375",
+          "label": "确认删除候选",
+          "note": "只记录选中的候选及其证据，不在此步移动文件。",
+          "span_sha256": "821ecb0dbec391965c2962fc9851b200c750f791de5ef43f9c14ff66416a4f98"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s5",
+      "kind": "check",
+      "actor": "系统",
+      "label": "核对素材",
+      "text": "系统检查确认、可恢复能力、素材位置和内容是否仍与候选一致。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s6",
+          "when": "确认和素材核对通过"
+        },
+        {
+          "to": "s11",
+          "when": "确认缺失或素材核对失败"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/media_ops/media_trash_flow.py",
+          "symbol": "MediaTrashFlow.trash_confirmed_candidates",
+          "lines": "535-535",
+          "sha256": "cbd61a08185c26be48c4a774eaea56d794db33e233d87a1e539763bf3825e4d6",
+          "label": "回收确认素材",
+          "note": "移动前逐项核实，二次确认缺失时停止。",
+          "span_sha256": "df3168b8d39a998c7e8fbca5bad92b24ed25cd7d5c6d510276e4f1d5a3aad9f7"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_media_trash_flow.py",
+          "symbol": "MediaTrashFlowTests.test_unconfirmed_and_missing_second_confirmation_are_rejected",
+          "lines": "149-149",
+          "sha256": "95b9420d0ef44b9982102087e59bb714500c85b8a233c1d08daf6e063290dbc3",
+          "label": "拒绝未确认回收",
+          "note": "缺少确认时拒绝移动。",
+          "span_sha256": "0b415cfccb70ca69aa2566684f01cafdece8249a71309269b9361d5fbf67009c"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s6",
+      "kind": "write",
+      "actor": "系统",
+      "label": "移入回收站",
+      "text": "系统逐项移入系统回收站并核验，失败的项目记为待处理。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s7",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/media_ops/media_trash_flow.py",
+          "symbol": "MediaTrashFlow.trash_confirmed_candidates",
+          "lines": "535-535",
+          "sha256": "cbd61a08185c26be48c4a774eaea56d794db33e233d87a1e539763bf3825e4d6",
+          "label": "回收确认素材",
+          "note": "成功项生成回执；移动或核验失败保留待处理状态。",
+          "span_sha256": "df3168b8d39a998c7e8fbca5bad92b24ed25cd7d5c6d510276e4f1d5a3aad9f7"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_media_trash_flow.py",
+          "symbol": "MediaTrashFlowTests.test_post_move_verification_failure_is_pending",
+          "lines": "220-220",
+          "sha256": "95b9420d0ef44b9982102087e59bb714500c85b8a233c1d08daf6e063290dbc3",
+          "label": "保留待处理结果",
+          "note": "回收后核验失败不会记为成功。",
+          "span_sha256": "4557dc04db89ba7139297f3c8a423d9fd61b84a313f80618e8f5cf9610ecb672"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s7",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "交付回执",
+      "text": "系统返回成功回执和待处理项目，用户可凭回执发起恢复。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s8",
+          "when": "用户请求恢复成功回执"
+        },
+        {
+          "to": "s10",
+          "when": "用户暂不恢复"
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/media_ops/media_trash_flow.py",
+          "symbol": "MediaTrashFlow.trash_confirmed_candidates",
+          "lines": "535-535",
+          "sha256": "cbd61a08185c26be48c4a774eaea56d794db33e233d87a1e539763bf3825e4d6",
+          "label": "回收确认素材",
+          "note": "回执记录原位置和恢复所需信息。",
+          "span_sha256": "df3168b8d39a998c7e8fbca5bad92b24ed25cd7d5c6d510276e4f1d5a3aad9f7"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s8",
+      "kind": "write",
+      "actor": "系统",
+      "label": "恢复素材",
+      "text": "用户请求恢复时，系统检查回执和目标位置，恢复后核验内容。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [
+        {
+          "to": "s9",
+          "when": null
+        }
+      ],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/media_ops/media_trash_flow.py",
+          "symbol": "MediaTrashFlow.restore_receipt",
+          "lines": "676-676",
+          "sha256": "cbd61a08185c26be48c4a774eaea56d794db33e233d87a1e539763bf3825e4d6",
+          "label": "恢复回收素材",
+          "note": "目标被占或恢复核验失败时记为待处理。",
+          "span_sha256": "58690a2c7ffdfe9fb8be89e0f06bf7604e863a7dbb00dbd2d0d0829e534ece41"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_media_trash_flow.py",
+          "symbol": "MediaTrashFlowTests.test_restore_verification_failure_is_pending",
+          "lines": "263-263",
+          "sha256": "95b9420d0ef44b9982102087e59bb714500c85b8a233c1d08daf6e063290dbc3",
+          "label": "保留恢复待处理",
+          "note": "恢复核验失败时保留待处理状态。",
+          "span_sha256": "34e3a36cf8a21e33640a4f16655cb7a828dde9d725b5c3b371e1cf776963b259"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s9",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "返回恢复结果",
+      "text": "系统返回恢复成功或仍待处理的结果。",
+      "inputs": [],
+      "outputs": [
+        "out-result"
+      ],
+      "capabilities": [
+        "cap-process"
+      ],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/media_ops/media_trash_flow.py",
+          "symbol": "MediaTrashFlow.restore_receipt",
+          "lines": "676-676",
+          "sha256": "cbd61a08185c26be48c4a774eaea56d794db33e233d87a1e539763bf3825e4d6",
+          "label": "恢复回收素材",
+          "note": "只有核验通过才记录恢复成功。",
+          "span_sha256": "58690a2c7ffdfe9fb8be89e0f06bf7604e863a7dbb00dbd2d0d0829e534ece41"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s10",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "保留回收结果",
+      "text": "系统保留成功回执和待处理结果，供用户之后查看。",
+      "inputs": [],
+      "outputs": [
+        "out-result"
+      ],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/media_ops/media_trash_flow.py",
+          "symbol": "MediaTrashFlow.trash_confirmed_candidates",
+          "lines": "535-535",
+          "sha256": "cbd61a08185c26be48c4a774eaea56d794db33e233d87a1e539763bf3825e4d6",
+          "label": "回收确认素材",
+          "note": "回执记录原位置和恢复所需信息。",
+          "span_sha256": "df3168b8d39a998c7e8fbca5bad92b24ed25cd7d5c6d510276e4f1d5a3aad9f7"
+        }
+      ],
+      "plan_vs_code": null
+    },
+    {
+      "id": "s11",
+      "kind": "deliver",
+      "actor": "系统",
+      "label": "返回核对失败",
+      "text": "确认或素材核对失败，系统停止本次回收并返回原因。",
+      "inputs": [],
+      "outputs": [],
+      "capabilities": [],
+      "next": [],
+      "evidence": [
+        {
+          "type": "source",
+          "path": "scripts/media_ops/media_trash_flow.py",
+          "symbol": "MediaTrashFlow.trash_confirmed_candidates",
+          "lines": "535-535",
+          "sha256": "cbd61a08185c26be48c4a774eaea56d794db33e233d87a1e539763bf3825e4d6",
+          "label": "回收确认素材",
+          "note": "移动前逐项核实，二次确认缺失时停止。",
+          "span_sha256": "df3168b8d39a998c7e8fbca5bad92b24ed25cd7d5c6d510276e4f1d5a3aad9f7"
+        },
+        {
+          "type": "test",
+          "path": "tests/test_media_trash_flow.py",
+          "symbol": "MediaTrashFlowTests.test_unconfirmed_and_missing_second_confirmation_are_rejected",
+          "lines": "149-149",
+          "sha256": "95b9420d0ef44b9982102087e59bb714500c85b8a233c1d08daf6e063290dbc3",
+          "label": "拒绝未确认回收",
+          "note": "缺少确认时拒绝移动。",
+          "span_sha256": "0b415cfccb70ca69aa2566684f01cafdece8249a71309269b9361d5fbf67009c"
+        }
+      ],
+      "plan_vs_code": null,
+      "outcome": "failure"
+    }
+  ],
+  "unreadable": [],
+  "captured": {
+    "commit": "2130826dfffca9ca1b6b6ac0c1267a4252c8f691",
+    "at": "2026-11-29T18:23:32.298812Z"
+  }
+}
