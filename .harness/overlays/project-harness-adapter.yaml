@@ -115,3 +115,9 @@ reuse_ownership:
     rule: bg-queue
     scope: [scripts, studio]
     exceptions: []
+
+# 例外：HE 登记表 2026-11-28 已把来源分支改成 dev（7d512013c），本仓库 dev 与 main 尚分叉，日常仍在 main；迁完 dev 后删掉这条并把 branches.integration 改成 dev。
+exceptions:
+  - field: release.source_branch
+    value: dev
+    reason: 登记表先改成 dev，迁移未完成前集成和发布仍在 main
