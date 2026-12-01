@@ -99,3 +99,7 @@ scripts/quality/test_pruning.py
 !scripts/direct_video/shot_recipes/**/*.png
 !scripts/direct_video/shot_recipes/**/*.jpg
 !scripts/direct_video/shot_recipes/**/*.webp
+
+# 验收卡证据档案室（本机保留，不进 git；HE_R337）
+acceptance/human/*/*/evidence/
+acceptance/requests/*/*/evidence/
