@@ -43,6 +43,17 @@ const widths = JSON.parse(process.env.NFD_AUDIT_WIDTHS || '[390, 768, 1440]');
 const minDesktopNavPx = Number(process.env.NFD_MIN_DESKTOP_NAV_PX || '14');
 const readingSelectors = JSON.parse(process.env.NFD_READING_SELECTORS || '[".prose",".reading","[data-role~=content]"]');
 
+const screenshotsDir = process.env.NFD_SCREENSHOTS_DIR || '';
+const screenshotWidths = new Set([390, 1440]);
+const screenshotStates = new Set([
+  'studio-home',
+  'studio-project-detail',
+  'studio-project-detail-direct',
+  'studio-settings',
+  'studio-settings-diagnostics',
+  'studio-setup',
+]);
+
 const { chromium } = await import(pathToFileURL(pwPath).href);
 const launchOpts = { headless: true };
 if (browserExe) launchOpts.executablePath = browserExe;
@@ -52,17 +63,22 @@ const pageErrors = [];
 const failedRequests = [];
 const checks = [];
 const allViolations = [];
+const capturedScreenshots = [];
 
 async function waitViewReady(page, prefix, selector) {
   await page.waitForFunction(
     ([expPrefix, sel]) => {
-      const main = document.querySelector('.main');
-      const state = main ? (main.dataset.designState || '') : '';
-      const root = document.querySelector('#review-screen');
-      if (!root || !state.startsWith(expPrefix)) return false;
+      if (expPrefix) {
+        const main = document.querySelector('.main');
+        const state = main ? (main.dataset.designState || '') : '';
+        const root = document.querySelector('#review-screen');
+        if (!root || !state.startsWith(expPrefix)) return false;
+      }
       const target = document.querySelector(sel);
       if (!target) return false;
-      const text = (root.textContent || '').trim();
+      const st = getComputedStyle(target);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const text = (target.textContent || '').trim();
       return Boolean(text);
     },
     [prefix, selector],
@@ -87,13 +103,26 @@ async function probeCurrent(page, state, width) {
           violations: [{ code: 'E_HIERARCHY_UNREADABLE', rule: 'R-H0', state: stateName, message: 'hierarchy_probe.js 未挂载' }],
         };
       }
-      return window.typographyHierarchyProbe({
+      const out = window.typographyHierarchyProbe({
         root: document.body,
         state: stateName,
         viewportWidth: vw,
         minDesktopNavPx: minNav,
         readingSelectors: readSels,
       });
+      const overflowPx = Math.round(document.documentElement.scrollWidth - vw);
+      if (overflowPx > 1) {
+        out.violations = out.violations || [];
+        out.violations.push({
+          code: 'E_HIERARCHY_OVERFLOW',
+          rule: 'R-H5',
+          state: stateName,
+          message: `视口宽度 ${vw}px 下出现横向溢出 +${overflowPx}px`,
+          metrics: { viewportWidth: vw, scrollWidth: document.documentElement.scrollWidth, overflowPx },
+        });
+        out.ok = false;
+      }
+      return out;
     },
     { stateName: state, vw: width, minNav: minDesktopNavPx, readSels: readingSelectors }
   );
@@ -101,12 +130,18 @@ async function probeCurrent(page, state, width) {
   for (const v of res.violations || []) {
     allViolations.push({ ...v, state, viewportWidth: width });
   }
+  if (screenshotsDir && screenshotWidths.has(width) && screenshotStates.has(state)) {
+    const outFile = `${screenshotsDir}/${state}-${width}.png`;
+    await page.screenshot({ path: outFile, fullPage: false });
+    capturedScreenshots.push(outFile);
+  }
 }
 
 try {
   for (const width of widths) {
+    const height = width <= 480 ? 844 : 900;
     const context = await browser.newContext({
-      viewport: { width, height: 900 },
+      viewport: { width, height },
       deviceScaleFactor: 1,
       locale: 'zh-CN',
       timezoneId: 'Asia/Shanghai',
@@ -126,6 +161,12 @@ try {
     await waitViewReady(page, 'home', '[data-design-id="R208-HOME-recent"] [data-piece]');
     await probeCurrent(page, 'studio-home', width);
 
+    await page.locator('[data-new]').first().click();
+    await waitViewReady(page, '', '#project-dialog[open]');
+    await probeCurrent(page, 'studio-project-dialog', width);
+    await page.locator('#project-dialog [data-cancel-project]').first().click();
+    await page.waitForFunction(() => !document.querySelector('#project-dialog[open]'), { timeout: 5000 });
+
     const navTargets = [
       ['studio-inbox', 'inbox', 'inbox', '[data-design-id="R208-INBOX-empty"]'],
       ['studio-projects', 'projects', 'projects', '[data-design-id="R208-PROJECTS"]'],
@@ -139,11 +180,37 @@ try {
       await probeCurrent(page, stateId, width);
     }
 
+    await page.locator('.set-nav [data-set="doctor"]').click();
+    await waitViewReady(page, 'settings-doctor', '.dx-hero');
+    await probeCurrent(page, 'studio-settings-diagnostics', width);
+
+    await page.locator('[data-wizard]').click();
+    await waitViewReady(page, '', '[data-surface-panel="setup"]:not([hidden]) #wizard-panel');
+    await probeCurrent(page, 'studio-setup', width);
+    await page.locator('[data-surface-panel="setup"] [data-close-surface]').click();
+    await page.waitForFunction(() => document.querySelector('[data-surface-panel="setup"]')?.hidden === true, { timeout: 5000 });
+
+    await page.locator('.set-nav [data-set="account"]').click();
+    await waitViewReady(page, 'settings-account', '[data-pair]');
+    await page.locator('[data-pair]').click();
+    await waitViewReady(page, '', '[data-surface-panel="login"]:not([hidden]) #pair-form');
+    await probeCurrent(page, 'studio-login', width);
+    await page.locator('[data-surface-panel="login"] [data-close-surface]').click();
+    await page.waitForFunction(() => document.querySelector('[data-surface-panel="login"]')?.hidden === true, { timeout: 5000 });
+
     await page.locator('.nav [data-nav="home"]').click();
     await waitViewReady(page, 'home', '[data-design-id="R208-HOME-recent"] [data-piece]');
     await page.locator('[data-design-id="R208-HOME-recent"] [data-piece]').first().click();
     await waitViewReady(page, 'piece-', '[data-design-id="R208-STEPS"]');
     await probeCurrent(page, 'studio-project-detail', width);
+
+    await page.locator('[data-ptab="script"]').click();
+    await waitViewReady(page, 'piece-script', '[data-design-id="R208-PIECE-script"]:not([hidden])');
+    await probeCurrent(page, 'studio-project-detail-script', width);
+
+    await page.locator('[data-ptab="direct"]').click();
+    await waitViewReady(page, '', '[data-design-id="DV-STEPS"]');
+    await probeCurrent(page, 'studio-project-detail-direct', width);
 
     await context.close();
   }
@@ -153,7 +220,7 @@ try {
 
 writeFileSync(
   resultPath,
-  JSON.stringify({ checks, violations: allViolations, pageErrors, failedRequests }, null, 2)
+  JSON.stringify({ checks, violations: allViolations, pageErrors, failedRequests, capturedScreenshots }, null, 2)
 );
 """
 
@@ -174,6 +241,7 @@ def run_studio_hierarchy_check(
     *,
     contract_path: Path = DEFAULT_CONTRACT_PATH,
     out_path: Path | None = None,
+    screenshots_dir: Path | None = None,
     port: int = 0,
 ) -> dict[str, Any]:
     """Run R-H1 ~ R-H5 hierarchy probe against isolated demo Studio views."""
@@ -183,6 +251,12 @@ def run_studio_hierarchy_check(
     widths, min_nav, reading_selectors = _load_contract_probe_settings(contract_path)
     node_bin, pw_module = _resolve_node_and_playwright()
     browser_exe = _resolve_browser_executable()
+
+    resolved_shots = ""
+    if screenshots_dir is not None:
+        shots_path = screenshots_dir.expanduser().resolve()
+        shots_path.mkdir(parents=True, exist_ok=True)
+        resolved_shots = str(shots_path)
 
     tmp_root = Path(tempfile.mkdtemp(prefix="pco-rh-probe-"))
     server_proc: subprocess.Popen[str] | None = None
@@ -207,6 +281,7 @@ def run_studio_hierarchy_check(
             "NFD_AUDIT_WIDTHS": json.dumps(widths),
             "NFD_MIN_DESKTOP_NAV_PX": str(min_nav),
             "NFD_READING_SELECTORS": json.dumps(reading_selectors),
+            "NFD_SCREENSHOTS_DIR": resolved_shots,
         }
         proc = subprocess.run(
             [node_bin, str(driver_path)],
@@ -226,6 +301,7 @@ def run_studio_hierarchy_check(
             )
         violations = list(raw.get("violations") or [])
         checks = list(raw.get("checks") or [])
+        captured_shots = list(raw.get("capturedScreenshots") or [])
         report: dict[str, Any] = {
             "schema": "typography-runtime-hierarchy/v1",
             "generatedAt": datetime.now(timezone.utc).isoformat(),
@@ -237,6 +313,7 @@ def run_studio_hierarchy_check(
             "checks": checks,
             "violations": violations,
             "errors": violations,
+            "screenshots": captured_shots,
         }
         if out_path is not None:
             resolved = out_path.expanduser().resolve()
@@ -254,6 +331,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run R-H1 ~ R-H5 typography hierarchy probe on Studio.")
     parser.add_argument("--contract", type=Path, default=DEFAULT_CONTRACT_PATH)
     parser.add_argument("--out", type=Path, help="Optional JSON report output path.")
+    parser.add_argument("--screenshots-dir", type=Path, help="Optional directory to save 390px/1440px PNGs.")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--allow-violations", action="store_true", help="Exit 0 even when violations are present (baseline capture).")
     args = parser.parse_args(argv)
@@ -261,6 +339,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         report = run_studio_hierarchy_check(
             contract_path=args.contract,
             out_path=args.out,
+            screenshots_dir=args.screenshots_dir,
             port=args.port,
         )
     except Exception as exc:

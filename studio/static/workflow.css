@@ -14,10 +14,10 @@
 .handoff .w-cut.w-gap{fill:color-mix(in srgb,var(--media-muted) 22%,transparent)}
 .handoff .lane .ph{position:absolute;top:0;bottom:0;width:2px;background:var(--ac)}
 .handoff .segs{position:relative;height:22px}
-.handoff .segs i{position:absolute;top:0;height:22px;border-left:1px solid var(--rule-2);font:11px var(--f-mo);color:var(--ink-3);padding-left:4px;font-style:normal;line-height:22px}
+.handoff .segs i{position:absolute;top:0;height:22px;border-left:1px solid var(--rule-2);font:var(--ty-label-size) var(--f-mo);color:var(--ink-3);padding-left:4px;font-style:normal;line-height:22px}
 .handoff .after{height:22px}
-.handoff .after .bar{position:absolute;inset:0 auto 0 0;background:var(--ac-2);border-radius:5px;display:flex;align-items:center;padding-left:8px;font:12px var(--f-mo);color:var(--ac-soft)}
-.handoff .ruler{position:relative;height:28px;font:11px var(--f-mo);color:var(--ink-5);margin:4px 0 0 74px}
+.handoff .after .bar{position:absolute;inset:0 auto 0 0;background:var(--ac-2);border-radius:5px;display:flex;align-items:center;padding-left:8px;font:var(--ty-label-size) var(--f-mo);color:var(--ac-soft)}
+.handoff .ruler{position:relative;height:28px;font:var(--ty-label-size) var(--f-mo);color:var(--ink-5);margin:4px 0 0 74px}
 .handoff .ruler span{position:absolute;transform:translateX(-50%)}
 .handoff .ruler span:first-child{transform:none}
 .handoff .ruler span:last-child{transform:translateX(-100%);top:12px}
@@ -69,9 +69,9 @@
 .handoff .sug{list-style:none;margin:0;padding:4px 8px}
 .handoff .sug li{display:grid;grid-template-columns:52px 62px minmax(0,1fr) max-content;gap:8px;align-items:center;padding:7px 8px;font-size:var(--ty-note-size);border-top:1px solid var(--rule)}
 .handoff .sug li:first-child{border-top:0}
-.handoff .sug .t{font:12px var(--f-mo);color:var(--ink-3)}
+.handoff .sug .t{font:var(--ty-label-size) var(--f-mo);color:var(--ink-3)}
 .handoff .len{white-space:nowrap}
-.handoff .sug .len{font:12px var(--f-mo);color:var(--ink-3);text-align:right}
+.handoff .sug .len{font:var(--ty-label-size) var(--f-mo);color:var(--ink-3);text-align:right}
 .handoff .sug i{--ink-4:var(--ink-3);white-space:nowrap;font-style:normal;font-size:var(--ty-label-size);padding:0 5px;border-radius:3px;background:var(--cut-bg);color:var(--cut);justify-self:start}
 .handoff .sug i.g{background:var(--raise);color:var(--ink-3)}
 .handoff .sug i.a{background:var(--ac-bg);color:var(--ac-soft)}
@@ -94,7 +94,7 @@
 .handoff .chk{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:var(--ty-body-size)}
 .handoff .chk li::before{content:"✓ ";color:var(--ok);font-weight:700}
 .handoff .mk{position:absolute;top:0;bottom:0;border-left:2px solid var(--ac);}
-.handoff .mk b{position:absolute;top:2px;left:3px;font:10px var(--f-mo);color:var(--ac-soft)}
+.handoff .mk b{position:absolute;top:2px;left:3px;font:var(--ty-label-size) var(--f-mo);color:var(--ac-soft)}
 .handoff [data-st][hidden]{display:none}
 .handoff .wide{grid-column:2/4}
 .handoff .work{align-items:start}
@@ -191,12 +191,12 @@
 .handoff .self-timeline h2{font-size:var(--ty-card-title-size);margin:0}
 .handoff .self-timeline header>span{margin-right:auto;color:var(--ink-3);font-size:var(--ty-label-size)}
 .handoff .edit-lane{display:flex;gap:3px;min-width:0;height:52px;background:var(--panel-2);align-items:stretch;border-radius:6px}
-.handoff .edit-clip{background:var(--ac-bg);color:var(--ac-soft);border:1px solid var(--ac-2);border-radius:5px;min-width:28px;font:12px var(--f-mo)}
+.handoff .edit-clip{background:var(--ac-bg);color:var(--ac-soft);border:1px solid var(--ac-2);border-radius:5px;min-width:28px;font:var(--ty-label-size) var(--f-mo)}
 .handoff .edit-clip[aria-pressed=true]{border-color:var(--ac)}
 .handoff .anim-edit{height:32px;position:relative;align-items:center;gap:0}
-.handoff .anim-edit span{position:absolute;top:4px;padding:5px 0;background:var(--ac-bg);color:var(--ink-2);border:1px dashed var(--ac-2);text-align:center;border-radius:4px;font:11px var(--f-mo)}
+.handoff .anim-edit span{position:absolute;top:4px;padding:5px 0;background:var(--ac-bg);color:var(--ink-2);border:1px dashed var(--ac-2);text-align:center;border-radius:4px;font:var(--ty-label-size) var(--f-mo)}
 .handoff .caption-edit{height:30px;align-items:center;gap:12px;padding:0 10px;color:var(--ink-2);font-size:var(--ty-label-size)}
-.handoff .edit-ruler{position:relative;height:18px;margin:10px 0 0 74px;font:12px var(--f-mo);color:var(--ink-3)}
+.handoff .edit-ruler{position:relative;height:18px;margin:10px 0 0 74px;font:var(--ty-label-size) var(--f-mo);color:var(--ink-3)}
 .handoff .edit-ruler span{position:absolute;transform:translateX(-50%)}
 .handoff .edit-ruler span:first-child{transform:none}
 .handoff .edit-ruler span:last-child{transform:translateX(-100%)}
@@ -255,7 +255,7 @@
 .handoff .cs-node{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .handoff .cs-node b{font-weight:600}
 .handoff .cs-node>span{color:var(--ink-3)}
-.handoff .cs-node a{font:12px var(--f-mo)}
+.handoff .cs-node a{font:var(--ty-label-size) var(--f-mo)}
 .handoff .cs-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:var(--ring-ok)}
 .handoff .cs-dot[data-tone=off]{background:var(--ink-4);box-shadow:none}
 .handoff .cs-link{width:22px;height:1px;background:var(--rule-2)}
@@ -287,12 +287,12 @@
 .handoff .mode-summary dd{margin:0;font-size:var(--ty-body-size);line-height:1.5;color:var(--ink)}
 .handoff .guide-step{position:relative}
 .handoff .guide-step>h2{gap:12px;padding:14px 16px;font-size:var(--ty-row-title-size);color:var(--ink)}
-.handoff .step-no{flex:0 0 26px;height:26px;display:grid;place-items:center;border-radius:50%;background:var(--ac-bg);border:1px solid var(--ac-2);color:var(--ac-soft);font:600 13px var(--f-mo)}
+.handoff .step-no{flex:0 0 26px;height:26px;display:grid;place-items:center;border-radius:50%;background:var(--ac-bg);border:1px solid var(--ac-2);color:var(--ac-soft);font:600 var(--ty-note-size) var(--f-mo)}
 .handoff .mode-main>.guide-step+.guide-step::before{content:"";position:absolute;left:28px;top:-19px;width:2px;height:18px;background:var(--ac-2)}
 .handoff .guide-cuts{gap:0}
 .handoff .guide-cuts li.cut-row{display:grid;grid-template-columns:max-content 104px minmax(0,1fr) max-content;align-items:center;gap:14px;min-height:44px;padding:7px 2px;border-bottom:1px solid var(--rule)}
 .handoff .tc{display:inline-flex;align-items:center;gap:2px}
-.handoff .tc code{padding:3px 8px;border-radius:6px;background:var(--panel-2);border:1px solid var(--rule-2);font:13px var(--f-mo);color:var(--ink)}
+.handoff .tc code{padding:3px 8px;border-radius:6px;background:var(--panel-2);border:1px solid var(--rule-2);font:var(--ty-note-size) var(--f-mo);color:var(--ink)}
 .handoff .icon-btn{width:28px;height:28px;display:grid;place-items:center;border-radius:6px;color:var(--ink-3)}
 .handoff .icon-btn:hover{background:var(--raise);color:var(--ink)}
 .handoff .icon-btn svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
@@ -303,19 +303,19 @@
 .handoff .cut-row .words{color:var(--ink-3)}
 .handoff .cut-row[data-kind=repetition] .words{text-decoration:line-through;text-decoration-color:currentColor;text-decoration-thickness:1px;opacity:.65}
 .handoff .cut-row[data-kind=review] .words{color:var(--ink-2)}
-.handoff .cut-row .len{text-align:right;font:12px var(--f-mo);color:var(--ink-3)}
+.handoff .cut-row .len{text-align:right;font:var(--ty-label-size) var(--f-mo);color:var(--ink-3)}
 .handoff [data-guide-all]>summary{padding:12px 2px 2px;color:var(--ac-soft);cursor:pointer;font-size:var(--ty-note-size)}
 .handoff .guide-step .guide-animations{grid-template-columns:150px minmax(0,1fr);gap:12px 16px;align-items:center}
 .handoff .guide-step .guide-animations dt{font-weight:600}
 .handoff .chip{display:inline-flex;gap:5px;align-items:baseline;padding:2px 8px;border-radius:6px;background:var(--panel-2);border:1px solid var(--rule-2);font-size:var(--ty-label-size);color:var(--ink-3)}
-.handoff .chip code{font:12.5px var(--f-mo);color:var(--ink)}
+.handoff .chip code{font:var(--ty-note-size) var(--f-mo);color:var(--ink)}
 .handoff .return-zone{text-align:center;padding:26px 18px;border:1.5px dashed var(--rule-2);background:var(--panel-2)}
 .handoff .return-zone::before{content:"";display:block;width:36px;height:36px;margin:0 auto 10px;border-radius:50%;background:var(--ac-bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2318727A' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 16V4M7 9l5-5 5 5M5 20h14'/%3E%3C/svg%3E") center/18px no-repeat}
 .handoff .return-zone h2{font-size:var(--ty-card-title-size)}
 .handoff .return-zone p{margin:0 auto 14px;max-width:100%;text-wrap:balance}
 .handoff .capabilities{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;margin:12px 0}
 .handoff .capabilities li.cap{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border:1px solid var(--rule);border-radius:var(--r-pill);background:var(--panel-2);box-shadow:none;color:var(--ink-2);font-size:var(--ty-label-size);line-height:1.4;white-space:nowrap}
-.handoff .capabilities li.cap::before{flex:0 0 11px;font:700 11.5px var(--f-mo);text-align:center}
+.handoff .capabilities li.cap::before{flex:0 0 11px;font:700 var(--ty-label-size) var(--f-mo);text-align:center}
 .handoff .cap[data-cap=ok]{background:var(--panel);border-color:var(--rule-2)}
 .handoff .cap[data-cap=ok]::before{content:"✓";color:var(--ok)}
 .handoff .capabilities li.cap[data-cap=no]{background:transparent;border-style:dashed;border-color:var(--rule);color:var(--ink-3)}
@@ -324,7 +324,7 @@
 .handoff .cap[data-cap=pending]::before{content:"?";color:var(--warn)}
 .handoff .cap[data-cap=note]::before{content:"·";color:var(--ink-3)}
 .handoff .capabilities li.cap small{color:var(--ink-3);font-size:var(--ty-label-size)}
-.handoff .software-option .license{display:inline-block;margin:0;padding:2px 8px;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--rule);font:11.5px var(--f-mo);color:var(--ink-3)}
+.handoff .software-option .license{display:inline-block;margin:0;padding:2px 8px;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--rule);font:var(--ty-label-size) var(--f-mo);color:var(--ink-3)}
 .handoff .software-option .software-status{margin:0;font-size:var(--ty-note-size)}
 @media(max-width:1180px){
 .handoff .mode-body{grid-template-columns:1fr}
@@ -367,8 +367,8 @@
 .handoff .software-option{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name act" "status status" "lic lic" "caps caps" "links links";gap:6px 12px}}/* openfilm 内置剪辑器 */
 .handoff .nle{margin:0 24px 24px;display:grid;gap:12px}
 .handoff .nle-bar{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--rule);border-radius:10px;background:var(--panel)}
-.handoff .engine-badge{display:inline-flex;align-items:center;gap:8px;padding:4px 10px;border-radius:999px;background:var(--panel-2);border:1px solid var(--rule-2);font:600 12.5px var(--f-mo)}
-.handoff .engine-badge small{font:400 12px var(--f-ui);color:var(--ac-soft)}
+.handoff .engine-badge{display:inline-flex;align-items:center;gap:8px;padding:4px 10px;border-radius:999px;background:var(--panel-2);border:1px solid var(--rule-2);font:600 var(--ty-note-size) var(--f-mo)}
+.handoff .engine-badge small{font:400 var(--ty-label-size) var(--f-ui);color:var(--ac-soft)}
 .handoff .nle-tools{display:inline-flex;gap:2px;padding-left:8px;margin-left:4px;border-left:1px solid var(--rule-2)}
 .handoff .nle-tools .icon-btn:disabled{opacity:.35}
 .handoff .nle-sp{flex:1}
@@ -383,12 +383,12 @@
 .handoff .sug-row{display:grid;grid-template-columns:max-content auto 1fr auto;grid-template-areas:"tc tag len act" "words words words act";align-items:center;gap:4px 8px;padding:9px 14px;border-bottom:1px solid var(--rule)}
 .handoff .sug-row .tc{grid-area:tc}
 .handoff .sug-row .tag{grid-area:tag}
-.handoff .sug-row .len{grid-area:len;font:12px var(--f-mo);color:var(--ink-3)}
+.handoff .sug-row .len{grid-area:len;font:var(--ty-label-size) var(--f-mo);color:var(--ink-3)}
 .handoff .sug-row .words{grid-area:words;font-size:var(--ty-note-size);color:var(--ink-2);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .handoff .sug-row .sug-act{grid-area:act;display:grid;justify-items:end;gap:3px}
 .handoff .sug-row .st{font-size:var(--ty-label-size);color:var(--ink-3)}
 .handoff .sug-row .btn{padding:4px 10px;font-size:var(--ty-label-size)}
-.handoff .sug-row .tc code{padding:2px 6px;border-radius:5px;background:var(--panel-2);border:1px solid var(--rule-2);font:12px var(--f-mo)}
+.handoff .sug-row .tc code{padding:2px 6px;border-radius:5px;background:var(--panel-2);border:1px solid var(--rule-2);font:var(--ty-label-size) var(--f-mo)}
 .handoff .sug-row .tag{justify-self:start;padding:1px 8px;border-radius:999px;font-style:normal;font-size:var(--ty-label-size);white-space:nowrap;border:1px solid var(--rule-2);background:var(--panel-2);color:var(--ink-2)}
 .handoff .sug-row[data-kind=repetition] .tag{--ink-4:var(--ink-3);color:var(--cut);background:var(--cut-bg);border-color:var(--cut-line)}
 .handoff .sug-row[data-kind=review] .tag{color:var(--warn);background:var(--warn-bg);border-color:var(--warn-line)}
@@ -402,13 +402,13 @@
 .handoff .stage .preview-play{position:absolute;inset:auto;width:48px;height:48px;padding:0;display:grid;place-items:center;border-radius:50%;background:var(--media-scrim);border:1px solid color-mix(in srgb,var(--on-ac) 20%,transparent);color:var(--media-ink)}
 .handoff .stage .preview-play svg,.handoff .transport .play svg{width:18px;height:18px;fill:var(--media-ink);stroke:none}
 .handoff .stage-empty{color:var(--ink-3);font-size:var(--ty-note-size)}
-.handoff .transport{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--rule);font:12.5px var(--f-mo);color:var(--ink-3)}
+.handoff .transport{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--rule);font:var(--ty-note-size) var(--f-mo);color:var(--ink-3)}
 .handoff .transport b{color:var(--ink);font-weight:600}
-.handoff .transport small{font:12px var(--f-ui)}
+.handoff .transport small{font:var(--ty-label-size) var(--f-ui)}
 .handoff .nle-inspect dl{margin:0;padding:12px 14px;display:grid;gap:10px}
 .handoff .nle-inspect dt{font-size:var(--ty-label-size);color:var(--ink-3);margin-bottom:2px}
 .handoff .nle-inspect dd{margin:0;font-size:var(--ty-note-size);line-height:1.5}
-.handoff .nle-inspect code{font:12.5px var(--f-mo)}
+.handoff .nle-inspect code{font:var(--ty-note-size) var(--f-mo)}
 .handoff .nle-inspect .quiet{margin:auto 0 0;padding:10px 14px;border-top:1px solid var(--rule);font-size:var(--ty-label-size)}
 .handoff .nle-timeline{position:relative;padding:10px 12px 12px;border:1px solid var(--rule);border-radius:10px;background:var(--panel);--lane-x:78px}
 .handoff .nle-timeline>header{display:flex;align-items:center;gap:12px;margin-bottom:8px;font-size:var(--ty-note-size)}
@@ -419,7 +419,7 @@
 .handoff .lg.gap{background:color-mix(in srgb,var(--media-muted) 45%,transparent)}
 .handoff .lg.rev{border:1.5px dashed var(--warn)}
 .handoff .lg.done{background:var(--rule-2)}
-.handoff .nle-ruler{margin-left:var(--lane-x);height:16px;position:relative;font:11px var(--f-mo);color:var(--ink-3)}
+.handoff .nle-ruler{margin-left:var(--lane-x);height:16px;position:relative;font:var(--ty-label-size) var(--f-mo);color:var(--ink-3)}
 .handoff .nle-ruler>div{position:absolute;inset:0}
 .handoff .nle-ruler span{position:absolute;transform:translateX(-50%)}
 .handoff .nle-ruler span:first-child{transform:none}
@@ -428,11 +428,11 @@
 .handoff .trk{font-size:var(--ty-label-size);color:var(--ink-3);white-space:nowrap}
 .handoff .trk-lane{position:relative;height:26px;border-radius:5px;background:var(--panel-2)}
 .handoff .cue{position:absolute;top:3px;bottom:3px;padding:0 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border-radius:4px;background:var(--panel-2);border:1px solid var(--rule-2);font-size:var(--ty-label-size);line-height:18px;color:var(--ink-2)}
-.handoff .anim-block{position:absolute;top:3px;bottom:3px;display:grid;place-items:center;border-radius:4px;border:1px dashed var(--ac);background:var(--ac-bg);font:11px var(--f-mo);color:var(--ac-soft)}
+.handoff .anim-block{position:absolute;top:3px;bottom:3px;display:grid;place-items:center;border-radius:4px;border:1px dashed var(--ac);background:var(--ac-bg);font:var(--ty-label-size) var(--f-mo);color:var(--ac-soft)}
 .handoff .v1 .trk-lane{height:56px;overflow:hidden}
 .handoff .nle-wave{position:absolute;inset:0}
 .handoff .clips{position:absolute;inset:0}
-.handoff .clips .edit-clip{position:absolute;top:0;bottom:0;display:flex;align-items:flex-start;padding:3px 5px;background:transparent;border:1px solid var(--ac-2);border-radius:4px;color:var(--ac-soft);font:11px var(--f-mo);min-width:0}
+.handoff .clips .edit-clip{position:absolute;top:0;bottom:0;display:flex;align-items:flex-start;padding:3px 5px;background:transparent;border:1px solid var(--ac-2);border-radius:4px;color:var(--ac-soft);font:var(--ty-label-size) var(--f-mo);min-width:0}
 .handoff .clips .edit-clip[aria-pressed=true]{border:2px solid var(--ac);background:color-mix(in srgb,var(--ac) 8%,transparent)}
 .handoff .applied-cut{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,var(--rule-2) 0 4px,var(--raise) 4px 8px);z-index:1}
 .handoff .playhead{position:absolute;top:30px;bottom:10px;left:calc(12px + var(--lane-x) + (100% - 24px - var(--lane-x)) * var(--at,0));width:2px;background:var(--ac);border-radius:1px;z-index:2}

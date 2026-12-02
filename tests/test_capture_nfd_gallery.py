@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import re
+import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
@@ -344,7 +346,111 @@ def test_studio_hierarchy_probe_assets_and_report() -> None:
     assert report["ok"] is True
     assert report["violationCount"] == 0
     assert report["auditWidthsPx"] == [390, 768, 1440]
-    assert report["checksCount"] == 21
+    assert report["checksCount"] >= 39
+    probed_states = {c["state"] for c in report["checks"]}
+    for expected in (
+        "studio-home",
+        "studio-project-dialog",
+        "studio-inbox",
+        "studio-projects",
+        "studio-library",
+        "studio-music",
+        "studio-settings",
+        "studio-settings-diagnostics",
+        "studio-setup",
+        "studio-login",
+        "studio-project-detail",
+        "studio-project-detail-script",
+        "studio-project-detail-direct",
+    ):
+        assert expected in probed_states
+
+
+def test_studio_css_uses_typography_tokens_without_raw_px_or_antialiased() -> None:
+    css_files = sorted((REPO_ROOT / "studio/static").glob("*.css"))
+    assert len(css_files) == 7
+    raw_px_findings: list[str] = []
+    for path in css_files:
+        text = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S)
+        assert not re.search(r"-webkit-font-smoothing\s*:\s*antialiased", text), f"{path.name} has forbidden antialiased"
+        for m in re.finditer(r"\b(font-size|font)\s*:\s*([^;}{]+)", text):
+            prop, val = m.group(1), m.group(2).strip()
+            if path.name == "direct-shot-detail.css" and val == "var(--rv-marker-font,11.5px)":
+                continue
+            if re.search(r"\b\d+(?:\.\d+)?px\b", val):
+                raw_px_findings.append(f"{path.name}: {prop}:{val}")
+    assert raw_px_findings == [], f"Unexpected raw px typography declarations: {raw_px_findings}"
+    styles_css = (REPO_ROOT / "studio/static/styles.css").read_text(encoding="utf-8")
+    assert "var(--ty-font-family)" in styles_css
+
+
+def test_studio_hierarchy_probe_rejects_inverted_dom_via_playwright(tmp_path: Path) -> None:
+    import os
+    import qa.check_studio_hierarchy as hcheck
+
+    node_bin, pw_module = cap._resolve_node_and_playwright()
+    browser_exe = cap._resolve_browser_executable()
+    driver = tmp_path / "neg_probe.mjs"
+    driver.write_text(
+        """
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+const { chromium } = await import(pathToFileURL(process.env.PW_MOD).href);
+const browserExe = process.env.BROWSER_EXE || '';
+const probeSrc = readFileSync(process.env.PROBE_JS, 'utf8');
+const browser = await chromium.launch({ headless: true, ...(browserExe ? { executablePath: browserExe } : {}) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.setContent(`
+    <nav class="nav" style="font-size: 11px"><a href="#h" style="font-size: 11px">HomeNavItem</a></nav>
+    <main>
+      <header><h2>SmallPageHeader</h2></header>
+      <section><h3 class="section-title" style="font-size: 20px">BiggerInnerTitle</h3></section>
+    </main>
+  `);
+  await page.evaluate(() => { document.querySelector('header h2').style.fontSize = '12px'; });
+  await page.addScriptTag({ content: probeSrc });
+  const bad = await page.evaluate(() => window.typographyHierarchyProbe({ state: 'synthetic-bad', viewportWidth: 1440, minDesktopNavPx: 14 }));
+
+  await page.setContent(`
+    <nav class="nav" style="font-size: 14px"><a href="#h" style="font-size: 14px">HomeNavItem</a></nav>
+    <main>
+      <header><h2 style="font-size: 24px">ProperPageHeader</h2></header>
+      <section><h3 class="section-title" style="font-size: 16px">SmallerInnerTitle</h3></section>
+    </main>
+  `);
+  await page.addScriptTag({ content: probeSrc });
+  const good = await page.evaluate(() => window.typographyHierarchyProbe({ state: 'synthetic-good', viewportWidth: 1440, minDesktopNavPx: 14 }));
+  console.log(JSON.stringify({ bad, good }));
+} finally {
+  await browser.close();
+}
+""",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [node_bin, str(driver)],
+        env={
+            **os.environ,
+            "PW_MOD": pw_module,
+            "BROWSER_EXE": browser_exe or "",
+            "PROBE_JS": str(hcheck.PROBE_JS_PATH),
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    bad = payload["bad"]
+    good = payload["good"]
+    assert bad["ok"] is False
+    bad_codes = {v["code"] for v in bad["violations"]}
+    assert "E_HIERARCHY_HEADER_DOMINANCE" in bad_codes
+    assert "E_HIERARCHY_SHELL_PROPORTION" in bad_codes
+    assert good["ok"] is True
+    assert good["violations"] == []
 
 
 def test_studio_loads_and_serves_compiled_typography_tokens() -> None:

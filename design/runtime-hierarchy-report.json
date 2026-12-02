@@ -1,13 +1,13 @@
 {
   "schema": "typography-runtime-hierarchy/v1",
-  "generatedAt": "2026-12-02T08:33:02.229537+00:00",
-  "sourceCommit": "5c53a7877871395242ef8843e84bdfb4455c6889",
+  "generatedAt": "2026-12-02T12:30:20.728852+00:00",
+  "sourceCommit": "a14f07a0f62c3052e58a8b0216b62e7935317307",
   "auditWidthsPx": [
     390,
     768,
     1440
   ],
-  "checksCount": 21,
+  "checksCount": 39,
   "violationCount": 0,
   "ok": true,
   "checks": [
@@ -18,6 +18,12 @@
       "violationCount": 0
     },
     {
+      "state": "studio-project-dialog",
+      "viewportWidth": 390,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
       "state": "studio-inbox",
       "viewportWidth": 390,
       "ok": true,
@@ -48,7 +54,37 @@
       "violationCount": 0
     },
     {
+      "state": "studio-settings-diagnostics",
+      "viewportWidth": 390,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-setup",
+      "viewportWidth": 390,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-login",
+      "viewportWidth": 390,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
       "state": "studio-project-detail",
+      "viewportWidth": 390,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-project-detail-script",
+      "viewportWidth": 390,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-project-detail-direct",
       "viewportWidth": 390,
       "ok": true,
       "violationCount": 0
@@ -60,6 +96,12 @@
       "violationCount": 0
     },
     {
+      "state": "studio-project-dialog",
+      "viewportWidth": 768,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
       "state": "studio-inbox",
       "viewportWidth": 768,
       "ok": true,
@@ -90,7 +132,37 @@
       "violationCount": 0
     },
     {
+      "state": "studio-settings-diagnostics",
+      "viewportWidth": 768,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-setup",
+      "viewportWidth": 768,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-login",
+      "viewportWidth": 768,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
       "state": "studio-project-detail",
+      "viewportWidth": 768,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-project-detail-script",
+      "viewportWidth": 768,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-project-detail-direct",
       "viewportWidth": 768,
       "ok": true,
       "violationCount": 0
@@ -102,6 +174,12 @@
       "violationCount": 0
     },
     {
+      "state": "studio-project-dialog",
+      "viewportWidth": 1440,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
       "state": "studio-inbox",
       "viewportWidth": 1440,
       "ok": true,
@@ -132,12 +210,56 @@
       "violationCount": 0
     },
     {
+      "state": "studio-settings-diagnostics",
+      "viewportWidth": 1440,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-setup",
+      "viewportWidth": 1440,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-login",
+      "viewportWidth": 1440,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
       "state": "studio-project-detail",
+      "viewportWidth": 1440,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-project-detail-script",
+      "viewportWidth": 1440,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-project-detail-direct",
       "viewportWidth": 1440,
       "ok": true,
       "violationCount": 0
     }
   ],
   "violations": [],
-  "errors": []
+  "errors": [],
+  "screenshots": [
+    "/root/.photo-content-os/evidence/typography-v2-shots/studio-home-390.png",
+    "/root/.photo-content-os/evidence/typography-v2-shots/studio-settings-390.png",
+    "/root/.photo-content-os/evidence/typography-v2-shots/studio-settings-diagnostics-390.png",
+    "/root/.photo-content-os/evidence/typography-v2-shots/studio-setup-390.png",
+    "/root/.photo-content-os/evidence/typography-v2-shots/studio-project-detail-390.png",
+    "/root/.photo-content-os/evidence/typography-v2-shots/studio-project-detail-direct-390.png",
+    "/root/.photo-content-os/evidence/typography-v2-shots/studio-home-1440.png",
+    "/root/.photo-content-os/evidence/typography-v2-shots/studio-settings-1440.png",
+    "/root/.photo-content-os/evidence/typography-v2-shots/studio-settings-diagnostics-1440.png",
+    "/root/.photo-content-os/evidence/typography-v2-shots/studio-setup-1440.png",
+    "/root/.photo-content-os/evidence/typography-v2-shots/studio-project-detail-1440.png",
+    "/root/.photo-content-os/evidence/typography-v2-shots/studio-project-detail-direct-1440.png"
+  ]
 }
