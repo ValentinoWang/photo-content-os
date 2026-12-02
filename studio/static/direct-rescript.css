@@ -5,17 +5,17 @@
 .dv-direct .flow .fstep.dv-fstep-btn:hover .dv-step-edit{color:var(--ac)}
 .dv-direct .flow .fstep.dv-fstep-btn:focus-visible{outline:2px solid var(--ac);outline-offset:-2px}
 .dv-step-edit,.dv-step-lock{margin-left:auto;flex:none;font-style:normal;white-space:nowrap}
-.dv-step-edit{font-size:12px;color:var(--ac-soft)}
-.dv-step-lock{font-size:11px;color:var(--ink-3)}
+.dv-step-edit{font-size:var(--ty-label-size);color:var(--ac-soft)}
+.dv-step-lock{font-size:var(--ty-label-size);color:var(--ink-3)}
 /* 分镜脚本：和中台「分镜脚本」同一张表（镜头｜画面｜台词｜字幕 / 花字｜景别 · 运镜｜音乐 / 音效），占整行 */
 .dv-form header .dv-script-sub{display:block;margin-top:2px;font:12px var(--f-tx);color:var(--ink-3)}
 .dv-sb-src{margin:0;padding:8px 16px;border-bottom:1px solid var(--rule);background:var(--ac-bg);font:12.5px/1.6 var(--f-tx);color:var(--ink-2);display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
-.dv-sb-src .link{font-size:12.5px}
+.dv-sb-src .link{font-size:var(--ty-note-size)}
 .dv-sb-wrap{overflow-x:auto;border-bottom:1px solid var(--rule)}
 .dv-sb{width:100%;min-width:1100px;border-collapse:collapse;table-layout:fixed}
 .dv-sb col.c-t{width:76px}.dv-sb col.c-v{width:352px}.dv-sb col.c-sub{width:150px}.dv-sb col.c-cam{width:132px}.dv-sb col.c-aud{width:120px}
 .dv-sb th{background:var(--panel-2);color:var(--ink-3);font:500 12px var(--f-tx);text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);white-space:nowrap}
-.dv-sb th small{font-weight:400;font-size:11px;color:var(--ink-4);margin-left:4px}
+.dv-sb th small{font-weight:400;font-size:var(--ty-label-size);color:var(--ink-4);margin-left:4px}
 .dv-sb td{vertical-align:top;padding:8px 4px;border-left:1px solid var(--rule)}
 .dv-sb tr+tr td{border-top:1px solid var(--rule)}
 .dv-sb td.sb-t{border-left:0;padding:12px 10px}
@@ -53,10 +53,10 @@ td.sb-vc{position:relative}
 .dv-start .dv-style-wide,.dv-start .dv-genbar{grid-column:1/-1}
 .dv-style-wide{border:1px solid var(--rule);border-radius:8px;background:var(--panel)}
 .dv-sw-head{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px 16px;border-bottom:1px solid var(--rule)}
-.dv-sw-head h3{margin:0;font-size:14px}
+.dv-sw-head h3{margin:0;font-size:var(--ty-body-size)}
 .dv-sw-head p{margin:2px 0 0;font:12px var(--f-tx);color:var(--ink-3)}
 .dv-sw-head .seg{width:320px;grid-template-columns:repeat(2,1fr)}
-.dv-sw-head .seg button{font-size:12.5px}
+.dv-sw-head .seg button{font-size:var(--ty-note-size)}
 .dv-sw-head .seg button:disabled{color:var(--ink-5);cursor:not-allowed}
 .dv-sw-body{display:grid;grid-template-columns:minmax(0,1fr) 480px}
 .dv-sw-edit{padding:14px 16px 16px;border-right:1px solid var(--rule);display:flex;flex-direction:column;gap:8px;min-width:0}
@@ -107,7 +107,7 @@ td.sb-vc{position:relative}
 /* 全片设计一行：来源 + 两行带标题的「动作规矩」「不用」，去掉删除线 */
 .dv-design-src{font:12px var(--f-tx);color:var(--ink-3);white-space:nowrap}
 .dv-design-line{flex-basis:100%;min-width:0;display:flex;gap:12px;align-items:baseline;margin:0;font:12.5px/1.6 var(--f-tx);color:var(--ink)}
-.dv-design-line>em{flex:none;width:56px;font-style:normal;font-size:12px;color:var(--ink-3)}
+.dv-design-line>em{flex:none;width:56px;font-style:normal;font-size:var(--ty-label-size);color:var(--ink-3)}
 
 
 .dv-sw-card-empty{width:45px;height:80px;border:1px dashed var(--rule-2);border-radius:3px;background:var(--panel-2)}

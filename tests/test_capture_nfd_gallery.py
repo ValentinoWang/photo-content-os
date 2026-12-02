@@ -322,3 +322,82 @@ def test_write_package_from_raw_outputs_valid_json_and_png(tmp_path: Path) -> No
     assert manifest["records"][0]["id"] == "studio-home"
     assert (out_dir / manifest["records"][0]["file"]).is_file()
     assert steps["version"] == 1
+
+
+def test_studio_hierarchy_probe_assets_and_report() -> None:
+    import qa.check_studio_hierarchy as hcheck
+
+    assert hcheck.PROBE_JS_PATH.is_file()
+    probe_src = hcheck.PROBE_JS_PATH.read_text(encoding="utf-8")
+    assert "typographyHierarchyProbe" in probe_src
+    widths, min_nav, selectors = hcheck._load_contract_probe_settings(
+        REPO_ROOT / "design/typography-contract.json"
+    )
+    assert widths == [390, 768, 1440]
+    assert min_nav == 14
+    assert ".reading" in selectors
+
+    report = json.loads(
+        (REPO_ROOT / "design/runtime-hierarchy-report.json").read_text(encoding="utf-8")
+    )
+    assert report["schema"] == "typography-runtime-hierarchy/v1"
+    assert report["ok"] is True
+    assert report["violationCount"] == 0
+    assert report["auditWidthsPx"] == [390, 768, 1440]
+    assert report["checksCount"] == 21
+
+
+def test_studio_loads_and_serves_compiled_typography_tokens() -> None:
+    index_html = (REPO_ROOT / "studio/static/index.html").read_text(encoding="utf-8")
+    assert '<link rel="stylesheet" href="/typography-tokens.css">' in index_html
+    assert (REPO_ROOT / "design/generated/typography-tokens.css").is_file()
+
+    from studio.server import StudioApplication, serve  # noqa: F401
+    import threading
+    import urllib.request
+
+    with mock.patch("studio.server.SYSTEM_ROOT", REPO_ROOT):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = serve(state_dir=Path(tmp), host="127.0.0.1", port=0)
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                port = srv.server_address[1]
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/typography-tokens.css", timeout=5) as resp:
+                    assert resp.status == 200
+                    body = resp.read().decode("utf-8")
+                    assert "--ty-page-title-size" in body
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                thread.join(timeout=2)
+
+
+def test_studio_hierarchy_check_cleans_up_on_failure(tmp_path: Path) -> None:
+    import qa.check_studio_hierarchy as hcheck
+
+    created_tmp_dirs: list[Path] = []
+    real_mkdtemp = hcheck.tempfile.mkdtemp
+
+    def track_mkdtemp(*args: object, **kwargs: object) -> str:
+        path = Path(real_mkdtemp(*args, **kwargs))
+        created_tmp_dirs.append(path)
+        return str(path)
+
+    fake_proc = mock.MagicMock()
+    with (
+        mock.patch.object(hcheck.tempfile, "mkdtemp", side_effect=track_mkdtemp),
+        mock.patch.object(hcheck, "prepare_demo_environment", return_value=(tmp_path, tmp_path, {"id": "demo"})),
+        mock.patch.object(hcheck, "start_studio_server", return_value=(fake_proc, "http://127.0.0.1:49999")),
+        mock.patch.object(hcheck, "_resolve_node_and_playwright", return_value=("node", "pw")),
+        mock.patch.object(hcheck, "_resolve_browser_executable", return_value=None),
+        mock.patch.object(hcheck.subprocess, "run", return_value=mock.MagicMock(returncode=1, stderr="probe error", stdout="")),
+        mock.patch.object(hcheck, "stop_process") as mock_stop,
+    ):
+        with pytest.raises(RuntimeError, match="Playwright probe failed"):
+            hcheck.run_studio_hierarchy_check()
+
+    mock_stop.assert_called_once_with(fake_proc)
+    assert len(created_tmp_dirs) == 1
+    assert not created_tmp_dirs[0].exists()

@@ -3,13 +3,13 @@
   "project": "photo-content-os",
   "debtCounts": {
     "pixelWashedTokens": 0,
-    "rawFontSizes": 352,
+    "rawFontSizes": 43,
     "tailwindArbitraryFontSizes": 0,
     "webMixedUnitFiles": 0,
     "miniUniappMixedUnitFiles": 0,
     "fontSizeImportant": 0,
     "flutterTextThemeInversions": 0
   },
-  "totalDebt": 352,
-  "sha256": "b2b13040a9b9870d28d5fe9ba1c84caee71a70331bfd50a93946acaf0f98add8"
+  "totalDebt": 43,
+  "sha256": "68fd6560add8860570bf5a3405022792be3dd0a3ea1aff46bb221089de9fb257"
 }

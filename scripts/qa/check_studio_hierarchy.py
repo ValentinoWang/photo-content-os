@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Run DOM typography hierarchy probes (R-H1 ~ R-H5) on Studio across audit viewports."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Sequence
+
+SCRIPT_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = SCRIPT_DIR.parent
+for _path in (str(REPO_ROOT), str(SCRIPT_DIR)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+from qa.capture_nfd_gallery import (  # noqa: E402
+    _resolve_browser_executable,
+    _resolve_node_and_playwright,
+    git_head_commit,
+    prepare_demo_environment,
+    start_studio_server,
+    stop_process,
+)
+
+PROBE_JS_PATH = Path(__file__).resolve().with_name("hierarchy_probe.js")
+DEFAULT_CONTRACT_PATH = REPO_ROOT / "design/typography-contract.json"
+
+NODE_PROBE_DRIVER = r"""
+import { readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+const pwPath = process.env.NFD_PW_MODULE;
+const browserExe = process.env.NFD_BROWSER_EXE || '';
+const baseUrl = process.env.NFD_BASE_URL;
+const probeSource = readFileSync(process.env.NFD_PROBE_JS, 'utf8');
+const resultPath = process.env.NFD_RESULT_PATH;
+const widths = JSON.parse(process.env.NFD_AUDIT_WIDTHS || '[390, 768, 1440]');
+const minDesktopNavPx = Number(process.env.NFD_MIN_DESKTOP_NAV_PX || '14');
+const readingSelectors = JSON.parse(process.env.NFD_READING_SELECTORS || '[".prose",".reading","[data-role~=content]"]');
+
+const { chromium } = await import(pathToFileURL(pwPath).href);
+const launchOpts = { headless: true };
+if (browserExe) launchOpts.executablePath = browserExe;
+
+const browser = await chromium.launch(launchOpts);
+const pageErrors = [];
+const failedRequests = [];
+const checks = [];
+const allViolations = [];
+
+async function waitViewReady(page, prefix, selector) {
+  await page.waitForFunction(
+    ([expPrefix, sel]) => {
+      const main = document.querySelector('.main');
+      const state = main ? (main.dataset.designState || '') : '';
+      const root = document.querySelector('#review-screen');
+      if (!root || !state.startsWith(expPrefix)) return false;
+      const target = document.querySelector(sel);
+      if (!target) return false;
+      const text = (root.textContent || '').trim();
+      return Boolean(text);
+    },
+    [prefix, selector],
+    { timeout: 15000 }
+  );
+  await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+  await page.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve()));
+  await page.waitForTimeout(100);
+}
+
+async function probeCurrent(page, state, width) {
+  const alreadyLoaded = await page.evaluate(() => typeof window.typographyHierarchyProbe === 'function');
+  if (!alreadyLoaded) {
+    await page.addScriptTag({ url: baseUrl + '/__qa_hierarchy_probe.js' });
+  }
+  const res = await page.evaluate(
+    ({ stateName, vw, minNav, readSels }) => {
+      if (typeof window.typographyHierarchyProbe !== 'function') {
+        return {
+          ok: false,
+          viewportWidth: vw,
+          violations: [{ code: 'E_HIERARCHY_UNREADABLE', rule: 'R-H0', state: stateName, message: 'hierarchy_probe.js 未挂载' }],
+        };
+      }
+      return window.typographyHierarchyProbe({
+        root: document.body,
+        state: stateName,
+        viewportWidth: vw,
+        minDesktopNavPx: minNav,
+        readingSelectors: readSels,
+      });
+    },
+    { stateName: state, vw: width, minNav: minDesktopNavPx, readSels: readingSelectors }
+  );
+  checks.push({ state, viewportWidth: width, ok: Boolean(res.ok), violationCount: (res.violations || []).length });
+  for (const v of res.violations || []) {
+    allViolations.push({ ...v, state, viewportWidth: width });
+  }
+}
+
+try {
+  for (const width of widths) {
+    const context = await browser.newContext({
+      viewport: { width, height: 900 },
+      deviceScaleFactor: 1,
+      locale: 'zh-CN',
+      timezoneId: 'Asia/Shanghai',
+    });
+    const page = await context.newPage();
+    await page.route(baseUrl + '/__qa_hierarchy_probe.js', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/javascript; charset=utf-8', body: probeSource })
+    );
+    page.on('pageerror', (err) => pageErrors.push(`${width}:${String(err)}`));
+    page.on('response', (resp) => {
+      if (resp.status() >= 400 && resp.url().startsWith(baseUrl)) {
+        failedRequests.push(`${width}:${resp.status()} ${resp.url()}`);
+      }
+    });
+
+    await page.goto(baseUrl + '/', { waitUntil: 'networkidle', timeout: 20000 });
+    await waitViewReady(page, 'home', '[data-design-id="R208-HOME-recent"] [data-piece]');
+    await probeCurrent(page, 'studio-home', width);
+
+    const navTargets = [
+      ['studio-inbox', 'inbox', 'inbox', '[data-design-id="R208-INBOX-empty"]'],
+      ['studio-projects', 'projects', 'projects', '[data-design-id="R208-PROJECTS"]'],
+      ['studio-library', 'library', 'library', '[data-design-id^="R208-LIBRARY"]'],
+      ['studio-music', 'music', 'music', '[data-design-id="R208-MUSIC-import"]'],
+      ['studio-settings', 'settings', 'settings-', '[data-design-id="R208-SETTINGS"]'],
+    ];
+    for (const [stateId, navKey, prefix, selector] of navTargets) {
+      await page.locator(`.nav [data-nav="${navKey}"]`).click();
+      await waitViewReady(page, prefix, selector);
+      await probeCurrent(page, stateId, width);
+    }
+
+    await page.locator('.nav [data-nav="home"]').click();
+    await waitViewReady(page, 'home', '[data-design-id="R208-HOME-recent"] [data-piece]');
+    await page.locator('[data-design-id="R208-HOME-recent"] [data-piece]').first().click();
+    await waitViewReady(page, 'piece-', '[data-design-id="R208-STEPS"]');
+    await probeCurrent(page, 'studio-project-detail', width);
+
+    await context.close();
+  }
+} finally {
+  await browser.close();
+}
+
+writeFileSync(
+  resultPath,
+  JSON.stringify({ checks, violations: allViolations, pageErrors, failedRequests }, null, 2)
+);
+"""
+
+
+def _load_contract_probe_settings(contract_path: Path) -> tuple[list[int], int, list[str]]:
+    if not contract_path.is_file():
+        return [390, 768, 1440], 14, [".prose", ".reading", "[data-role~=content]"]
+    data = json.loads(contract_path.read_text(encoding="utf-8"))
+    vp = data.get("viewports") or {}
+    widths = [int(w) for w in (vp.get("auditWidthsPx") or [390, 768, 1440])]
+    min_nav = int(vp.get("minDesktopNavPx") or 14)
+    rl = data.get("readingLayer") or {}
+    selectors = list(rl.get("selectors") or [".prose", ".reading", "[data-role~=content]"])
+    return widths, min_nav, selectors
+
+
+def run_studio_hierarchy_check(
+    *,
+    contract_path: Path = DEFAULT_CONTRACT_PATH,
+    out_path: Path | None = None,
+    port: int = 0,
+) -> dict[str, Any]:
+    """Run R-H1 ~ R-H5 hierarchy probe against isolated demo Studio views."""
+    if not PROBE_JS_PATH.is_file():
+        raise FileNotFoundError(f"hierarchy_probe.js not found: {PROBE_JS_PATH}")
+
+    widths, min_nav, reading_selectors = _load_contract_probe_settings(contract_path)
+    node_bin, pw_module = _resolve_node_and_playwright()
+    browser_exe = _resolve_browser_executable()
+
+    tmp_root = Path(tempfile.mkdtemp(prefix="pco-rh-probe-"))
+    server_proc: subprocess.Popen[str] | None = None
+    try:
+        media_root, state_dir, _ = prepare_demo_environment(tmp_root)
+        server_proc, base_url = start_studio_server(
+            state_dir=state_dir,
+            media_root=media_root,
+            port=port,
+        )
+        driver_path = tmp_root / "probe_driver.mjs"
+        result_path = tmp_root / "probe_result.json"
+        driver_path.write_text(NODE_PROBE_DRIVER, encoding="utf-8")
+
+        env = {
+            **os.environ,
+            "NFD_PW_MODULE": pw_module,
+            "NFD_BROWSER_EXE": browser_exe or "",
+            "NFD_BASE_URL": base_url,
+            "NFD_PROBE_JS": str(PROBE_JS_PATH),
+            "NFD_RESULT_PATH": str(result_path),
+            "NFD_AUDIT_WIDTHS": json.dumps(widths),
+            "NFD_MIN_DESKTOP_NAV_PX": str(min_nav),
+            "NFD_READING_SELECTORS": json.dumps(reading_selectors),
+        }
+        proc = subprocess.run(
+            [node_bin, str(driver_path)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        if proc.returncode != 0 or not result_path.is_file():
+            raise RuntimeError(f"Playwright probe failed (rc={proc.returncode}): {(proc.stderr or proc.stdout).strip()}")
+
+        raw = json.loads(result_path.read_text(encoding="utf-8"))
+        if raw.get("pageErrors") or raw.get("failedRequests"):
+            raise RuntimeError(
+                f"Studio runtime errors during probe: pageErrors={raw.get('pageErrors')} failedRequests={raw.get('failedRequests')}"
+            )
+        violations = list(raw.get("violations") or [])
+        checks = list(raw.get("checks") or [])
+        report: dict[str, Any] = {
+            "schema": "typography-runtime-hierarchy/v1",
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "sourceCommit": git_head_commit(REPO_ROOT),
+            "auditWidthsPx": widths,
+            "checksCount": len(checks),
+            "violationCount": len(violations),
+            "ok": len(violations) == 0,
+            "checks": checks,
+            "violations": violations,
+            "errors": violations,
+        }
+        if out_path is not None:
+            resolved = out_path.expanduser().resolve()
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+            resolved.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return report
+    finally:
+        stop_process(server_proc)
+        import shutil
+
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run R-H1 ~ R-H5 typography hierarchy probe on Studio.")
+    parser.add_argument("--contract", type=Path, default=DEFAULT_CONTRACT_PATH)
+    parser.add_argument("--out", type=Path, help="Optional JSON report output path.")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--allow-violations", action="store_true", help="Exit 0 even when violations are present (baseline capture).")
+    args = parser.parse_args(argv)
+    try:
+        report = run_studio_hierarchy_check(
+            contract_path=args.contract,
+            out_path=args.out,
+            port=args.port,
+        )
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2), file=sys.stderr)
+        return 2
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    if report["violationCount"] > 0 and not args.allow_violations:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

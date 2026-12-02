@@ -1,0 +1,143 @@
+{
+  "schema": "typography-runtime-hierarchy/v1",
+  "generatedAt": "2026-12-02T08:33:02.229537+00:00",
+  "sourceCommit": "5c53a7877871395242ef8843e84bdfb4455c6889",
+  "auditWidthsPx": [
+    390,
+    768,
+    1440
+  ],
+  "checksCount": 21,
+  "violationCount": 0,
+  "ok": true,
+  "checks": [
+    {
+      "state": "studio-home",
+      "viewportWidth": 390,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-inbox",
+      "viewportWidth": 390,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-projects",
+      "viewportWidth": 390,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-library",
+      "viewportWidth": 390,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-music",
+      "viewportWidth": 390,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-settings",
+      "viewportWidth": 390,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-project-detail",
+      "viewportWidth": 390,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-home",
+      "viewportWidth": 768,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-inbox",
+      "viewportWidth": 768,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-projects",
+      "viewportWidth": 768,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-library",
+      "viewportWidth": 768,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-music",
+      "viewportWidth": 768,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-settings",
+      "viewportWidth": 768,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-project-detail",
+      "viewportWidth": 768,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-home",
+      "viewportWidth": 1440,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-inbox",
+      "viewportWidth": 1440,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-projects",
+      "viewportWidth": 1440,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-library",
+      "viewportWidth": 1440,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-music",
+      "viewportWidth": 1440,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-settings",
+      "viewportWidth": 1440,
+      "ok": true,
+      "violationCount": 0
+    },
+    {
+      "state": "studio-project-detail",
+      "viewportWidth": 1440,
+      "ok": true,
+      "violationCount": 0
+    }
+  ],
+  "violations": [],
+  "errors": []
+}

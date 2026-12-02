@@ -11,6 +11,11 @@ acceptance:
     - .github/**
     - .agents/skills/photo-remote-dev-box/**
     - requirements-dev.txt
+    - design/typography-contract.json
+    - design/typography-debt-baseline.json
+    - design/runtime-hierarchy-report.json
+    - design/generated/**
+    - docs/frontend-rules/**
   # 用户直接看到的：工作台页面、风格库样张、项目模板。
   visible_paths:
     - studio/static/**

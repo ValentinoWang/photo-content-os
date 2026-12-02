@@ -1734,6 +1734,13 @@ class StudioApplication:
 
             def _static(self, request_path: str) -> None:
                 relative = "index.html" if request_path in {"", "/"} else request_path.lstrip("/")
+                if relative == "typography-tokens.css":
+                    tokens_candidate = (SYSTEM_ROOT / "design/generated/typography-tokens.css").resolve()
+                    if not tokens_candidate.is_file():
+                        self._send(HTTPStatus.NOT_FOUND, b"typography-tokens.css not found\n", "text/plain; charset=utf-8")
+                        return
+                    self._send(HTTPStatus.OK, tokens_candidate.read_bytes(), "text/css; charset=utf-8")
+                    return
                 candidate = (STATIC_ROOT / relative).resolve()
                 try:
                     candidate.relative_to(STATIC_ROOT.resolve())
