@@ -1,0 +1,188 @@
+{
+  "schema": "draft-typography-tokens/v1",
+  "project": "photo-content-os",
+  "migrationStage": "ratchet",
+  "fontFamily": "PingFang SC",
+  "systemFallbackOnly": true,
+  "fontWeightRange": [
+    400,
+    600
+  ],
+  "draftWidthPx": 390.0,
+  "auditWidthsPx": [
+    390,
+    768,
+    1440
+  ],
+  "minDesktopNavPx": 14.0,
+  "lineHeightTolerancePx": 0.15,
+  "triples": [
+    {
+      "role": "pageTitle",
+      "className": "ty-page-title",
+      "fontSize": 24.0,
+      "fontWeight": 600,
+      "height": 1.25,
+      "lineHeightPx": 30.0,
+      "tone": "primary"
+    },
+    {
+      "role": "secondaryPageTitle",
+      "className": "ty-secondary-page-title",
+      "fontSize": 18.0,
+      "fontWeight": 600,
+      "height": 1.3,
+      "lineHeightPx": 23.4,
+      "tone": "primary"
+    },
+    {
+      "role": "cardTitle",
+      "className": "ty-card-title",
+      "fontSize": 16.0,
+      "fontWeight": 600,
+      "height": 1.35,
+      "lineHeightPx": 21.6,
+      "tone": "primary"
+    },
+    {
+      "role": "sectionTitle",
+      "className": "ty-section-title",
+      "fontSize": 16.0,
+      "fontWeight": 600,
+      "height": 1.35,
+      "lineHeightPx": 21.6,
+      "tone": "primary"
+    },
+    {
+      "role": "rowTitle",
+      "className": "ty-row-title",
+      "fontSize": 15.0,
+      "fontWeight": 600,
+      "height": 1.4,
+      "lineHeightPx": 21.0,
+      "tone": "primary"
+    },
+    {
+      "role": "fieldLabel",
+      "className": "ty-field-label",
+      "fontSize": 15.0,
+      "fontWeight": 600,
+      "height": 1.35,
+      "lineHeightPx": 20.25,
+      "tone": "primary"
+    },
+    {
+      "role": "body",
+      "className": "ty-body",
+      "fontSize": 14.0,
+      "fontWeight": 400,
+      "height": 1.5,
+      "lineHeightPx": 21.0,
+      "tone": "primary"
+    },
+    {
+      "role": "note",
+      "className": "ty-note",
+      "fontSize": 13.0,
+      "fontWeight": 400,
+      "height": 1.45,
+      "lineHeightPx": 18.85,
+      "tone": "muted"
+    },
+    {
+      "role": "label",
+      "className": "ty-label",
+      "fontSize": 12.0,
+      "fontWeight": 600,
+      "height": 1.3,
+      "lineHeightPx": 15.6,
+      "tone": "muted"
+    }
+  ],
+  "hierarchy": [
+    [
+      "pageTitle",
+      ">=",
+      "secondaryPageTitle"
+    ],
+    [
+      "secondaryPageTitle",
+      ">",
+      "cardTitle"
+    ],
+    [
+      "cardTitle",
+      ">=",
+      "sectionTitle"
+    ],
+    [
+      "sectionTitle",
+      ">=",
+      "fieldLabel"
+    ],
+    [
+      "fieldLabel",
+      ">",
+      "body"
+    ],
+    [
+      "rowTitle",
+      ">",
+      "body"
+    ],
+    [
+      "body",
+      ">=",
+      "note"
+    ],
+    [
+      "note",
+      ">=",
+      "label"
+    ]
+  ],
+  "readingLayer": {
+    "enabled": true,
+    "selectors": [
+      ".prose",
+      ".reading",
+      "[data-role~=content]"
+    ],
+    "bodyByViewportPx": {
+      "390": 16.0,
+      "1440": 17.0
+    },
+    "headingRatio": 1.15
+  },
+  "isolated": {
+    "display": [],
+    "micro": [],
+    "frozen": []
+  },
+  "primitives": {
+    "sectionHeader": {
+      "web": [
+        "h2.sec-title",
+        "[data-typo-role=heading]"
+      ],
+      "flutter": [
+        "AppSectionTitle"
+      ],
+      "uniapp": [
+        ".section-title"
+      ]
+    },
+    "fieldHeader": {
+      "web": [
+        ".field-label",
+        "label[data-field]"
+      ],
+      "flutter": [
+        "AppFieldGroup"
+      ],
+      "uniapp": [
+        ".field-label"
+      ]
+    }
+  }
+}

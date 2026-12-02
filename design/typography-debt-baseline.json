@@ -1,0 +1,15 @@
+{
+  "schema": "typography-debt-baseline/v1",
+  "project": "photo-content-os",
+  "debtCounts": {
+    "pixelWashedTokens": 0,
+    "rawFontSizes": 352,
+    "tailwindArbitraryFontSizes": 0,
+    "webMixedUnitFiles": 0,
+    "miniUniappMixedUnitFiles": 0,
+    "fontSizeImportant": 0,
+    "flutterTextThemeInversions": 0
+  },
+  "totalDebt": 352,
+  "sha256": "b2b13040a9b9870d28d5fe9ba1c84caee71a70331bfd50a93946acaf0f98add8"
+}
