@@ -53,6 +53,12 @@ DIRECT_VIDEO_FONT=$CJK VIDEO_RENDER_TEST_FONT=$CJK; mkdir -p $LOGDIR/tmp /root/m
 task_tmp_dir() { if [ "$(printf %s "$1" | wc -c)" -le 40 ]; then echo "$LOGDIR/tmp/$1"; else echo "$LOGDIR/tmp/$(printf %s "$1" | LC_ALL=C cut -c1-24)-$(printf %s "$1" | cksum | cut -d' ' -f1)"; fi; }
 task_tmp() { local t; t="$(task_tmp_dir "$1")"; if [ "${RBOX_KEEP_TMP:-}" = 1 ]; then echo "export TMPDIR=$t; mkdir -p $t"; else echo "export TMPDIR=$t; rm -rf $t; mkdir -p $t; trap 'rm -rf $t' EXIT"; fi; }
 
+if [ -r "$HARNESS_ROOT/Core/skills/remote-dev-box/scripts/elastic_adapter.sh" ]; then
+  # shellcheck source=/dev/null
+  source "$HARNESS_ROOT/Core/skills/remote-dev-box/scripts/elastic_adapter.sh"
+  rbox_standalone_spill_hook "photo-content-os" "$HOST" "${1:-}" "${PORT:-}"
+fi
+
 SSH_OPTS=(${PORT:+-p "$PORT"} -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/cm-rbox-pco-%C" -o ControlPersist=2h
   -o Compression=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o ConnectTimeout=20)
 # 大传输（第一次推 git 历史约 430 MB）走单独的连接，不和 run、monitor 挤同一条 ControlMaster（Core 网络一节）

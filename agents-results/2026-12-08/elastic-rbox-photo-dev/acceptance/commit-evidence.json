@@ -1,0 +1,17 @@
+{
+  "source_commit": "088f1684a3cfec52ca6cecb5e5d56514583d4dc1",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-08/elastic-rbox-photo-dev/acceptance/unit/result.md",
+      "result_sha256": "b41fa844a0e7a7e0f6fc74ea5664280542f8d5f1f2f471da6fe05c22946bec3f",
+      "source_identity": "088f1684a3cfec52ca6cecb5e5d56514583d4dc1",
+      "layer": "machine/unit",
+      "run_id": "unit"
+    }
+  ],
+  "patch_id": "41ab564ed056183eb578404fc203992baa2af5ba",
+  "preimage": {
+    ".agents/skills/photo-remote-dev-box/scripts/rbox": "bf5470d13683db7e9cbc473d3a49aac71b7aa4a8"
+  },
+  "binding": "folded-patch/v1"
+}
