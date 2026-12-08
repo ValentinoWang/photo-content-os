@@ -8,6 +8,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_stream
 import argparse
 from pathlib import Path
 from typing import Any
@@ -21,14 +22,11 @@ from intake.project_bootstrap import normalize_label
 from intake.project_bootstrap import parse_batch_note as _shared_parse_batch_note
 
 
-from runtime_paths import obsidian_root
-from runtime_paths import workspace_root as _shared_workspace_root
-
-DEFAULT_OBSIDIAN_ROOT = obsidian_root()
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
-WORKSPACE_ROOT = _shared_workspace_root(Path(__file__))
 if __package__ and "." in __package__:
     from ..constants import (
+        DEFAULT_OBSIDIAN_ROOT,
+        WORKSPACE_ROOT,
         LINK_RELATIVE_PATH,
         FIELD_TO_KEY,
         REQUIRED_PROJECT_FILES,
@@ -40,6 +38,8 @@ else:
     if _sdir not in _sys.path:
         _sys.path.insert(0, _sdir)
     from constants import (
+        DEFAULT_OBSIDIAN_ROOT,
+        WORKSPACE_ROOT,
         LINK_RELATIVE_PATH,
         FIELD_TO_KEY,
         REQUIRED_PROJECT_FILES,
@@ -206,7 +206,7 @@ def next_actions(status: str) -> list[str]:
 
 def write_link(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as handle:
+    with atomic_write_stream(path, encoding="utf-8") as handle:
         yaml.safe_dump(data, handle, allow_unicode=True, sort_keys=False)
 
 

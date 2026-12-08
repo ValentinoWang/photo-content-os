@@ -9,6 +9,7 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 import csv
 import filecmp
 import re
@@ -120,9 +121,9 @@ def ensure_distribution_scaffold(distribution_root: Path) -> None:
     mapping_path = distribution_root / DEFAULT_MAPPING_NAME
     readme_path = distribution_root / "README.md"
     if not mapping_path.exists():
-        mapping_path.write_text(MAPPING_TEMPLATE, encoding="utf-8")
+        atomic_write_text(mapping_path, MAPPING_TEMPLATE, encoding="utf-8")
     if not readme_path.exists():
-        readme_path.write_text(README_TEMPLATE, encoding="utf-8")
+        atomic_write_text(readme_path, README_TEMPLATE, encoding="utf-8")
 
 
 def append_log(distribution_root: Path, entries: list[dict[str, str]], dry_run: bool) -> None:
@@ -152,7 +153,7 @@ def append_log(distribution_root: Path, entries: list[dict[str, str]], dry_run: 
                 note=entry["note"],
             )
         )
-    log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(log_path, "\n".join(lines) + "\n", encoding="utf-8")
 
 
 def distribute(

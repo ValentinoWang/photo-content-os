@@ -48,7 +48,7 @@ class SnapshotRefreshError(RuntimeError):
     """Raised when a local checkout cannot safely produce a compatibility pin."""
 
 
-def canonical_json(value: Any) -> bytes:
+def canonical_json(value: object) -> bytes:
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
@@ -178,7 +178,7 @@ def regenerate_snapshot(
         raise SnapshotRefreshError("upstream product contract missing api_schemas")
     included: dict[str, Any] = {}
 
-    def collect(value: Any) -> None:
+    def collect(value: object) -> None:
         if isinstance(value, dict):
             for key, child in value.items():
                 if (key == "$ref" or key.endswith("_schema_ref")) and isinstance(child, str) and child.startswith("#/api_schemas/"):

@@ -1,0 +1,20 @@
+{
+  "source_commit": "705217cdfcd5bae52affdf5492b839709e8614e4",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-11-28/legacy-bridge-types/acceptance/unit/result.md",
+      "result_sha256": "72ea6a9cd01a026b226dad6a843a6057433f1d3a6dd4bd911385c65d3cf7f1f5",
+      "source_identity": "705217cdfcd5bae52affdf5492b839709e8614e4",
+      "layer": "machine/unit",
+      "run_id": "legacy-bridge-types-unit"
+    }
+  ],
+  "patch_id": "73140e238b18d9c42b1ac276fa7c70d48d7457f2",
+  "preimage": {
+    "scripts/bridge/openclaw_product_contract.py": "4ee7d0c735de56d414f7ae2e846ca5181cc0c9bb",
+    "scripts/bridge/process_openclaw_queue.py": "6008fa974c60f68bb8a07f14961c1c40548f5de5",
+    "scripts/bridge/refresh_openclaw_media_contract_snapshot.py": "d54798e44ff2897166bae94d6dda18ab14cb57a2",
+    "scripts/bridge/schemas.py": "",
+    "scripts/bridge/upstream_identity.py": "4cb344bdb16c2a0aac4d77d6626124fe8a97be89"
+  }
+}

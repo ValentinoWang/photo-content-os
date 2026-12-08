@@ -358,6 +358,7 @@ def render_saved(*, project_dir, expected_revision, output_dir, timeout_seconds)
     import copy
     import os
     import subprocess
+    from atomic_write import atomic_write_log_stream
     from .kdenlive_render import melt_executable, write_json, review_module
     if sha256_file(project_dir/'timeline.kdenlive') != expected_revision:
         raise BackendError('kdenlive_project_changed_during_export')
@@ -369,7 +370,8 @@ def render_saved(*, project_dir, expected_revision, output_dir, timeout_seconds)
     project=project_dir/'timeline.kdenlive'
     output=output_dir/'candidate.mp4'
     try:
-        with (output_dir/'melt.log').open('w') as log:
+        log_path = output_dir/'melt.log'
+        with atomic_write_log_stream(log_path) as log:
             completed=subprocess.run([melt_executable(),str(project),'-consumer',f'avformat:{output}',
                 'vcodec=libx264','acodec=aac','pix_fmt=yuv420p','crf=20','ab=192k','ar=48000','real_time=-1','threads=2',f"out={plan['frames']-1}"],
                 stdin=subprocess.DEVNULL,stdout=log,stderr=log,env={**os.environ,'QT_QPA_PLATFORM':'offscreen'},timeout=timeout_seconds)

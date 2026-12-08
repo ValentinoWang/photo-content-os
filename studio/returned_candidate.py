@@ -5,6 +5,7 @@ from fractions import Fraction
 import re
 import subprocess
 from pathlib import Path
+from scripts.atomic_write import atomic_write_text
 
 from edit_backends.interface import BackendError
 from edit_backends.editors.kdenlive_render import probe_media, srt_timestamp
@@ -47,7 +48,7 @@ def openfilm_plan(backend, directory, output, suggestions):
     sub=state['subtitles'];style=sub['style']
     if not style['on'] or not sub['cues']:
         raise BackendError('openfilm_subtitle_trace_missing')
-    subtitles=output/'readback.srt';subtitles.write_text(state['subtitleSrt'],encoding='utf-8')
+    subtitles=output/'readback.srt';atomic_write_text(subtitles, state['subtitleSrt'],encoding='utf-8')
     duration=max(c.get('at',0)+(c['time'][1]-c['time'][0])/c.get('speed',1) for c in clips)
     fps=30.
     return {'time_map':rows,'duration':duration,'fps':fps,'frames':round(duration*fps),'executed_cuts':cuts,
@@ -94,7 +95,7 @@ def openchatcut_plan(backend,directory,output,suggestions):
         else:raise BackendError('openchatcut_subtitle_position_unverified')
         ratios.append(ratio-layout.get('offsetYRatio',0))
     if not ratios:raise BackendError('openchatcut_subtitle_position_unverified')
-    subs=output/'readback.srt';subs.write_text('\n\n'.join(f"{i}\n{srt_timestamp(w['start']/1000)} --> {srt_timestamp(w['end']/1000)}\n{w['text']}" for i,w in enumerate(data['captions'],1))+'\n')
+    subs=output/'readback.srt';atomic_write_text(subs, '\n\n'.join(f"{i}\n{srt_timestamp(w['start']/1000)} --> {srt_timestamp(w['end']/1000)}\n{w['text']}" for i,w in enumerate(data['captions'],1))+'\n')
     fps=float(state['fps']);duration=max((i['startFrame']+i['durationInFrames'])/fps for i in state['items'])
     return {'time_map':readback['time_map'],'fps':fps,'duration':duration,'frames':round(duration*fps),'executed_cuts':cuts,
             'animation_placements':placements,'subtitles':str(subs),'subtitle_burned_in':True,'subtitle_bottom_ratio':min(ratios),
@@ -132,7 +133,7 @@ def concat_plan(backend,directory,output,suggestions,overlays=()):
         placements.append({'animation_id':animation_id,'start':a['start'],'end':a['end']})
     if not readback['captions']:raise BackendError('concat_subtitle_trace_missing')
     subs=output/'readback.srt'
-    subs.write_text('\n\n'.join(f"{i}\n{srt_timestamp(c['start'])} --> {srt_timestamp(c['end'])}\n{c['text']}" for i,c in enumerate(readback['captions'],1))+'\n',encoding='utf-8')
+    atomic_write_text(subs, '\n\n'.join(f"{i}\n{srt_timestamp(c['start'])} --> {srt_timestamp(c['end'])}\n{c['text']}" for i,c in enumerate(readback['captions'],1))+'\n',encoding='utf-8')
     fps=float(readback['fps']);duration=float(readback['duration'])
     # The Concat timeline keeps no caption position; its export burns captions at the adapter's fixed ratio.
     return {'time_map':readback['time_map'],'fps':fps,'duration':duration,'frames':round(duration*fps),'executed_cuts':cuts,

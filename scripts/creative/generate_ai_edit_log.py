@@ -9,11 +9,12 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 import json
 import subprocess
 from pathlib import Path
-from typing import Any
 
+from creative.schemas import EditLogContext, FFprobeSummary
 from llm import (
     DEFAULT_CREATIVE_MODEL,
     DEFAULT_REASONING_EFFORT,
@@ -68,11 +69,10 @@ def load_json_text(path: Path, *, limit: int = MAX_JSON_CHARS) -> str:
     return text
 
 
-def parse_frontmatter(text: str) -> dict[str, Any]:
-    return parse_markdown_frontmatter_or_empty(text)
+parse_frontmatter = parse_markdown_frontmatter_or_empty
 
 
-def ffprobe_summary(path: Path) -> dict[str, Any]:
+def ffprobe_summary(path: Path) -> FFprobeSummary:
     if not path.exists():
         raise EditLogError(f"video path does not exist: {path}")
     result = subprocess.run(
@@ -109,7 +109,7 @@ def collect_context(
     video: Path | None,
     model: str,
     reasoning: str,
-) -> dict[str, Any]:
+) -> EditLogContext:
     index_text = read_text(project_file(project_package, "00_项目总览.md"))
     index_meta = parse_frontmatter(index_text)
     creator_context = load_creator_context(project_package, brief_text=index_text)
@@ -146,7 +146,7 @@ def collect_context(
     }
 
 
-def build_user_prompt(context: dict[str, Any]) -> str:
+def build_user_prompt(context: EditLogContext) -> str:
     return "请根据以下 JSON 上下文生成 07_edit_log.md：\n\n" + json.dumps(context, ensure_ascii=False, indent=2)
 
 
@@ -214,7 +214,7 @@ def generate(
     user_prompt = build_user_prompt(context)
     if prompt_output:
         prompt_output.parent.mkdir(parents=True, exist_ok=True)
-        prompt_output.write_text(f"{SYSTEM_PROMPT}\n\n--- USER CONTEXT ---\n\n{user_prompt}\n", encoding="utf-8")
+        atomic_write_text(prompt_output, f"{SYSTEM_PROMPT}\n\n--- USER CONTEXT ---\n\n{user_prompt}\n", encoding="utf-8")
     markdown = generate_text(
         system_prompt=SYSTEM_PROMPT,
         user_prompt=user_prompt,
@@ -223,7 +223,7 @@ def generate(
     ).strip()
     validate_markdown(markdown, project_id=str(context["project_id"]), model=model, reasoning=reasoning)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(markdown.rstrip() + "\n", encoding="utf-8")
+    atomic_write_text(output, markdown.rstrip() + "\n", encoding="utf-8")
 
 
 def main() -> int:

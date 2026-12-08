@@ -5,16 +5,29 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from scripts.atomic_write import atomic_write_text, atomic_write_stream
 import shutil
 import subprocess
 import threading
 import time
 import uuid
+from media import write_text_atomic
 from edit_backends.registry import BACKENDS, get_backend
 from edit_backends.editors.kdenlive_render import probe_media, sha256_file
 from media_ops.media_project_selection import RefineRun, SelectionError, delivered_context
 from studio.direct.handoff_contract import read_delivered_handoff, read_handoff
 from studio.project_store import ProjectStoreError
+
+
+def _write_receipt(path, content):
+    path = path.resolve()
+    try:
+        mode = path.stat().st_mode & 0o7777
+    except FileNotFoundError:
+        mode = None
+    temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
+    write_text_atomic(path, content, temp_path=temporary, mode=mode, fsync=True,
+                      cleanup='error', create_parent=False)
 
 
 def candidate_failed(candidate):
@@ -290,16 +303,16 @@ class VideoWorkflow:
         for name in names:
             content=(static/name).read_text()
             if name=='styles.css': content=''.join(line for line in content.splitlines(keepends=True) if not line.lstrip().startswith('@import'))
-            (assets/name).write_text(content,encoding='utf-8')
+            atomic_write_text(assets/name,content,encoding='utf-8')
         from edit_backends.editors.openfilm_adapter import Backend
         package=Backend()._package()
         shutil.copy2(package/'studio/server/film-subtitle.mjs',assets/'film-subtitle.js')
         # Public static configuration carries no CSRF or editor capability key.
-        (assets/'session.json').write_text(json.dumps({'photoOrigin':self.origin,'projectId':project_id}),encoding='utf-8')
+        _write_receipt(assets/'session.json', json.dumps({'photoOrigin':self.origin,'projectId':project_id}))
         shell=(static/'index.html').read_text()
         sidebar=shell[shell.index('<aside class="side"'):shell.index('</aside>')+8]
         prefix='/'+self._host_asset_path
-        (host/'index.html').write_text('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="'+prefix+'/styles.css"><link rel="stylesheet" href="'+prefix+'/workflow.css"><title>Photo Studio</title></head><body><div class="app">'+sidebar+'<main class="main"><section id="host"></section></main></div><script type="module" src="'+prefix+'/studio-host.js"></script></body></html>')
+        atomic_write_text(host/'index.html', '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="'+prefix+'/styles.css"><link rel="stylesheet" href="'+prefix+'/workflow.css"><title>Photo Studio</title></head><body><div class="app">'+sidebar+'<main class="main"><section id="host"></section></main></div><script type="module" src="'+prefix+'/studio-host.js"></script></body></html>')
 
     def start_self(self, ctx, session):
         for other in self.sessions.values():
@@ -331,7 +344,7 @@ class VideoWorkflow:
             # No suggestion is accepted until the person chooses it.
             blank = ctx['run'] / ('suggestions-' + uuid.uuid4().hex + '.json')
             raw = json.loads(ctx['suggestions_path'].read_text())
-            blank.write_text(json.dumps({**raw, 'suggestions': []}), encoding='utf-8')
+            atomic_write_text(blank, json.dumps({**raw, 'suggestions': []}), encoding='utf-8')
             args['suggestions_path'] = blank
             project_dir = backend.prepare_for_studio(output_dir=work, **args)
             host.mkdir()
@@ -496,7 +509,7 @@ class VideoWorkflow:
             if own: backend.close()
             native = backend.render(output_dir=output, **args)
             native['editingMethod']='software_workflow' if own else 'open_source'
-            (ctx['run'] / 'native-editor.json').write_text(json.dumps(native, default=str), encoding='utf-8')
+            _write_receipt(ctx['run'] / 'native-editor.json', json.dumps(native, default=str))
             if native.get('status') != 'candidate':
                 raise ValueError('selected_editor_export_failed')
             session.update(backend=backend, project_dir=output if not own else session['project_dir'])
@@ -516,12 +529,12 @@ class VideoWorkflow:
             if not own and not candidate_failed(payload['candidate']): session['public']['state'] = 'refine'
         except Exception as exc:
             session['public'].update(state='self-export-failed' if own else 'failed', failureCode=type(exc).__name__)
-            (ctx['run'] / 'studio-failure.json').write_text(json.dumps({'identity':ctx['identity'], 'editor_backend':bid, 'status':'failed', 'reason':str(exc)}))
+            _write_receipt(ctx['run'] / 'studio-failure.json', json.dumps({'identity':ctx['identity'], 'editor_backend':bid, 'status':'failed', 'reason':str(exc)}))
             history=self.app._video_json(ctx['run'],'studio-candidates.json')
             method='software_workflow' if own else 'open_source'
             rows=[c for c in history.get('candidates',[]) if c.get('identity')==ctx['identity'] and (c.get('editingMethod'),c.get('editor',{}).get('toolId'))!=(method,bid)]
             rows.append({'identity':ctx['identity'],'status':'failed','editingMethod':method,'editor':{'toolId':bid,'displayName':next(r['display_name'] for r in self.editors() if r['id']==bid)}})
-            (ctx['run']/'studio-candidates.json').write_text(json.dumps({**history,'candidates':rows[-12:]},default=str),encoding='utf-8')
+            _write_receipt(ctx['run']/'studio-candidates.json', json.dumps({**history,'candidates':rows[-12:]},default=str))
         finally:
             if own:
                 exported_state=session['public']['state']
@@ -562,8 +575,8 @@ class VideoWorkflow:
         if payload.get('preview_ref'): previews[candidate['publicCandidateId']]=payload['preview_ref']
         edls=history.get('preview_edls',{})
         if payload.get('preview_edl_digest'): edls[candidate['publicCandidateId']]=payload['preview_edl_digest']
-        (ctx['run']/'studio-candidates.json').write_text(json.dumps({'candidates':entries[-12:],'previews':previews,'preview_edls':edls},default=str),encoding='utf-8')
-        (ctx['run']/'studio-candidate.json').write_text(json.dumps(payload,default=str),encoding='utf-8')
+        _write_receipt(ctx['run']/'studio-candidates.json', json.dumps({'candidates':entries[-12:],'previews':previews,'preview_edls':edls},default=str))
+        _write_receipt(ctx['run']/'studio-candidate.json', json.dumps(payload,default=str))
         session['public'].update(editorName=name,
                                  candidate={k:v for k,v in candidate.items() if k in ('status','durationSeconds','frameCount','cutCount','removedSeconds','returnedAt','checks','provenance')},
                                  state='check-failed' if candidate_failed(candidate) else 'returned', uploaded=False)
@@ -587,7 +600,7 @@ class VideoWorkflow:
         video = output / 'returned.mp4'
         received = False
         try:
-            with video.open('wb') as target:
+            with atomic_write_stream(video, binary=True) as target:
                 left = length
                 while left:
                     chunk = stream.read(min(left, 1024*1024))
@@ -653,7 +666,7 @@ class VideoWorkflow:
             candidate['reviewNotice'] = notice
         public = {'state': 'check-failed', 'candidate': candidate, 'uploaded': False}
         self._session(ctx)['public'].update(public)
-        (ctx['run']/'studio-check.json').write_text(json.dumps({'identity':ctx['identity'],'public':public}),encoding='utf-8')
+        _write_receipt(ctx['run']/'studio-check.json', json.dumps({'identity':ctx['identity'],'public':public}))
         return self.projection(ctx['identity']['photoProjectId'], ctx['data'], ctx=ctx)
 
     def subtitles(self, project_id):

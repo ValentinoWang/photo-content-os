@@ -33,8 +33,8 @@ if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import json
 from pathlib import Path
-from typing import Any
 
+from creative.schemas import KeyframeEvidence, ManifestItem, TranscriptSegment
 from llm import MAX_PROMPT_SUMMARY_CHARS, bounded_prompt_text
 from media import find_item_summary, is_raw360_item, safe_project_file, summaries_dir
 
@@ -49,7 +49,7 @@ def nearby_script_path(brief_path: Path) -> Path:
     return brief_path.with_name("04_script.md")
 
 
-def raw360_reference_summary(item: dict[str, Any]) -> str:
+def raw360_reference_summary(item: ManifestItem) -> str:
     """Describe a RawVault/360 item as strong first-person evidence, not a missing clip.
 
     This is match_materials_to_brief.py's original (longer) wording, which
@@ -70,7 +70,7 @@ def raw360_reference_summary(item: dict[str, Any]) -> str:
     )
 
 
-def summary_text(project: Path, item: dict[str, Any], *, max_chars: int = MAX_PROMPT_SUMMARY_CHARS) -> str:
+def summary_text(project: Path, item: ManifestItem, *, max_chars: int = MAX_PROMPT_SUMMARY_CHARS) -> str:
     """Return the cached content summary for `item`, or a RawVault/360 fallback."""
     summaries = summaries_dir(project)
     path = find_item_summary(summaries, item)
@@ -81,7 +81,7 @@ def summary_text(project: Path, item: dict[str, Any], *, max_chars: int = MAX_PR
     return ""
 
 
-def keyframe_evidence(item: dict[str, Any], *, max_images: int = 12) -> list[dict[str, str]]:
+def keyframe_evidence(item: ManifestItem, *, max_images: int = 12) -> list[KeyframeEvidence]:
     """Wrap an item's keyframe paths with the evidence_ref the model must cite back."""
     return [
         {"evidence_ref": f"image:{item.get('media_id')}:{index}", "path": str(path)}
@@ -91,11 +91,11 @@ def keyframe_evidence(item: dict[str, Any], *, max_images: int = 12) -> list[dic
 
 def transcript_segments(
     project: Path,
-    item: dict[str, Any],
+    item: ManifestItem,
     *,
     max_segments: int = 60,
     max_chars: int = 1600,
-) -> list[dict[str, Any]]:
+) -> list[TranscriptSegment]:
     """Load an item's transcript segments, evidence_ref-tagged and length-bounded.
 
     max_segments and max_chars are parameters (not shared module constants)
@@ -110,7 +110,7 @@ def transcript_segments(
         data = json.loads(resolved.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return []
-    result: list[dict[str, Any]] = []
+    result: list[TranscriptSegment] = []
     for index, segment in enumerate(data.get("segments") or []):
         if not isinstance(segment, dict):
             continue

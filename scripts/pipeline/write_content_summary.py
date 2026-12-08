@@ -9,6 +9,7 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 import hashlib
 import json
 import shutil
@@ -230,7 +231,7 @@ def generate_item_summary(
     ignore_cache: bool,
 ) -> str:
     if tier == "metadata":
-        output_path.write_text(metadata_summary(item), encoding="utf-8")
+        atomic_write_text(output_path, metadata_summary(item), encoding="utf-8")
         return "metadata"
     images = item_image_paths(project, item, max_images=max_images)
     creator_context = load_creator_context(project)
@@ -271,7 +272,7 @@ def generate_item_summary(
     if "# 作品内容概述" not in summary:
         raise RuntimeError(f"LLM summary missing required heading: {output_path}")
     text = summary.rstrip() + "\n"
-    output_path.write_text(text, encoding="utf-8")
+    atomic_write_text(output_path, text, encoding="utf-8")
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = cache_path.with_suffix(".tmp")
     temporary.write_text(text, encoding="utf-8")
@@ -336,7 +337,7 @@ def generate_project_overview(
     )
     if "待 AI 分析" in overview:
         raise RuntimeError("LLM project overview still contains placeholder text")
-    (analysis_dir(project) / "project-overview.md").write_text(overview.rstrip() + "\n", encoding="utf-8")
+    atomic_write_text(analysis_dir(project) / "project-overview.md", overview.rstrip() + "\n", encoding="utf-8")
 
 
 def _load_analysis_plan(path: Path | None) -> dict[str, dict[str, Any]]:

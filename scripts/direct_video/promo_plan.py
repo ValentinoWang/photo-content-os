@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for _path in (ROOT, ROOT / 'scripts', ROOT / 'scripts/video_render'):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
+from scripts.atomic_write import atomic_write_text
 from studio.music_analysis import BeatMapUnavailable, load_beat_map
 from animation_duration import declared_duration
 
@@ -164,7 +165,7 @@ def create_plan(spec, media_root, out, *, beat_map=None, spec_dir=None):
     composition = {**render, 'narration_wav': str(wav)}
     plan = {'track_id': track_id, 'shots': plan_shots}
     for name, value in [('render-manifest.json', render), ('compose-manifest.json', composition), ('plan.json', plan)]:
-        (out / name).write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        atomic_write_text(out / name, json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     return render, composition, plan
 
 

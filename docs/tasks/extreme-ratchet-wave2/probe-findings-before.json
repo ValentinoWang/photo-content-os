@@ -1,0 +1,963 @@
+{
+ "counts": {
+  "ARCH-10-premature-generic": 0,
+  "ARCH-10-single-impl-abstraction": 0,
+  "ARCH-12-circular-dependency": 1,
+  "ARCH-13-boolean-state-explosion": 0,
+  "ARCH-13-stringly-typed-state": 7,
+  "ARCH-13-unguarded-nullable-pair": 0,
+  "ARCH-15-passthrough-layer": 5,
+  "PERF-02-loop-fetchall": 0,
+  "PERF-03-blocking-in-async": 0,
+  "PERF-07-loop-invariant-call": 0,
+  "REL-21-silent-except-pass": 0,
+  "REL-21-unreadable-masquerading-empty": 6,
+  "REL-22-jsonl-splitlines": 0,
+  "REL-22-naive-datetime-now": 0,
+  "REL-23-non-atomic-state-write": 137,
+  "REL-23-sql-fstring-interpolation": 0,
+  "REL-23-subprocess-shell-true": 0,
+  "REL-23-unsafe-pickle": 0,
+  "SCAN-01-unparsed-source": 0
+ },
+ "total": 156,
+ "unreadable": {},
+ "findings": [
+  {
+   "rule": "ARCH-12-circular-dependency",
+   "path": "studio/api_contract.py",
+   "line": 9,
+   "message": "循环依赖: studio/api_contract.py → studio/direct/style_contract.py"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/bridge/schemas.py",
+   "line": 10,
+   "message": "PairingResult.pairing_status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 156,
+   "message": "ManifestItem.live_photo_status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 660,
+   "message": "VersionReview.task_status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 661,
+   "message": "VersionReview.technical_status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 676,
+   "message": "CompactVersionContext.technical_status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 743,
+   "message": "OutputReviewResult.task_status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 744,
+   "message": "OutputReviewResult.technical_status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/creative/generate_ai_edit_log.py",
+   "line": 71,
+   "message": "纯透传中间层 scripts.creative.generate_ai_edit_log.parse_frontmatter -> llm.parse_markdown_frontmatter_or_empty 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/creative/generate_storyboard_edl.py",
+   "line": 67,
+   "message": "纯透传中间层 scripts.creative.generate_storyboard_edl.parse_frontmatter -> llm.parse_markdown_frontmatter_or_empty 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/edit_backends/editors/otio_kdenlive.py",
+   "line": 176,
+   "message": "纯透传中间层 scripts.edit_backends.editors.otio_kdenlive.is_raw360 -> media.is_raw360_path 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/legacy_jianying/jianying_roughcut.py",
+   "line": 165,
+   "message": "纯透传中间层 scripts.legacy_jianying.jianying_roughcut.is_raw360_media -> media.is_raw360_path 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/model_provider_config.py",
+   "line": 506,
+   "message": "纯透传中间层 studio.settings.model_provider_config.deserialize_config -> studio.settings.model_provider_config.ModelProviderConfig.from_dict 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）"
+  },
+  {
+   "rule": "REL-21-unreadable-masquerading-empty",
+   "path": "scripts/creative/generate_ai_prompt.py",
+   "line": 64,
+   "message": "宽泛捕获异常后静默吞错或返回空值，掩盖失败原因（BE-11 / #21）"
+  },
+  {
+   "rule": "REL-21-unreadable-masquerading-empty",
+   "path": "scripts/creative/generate_ai_prompt.py",
+   "line": 69,
+   "message": "宽泛捕获异常后静默吞错或返回空值，掩盖失败原因（BE-11 / #21）"
+  },
+  {
+   "rule": "REL-21-unreadable-masquerading-empty",
+   "path": "scripts/direct_video/generate.py",
+   "line": 769,
+   "message": "宽泛捕获异常后静默吞错或返回空值，掩盖失败原因（BE-11 / #21）"
+  },
+  {
+   "rule": "REL-21-unreadable-masquerading-empty",
+   "path": "scripts/media_ops/media_trash_flow.py",
+   "line": 630,
+   "message": "宽泛捕获异常后静默吞错或返回空值，掩盖失败原因（BE-11 / #21）"
+  },
+  {
+   "rule": "REL-21-unreadable-masquerading-empty",
+   "path": "scripts/media_ops/media_trash_flow.py",
+   "line": 756,
+   "message": "宽泛捕获异常后静默吞错或返回空值，掩盖失败原因（BE-11 / #21）"
+  },
+  {
+   "rule": "REL-21-unreadable-masquerading-empty",
+   "path": "scripts/media_ops/media_trash_flow.py",
+   "line": 768,
+   "message": "宽泛捕获异常后静默吞错或返回空值，掩盖失败原因（BE-11 / #21）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/avatar/videoretalk.py",
+   "line": 304,
+   "message": "直接覆写 concat 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/bridge/mac_openclaw_runner.py",
+   "line": 463,
+   "message": "直接覆写 index_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/bridge/mac_openclaw_runner.py",
+   "line": 578,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/bridge/migrate_content_os.py",
+   "line": 122,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/bridge/openclaw_video_execution.py",
+   "line": 247,
+   "message": "直接覆写 output_root / (step['action'] + '.log') 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/bridge/openclaw_video_execution.py",
+   "line": 315,
+   "message": "直接覆写 output_root / 'candidate.log' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/bridge/openclaw_video_execution.py",
+   "line": 321,
+   "message": "直接覆写 destination 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/bridge/openclaw_video_execution.py",
+   "line": 411,
+   "message": "直接覆写 artifact 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/bridge/openclaw_video_execution.py",
+   "line": 575,
+   "message": "直接覆写 marker 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/bridge/process_openclaw_queue.py",
+   "line": 415,
+   "message": "直接覆写 note_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/bridge/process_openclaw_queue.py",
+   "line": 435,
+   "message": "直接覆写 batch_note 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/generate_ai_edit_log.py",
+   "line": 217,
+   "message": "直接覆写 prompt_output 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/generate_ai_edit_log.py",
+   "line": 226,
+   "message": "直接覆写 output 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/generate_ai_prompt.py",
+   "line": 261,
+   "message": "直接覆写 output 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/generate_ai_prompt.py",
+   "line": 318,
+   "message": "直接覆写 output_file 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/generate_ai_prompt.py",
+   "line": 327,
+   "message": "直接覆写 analysis_dir(project) / 'visual-similarity-groups.md' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/generate_ai_prompt.py",
+   "line": 332,
+   "message": "直接覆写 prompt_dir / 'project-overview-prompt.md' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/generate_ai_prompt.py",
+   "line": 336,
+   "message": "直接覆写 prompt_dir / 'project-l3-structure-prompt.md' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/generate_storyboard_edl.py",
+   "line": 240,
+   "message": "直接覆写 prompt_output 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/generate_storyboard_edl.py",
+   "line": 244,
+   "message": "直接覆写 storyboard_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/match_materials_to_brief.py",
+   "line": 193,
+   "message": "直接覆写 prompt_output 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/match_materials_to_brief.py",
+   "line": 196,
+   "message": "直接覆写 output_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/render_preview.py",
+   "line": 247,
+   "message": "直接覆写 plan_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/review_output_video.py",
+   "line": 2179,
+   "message": "直接覆写 prompt_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/review_output_video.py",
+   "line": 2202,
+   "message": "直接覆写 raw_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/review_output_video.py",
+   "line": 2216,
+   "message": "直接覆写 json_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/review_output_video.py",
+   "line": 2319,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/review_output_video.py",
+   "line": 2455,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/review_output_video.py",
+   "line": 2630,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/review_output_video.py",
+   "line": 2648,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/creative/review_output_video.py",
+   "line": 2888,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/film_templates.py",
+   "line": 144,
+   "message": "直接覆写 part 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/film_templates.py",
+   "line": 184,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/generate.py",
+   "line": 724,
+   "message": "直接覆写 pending 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/openmotion_import.py",
+   "line": 390,
+   "message": "直接覆写 dest 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/openmotion_import.py",
+   "line": 401,
+   "message": "直接覆写 report 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/promo_plan.py",
+   "line": 167,
+   "message": "直接覆写 out / name 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/shot_recipes/upstream/shot-polish/build-compare.py",
+   "line": 83,
+   "message": "直接覆写 HERE / 'index.html' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/shot_recipes/upstream/shot-polish/build-final.py",
+   "line": 61,
+   "message": "直接覆写 HERE / 'final.html' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/shot_recipes/upstream/shot-polish/serve.py",
+   "line": 53,
+   "message": "直接覆写 f 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/chatcut_handoff.py",
+   "line": 55,
+   "message": "直接覆写 precut_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/concat_adapter.py",
+   "line": 123,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/kdenlive_readback.py",
+   "line": 372,
+   "message": "直接覆写 output_dir / 'melt.log' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/kdenlive_render.py",
+   "line": 136,
+   "message": "直接覆写 destination 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/kdenlive_render.py",
+   "line": 217,
+   "message": "直接覆写 mlt_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/kdenlive_render.py",
+   "line": 331,
+   "message": "直接覆写 output_dir / 'melt.log' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/openchatcut_adapter.py",
+   "line": 192,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/openchatcut_adapter.py",
+   "line": 217,
+   "message": "直接覆写 workspace / f\"{job['mode']}.log\" 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/openchatcut_adapter.py",
+   "line": 593,
+   "message": "直接覆写 subtitle_output 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/openchatcut_adapter.py",
+   "line": 818,
+   "message": "直接覆写 project_dir / 'refine-server.log' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/openchatcut_adapter.py",
+   "line": 861,
+   "message": "直接覆写 project_dir / 'refine-browser.log' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/openfilm_adapter.py",
+   "line": 157,
+   "message": "直接覆写 log_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/openfilm_adapter.py",
+   "line": 300,
+   "message": "直接覆写 assets / 'source.vtt' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/openfilm_adapter.py",
+   "line": 308,
+   "message": "直接覆写 project / 'film.html' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/openfilm_adapter.py",
+   "line": 504,
+   "message": "直接覆写 root.parent / 'openfilm-refine.log' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/otio_kdenlive.py",
+   "line": 120,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/otio_kdenlive.py",
+   "line": 579,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/otio_kdenlive.py",
+   "line": 935,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/handoff_pack.py",
+   "line": 491,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/handoff_pack.py",
+   "line": 582,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/handoff_pack.py",
+   "line": 606,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/handoff_pack.py",
+   "line": 636,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/apply_additions_merge.py",
+   "line": 79,
+   "message": "直接覆写 log_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/archive_project.py",
+   "line": 159,
+   "message": "直接覆写 args.write_receipt 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/archive_project.py",
+   "line": 186,
+   "message": "直接覆写 index_dir / f'{project.name}.archive.md' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/ensure_project_structure.py",
+   "line": 76,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/ensure_project_structure.py",
+   "line": 141,
+   "message": "直接覆写 log_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/link_batch_to_content_project.py",
+   "line": 208,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/plan_additions_merge.py",
+   "line": 357,
+   "message": "直接覆写 json_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/plan_additions_merge.py",
+   "line": 358,
+   "message": "直接覆写 prompt_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/plan_additions_merge.py",
+   "line": 397,
+   "message": "直接覆写 md_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/plan_inbox_batches.py",
+   "line": 246,
+   "message": "直接覆写 output_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/project_bootstrap.py",
+   "line": 282,
+   "message": "直接覆写 note_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/project_bootstrap.py",
+   "line": 307,
+   "message": "直接覆写 readme 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/project_bootstrap.py",
+   "line": 369,
+   "message": "直接覆写 link_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/select_repeat_photo_groups.py",
+   "line": 153,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/select_repeat_photo_groups.py",
+   "line": 288,
+   "message": "直接覆写 log 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/create_jianying_roughcut_draft.py",
+   "line": 89,
+   "message": "直接覆写 content_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/create_jianying_roughcut_draft.py",
+   "line": 186,
+   "message": "直接覆写 content_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/create_jianying_roughcut_draft.py",
+   "line": 235,
+   "message": "直接覆写 meta_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/create_native_import_pack.py",
+   "line": 233,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/create_native_import_pack.py",
+   "line": 258,
+   "message": "直接覆写 readme 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/create_native_import_pack.py",
+   "line": 264,
+   "message": "直接覆写 list_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/create_native_import_pack.py",
+   "line": 340,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/generate_jianying_import_readme.py",
+   "line": 87,
+   "message": "直接覆写 readme 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/jianying_roughcut.py",
+   "line": 61,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/probe_jianying_environment.py",
+   "line": 152,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/validate_jianying_draft.py",
+   "line": 242,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/validate_native_import_pack.py",
+   "line": 221,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/media_ops/distribute_group_photos_by_name.py",
+   "line": 123,
+   "message": "直接覆写 mapping_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/media_ops/distribute_group_photos_by_name.py",
+   "line": 125,
+   "message": "直接覆写 readme_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/media_ops/distribute_group_photos_by_name.py",
+   "line": 155,
+   "message": "直接覆写 log_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/media_ops/rename_media_file.py",
+   "line": 319,
+   "message": "直接覆写 log_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/media_ops/rename_media_file.py",
+   "line": 342,
+   "message": "直接覆写 plan_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/media_ops/validate_media_decisions.py",
+   "line": 106,
+   "message": "直接覆写 report 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/music_analysis/approved_frontend_copy.py",
+   "line": 22,
+   "message": "直接覆写 args.out 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/music_analysis/build_frontend_fixtures.py",
+   "line": 48,
+   "message": "直接覆写 directory / extra['audio_file'] 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/music_analysis/verify_runtime.py",
+   "line": 104,
+   "message": "直接覆写 Path('/tmp/r223-media-location') 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/music_library/platforms.py",
+   "line": 164,
+   "message": "直接覆写 target 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/music_library/platforms.py",
+   "line": 180,
+   "message": "直接覆写 joined 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/music_library/sources/client_files.py",
+   "line": 93,
+   "message": "直接覆写 output 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/pipeline/analysis_tiering.py",
+   "line": 424,
+   "message": "直接覆写 args.output 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/pipeline/select_shots.py",
+   "line": 484,
+   "message": "直接覆写 raw_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/pipeline/select_shots.py",
+   "line": 599,
+   "message": "直接覆写 output / 'overview.html' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/pipeline/write_content_summary.py",
+   "line": 233,
+   "message": "直接覆写 output_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/pipeline/write_content_summary.py",
+   "line": 274,
+   "message": "直接覆写 output_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/pipeline/write_content_summary.py",
+   "line": 339,
+   "message": "直接覆写 analysis_dir(project) / 'project-overview.md' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/capture_nfd_gallery.py",
+   "line": 761,
+   "message": "直接覆写 driver_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/capture_nfd_gallery.py",
+   "line": 856,
+   "message": "直接覆写 dest_file 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/compare_r220_screenshots.py",
+   "line": 76,
+   "message": "直接覆写 root / 'gallery.html' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/measure_r227_real_audio.py",
+   "line": 117,
+   "message": "直接覆写 path.with_suffix('.log') 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/r275_browser_fixture.py",
+   "line": 31,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/r275_browser_fixture.py",
+   "line": 86,
+   "message": "直接覆写 folder / 'notes.txt' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/r275_screenshot_bundle.py",
+   "line": 84,
+   "message": "直接覆写 images / 'gallery.html' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/verify_r227_real_audio.py",
+   "line": 33,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/verify_r227_real_audio.py",
+   "line": 37,
+   "message": "直接覆写 log 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/verify_r227_real_audio.py",
+   "line": 115,
+   "message": "直接覆写 storyboard 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/run_analyze_project.py",
+   "line": 73,
+   "message": "直接覆写 plan_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/tooling/create_demo_project.py",
+   "line": 58,
+   "message": "直接覆写 source_dir / name 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/tooling/export_studio_openapi.py",
+   "line": 41,
+   "message": "直接覆写 args.output 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/tooling/setup_edit_tools.py",
+   "line": 143,
+   "message": "直接覆写 marker 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/tooling/setup_edit_tools.py",
+   "line": 154,
+   "message": "直接覆写 stamp 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/tooling/sync_obsidian_docs.py",
+   "line": 32,
+   "message": "直接覆写 target 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/tooling/validate_review_capability_registry.py",
+   "line": 353,
+   "message": "直接覆写 summary_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/video_render/compose.py",
+   "line": 136,
+   "message": "直接覆写 concat_file 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/video_tools/video_black_frames.py",
+   "line": 43,
+   "message": "直接覆写 diagnostic 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/video_tools/video_derivatives.py",
+   "line": 132,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/video_tools/video_subtitles.py",
+   "line": 221,
+   "message": "直接覆写 path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/returned_candidate.py",
+   "line": 50,
+   "message": "直接覆写 subtitles 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/returned_candidate.py",
+   "line": 97,
+   "message": "直接覆写 subs 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/returned_candidate.py",
+   "line": 135,
+   "message": "直接覆写 subs 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/roughcut/drafts.py",
+   "line": 386,
+   "message": "直接覆写 storyboard 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/server.py",
+   "line": 1152,
+   "message": "直接覆写 receipt_path 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 305,
+   "message": "直接覆写 assets / name 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 314,
+   "message": "直接覆写 host / 'index.html' 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 346,
+   "message": "直接覆写 blank 可能造成持久文件截断（#22/#23）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 602,
+   "message": "直接覆写 video 可能造成持久文件截断（#22/#23）"
+  }
+ ]
+}

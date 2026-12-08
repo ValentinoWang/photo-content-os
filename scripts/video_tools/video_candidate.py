@@ -16,11 +16,23 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import uuid
 
 from edit_backends.editors.kdenlive_render import probe_media, review_module
-from media import file_sha256
+from media import file_sha256, write_text_atomic
 from bridge.openclaw_product_contract import ProductContractError, load_snapshot, video_digest
 from video_tools.video_subtitles import burn_subtitles, write_direct_subtitles
+
+
+def _write_receipt(path, content):
+    path = path.resolve()
+    try:
+        mode = path.stat().st_mode & 0o7777
+    except FileNotFoundError:
+        mode = None
+    temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
+    write_text_atomic(path, content, temp_path=temporary, mode=mode, fsync=True,
+                      cleanup='error', create_parent=False)
 
 
 def ffmpeg(args, *, cwd=None):
@@ -320,7 +332,7 @@ def project_candidate(*, native: dict, descriptor: dict, source: Path, original_
     encoded = json.dumps(payload, ensure_ascii=True, allow_nan=False)
     if len(encoded.encode()) > 1_000_000:
         raise ProductContractError('video_candidate_size_rejected')
-    (output_dir / 'candidate.json').write_text(encoded + '\n')
+    _write_receipt(output_dir / 'candidate.json', encoded + '\n')
     return payload
 
 

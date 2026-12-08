@@ -1,6 +1,7 @@
 """Registry dispatch for an explicitly chosen local editor; no substitution."""
 from pathlib import Path
 import json
+from media import write_text_atomic
 from .registry import get_backend
 
 
@@ -19,7 +20,10 @@ def render(*, backend_id='otio_kdenlive', editing_method='open_source', **kwargs
         # Detailed diagnostics and locators stay in the local receipt/log.
         output.mkdir(parents=True, exist_ok=True)
         receipt = {'status': 'failed', 'editor_backend': backend_id, 'reason': str(exc)}
-        (output / 'editor-failure.json').write_text(json.dumps(receipt), encoding='utf-8')
+        text = json.dumps(receipt)
+        target = (output / 'editor-failure.json').resolve()
+        write_text_atomic(target, text, create_parent=False, fsync=True, cleanup='error',
+                          mode=target.stat().st_mode if target.exists() else None)
         return receipt
     finally:
         if backend is not None:

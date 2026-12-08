@@ -8,13 +8,14 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import argparse
 import json
 import shutil
 from pathlib import Path
 from typing import Any
 
-from media import ANALYSIS_DIR, file_sha256 as sha256_file, now_iso, project_path, safe_slug
+from media import ANALYSIS_DIR, file_sha256 as sha256_file, now_iso, project_path, safe_slug, write_text_atomic
 
 
 if __package__ and "." in __package__:
@@ -156,7 +157,7 @@ def main() -> None:
         result = verify_target(manifest_path, args.verify_target)
         if args.write_receipt:
             args.write_receipt.parent.mkdir(parents=True, exist_ok=True)
-            args.write_receipt.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            atomic_write_text(args.write_receipt, json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             result["receipt"] = str(args.write_receipt)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         raise SystemExit(0 if result["status"] == "passed" else 2)
@@ -177,10 +178,13 @@ def main() -> None:
     if args.write:
         archive_dir = project / "archive" / "completed-projects" / project.name
         archive_dir.mkdir(parents=True, exist_ok=True)
-        (archive_dir / "archive_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+        target = (archive_dir / "archive_manifest.json").resolve()
+        write_text_atomic(target, text, create_parent=False, fsync=True, cleanup="error",
+                          mode=target.stat().st_mode if target.exists() else None)
         index_dir = project / "library" / "project-archive-index"
         index_dir.mkdir(parents=True, exist_ok=True)
-        (index_dir / f"{project.name}.archive.md").write_text(index_card(project, gate, manifest), encoding="utf-8")
+        atomic_write_text(index_dir / f"{project.name}.archive.md", index_card(project, gate, manifest), encoding="utf-8")
         result["written"] = True
         result["archive_manifest"] = str(archive_dir / "archive_manifest.json")
         result["index_card"] = str(index_dir / f"{project.name}.archive.md")

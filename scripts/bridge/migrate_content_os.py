@@ -13,6 +13,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import argparse
 import datetime as dt
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from llm import parse_markdown_frontmatter, render_markdown_frontmatter
+from media import write_text_atomic
 
 
 if __package__ and "." in __package__:
@@ -118,7 +120,7 @@ def migrate_project(path: Path, *, apply: bool, today: str) -> ProjectMigration:
         body += migration_note(old_status, str(new_frontmatter["status"]), today)
         changed = True
     if apply and changed:
-        path.write_text(render_markdown_frontmatter(new_frontmatter, body), encoding="utf-8")
+        atomic_write_text(path, render_markdown_frontmatter(new_frontmatter, body), encoding="utf-8")
     return ProjectMigration(path, project_id, old_status, str(new_frontmatter["status"]), changed)
 
 
@@ -166,7 +168,9 @@ def generate_registry(project_paths: list[Path], registry_path: Path, today: str
     text = "\n".join(lines) + "\n"
     if apply:
         registry_path.parent.mkdir(parents=True, exist_ok=True)
-        registry_path.write_text(text, encoding="utf-8")
+        target = registry_path.resolve()
+        write_text_atomic(target, text, create_parent=False, fsync=True, cleanup="error",
+                          mode=target.stat().st_mode if target.exists() else None)
     return text
 
 

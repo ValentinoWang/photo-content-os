@@ -9,6 +9,7 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 from collections import Counter
 from pathlib import Path
 
@@ -103,7 +104,7 @@ def write_report(project: Path, issues: list[tuple[dict[str, object], dict[str, 
     else:
         lines.extend(["## 需处理项", "", "无。", ""])
 
-    report.write_text("\n".join(lines), encoding="utf-8")
+    atomic_write_text(report, "\n".join(lines), encoding="utf-8")
     return report
 
 

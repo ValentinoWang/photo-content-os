@@ -9,6 +9,7 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 import json
 from pathlib import Path
 
@@ -84,7 +85,7 @@ def write_readme(result_path: Path, output: Path | None) -> Path:
 7. 保存草稿。
 8. 在 `11_roughcut_review.md` 里记录人工验收结果。
 """
-    readme.write_text(text, encoding="utf-8")
+    atomic_write_text(readme, text, encoding="utf-8")
     return readme
 
 

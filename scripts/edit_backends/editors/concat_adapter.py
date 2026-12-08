@@ -1,6 +1,8 @@
 """Build an editable Concat project and export its actual timeline."""
 from __future__ import annotations
 
+from atomic_write import atomic_write_text
+
 import json
 import math
 import os
@@ -120,7 +122,7 @@ def _map_captions(cues: list[tuple[float, float, str]], ranges: list[dict]) -> l
 def _write_captions(path: Path, captions: list[dict]) -> Path | None:
     if not captions:
         return None
-    path.write_text("\n\n".join(
+    atomic_write_text(path, "\n\n".join(
         f"{i}\n{srt_timestamp(cue['start'])} --> {srt_timestamp(cue['end'])}\n{cue['text']}"
         for i, cue in enumerate(captions, 1)) + "\n", encoding="utf-8")
     return path

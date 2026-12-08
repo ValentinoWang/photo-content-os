@@ -9,8 +9,10 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 from pathlib import Path
 
+from creative.schemas import ManifestDocument, ManifestItem, SimilarityPair
 from llm import creator_context_block
 from media import (
     ANALYSIS_DIR,
@@ -58,17 +60,15 @@ def hamming_distance(left: int, right: int) -> int:
 
 
 def average_hash(image_path: Path, hash_size: int = 8) -> int | None:
-    try:
-        from PIL import Image
-    except Exception:
-        return None
+    from PIL import Image
 
     try:
-        image = Image.open(image_path).convert("L").resize((hash_size, hash_size), Image.Resampling.LANCZOS)
-    except Exception:
+        source = Image.open(image_path)
+    except FileNotFoundError:
         return None
-
-    pixels = list(image.tobytes())
+    with source:
+        image = source.convert("L").resize((hash_size, hash_size), Image.Resampling.LANCZOS)
+        pixels = list(image.tobytes())
     if not pixels:
         return None
     average = sum(pixels) / len(pixels)
@@ -79,12 +79,10 @@ def average_hash(image_path: Path, hash_size: int = 8) -> int | None:
     return value
 
 
-def keyframe_hashes(project: Path, item: dict[str, object], limit: int = 3) -> list[int]:
+def keyframe_hashes(project: Path, item: ManifestItem, limit: int = 3) -> list[int]:
     hashes: list[int] = []
     for relative in (item.get("keyframes") or [])[:limit]:
         frame_path = project / str(relative)
-        if not frame_path.exists():
-            continue
         value = average_hash(frame_path)
         if value is not None:
             hashes.append(value)
@@ -93,9 +91,9 @@ def keyframe_hashes(project: Path, item: dict[str, object], limit: int = 3) -> l
 
 def visual_similarity_groups(
     project: Path,
-    items: list[dict[str, object]],
+    items: list[ManifestItem],
     threshold: int = VISUAL_SIMILARITY_THRESHOLD,
-) -> tuple[list[list[dict[str, object]]], list[dict[str, object]]]:
+) -> tuple[list[list[ManifestItem]], list[SimilarityPair]]:
     hashed = [(item, keyframe_hashes(project, item)) for item in items if item.get("keyframes")]
     hashed = [(item, hashes) for item, hashes in hashed if hashes]
     parents = {str(item.get("relative_path")): str(item.get("relative_path")) for item, _ in hashed}
@@ -133,7 +131,7 @@ def visual_similarity_groups(
     return groups, pairs
 
 
-def visual_similarity_markdown(groups: list[list[dict[str, object]]], pairs: list[dict[str, object]]) -> str:
+def visual_similarity_markdown(groups: list[list[ManifestItem]], pairs: list[SimilarityPair]) -> str:
     lines = [
         "## 视觉相似候选组",
         "",
@@ -166,7 +164,7 @@ def visual_similarity_markdown(groups: list[list[dict[str, object]]], pairs: lis
     return "\n".join(lines)
 
 
-def l3_structure_item_block(item: dict[str, object]) -> str:
+def l3_structure_item_block(item: ManifestItem) -> str:
     frames = item.get("keyframes") or []
     keyframes = ", ".join(str(frame) for frame in frames[:6]) if frames else "无"
     return "\n".join(
@@ -190,10 +188,10 @@ def l3_structure_item_block(item: dict[str, object]) -> str:
 
 def l3_structure_prompt(
     project: Path,
-    manifest: dict[str, object],
+    manifest: ManifestDocument,
     include_derived: bool,
-    similarity_groups: list[list[dict[str, object]]],
-    similarity_pairs: list[dict[str, object]],
+    similarity_groups: list[list[ManifestItem]],
+    similarity_pairs: list[SimilarityPair],
     user_intent_notes: str,
     creator_context: str = "",
 ) -> str:
@@ -209,7 +207,7 @@ def l3_structure_prompt(
     return f"{L3_STRUCTURE_PROMPT_HEADER}- 项目绝对路径：{project}\n- 素材数量：{len(items)}\n\n{intent_section}{context_section}{similarity_section}\n## 项目素材清单\n\n{body}"
 
 
-def keyframe_block(item: dict[str, object]) -> str:
+def keyframe_block(item: ManifestItem) -> str:
     frames = item.get("keyframes") or []
     if not frames:
         return "无。请先运行 extract_keyframes.py，或仅根据素材信息保守判断。"
@@ -257,7 +255,7 @@ def write_workflow_prompts(project: Path, prompt_dir: Path, creator_context: str
             old.unlink()
     for template in templates:
         output = output_dir / template.name
-        output.write_text(render_template(template.read_text(encoding="utf-8"), project, creator_context), encoding="utf-8")
+        atomic_write_text(output, render_template(template.read_text(encoding="utf-8"), project, creator_context), encoding="utf-8")
     return len(templates)
 
 
@@ -314,7 +312,7 @@ def main() -> None:
             keyframes=keyframe_block(item),
             card_schema=CARD_SCHEMA,
         )
-        output_file.write_text(prompt, encoding="utf-8")
+        atomic_write_text(output_file, prompt, encoding="utf-8")
         count += 1
 
     l3_items = [
@@ -323,16 +321,16 @@ def main() -> None:
         if eligible_item(item, include_derived=args.include_derived) or item.get("lifecycle") == "raw_or_pending"
     ]
     similarity_groups, similarity_pairs = visual_similarity_groups(project, l3_items)
-    (analysis_dir(project) / "visual-similarity-groups.md").write_text(
+    atomic_write_text(analysis_dir(project) / "visual-similarity-groups.md",
         visual_similarity_markdown(similarity_groups, similarity_pairs),
         encoding="utf-8",
     )
 
-    (prompt_dir / "project-overview-prompt.md").write_text(
+    atomic_write_text(prompt_dir / "project-overview-prompt.md",
         PROJECT_PROMPT.format(user_intent_notes=user_intent_notes, creator_context=creator_context),
         encoding="utf-8",
     )
-    (prompt_dir / "project-l3-structure-prompt.md").write_text(
+    atomic_write_text(prompt_dir / "project-l3-structure-prompt.md",
         l3_structure_prompt(project, manifest, args.include_derived, similarity_groups, similarity_pairs, user_intent_notes, creator_context),
         encoding="utf-8",
     )

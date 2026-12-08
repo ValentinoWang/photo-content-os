@@ -15,9 +15,10 @@ from typing import Any
 
 import yaml
 
+from atomic_write import atomic_write_stream
 from edl_contract import EDLContractError
 from edl_contract import parse_time_range as _canonical_parse_time_range
-from media import is_raw360_path, local_now_compact as now_compact, read_json_object, read_yaml_mapping, write_json_atomic
+from media import RAW360_SUFFIXES, RAW360_PATH_TOKENS, local_now_compact as now_compact, read_json_object, read_yaml_mapping, write_json_atomic
 
 if __package__ and "." in __package__:
     from ..constants import (
@@ -58,7 +59,7 @@ def load_yaml(path: Path) -> dict[str, Any]:
 
 def write_yaml(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as handle:
+    with atomic_write_stream(path, encoding="utf-8") as handle:
         yaml.safe_dump(data, handle, allow_unicode=True, sort_keys=False)
 
 
@@ -163,8 +164,11 @@ def ffprobe_duration_sec(path: Path) -> float:
 
 
 def is_raw360_media(path: Path) -> bool:
-    """Delegates to the shared media.is_raw360_path (see L-02 dedup)."""
-    return is_raw360_path(path)
+    """Identify raw 360 material while preserving the historical path keyword."""
+    text = path.as_posix() if isinstance(path, Path) else str(path)
+    return Path(text).suffix.lower() in RAW360_SUFFIXES or any(
+        token in text.casefold() for token in RAW360_PATH_TOKENS
+    )
 
 
 def raw360_proxy_path(path: Path) -> Path:

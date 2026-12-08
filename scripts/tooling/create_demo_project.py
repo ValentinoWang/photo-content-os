@@ -13,9 +13,10 @@ import base64
 import json
 import subprocess
 import sys
-from datetime import datetime
 from pathlib import Path
 
+from atomic_write import atomic_write_bytes
+from media import local_now_compact
 from media import manifest_path as _manifest_path
 from runtime_paths import repository_root as _repository_root
 
@@ -55,7 +56,7 @@ def create_demo(workspace_root: Path, project_name: str) -> dict[str, object]:
     source_dir = project / "unclassified"
     source_dir.mkdir(parents=True)
     for name in SAMPLE_NAMES:
-        (source_dir / name).write_bytes(SAMPLE_PNG)
+        atomic_write_bytes(source_dir / name, SAMPLE_PNG)
 
     scripts_dir = Path(__file__).resolve().parents[1]
     run_script(scripts_dir / "intake/ensure_project_structure.py", project)
@@ -87,7 +88,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--project-name",
-        default=f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_照片整理试用",
+        default=f"{local_now_compact()}_照片整理试用",
         help="试用项目目录名；已存在时拒绝覆盖",
     )
     args = parser.parse_args()

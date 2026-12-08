@@ -8,6 +8,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import argparse
 import json
 import sys
@@ -38,7 +39,7 @@ def main() -> int:
         print(f"studio OpenAPI is current: {args.output}")
         return 0
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(rendered, encoding="utf-8")
+    atomic_write_text(args.output, rendered, encoding="utf-8")
     print(args.output)
     return 0
 

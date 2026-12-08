@@ -9,6 +9,7 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 import json
 from pathlib import Path
 from typing import Any
@@ -239,7 +240,7 @@ next_owner: human
 
 结论：粗剪草稿已通过自动校验；等待人打开剪映确认。
 """
-    path.write_text(text, encoding="utf-8")
+    atomic_write_text(path, text, encoding="utf-8")
 
 
 def main() -> int:

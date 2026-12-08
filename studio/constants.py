@@ -260,3 +260,10 @@ RESULT_CODES = ELIGIBILITY_CODES + (
     'review_unreadable',
 )
 UNRECOVERABLE = {'trash_item_missing', 'restore_target_occupied'}
+
+# --- logging_setup.py ---
+LOG_LEVEL_ENV_VAR = "PHOTO_STUDIO_LOG_LEVEL"
+DEFAULT_LOG_LEVEL = "INFO"
+VALID_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+DEFAULT_LOG_FORMAT = "%(asctime)s %(levelname)s [%(name)s] %(message)s"
+DEFAULT_LOG_DATEFMT = "%Y-%m-%dT%H:%M:%S%z"

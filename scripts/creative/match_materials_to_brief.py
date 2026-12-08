@@ -9,11 +9,12 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 import json
 import re
 from pathlib import Path
-from typing import Any
 
+from creative.schemas import ContextEvidenceItem, JsonObject, ManifestDocument, ManifestItem, TranscriptSegment
 from llm import (
     DEFAULT_CREATIVE_MODEL,
     DEFAULT_REASONING_EFFORT,
@@ -64,25 +65,21 @@ MAX_SUMMARY_CHARS = MAX_PROMPT_SUMMARY_CHARS
 
 
 
-def parse_frontmatter(text: str) -> dict[str, Any]:
-    return parse_markdown_frontmatter_or_empty(text)
-
-
-def summary_text(project: Path, item: dict[str, Any]) -> str:
+def summary_text(project: Path, item: ManifestItem) -> str:
     return _shared_summary_text(project, item, max_chars=MAX_SUMMARY_CHARS)
 
 
-def transcript_segments(project: Path, item: dict[str, Any]) -> list[dict[str, Any]]:
+def transcript_segments(project: Path, item: ManifestItem) -> list[TranscriptSegment]:
     return _shared_transcript_segments(project, item, max_segments=60, max_chars=MAX_TRANSCRIPT_CHARS)
 
 
-def context_items(project: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
+def context_items(project: Path, manifest: ManifestDocument) -> list[ContextEvidenceItem]:
     items = [
         item
         for item in manifest.get("items", [])
         if isinstance(item, dict) and (eligible_item(item) or is_raw360_item(item))
     ]
-    output: list[dict[str, Any]] = []
+    output: list[ContextEvidenceItem] = []
     for item in items[:MAX_ITEMS]:
         output.append(
             {
@@ -118,7 +115,7 @@ def build_user_prompt(
     reasoning: str,
 ) -> str:
     brief_text = read_text(brief_path)
-    brief_meta = parse_frontmatter(brief_text)
+    brief_meta = parse_markdown_frontmatter_or_empty(brief_text)
     script_text = read_text(script_path) if script_path and script_path.exists() else "未提供 04_script.md。"
     manifest = load_manifest(project)
     payload = {
@@ -149,7 +146,7 @@ def validate_report(text: str, output_path: Path) -> None:
         raise RuntimeError("LLM material match report is empty")
     if text.lstrip().startswith("```"):
         raise RuntimeError("LLM material match report must not be wrapped in a code fence")
-    meta = parse_frontmatter(text)
+    meta = parse_markdown_frontmatter_or_empty(text)
     missing = [
         key
         for key in REQUIRED_REPORT_FRONTMATTER
@@ -194,10 +191,10 @@ def generate_report(
     )
     if prompt_output:
         prompt_output.parent.mkdir(parents=True, exist_ok=True)
-        prompt_output.write_text(f"{SYSTEM_PROMPT}\n\n--- USER CONTEXT ---\n\n{user_prompt}\n", encoding="utf-8")
+        atomic_write_text(prompt_output, f"{SYSTEM_PROMPT}\n\n--- USER CONTEXT ---\n\n{user_prompt}\n", encoding="utf-8")
     report = generate_text(system_prompt=SYSTEM_PROMPT, user_prompt=user_prompt, model=model, reasoning_effort=reasoning)
     validate_report(report, output_path)
-    output_path.write_text(report.rstrip() + "\n", encoding="utf-8")
+    atomic_write_text(output_path, report.rstrip() + "\n", encoding="utf-8")
 
 
 def main() -> int:

@@ -30,7 +30,8 @@ def rollback(evidence: Path, *, execute: bool) -> dict:
     for record in final['created_files']:
         if sha256(Path(record['file']).read_bytes()) != record['sha256']:
             raise ValueError(f'new metadata edited since migration: {record["file"]}')
-    operations = [json.loads(line) for line in (evidence / 'rename/completed-moves.jsonl').read_text().splitlines()]
+    with (evidence / 'rename/completed-moves.jsonl').open(encoding='utf-8', newline='\n') as stream:
+        operations = [json.loads(line) for line in stream]
     result = {'dry_run': not execute, 'restored_text_files': len(changes),
               'removed_created_metadata': len(final['created_files']), 'reverse_moves': len(operations)}
     if execute:

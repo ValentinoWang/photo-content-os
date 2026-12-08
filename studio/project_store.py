@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import copy, difflib, hashlib, json, os, re, secrets, threading, urllib.parse
 from contextlib import contextmanager
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 from scripts.media import write_text_atomic
+from studio._project_paths import ProjectStoreError
+from studio.work_trash import WorkTrash
 
 try:
     import fcntl
@@ -72,12 +73,6 @@ else:
 
 _THREAD_LOCKS: dict[str, threading.RLock] = {}
 _THREAD_LOCKS_GUARD = threading.Lock()
-
-@dataclass
-class ProjectStoreError(ValueError):
-    code: str
-    message: str
-    def __str__(self) -> str: return f"{self.code}: {self.message}"
 
 # Semantic baseline: scripts/media.py's utc_now_z() (TF-09) -- byte-identical
 # to this function. Kept as its own definition rather than importing across the
@@ -376,24 +371,19 @@ class ProjectStore:
     def list_projects(self) -> list[dict[str, Any]]: return [_public(p) for p in sorted([p for p in self._load()["projects"] if not p.get("deletion")], key=lambda x: x.get("updated_at", ""), reverse=True)]
     def get_project(self, project_id: str) -> dict[str, Any]: return _public(self._find(self._load(), project_id))
     def deletion_preview(self, project_ids):
-        from studio.work_trash import WorkTrash
         return WorkTrash(self).preview(project_ids)
 
     def delete_projects(self, project_ids, *, expected_revisions, move_folders=False, folder_project_ids=None):
-        from studio.work_trash import WorkTrash
         return WorkTrash(self).delete(project_ids, expected_revisions=expected_revisions,
                                       move_folders=move_folders, folder_project_ids=folder_project_ids)
 
     def deleted_projects(self):
-        from studio.work_trash import WorkTrash
         return WorkTrash(self).deleted()
 
     def restore_projects(self, project_ids, *, expected_revisions, batch_id=None):
-        from studio.work_trash import WorkTrash
         return WorkTrash(self).restore(project_ids, expected_revisions=expected_revisions, batch_id=batch_id)
 
     def dismiss_deleted_project(self, project_id, *, expected_revision):
-        from studio.work_trash import WorkTrash
         return WorkTrash(self).dismiss(project_id, expected_revision=expected_revision)
 
     def create_project(self, *, title: str, platform: str = "未指定", local_workspace: str | None = None, account: str = "") -> dict[str, Any]:

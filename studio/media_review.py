@@ -40,7 +40,8 @@ else:
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-from studio.project_store import ProjectStoreError, _atomic, _thread_lock
+from studio._project_paths import ProjectStoreError, media_counts, piece_display_name, read_json
+from studio.project_store import _atomic, _thread_lock
 from media import utc_now_iso as now
 from runtime_paths import local_media_root
 from music_library.library import MusicLibrary
@@ -72,29 +73,6 @@ def promo_beat(track_id, media_root):
             'sections': sections, 'firstBuildBar': next((s['startBar'] for s in sections if s['kind'] == 'build'), None)}
 
 
-def read_json(path, *, optional=False):
-    try:
-        return json.loads(Path(path).read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        if optional and not Path(path).is_symlink():
-            return None
-        raise ProjectStoreError('review_unreadable', '无法读取本机记录')
-    except (OSError, ValueError, UnicodeError) as exc:
-        raise ProjectStoreError('review_unreadable', '无法读取本机记录') from exc
-
-
-def media_counts(root, *, manifest=...):
-    if manifest is ...:
-        manifest = read_json(root / 'ai-analysis/media-manifest.json', optional=True)
-    if manifest is None:
-        return dict(videos=0, photos=0)
-    if (not isinstance(manifest, dict) or not isinstance(manifest.get('items'), list)
-            or any(not isinstance(item, dict) for item in manifest['items'])):
-        raise ProjectStoreError('review_unreadable', '无法读取素材清单')
-    return dict(videos=sum(x.get('media_type', x.get('type')) == 'video' for x in manifest['items']),
-                photos=sum(x.get('media_type', x.get('type')) == 'image' for x in manifest['items']))
-
-
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -109,19 +87,6 @@ def waveform(samples, segments=180):
 
 def scene_name(scene):
     return ' · '.join('待选素材' if part == 'raw-pending' else SCENE_NAMES.get(part, part) for part in scene.split('/'))
-
-
-def piece_display_name(title):
-    """The catalog owns display names; every browser surface consumes this projection."""
-    match = re.match(r'^(\d{4})(\d{2})(\d{2})_(.*)$', title)
-    if not match:
-        return dict(title=title.replace('_', ' · '), date=None)
-    year, month, day, name = match.groups()
-    try:
-        date = datetime(int(year), int(month), int(day))
-    except ValueError as exc:
-        raise ProjectStoreError('review_unreadable', '无法读取作品日期') from exc
-    return dict(title=name.replace('_', ' · '), date=f'{date.year}/{date.month}/{date.day}')
 
 
 def safe_file(path, root):

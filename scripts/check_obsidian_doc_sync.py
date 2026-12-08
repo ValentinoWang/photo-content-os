@@ -12,8 +12,6 @@ from document_contract import missing_markers
 from runtime_paths import obsidian_root
 from runtime_paths import repository_root as _repository_root
 
-DEFAULT_OBSIDIAN_ROOT = obsidian_root()
-
 
 def default_local_root() -> Path:
     """L-15: delegates to the marker-based runtime_paths.repository_root,
@@ -165,7 +163,7 @@ def run_checks(contract_path: Path, local_root: Path, obsidian_root: Path) -> li
 def main() -> None:
     parser = argparse.ArgumentParser(description="检查本地执行文档与 Obsidian 协议文档是否同步")
     parser.add_argument("--local-root", default=str(default_local_root()), help="本地素材根目录")
-    parser.add_argument("--obsidian-root", default=str(DEFAULT_OBSIDIAN_ROOT), help="Obsidian 自媒体库根目录")
+    parser.add_argument("--obsidian-root", default=str(obsidian_root()), help="Obsidian 自媒体库根目录")
     parser.add_argument("--contract", default=None, help="doc-sync-contract.json 路径")
     args = parser.parse_args()
 

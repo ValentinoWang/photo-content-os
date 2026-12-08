@@ -12,6 +12,11 @@ import json
 import math
 import os
 from pathlib import Path
+import sys
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from scripts.atomic_write import atomic_write_stream
 import re
 import shutil
 import threading
@@ -721,7 +726,7 @@ class Generator(StyleMixin, RevisionMixin):
         root.mkdir(parents=True, exist_ok=True)
         pending = root / 'narration.pending.wav'
         try:
-            with pending.open('wb') as handle:
+            with atomic_write_stream(pending, binary=True) as handle:
                 remaining = length
                 while remaining:
                     block = stream.read(min(remaining, 256 * 1024))
@@ -764,14 +769,18 @@ class Generator(StyleMixin, RevisionMixin):
         root = self.path(project_id, job_id)
         job = self.read(project_id, job_id)
         started = time.perf_counter()
+        from pipeline.transcribe_audio import TranscriptionError
+        diagnostic = {}
         try:
             transcript = self.media.transcribe(root / 'narration.wav')
-        except Exception:
-            # Local ASR unavailability and nonmatching words both use the
-            # explicitly labelled proportional schedule, never another service.
+        except TranscriptionError as exc:
+            diagnostic = {'asrError': str(exc), 'asrErrorType': type(exc).__name__}
+            transcript = None
+        except Exception as exc:
+            diagnostic = {'asrError': str(exc), 'asrErrorType': type(exc).__name__}
             transcript = None
         durations, source = allocate_timing(job['shots'], job['narration']['durationSeconds'], transcript)
-        self.record(root, 'alignment', timingSource=source, elapsedSeconds=round(time.perf_counter() - started, 3))
+        self.record(root, 'alignment', timingSource=source, elapsedSeconds=round(time.perf_counter() - started, 3), **diagnostic)
         dump(root / 'checks' / 'timing.json', {'timingSource': source, 'seconds': durations})
         rewrite = []
         with self.lock:

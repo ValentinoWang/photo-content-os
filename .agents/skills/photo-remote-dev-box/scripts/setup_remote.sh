@@ -5,13 +5,20 @@
 # PyTorch 用 CPU 版（PyPI 上 Linux 的 torch 默认带 CUDA，多拉约 2.5 GB 的 nvidia 包，开发机没有显卡）。
 set -euo pipefail
 ROOT=$1; PYV=$2; L=$3
+if [ -r "${RBOX_MIRRORS_ENV:-$L/mirrors.env}" ]; then
+  # shellcheck disable=SC1090 # 镜像配置由开发机探针生成
+  . "${RBOX_MIRRORS_ENV:-$L/mirrors.env}"
+else
+  echo "镜像配置不可读，使用内置国内源默认值" >&2
+fi
 T0=$(date +%s); LAST=$T0; LAST_NAME=""; TIMES=""
 step() { local now; now=$(date +%s); [ -n "$LAST_NAME" ] && TIMES+="$LAST_NAME	$((now - LAST))
 "; LAST=$now; LAST_NAME="$*"; echo "== $(date +%H:%M:%S) $*"; }
-PIP=https://repo.huaweicloud.com/repository/pypi/simple
+PIP="${RBOX_MIRROR_PIP:-https://repo.huaweicloud.com/repository/pypi/simple}"
 TORCH=https://mirrors.aliyun.com/pytorch-wheels/cpu/
 UV=/root/.local/bin/uv
 export UV_HTTP_TIMEOUT=120
+export UV_PYTHON_INSTALL_MIRROR="${UV_PYTHON_INSTALL_MIRROR:-${RBOX_MIRROR_UV_PYTHON:-https://registry.npmmirror.com/-/binary/python-build-standalone}}"
 cd "$ROOT"
 
 step "系统包（tmux、中文字体、Chromium 要的库、melt、mediainfo）"
@@ -54,15 +61,15 @@ step "Node（.tools/node，版本和哈希按 third_party/edit-tools.lock.json�
 read -r nv nfile nsha < <(.venv/bin/python -c 'import json; n=json.load(open("third_party/edit-tools.lock.json"))["node"]; a=n["artifacts"]["linux-x64"]; print(n["version"], a["file"], a["sha256"])')
 mkdir -p .tools
 if [ "$(.tools/node/bin/node --version 2>/dev/null)" != "v$nv" ]; then
-  wget -q -O "/tmp/$nfile" "https://cdn.npmmirror.com/binaries/node/v$nv/$nfile"
+  wget -q -O "/tmp/$nfile" "${RBOX_MIRROR_NODE:-https://cdn.npmmirror.com/binaries/node}/v$nv/$nfile"
   echo "$nsha  /tmp/$nfile" | sha256sum -c -
   rm -rf .tools/node && tar xzf "/tmp/$nfile" -C .tools && mv ".tools/${nfile%.tar.gz}" .tools/node && rm -f "/tmp/$nfile"
 fi
 .tools/node/bin/node --version
 
 step "剪辑工具和 Playwright 浏览器（scripts/setup_edit_tools.py）"
-export PATH="$ROOT/.tools/node/bin:$PATH" npm_config_registry=https://registry.npmmirror.com
-export PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright
+export PATH="$ROOT/.tools/node/bin:$PATH" npm_config_registry="${RBOX_MIRROR_NPM:-https://registry.npmmirror.com}"
+export PLAYWRIGHT_DOWNLOAD_HOST="${RBOX_MIRROR_PLAYWRIGHT:-https://cdn.npmmirror.com/binaries/playwright}"
 # OpenChatCut 依赖的 onnxruntime-node 在 Linux x64 上会另下 CUDA 版的附加文件（NuGet 下载被重定向，它的脚本不跟，npm ci 整个失败，10-27 实测）；
 # 开发机没有显卡，CPU 版本来就在 npm 包里，跳过这一步
 export ONNXRUNTIME_NODE_INSTALL=skip

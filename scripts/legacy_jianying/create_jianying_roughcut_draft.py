@@ -9,6 +9,7 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 import json
 import shutil
 import time
@@ -86,7 +87,7 @@ def rewrite_content_media_paths(content_path: Path, original_to_bundled: dict[st
         item["source_platform"] = 0
         item["check_flag"] = 125892607
         updated += 1
-    content_path.write_text(json.dumps(data, ensure_ascii=False, indent=4), encoding="utf-8")
+    atomic_write_text(content_path, json.dumps(data, ensure_ascii=False, indent=4), encoding="utf-8")
     return updated
 
 
@@ -183,7 +184,7 @@ def normalize_video_render_fields(content_path: Path) -> int:
                 responsive_layout.setdefault("vertical_pos_layout", 0)
             updated += 1
 
-    content_path.write_text(json.dumps(data, ensure_ascii=False, indent=4), encoding="utf-8")
+    atomic_write_text(content_path, json.dumps(data, ensure_ascii=False, indent=4), encoding="utf-8")
     return updated
 
 
@@ -232,7 +233,7 @@ def update_meta_materials(draft_dir: Path, content_path: Path, original_to_bundl
         target["value"] = values
     meta["draft_materials_copied_info"] = []
     meta["draft_timeline_materials_size_"] = content_path.stat().st_size
-    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=4), encoding="utf-8")
+    atomic_write_text(meta_path, json.dumps(meta, ensure_ascii=False, indent=4), encoding="utf-8")
 
 
 def bundle_video_media(draft_dir: Path, plan: dict[str, Any]) -> dict[str, Any]:

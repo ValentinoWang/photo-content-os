@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from atomic_write import atomic_write_text, atomic_write_log_stream
+
+from contextlib import ExitStack
 import json
 import math
 import os
@@ -56,6 +59,7 @@ class Backend:
         self.node = Path(os.environ.get('CONTENT_OS_OPENCHATCUT_NODE', node_path())).expanduser().resolve()
         self.slot = Path(os.environ.get('CONTENT_OS_CHROMIUM_SLOT', ROOT / 'scripts/qa/with_chromium_slot.sh')).expanduser().resolve()
         self._processes = []
+        self._log_stack = ExitStack()
         self._started = []
         self._session = None
         self._readback = None
@@ -189,7 +193,7 @@ class Backend:
         ):
             path = self.root / name
             if not path.exists() or path.read_text() != value:
-                path.write_text(value)
+                atomic_write_text(path, value, encoding=None)
 
     def _stop(self, process):
         if process.poll() is None:
@@ -214,7 +218,8 @@ class Backend:
         ]
         if browser:
             cmd = ["bash", str(self.slot), "--", *cmd]
-        with (workspace / f"{job['mode']}.log").open("w") as log:
+        log_path = workspace / f"{job['mode']}.log"
+        with atomic_write_log_stream(log_path) as log:
             p = subprocess.Popen(
                 cmd,
                 cwd=self.root,
@@ -590,12 +595,12 @@ class Backend:
             subtitle_output = output_dir / "subtitles.srt" if data["captions"] else None
             if subtitle_output:
                 words = data["captions"]
-                subtitle_output.write_text(
+                atomic_write_text(subtitle_output,
                     "\n\n".join(
                         f"{i}\n{planning.srt_timestamp(w['start']/1000)} --> {planning.srt_timestamp(w['end']/1000)}\n{w['text']}"
                         for i, w in enumerate(words, 1)
                     )
-                    + "\n"
+                    + "\n", encoding=None
                 )
             cuts, cursor = [], 0.0
             for r in [
@@ -815,23 +820,30 @@ class Backend:
         origin = f"http://127.0.0.1:{port}"
         env = self._environment(binding["library"], project_dir)
         env.update(OCC_PORT=str(port), OPENCHATCUT_EDITOR_URL=origin)
-        log = (project_dir / "refine-server.log").open("w")
-        p = subprocess.Popen(
-            [
-                str(self.node),
-                "--import",
-                "tsx",
-                str(self.root / "node_modules/vite/bin/vite.js"),
-                "--config",
-                str(self.root / ".occ-vite.ts"),
-            ],
-            cwd=self.root,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=log,
-            start_new_session=True,
-        )
+        log = self._log_stack.enter_context(atomic_write_log_stream(project_dir / "refine-server.log"))
+        try:
+            p = subprocess.Popen(
+                [
+                    str(self.node),
+                    "--import",
+                    "tsx",
+                    str(self.root / "node_modules/vite/bin/vite.js"),
+                    "--config",
+                    str(self.root / ".occ-vite.ts"),
+                ],
+                cwd=self.root,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                start_new_session=True,
+            )
+        except BaseException:
+            try:
+                self._log_stack.close()
+            except OSError:
+                pass
+            raise
         self._processes.append((p, log))
         self._started.append(p.pid)
         self._session = {
@@ -858,7 +870,7 @@ class Backend:
                     raise BackendError("openchatcut_visible_browser_missing")
                 env["CC_BROWSER_EXECUTABLE"] = str(self.refine_browser)
             env["OCC_EDITOR_URL"] = origin + "/#/editor/" + binding["occ_project_id"]
-            blog = (project_dir / "refine-browser.log").open("w")
+            blog = self._log_stack.enter_context(atomic_write_log_stream(project_dir / "refine-browser.log"))
             browser = subprocess.Popen(
                 [
                     "bash",
@@ -924,7 +936,10 @@ class Backend:
                 "local_only": True,
             }
         except BaseException:
-            self.close()
+            try:
+                self.close()
+            except OSError:
+                pass
             raise
 
     def read_back(self, *, project_dir: Path) -> dict:
@@ -981,7 +996,6 @@ class Backend:
         self._started = sorted(set(self._started) | owned)
         for p, log in reversed(self._processes):
             self._stop(p)
-            log.close()
             if p.stdin:
                 p.stdin.close()
             if p.stdout:
@@ -998,6 +1012,7 @@ class Backend:
             remaining = owned & observed
             if remaining:
                 time.sleep(0.1)
+        self._log_stack.close()
         evidence = os.environ.get("EI_TEST_EVIDENCE")
         if evidence and self._session:
             destination = Path(evidence).resolve()

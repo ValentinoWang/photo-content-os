@@ -12,6 +12,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import copy
 import hashlib
 import json
@@ -244,7 +245,7 @@ class PhotoNodeRegistry:
         completed = subprocess.run([str(PHOTO_PYTHON), "-c", _LOCAL_DRIVER], input=json.dumps(request, ensure_ascii=False), cwd=root, env=environment, capture_output=True, text=True, timeout=1800, check=False)
         # Diagnostics can contain local paths and remain exclusively local.
         output_root.mkdir(parents=True, exist_ok=True)
-        (output_root / (step["action"] + ".log")).write_text(completed.stdout + completed.stderr, encoding="utf-8")
+        atomic_write_text(output_root / (step["action"] + ".log"), completed.stdout + completed.stderr, encoding="utf-8")
         if completed.returncode != 0:
             raise ProductContractError("photo_execution_failed")
         native = json.loads(result_path.read_text())
@@ -312,13 +313,13 @@ class PhotoNodeRegistry:
         completed = subprocess.run([str(PHOTO_PYTHON), '-c', _CANDIDATE_DRIVER],
             input=json.dumps(request, ensure_ascii=False), cwd=root, env=environment,
             capture_output=True, text=True, timeout=1800, check=False)
-        (output_root / 'candidate.log').write_text(completed.stdout + completed.stderr, encoding='utf-8')
+        atomic_write_text(output_root / 'candidate.log', completed.stdout + completed.stderr, encoding='utf-8')
         if completed.returncode != 0 or not result_path.is_file():
             raise ProductContractError('photo_execution_failed')
         payload = json.loads(result_path.read_text())
         destination = local_path(root, binding["candidate_ref"])
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(json.dumps(payload, ensure_ascii=True, allow_nan=False) + "\n")
+        atomic_write_text(destination, json.dumps(payload, ensure_ascii=True, allow_nan=False) + "\n", encoding=None)
         return payload
 
     def execute(self, node: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
@@ -408,7 +409,7 @@ class PhotoNodeRegistry:
             # This is a local artifact in the existing durable runtime. A failure
             # receipt is not a succeeded render and never enters the media library.
             artifact = output_root / "handoff_manifest.json"
-            artifact.write_text(json.dumps(candidate, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+            atomic_write_text(artifact, json.dumps(candidate, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
             if candidate.get("status") == "failed":
                 raise NodeExecutionError(candidate["failure_code"])
             return {"handoff_manifest": {"local_path": str(artifact), "artifact_ref": str(artifact.relative_to(workspace)), "mime_type": "application/json", "size_bytes": artifact.stat().st_size, "cloud_bytes": 0}}
@@ -572,7 +573,7 @@ def _runtime_builder(registry_for: Any, *, for_agent: bool):
                 else:
                     from video_tools.video_derivatives import clone_render_cache
                     clone_render_cache(local_path(self.root, previous_ref + '/' + action), destination)
-                    marker.write_text(json.dumps(origin))
+                    atomic_write_text(marker, json.dumps(origin), encoding=None)
                 return self.execute(run_ref, inputs=inputs)
             except (ProductContractError, OSError, ValueError, TypeError, KeyError) as exc:
                 return Outcome(status='pending_manual', code=getattr(exc, 'code', 'photo_shot_revision_rejected'))

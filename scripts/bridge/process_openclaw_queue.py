@@ -12,6 +12,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import argparse
 import json
 import os
@@ -29,13 +30,11 @@ from bridge.queue_identity import VOLATILE_TASK_FIELDS, request_fingerprint
 
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
-from runtime_paths import obsidian_root, workspace_root as _shared_workspace_root
-
-WORKSPACE_ROOT = _shared_workspace_root(Path(__file__))
-DEFAULT_OBSIDIAN_ROOT = obsidian_root()
 
 if __package__ and "." in __package__:
     from ..constants import (
+        WORKSPACE_ROOT,
+        DEFAULT_OBSIDIAN_ROOT,
         QUEUE_DIR_NAME,
         CLOUD_TO_MAC_DIR,
         MAC_TO_CLOUD_DIR,
@@ -56,6 +55,8 @@ else:
     if _sdir not in _sys.path:
         _sys.path.insert(0, _sdir)
     from constants import (
+        WORKSPACE_ROOT,
+        DEFAULT_OBSIDIAN_ROOT,
         QUEUE_DIR_NAME,
         CLOUD_TO_MAC_DIR,
         MAC_TO_CLOUD_DIR,
@@ -161,7 +162,7 @@ def load_json(path: Path) -> dict[str, Any]:
     return read_json_object(task_manifest_path(path), error=QueueError, label="task JSON")
 
 
-def validate_creation_run_id(value: Any) -> str:
+def validate_creation_run_id(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise QueueError("missing required field: creation_run_id")
     creation_run_id = value.strip()
@@ -412,7 +413,7 @@ def insert_cloud_prefill_if_missing(note_path: Path, task: dict[str, Any], batch
     else:
         updated = block.rstrip() + "\n\n" + text
     try:
-        note_path.write_text(updated, encoding="utf-8")
+        atomic_write_text(note_path, updated, encoding="utf-8")
     except OSError as exc:
         raise QueueError(f"failed to update batch note: {note_path}: {exc}") from exc
     return True
@@ -432,7 +433,7 @@ def ensure_local_batch_shell(task: dict[str, Any], config: QueueConfig, creation
         raise QueueError(f"batch note path is not a file: {batch_note}")
     if not batch_note.exists():
         try:
-            batch_note.write_text(batch_note_text(task, batch), encoding="utf-8")
+            atomic_write_text(batch_note, batch_note_text(task, batch), encoding="utf-8")
         except OSError as exc:
             raise QueueError(f"failed to create batch note: {batch_note}: {exc}") from exc
         warnings.append("auto_created_batch_note")

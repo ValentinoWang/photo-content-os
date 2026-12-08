@@ -17,6 +17,8 @@ import math
 ROOT=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(ROOT),str(ROOT/'scripts')]
 
+from atomic_write import atomic_write_text, write_json_atomic
+
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -95,10 +97,11 @@ def main():
             raw=json.loads((media/'library/music'/track['file_sha256']/'analysis.json').read_text())
             counts[track['title']]={head:len(v) for head,v in raw['tags']['scores'].items()}
         summary=dict(status='passed',port=port,tracks=3,import_method='HTTP folder import',queue_states=states,score_counts=counts,failure='audio_unreadable',retry='tags only; beat unchanged',startup_backfill=True,model_network='worker socket connections denied',media_hashes={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()})
-        (evidence/'runtime.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2)+'\n')
-        (evidence/'api-final.json').write_text(json.dumps(restored,ensure_ascii=False,indent=2)+'\n')
+        for filename, data in (('runtime.json', summary), ('api-final.json', restored)):
+            report = evidence / filename
+            write_json_atomic(report.resolve(), data, mode=report.stat().st_mode if report.exists() else None, create_parent=False, cleanup='error')
         # Local-only location for subsequent screenshot checks; never stored in Git evidence.
-        Path('/tmp/r223-media-location').write_text(str(media))
+        atomic_write_text(Path('/tmp/r223-media-location'), str(media), encoding=None)
         print(json.dumps({k:v for k,v in summary.items() if k not in ('queue_states','media_hashes')}),flush=True)
     finally:
         server.shutdown();server.server_close();thread.join(5)

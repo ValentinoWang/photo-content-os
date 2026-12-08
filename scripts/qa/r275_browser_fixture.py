@@ -5,6 +5,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ state_dir = base / 'state'
 
 def put(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, ensure_ascii=False))
+    atomic_write_text(path, json.dumps(value, ensure_ascii=False), encoding=None)
 
 
 class FixtureTrash:
@@ -83,7 +84,7 @@ def command(value):
             if group == 'LZU': put(parent / 'project-manifest.json', {'title': '2026年重回兰州大学内容创作'})
             for index, row in enumerate(rows):
                 folder = parent / row['folder']; folder.mkdir(parents=True, exist_ok=True)
-                (folder / 'notes.txt').write_text('R275 synthetic browser fixture only\n')
+                atomic_write_text(folder / 'notes.txt', 'R275 synthetic browser fixture only\n', encoding=None)
                 if group == 'LZU':
                     put(folder / 'project-manifest.json', {'title': '20260514_' + row['title']})
                     from PIL import Image

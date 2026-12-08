@@ -16,13 +16,15 @@ import json
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
+from scripts.atomic_write import atomic_write_text
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from importlib import import_module  # noqa: E402
 
 bc = import_module('build-compare')
-
-PREV_DIR = {'before': 'before', 'v1': 'after-v1', 'after': 'after'}
+from constants import PREV_DIR  # noqa: E402
 
 
 def main():
@@ -59,7 +61,7 @@ def main():
     data = {'items': items, 'dropped': dropped, 'cats': [{'key': c, 'en': bc.CAT_EN[c]} for c in bc.CAT_ORDER]}
     html = (HERE / 'final.template.html').read_text(encoding='utf-8')
     html = html.replace('/*__DATA__*/null', json.dumps(data, ensure_ascii=False))
-    (HERE / 'final.html').write_text(html, encoding='utf-8')
+    atomic_write_text(HERE / 'final.html', html, encoding='utf-8')
     print(f"final.html: {len(items)} kept ({sum(1 for i in items if i['final'])} rendered, "
           f"{sum(1 for i in items if i['changed'])} rebranded), {len(dropped)} dropped "
           f"({len({x['card'] for x in dropped if x['cardGone']})} whole cards)")

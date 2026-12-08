@@ -8,6 +8,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import argparse
 import json
 import math
@@ -150,7 +151,7 @@ def create_plan(project: Path, additions: Path, output_dir: Path) -> dict[str, o
 def write_plan(plan: dict[str, object], output_dir: Path) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / PLAN_NAME
-    path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(path, json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
 
@@ -285,7 +286,7 @@ def append_log(project: Path, additions: Path, operations: list[dict[str, object
                 reason=item.get("reason") or "",
             )
         )
-    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(log, "\n".join(lines) + "\n", encoding="utf-8")
 
 
 def prune_empty_addition_dirs(additions: Path) -> None:

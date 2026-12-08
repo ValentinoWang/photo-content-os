@@ -8,6 +8,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import argparse
 import hashlib
 import json
@@ -243,7 +244,7 @@ def main() -> int:
         distance_meters=args.distance_meters,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    atomic_write_text(output_path, json.dumps(plan, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps({"status": "planned", "plan_path": str(output_path), "batch_count": len(plan["batches"]), "pending_count": len(plan["pending_items"])}, ensure_ascii=False))
     return 0
 

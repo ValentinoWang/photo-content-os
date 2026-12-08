@@ -8,6 +8,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import argparse
 import json
 import re
@@ -350,7 +351,7 @@ def main() -> int:
     if args.summary_output:
         summary_path = Path(args.summary_output).expanduser()
         summary_path.parent.mkdir(parents=True, exist_ok=True)
-        summary_path.write_text(markdown_summary(registry), encoding="utf-8")
+        atomic_write_text(summary_path, markdown_summary(registry), encoding="utf-8")
 
     print(f"review capability registry OK: {len(registry.get('capabilities', []))} capabilities")
     return 0

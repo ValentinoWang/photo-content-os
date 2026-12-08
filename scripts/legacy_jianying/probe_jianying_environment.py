@@ -9,6 +9,7 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 import importlib
 import json
 import subprocess
@@ -149,7 +150,7 @@ def write_markdown(path: Path, report: dict[str, Any]) -> None:
         str(report["probe_draft"].get("probe_draft_dir", "")),
         "```",
     ]
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(path, "\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> int:

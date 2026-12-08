@@ -8,6 +8,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import importlib.util
 import json
 import re
@@ -15,7 +16,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from media import directory_slug, ANALYSIS_DIR, MEDIA_EXTS, now_iso, path_inside as inside, safe_slug
+from media import directory_slug, ANALYSIS_DIR, MEDIA_EXTS, now_iso, path_inside as inside, safe_slug, write_text_atomic
 
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
@@ -279,7 +280,7 @@ def replace_or_append_note_field(note_path: Path, label: str, value: str) -> boo
         lines.extend(["", f"{label}：{value}"])
         changed = True
     if changed:
-        note_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+        atomic_write_text(note_path, "\n".join(lines).rstrip() + "\n", encoding="utf-8")
     return changed
 
 
@@ -304,7 +305,8 @@ def write_project_readme(project_dir: Path, batch_dir: Path, fields: dict[str, s
     platform = optional_task_text(task, "platform") or "待定"
     content_type = optional_task_text(task, "content_type") or "待定"
     feishu = optional_task_text(task, "feishu_doc_link") or "无"
-    readme.write_text(
+    atomic_write_text(
+        readme,
         f"""# {project_dir.name}
 
 ## 项目定位
@@ -366,7 +368,7 @@ def write_project_link(batch_dir: Path, project_dir: Path, *, created: bool, war
         "project_created_by_openclaw": created,
         "warnings": warnings,
     }
-    link_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(link_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return link_path
 
 
@@ -398,7 +400,10 @@ def ensure_formal_project_for_batch(
     title = optional_task_text(task, "topic") or fields.get("event") or batch_dir.name
     manifest = project_dir / "project-manifest.json"
     if not manifest.exists():
-        manifest.write_text(json.dumps({"title": title, "directory": project_dir.name}, ensure_ascii=False, indent=2) + "\n")
+        text = json.dumps({"title": title, "directory": project_dir.name}, ensure_ascii=False, indent=2) + "\n"
+        target = manifest.resolve()
+        write_text_atomic(target, text, create_parent=False, fsync=True, cleanup="error",
+                          mode=target.stat().st_mode if target.exists() else None)
     changed_fields = update_batch_note_project_fields(note_path, batch_dir, project_dir) if note_path.exists() else []
     project_link = write_project_link(batch_dir, project_dir, created=not existed_before, warnings=warnings)
 

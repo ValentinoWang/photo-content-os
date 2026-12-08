@@ -14,6 +14,7 @@ from typing import Any
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from atomic_write import atomic_write_text
 from video_render.animation_duration import animation_duration_checks
 from video_render.multi_shot import RenderError, load_manifest, owned_workspace, render_shots, sha256, write_json
 
@@ -133,7 +134,7 @@ def _compose(manifest: dict[str, Any], output: Path, *, timeout: float, on_event
                 entry.update(status='failed', code=getattr(error, 'code', 'encode_failed'), reason=str(error), phase='encode')
                 raise
             write_json(receipt_path, {'key': key, 'sha256': sha256(segment)})
-        concat_file.write_text(concat_schedule(manifest['shots'], manifest['fps']), encoding='utf-8')
+        atomic_write_text(concat_file, concat_schedule(manifest['shots'], manifest['fps']), encoding='utf-8')
         inputs = ['-f', 'concat', '-safe', '1', '-i', str(concat_file)]
         for audio in narration:
             inputs.extend(['-i', str(audio)])

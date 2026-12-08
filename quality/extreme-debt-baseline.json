@@ -1,0 +1,27 @@
+{
+  "schema": "extreme-debt-baseline/v1",
+  "project": "photo-content-os",
+  "debtCounts": {
+    "ARCH-10-premature-generic": 0,
+    "ARCH-10-single-impl-abstraction": 0,
+    "ARCH-12-circular-dependency": 0,
+    "ARCH-13-boolean-state-explosion": 0,
+    "ARCH-13-stringly-typed-state": 0,
+    "ARCH-13-unguarded-nullable-pair": 0,
+    "ARCH-15-passthrough-layer": 0,
+    "PERF-02-loop-fetchall": 0,
+    "PERF-03-blocking-in-async": 0,
+    "PERF-07-loop-invariant-call": 0,
+    "REL-21-silent-except-pass": 0,
+    "REL-21-unreadable-masquerading-empty": 0,
+    "REL-22-jsonl-splitlines": 0,
+    "REL-22-naive-datetime-now": 0,
+    "REL-23-non-atomic-state-write": 0,
+    "REL-23-sql-fstring-interpolation": 0,
+    "REL-23-subprocess-shell-true": 0,
+    "REL-23-unsafe-pickle": 0,
+    "SCAN-01-unparsed-source": 0
+  },
+  "totalDebt": 0,
+  "sha256": "acb92916420b12954a071f43da21b5e15e6ee941f9754db6f55c46aa6ee283b3"
+}

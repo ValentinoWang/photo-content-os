@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'scripts'))
+from atomic_write import atomic_write_text
 from validate_music_analysis_registry import display_copy
 
 def approved_copy():
@@ -19,6 +20,6 @@ def approved_copy():
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--out',type=Path,required=True);args=parser.parse_args()
-    args.out.write_text(json.dumps(approved_copy(),ensure_ascii=False,indent=2)+'\n')
+    atomic_write_text(args.out, json.dumps(approved_copy(),ensure_ascii=False,indent=2)+'\n')
     print('Approved taxonomy and TASK B1 immediate progress copy generated')
 if __name__=='__main__':main()

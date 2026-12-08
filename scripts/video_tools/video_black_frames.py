@@ -4,6 +4,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 from pathlib import Path
 import json,subprocess,tempfile
 from PIL import Image,ImageFilter,ImageStat
@@ -40,4 +41,4 @@ def inspect_black_frames(video: Path,diagnostic: Path):
             process.wait();process.stdout.close()
     result={'status':'fail' if empty else 'pass','framesInspected':count,'emptyFrames':empty,'analysisSize':[width,height],
         'criteria':{'maxMeanChannel':64,'maxLumaStddev':3,'minEdgePixelsForContent':8,'medianNoiseFilter':3,'edgeThreshold':16},'examples':examples}
-    diagnostic.write_text(json.dumps(result,indent=2)+'\n');return result
+    atomic_write_text(diagnostic, json.dumps(result,indent=2)+'\n', encoding=None);return result

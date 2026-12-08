@@ -1,0 +1,36 @@
+{
+  "project": "photo-content-os",
+  "id": "2026-12-08-Pho_R26-extreme-ratchet-zero-debt",
+  "title": "制作台极限工程债务清零与单向棘轮基线落地",
+  "raw_request": "全仓极限工程债务清零、封存十九项单向棘轮基线并合入集成分支",
+  "author": {
+    "agent": "antigravity",
+    "session": "02449c7f-0733-45a4-b9b6-bd87a9f04316"
+  },
+  "understanding": [
+    "清零制作台全部十九项工程债务（含统一原子写盘、窄捕获与架构约束修复）并封存零债务质量基线。",
+    "合并集成分支最新字号收敛与废弃脚本清理改动，并将新增层级探针输出改为原子写，在远端复验通过后合入集成分支。"
+  ],
+  "out_of_scope": [
+    "改动工作台页面样式、字体层级或用户可见交互流程",
+    "修改人工验收签名记录或放宽既有质量门禁"
+  ],
+  "criteria": [
+    {
+      "key": "H-01",
+      "steps": [
+        "打开制作台并执行报告与状态文件原子写入相关回归测试。",
+        "查看十九项工程债务基线与远端复验报告。"
+      ],
+      "expected": "原子写盘与报告输出行为与改前一致，十九项质量指标计数全部为零且远端测试通过。"
+    }
+  ],
+  "confirmation_required": false,
+  "schema": "request-card/v1",
+  "executors": [],
+  "created_at": "2026-12-08T07:17:36.799256Z",
+  "status": "待确认",
+  "confirmation": null,
+  "revisions": [],
+  "remote_read_warnings": []
+}

@@ -13,7 +13,7 @@ import json
 import os
 from pathlib import Path
 
-from media_ops.migrate_media_layout import mapped_path
+from media_ops.migrate_media_layout import _write_report, mapped_path
 from media import write_bytes_atomic
 
 
@@ -163,7 +163,7 @@ def rewrite_drafts(plan: dict, *, draft_root: Path, backup_root: Path,
     result = {'dry_run': not execute, 'records': proposed, 'unchanged_missing': missing,
               'unparseable_files_untouched': skipped}
     evidence.mkdir(parents=True, exist_ok=True)
-    (evidence / 'draft-rewrite-plan.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+    _write_report(evidence / 'draft-rewrite-plan.json', json.dumps(result, ensure_ascii=False, indent=2) + '\n')
     if execute:
         # Finish and verify all backups before the first source JSON is edited.
         for record in proposed:
@@ -181,14 +181,14 @@ def rewrite_drafts(plan: dict, *, draft_root: Path, backup_root: Path,
                 raise ValueError(f'backup verification failed: {backup}')
         manifest = {'draft_root': str(draft_root), 'files': [
             {key: record[key] for key in ('file', 'backup', 'before_sha256', 'bytes')} for record in proposed]}
-        (backup_root / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+        _write_report(backup_root / 'manifest.json', json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
         for record in proposed:
             source = Path(record['file'])
             if sha256(source.read_bytes()) != record['before_sha256']:
                 raise ValueError(f'draft changed after backup: {source}')
             write_atomic(source, replace_fields(Path(record['backup']).read_bytes(), record['changes']))
             verify_rewrite(record, require_targets=False)
-        (evidence / 'draft-rewrite.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+        _write_report(evidence / 'draft-rewrite.json', json.dumps(result, ensure_ascii=False, indent=2) + '\n')
     print(json.dumps({'changed_files': len(proposed), 'changed_fields': sum(len(x['changes']) for x in proposed),
                       'unchanged_missing': len(missing), 'dry_run': not execute}))
     return result

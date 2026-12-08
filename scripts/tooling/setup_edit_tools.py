@@ -7,6 +7,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import argparse
 import hashlib
 import json
@@ -140,7 +141,7 @@ def install(root=ROOT):
                 if link.is_symlink():
                     link.unlink()
                 link.symlink_to(browser_pkg / package, target_is_directory=True)
-        marker.write_text(json.dumps({'version': spec['version'], 'package_lock_sha256': digest(path / 'package-lock.json')}) + '\n')
+        atomic_write_text(marker, json.dumps({'version': spec['version'], 'package_lock_sha256': digest(path / 'package-lock.json')}) + '\n')
     browser_runtime = tools / 'browser-runtime'
     browser_runtime.mkdir(exist_ok=True)
     for file in ['package.json', 'package-lock.json']:
@@ -151,7 +152,7 @@ def install(root=ROOT):
         status = tool_status(name, root)
         if status['status'] != 'online':
             raise ValueError(f"{name}: {status['reason']}")
-    stamp.write_text(json.dumps({'lock_sha256': lock_hash, **{name: digest(root / spec['directory'] / 'package-lock.json')
+    atomic_write_text(stamp, json.dumps({'lock_sha256': lock_hash, **{name: digest(root / spec['directory'] / 'package-lock.json')
                                                           for name, spec in lock['tools'].items()}}, indent=2) + '\n')
     print('剪辑工具安装完成。', flush=True)
 

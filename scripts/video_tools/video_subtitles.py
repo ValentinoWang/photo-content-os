@@ -17,10 +17,24 @@ import subprocess
 import tempfile
 import platform
 import unicodedata
+import uuid
 
+from atomic_write import atomic_write_text
 from edit_backends.editors.kdenlive_render import probe_media, review_module
+from media import write_text_atomic
 from bridge.openclaw_product_contract import ProductContractError
 from video_tools.video_subtitle_bilingual import bilingual_layout, caption_text_width
+
+
+def _write_receipt(path, content):
+    path = path.resolve()
+    try:
+        mode = path.stat().st_mode & 0o7777
+    except FileNotFoundError:
+        mode = None
+    temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
+    write_text_atomic(path, content, temp_path=temporary, mode=mode, fsync=True,
+                      cleanup='error', create_parent=False)
 
 
 def _reject():
@@ -205,11 +219,11 @@ def _srt_stamp(frame, rate):
 def write_direct_subtitles(descriptor, path, *, fps, total_frames):
     rate = _rate(fps); cues = build_subtitle_cues(descriptor, fps=fps, total_frames=total_frames)
     body = '\n\n'.join(f"{i+1}\n{_srt_stamp(c['startFrame'],rate)} --> {_srt_stamp(c['endFrame'],rate)}\n" + c['text'] + ('\n'+c['englishText'] if c.get('englishText') else '') for i,c in enumerate(cues)) + '\n'
-    path.write_text(body, encoding='utf-8')
+    atomic_write_text(path, body, encoding='utf-8')
     sidecar = {'schemaVersion': 'photo.video.subtitles.frames.v1', 'rate': [rate.numerator, rate.denominator],
                'totalFrames': total_frames, 'subtitleSha256': hashlib.sha256(body.encode()).hexdigest(),
                'source': 'narration' if (descriptor.get('narration') or {}).get('sentenceTimings') else 'storyboard', 'cues': cues}
-    path.with_suffix('.frames.json').write_text(json.dumps(sidecar, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
+    _write_receipt(path.with_suffix('.frames.json'), json.dumps(sidecar, ensure_ascii=False, indent=2)+'\n')
     return cues
 
 
@@ -286,5 +300,5 @@ def burn_subtitles(video: Path, subtitles: Path, output: Path) -> float:
                         '-/filter_complex','captions.filters','-map','[captioned]','-map','0:a:0',
                         '-c:v','libx264','-threads','1','-crf','18','-pix_fmt','yuv420p','-c:a','copy',
                         '-map_metadata','-1','-movflags','+faststart',str(output)],cwd=root,capture_output=True,timeout=1800,check=True)
-    output.with_suffix('.subtitle-style.json').write_text(json.dumps(style,indent=2)+'\n')
+    _write_receipt(output.with_suffix('.subtitle-style.json'), json.dumps(style,indent=2)+'\n')
     return .8

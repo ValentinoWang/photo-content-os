@@ -6,12 +6,18 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 if __package__:
+    if __package__ == 'direct_video':
+        from atomic_write import write_json_atomic
+    else:
+        from ..atomic_write import write_json_atomic
     from .constants import (
         RECIPE_LIBRARY_ROOT as ROOT,
         RECIPE_LIBRARY_MEDIA as MEDIA,
@@ -25,8 +31,14 @@ if __package__:
         PREVIEW_MAX_WIDTH,
         PREVIEW_FPS,
         LOCAL_CLIP_SOURCE,
+        CLIP_DIR,
     )
 else:
+    project_dir = str(Path(__file__).resolve().parents[2])
+    if project_dir not in sys.path:
+        sys.path.insert(0, project_dir)
+    from scripts.atomic_write import write_json_atomic
+
     try:
         from scripts.direct_video.constants import (
             RECIPE_LIBRARY_ROOT as ROOT,
@@ -41,6 +53,7 @@ else:
             PREVIEW_MAX_WIDTH,
             PREVIEW_FPS,
             LOCAL_CLIP_SOURCE,
+            CLIP_DIR,
         )
     except ImportError:
         from constants import (
@@ -56,13 +69,24 @@ else:
             PREVIEW_MAX_WIDTH,
             PREVIEW_FPS,
             LOCAL_CLIP_SOURCE,
+            CLIP_DIR,
         )
 # Top-level folders that are not recipe categories: media, upstream demo sources, upstream code kept verbatim.
 # Upstream motion previews are 62 MB, so they live outside git; fetch-clips restores them by SHA-256.
-CLIP_DIR = Path(os.environ.get("SHOT_RECIPE_CLIP_DIR", Path.home() / ".photo-content-os/media/shot_recipes/clips"))
 
 
 # Reviewed against the card action and timing for the pinned source.
+
+
+def _write_json(path, data):
+    path = path.resolve()
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    write_json_atomic(path, data, temp_path=temporary, fsync=True, cleanup="error",
+                      create_parent=False, mode=mode)
 
 
 def read_card(path, category):
@@ -192,7 +216,7 @@ def render_openmotion_preview(recipe_id, *, clip_dest=None, poster_dest=None):
     with tempfile.TemporaryDirectory(prefix=f"om-preview-{recipe_id}-") as tmp:
         tmp_dir = Path(tmp)
         manifest_path = tmp_dir / "manifest.json"
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _write_json(manifest_path, manifest)
         result = teaching_clips(manifest_path, tmp_dir / "out", transparent=False)
         clip_info = result["clips"][0] if result.get("clips") else {}
         if result.get("status") != "completed" or clip_info.get("status") != "completed":
@@ -278,9 +302,9 @@ def render_openmotion_previews(recipe_ids=None, *, workers=1):
             "source": LOCAL_CLIP_SOURCE,
         }
     clips_data["clips"] = dict(sorted(clips.items()))
-    CLIPS_MANIFEST.write_text(json.dumps(clips_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_json(CLIPS_MANIFEST, clips_data)
     entries = build_index()
-    (ROOT / "index.json").write_text(json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_json(ROOT / "index.json", entries)
     print(f"OK: rendered {len(results)} OpenMotion previews into {CLIP_DIR} and posters into {MEDIA / 'posters'}")
     return results
 
@@ -533,7 +557,7 @@ def main():
             check(args.upstream)
         else:
             entries = build_index()
-            (ROOT / 'index.json').write_text(json.dumps(entries, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            _write_json(ROOT / 'index.json', entries)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f'{exc}\n')
 

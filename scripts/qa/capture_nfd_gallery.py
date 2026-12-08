@@ -12,6 +12,8 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+
+from atomic_write import atomic_write_bytes, atomic_write_text, write_json_atomic
 import argparse
 import hashlib
 import io
@@ -83,101 +85,10 @@ else:
     )
 
 
-@dataclass(frozen=True)
-class PageSpec:
-    id: str
-    title: str
-    nav_key: str
-    group_id: str
-    group_title: str
-    route: str
-    kind: str
-    is_primary_entry: bool
-    control_label: str
-
-
-
-PAGE_SPECS: tuple[PageSpec, ...] = (
-    PageSpec(
-        id="studio-home",
-        title="工作台",
-        nav_key="home",
-        group_id="nav-home",
-        group_title="工作台",
-        route="/#view=home",
-        kind="页面",
-        is_primary_entry=True,
-        control_label="工作台",
-    ),
-    PageSpec(
-        id="studio-inbox",
-        title="整理台",
-        nav_key="inbox",
-        group_id="nav-inbox",
-        group_title="整理台",
-        route="/#view=inbox",
-        kind="页面",
-        is_primary_entry=True,
-        control_label="整理台",
-    ),
-    PageSpec(
-        id="studio-projects",
-        title="项目",
-        nav_key="projects",
-        group_id="nav-projects",
-        group_title="项目",
-        route="/#view=projects",
-        kind="页面",
-        is_primary_entry=True,
-        control_label="项目",
-    ),
-    PageSpec(
-        id="studio-library",
-        title="素材库",
-        nav_key="library",
-        group_id="nav-library",
-        group_title="素材库",
-        route="/#view=library",
-        kind="页面",
-        is_primary_entry=True,
-        control_label="素材库",
-    ),
-    PageSpec(
-        id="studio-music",
-        title="音乐库",
-        nav_key="music",
-        group_id="nav-music",
-        group_title="音乐库",
-        route="/#view=music",
-        kind="页面",
-        is_primary_entry=True,
-        control_label="音乐库",
-    ),
-    PageSpec(
-        id="studio-settings",
-        title="设置与诊断",
-        nav_key="settings",
-        group_id="nav-settings",
-        group_title="设置与诊断",
-        route="/#view=settings",
-        kind="页面",
-        is_primary_entry=True,
-        control_label="设置与诊断",
-    ),
-    PageSpec(
-        id="studio-project-detail",
-        title="项目详情",
-        nav_key="projects",
-        group_id="nav-projects",
-        group_title="项目",
-        route="/#view=piece",
-        kind="子页面",
-        is_primary_entry=False,
-        control_label="演示作品",
-    ),
-)
-
-PAGE_SPECS_BY_ID: dict[str, PageSpec] = {spec.id: spec for spec in PAGE_SPECS}
+if __package__ and "." in __package__:
+    from ..constants import PAGE_SPECS, PAGE_SPECS_BY_ID, PageSpec
+else:
+    from constants import PAGE_SPECS, PAGE_SPECS_BY_ID, PageSpec
 
 
 def utc_now_iso() -> str:
@@ -847,7 +758,7 @@ def _capture_via_node_playwright(
     driver_path = raw_dir / "capture_driver.mjs"
     result_path = raw_dir / "capture_raw.json"
     raw_dir.mkdir(parents=True, exist_ok=True)
-    driver_path.write_text(NODE_CAPTURE_DRIVER, encoding="utf-8")
+    atomic_write_text(driver_path, NODE_CAPTURE_DRIVER, encoding="utf-8")
 
     env = {
         **os.environ,
@@ -942,7 +853,7 @@ def write_package_from_raw(
 
         relative_file = f"screenshots/{page_id}.png"
         dest_file = out_dir / relative_file
-        dest_file.write_bytes(stitched_png)
+        atomic_write_bytes(dest_file, stitched_png)
         sha_hex = hashlib.sha256(stitched_png).hexdigest()
 
         records.append(
@@ -962,14 +873,10 @@ def write_package_from_raw(
     manifest = build_manifest(records, generated_at=generated_at, source_commit=source_commit)
     steps_payload = build_steps_payload(raw_data["transitions"], generated_at=generated_at)
 
-    (out_dir / "manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    (out_dir / "steps.json").write_text(
-        json.dumps(steps_payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    for filename, data in (("manifest.json", manifest), ("steps.json", steps_payload)):
+        report = out_dir / filename
+        write_json_atomic(report.resolve(), data, mode=report.stat().st_mode if report.exists() else None,
+                          create_parent=False, cleanup="error")
     return {
         "out_dir": str(out_dir),
         "pages": [

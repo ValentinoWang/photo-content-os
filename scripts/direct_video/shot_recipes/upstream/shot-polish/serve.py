@@ -12,8 +12,13 @@ import sys
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
+from scripts.atomic_write import atomic_write_text
+
 HERE = Path(__file__).resolve().parent
-STORES = {'/api/decisions': HERE / 'decisions.json', '/api/final-review': HERE / 'final-review.json'}
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from constants import STORES  # noqa: E402
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -48,7 +53,7 @@ class Handler(SimpleHTTPRequestHandler):
         except json.JSONDecodeError:
             self.send_error(400)
             return
-        f.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        atomic_write_text(f, json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         self.send_response(204)
         self.end_headers()
 

@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from atomic_write import atomic_write_bytes
 from bridge.openclaw_product_contract import ProductContractError
 from video_render.multi_shot import load_manifest, render_shots, sha256, write_json
 
@@ -129,7 +130,7 @@ def confirmed_manifest(manifest_path: Path, descriptor: dict, workspace: Path, o
             if path.exists() and path.read_bytes() != data:
                 raise ProductContractError('photo_render_code_digest_rejected')
             if not path.exists():
-                path.write_bytes(data)
+                atomic_write_bytes(path, data)
             if sid in images:
                 target = directory / 'shot-image.jpg'
                 if target.is_symlink() or (target.exists() and sha256(target) != sha256(images[sid])):

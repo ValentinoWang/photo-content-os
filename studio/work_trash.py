@@ -15,8 +15,12 @@ from functools import cached_property
 from datetime import datetime, timezone
 from pathlib import Path
 
-from studio.project_store import ProjectStoreError
-from studio.media_review import media_counts, piece_display_name, read_json
+from studio._project_paths import ProjectStoreError, media_counts, piece_display_name, read_json
+from studio.constants import PROJECT_STORE_SAFE_ID as SAFE_ID, SCRIPTS
+
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
 from runtime_paths import local_media_root
 from media_ops.media_trash_flow import MacOSSystemTrashBackend, MediaTrashFlowError, _MACOS_TRASH_TIMEOUT_SECONDS
 
@@ -146,7 +150,6 @@ def fingerprint(folder):
 
 
 def ids(value):
-    from studio.project_store import SAFE_ID
     if (not isinstance(value, list) or not value or len(value) > 500
             or any(not isinstance(p, str) or not SAFE_ID.fullmatch(p) for p in value)
             or len(set(value)) != len(value)):

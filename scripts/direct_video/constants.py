@@ -1,6 +1,7 @@
 """Package constants."""
 
 from __future__ import annotations
+import os
 from pathlib import Path
 import re
 
@@ -165,6 +166,7 @@ POSTER_POSITION = 0.9  # closest to upstream gallery posters: mean abs diff 9.0 
 PREVIEW_MAX_WIDTH = 960
 PREVIEW_FPS = 30
 LOCAL_CLIP_SOURCE = "render"
+CLIP_DIR = Path(os.environ.get("SHOT_RECIPE_CLIP_DIR", Path.home() / ".photo-content-os/media/shot_recipes/clips"))
 
 # --- revision_library.py ---
 REVISION_LIBRARY_CATEGORIES = {'main': '主次不清', 'dim': '主次不清', 'del': '字太多', 'short': '字太多',

@@ -12,6 +12,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import argparse
 import os
 import json
@@ -41,7 +42,6 @@ from llm import (
 )
 from media import analysis_dir, manifest_path as _manifest_path, read_yaml_mapping, write_yaml_atomic
 from bridge.queue_identity import RESULT_OUTBOX, TASK_INBOX, VOLATILE_TASK_FIELDS
-from runtime_paths import obsidian_root, runtime_python, workspace_root as _shared_workspace_root
 from validate_content_os_task import (
     ValidationError,
     load_yaml as load_validator_yaml,
@@ -52,14 +52,15 @@ from validate_content_os_task import (
 
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
-WORKSPACE_ROOT = _shared_workspace_root(Path(__file__))
-DEFAULT_VAULT_ROOT = obsidian_root()
 
 if __package__ and "." in __package__:
     from ..constants import (
         CAPABILITIES,
         CONTENT_OS_SPEC_VERSION,
         REQUIRED_ACTIONS,
+        WORKSPACE_ROOT,
+        DEFAULT_VAULT_ROOT,
+        OTIO_KDENLIVE_PYTHON,
     )
 else:
     import sys as _sys
@@ -71,9 +72,11 @@ else:
         CAPABILITIES,
         CONTENT_OS_SPEC_VERSION,
         REQUIRED_ACTIONS,
+        WORKSPACE_ROOT,
+        DEFAULT_VAULT_ROOT,
+        OTIO_KDENLIVE_PYTHON,
     )
 REQUIRED_CREATIVE_PROVIDER = DEFAULT_CREATIVE_PROVIDER
-OTIO_KDENLIVE_PYTHON = runtime_python()
 
 
 
@@ -458,7 +461,7 @@ def find_project_by_id(config: RunnerConfig, project_id: str) -> Path:
         if not isinstance(index, dict):
             index = {}
         index[project_id] = str(unique[0])
-        index_path.write_text(json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        atomic_write_text(index_path, json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except OSError:
         pass
     return unique[0]
@@ -573,7 +576,7 @@ work-cache/
 {rows}
 """
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    atomic_write_text(path, text, encoding="utf-8")
 
 
 def run_runtime_check(skip: bool, task_type: str) -> None:

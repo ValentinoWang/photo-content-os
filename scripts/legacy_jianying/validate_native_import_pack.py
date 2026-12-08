@@ -9,6 +9,7 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 import json
 import subprocess
 from pathlib import Path
@@ -218,7 +219,7 @@ pyJianYingDraft 直写草稿路线已阻断。当前使用剪映原生导入包�
 结论：等待人使用剪映原生导入并保存真实剪映草稿。
 """
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    atomic_write_text(path, text, encoding="utf-8")
 
 
 def main() -> int:

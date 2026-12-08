@@ -58,8 +58,7 @@ class ReadbackState(str, Enum):
     FAILED = "failed"
 
 
-LIFECYCLE_VALUES = frozenset(state.value for state in LifecycleState)
-READBACK_VALUES = frozenset(state.value for state in ReadbackState)
+from studio.settings.constants import LIFECYCLE_VALUES, READBACK_VALUES
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _LOCATION_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
@@ -447,16 +446,10 @@ class ArchiveLocationConfig:
         )
         return replace(self, locations=self.locations + (record,))
 
-    def register_location(self, **kwargs: Any) -> "ArchiveLocationConfig":
-        return self.add_location(**kwargs)
-
     def with_lifecycle(self, lifecycle: LifecycleState | str) -> "ArchiveLocationConfig":
         """Change only the top-level lifecycle enum."""
 
         return replace(self, lifecycle=_coerce_lifecycle(lifecycle))
-
-    def update_lifecycle(self, lifecycle: LifecycleState | str) -> "ArchiveLocationConfig":
-        return self.with_lifecycle(lifecycle)
 
     def with_readback(
         self,
@@ -486,16 +479,6 @@ class ArchiveLocationConfig:
             )
         locations = tuple(updated if item.location_id == current.location_id else item for item in self.locations)
         return replace(self, locations=locations)
-
-    def readback_location(
-        self,
-        location_id: str,
-        reader: ReadbackReader | Any,
-        *,
-        checked_at: str | datetime | None = None,
-    ) -> "ArchiveLocationConfig":
-        return self.with_readback(location_id, reader, checked_at=checked_at)
-
 
 def _readback_result(reader: ReadbackReader | Any, location: LocationRecord) -> ReadbackResult:
     callback = reader if callable(reader) else getattr(reader, "readback", None)
@@ -565,24 +548,15 @@ class ArchiveLocationConfigStore:
         self.save(config)
         return config
 
-    def create(self, lifecycle: LifecycleState | str = LifecycleState.ACTIVE) -> ArchiveLocationConfig:
-        return self.initialize(lifecycle)
-
     def add_location(self, **kwargs: Any) -> ArchiveLocationConfig:
         updated = self.load().add_location(**kwargs)
         self.save(updated)
         return updated
 
-    def register_location(self, **kwargs: Any) -> ArchiveLocationConfig:
-        return self.add_location(**kwargs)
-
     def update_lifecycle(self, lifecycle: LifecycleState | str) -> ArchiveLocationConfig:
         updated = self.load().with_lifecycle(lifecycle)
         self.save(updated)
         return updated
-
-    def set_lifecycle(self, lifecycle: LifecycleState | str) -> ArchiveLocationConfig:
-        return self.update_lifecycle(lifecycle)
 
     def readback_location(
         self,
@@ -594,16 +568,6 @@ class ArchiveLocationConfigStore:
         updated = self.load().with_readback(location_id, reader, checked_at=checked_at)
         self.save(updated)
         return updated
-
-    def readback(
-        self,
-        location_id: str,
-        reader: ReadbackReader | Any,
-        *,
-        checked_at: str | datetime | None = None,
-    ) -> ArchiveLocationConfig:
-        return self.readback_location(location_id, reader, checked_at=checked_at)
-
 
 def create_config(lifecycle: LifecycleState | str = LifecycleState.ACTIVE) -> ArchiveLocationConfig:
     return ArchiveLocationConfig(lifecycle=_coerce_lifecycle(lifecycle))

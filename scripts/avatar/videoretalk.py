@@ -17,6 +17,7 @@ import requests
 _SCRIPTS = Path(__file__).resolve().parents[1]
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
+from atomic_write import atomic_write_text
 from media import write_json_atomic
 
 if __package__:
@@ -301,7 +302,7 @@ def generate_avatar_clip(video: Path, audio: Path, out_dir: Path, *, material: s
     ledger['updated_at'] = utc()
     write_json(ledger_path, ledger)
     concat = out_dir / 'avatar.concat.txt'
-    concat.write_text(''.join("file '" + str((out_dir / f'segment-{i:04d}.mp4').resolve()).replace("'", "'\\''") + "'\n" for i in range(len(segments))), encoding='utf-8')
+    atomic_write_text(concat, ''.join("file '" + str((out_dir / f'segment-{i:04d}.mp4').resolve()).replace("'", "'\\''") + "'\n" for i in range(len(segments))), encoding='utf-8')
     try:
         command(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', str(concat), '-c', 'copy', '-metadata', 'comment=AI生成', str(out_dir / 'avatar.mp4')])
     finally:

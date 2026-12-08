@@ -1,0 +1,18 @@
+{
+  "odw": "full",
+  "mode": "full",
+  "created_at": 1796667771,
+  "orchestrator_session_id": "c3e72002-1207-4e55-9a02-7f4b2d8e2202",
+  "triage": null,
+  "skip_analysis": "权威探针已给出全部命中的 rule/path/line 与环成员（probe-findings-before.json），每类规则的修法由用户 2026-12-07 指令给定；方向无二选一，第 4 步 cdx 拆单时逐条读代码确认，无需四问梳理；且用户禁止派 Antigravity",
+  "analysis": null,
+  "converged": true,
+  "gate": "pass",
+  "review_rounds": 1,
+  "threads": {
+    "plan": "01a251c2-4153-7f20-8740-654843706d0a",
+    "review": [
+      "01a25273-a8fa-7cc0-b48d-4f797733660f"
+    ]
+  }
+}

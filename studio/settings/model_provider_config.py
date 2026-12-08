@@ -89,7 +89,7 @@ class Provider(str, Enum):
 
 ModelProvider = Provider
 ProviderKind = Provider
-SUPPORTED_PROVIDERS = tuple(provider.value for provider in Provider)
+from studio.settings.constants import SUPPORTED_PROVIDERS, SUPPORTED_REASONING_EFFORTS
 
 
 class ReasoningEffort(str, Enum):
@@ -112,9 +112,6 @@ class ReasoningEffort(str, Enum):
             return cls(value)
         except ValueError as exc:
             raise ConfigValidationError("reasoning_effort_invalid", "reasoning effort must be a supported value") from exc
-
-
-SUPPORTED_REASONING_EFFORTS = tuple(effort.value for effort in ReasoningEffort)
 
 
 class ExecutionProtocol(str, Enum):
@@ -506,8 +503,7 @@ def serialize_config(value: object) -> dict[str, Any]:
     return validate_config(value).to_dict()
 
 
-def deserialize_config(value: object) -> ModelProviderConfig:
-    return ModelProviderConfig.from_dict(value)
+deserialize_config = ModelProviderConfig.from_dict
 
 
 def resolve_execution_config(value: object) -> ProviderExecutionConfig:

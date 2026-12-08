@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 SCRIPTS = Path(__file__).resolve().parents[2]
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
+from atomic_write import atomic_write_text, atomic_write_log_stream
 from edit_backends.editors.otio_kdenlive import (
     ContractError, FPS, TimelineClip, frames, make_otio_timeline, require_otio,
     sha256_file, write_json, write_kdenlive_project, timeline_tractor,
@@ -133,7 +134,7 @@ def remap_subtitles(source: Path, destination: Path, ranges: list[dict], duratio
                 mapped.append((a, b, text))
     if not mapped:
         raise ContractError("no_subtitles_retained")
-    destination.write_text("\n\n".join(
+    atomic_write_text(destination, "\n\n".join(
         f"{i}\n{srt_timestamp(a)} --> {srt_timestamp(b)}\n{text}"
         for i, (a, b, text) in enumerate(mapped, 1)) + "\n", encoding="utf-8")
 
@@ -214,7 +215,7 @@ def build_timeline(*, source: Path, suggestions: dict, subtitles: Path | None,
                             "family": "PingFang SC", "size": str(max(16, height // 25)),
                             "fgcolour": "0xffffffff", "olcolour": "0x000000ff", "outline": "1"}.items():
             ET.SubElement(filt, "property", {"name": name}).text = value
-    mlt_path.write_text(ET.tostring(root, encoding="unicode") + "\n", encoding="utf-8")
+    atomic_write_text(mlt_path, ET.tostring(root, encoding="unicode") + "\n", encoding="utf-8")
     cuts, cursor = [], 0.0
     for r in [*ranges, {"source_start": frames(duration)/FPS, "source_end": frames(duration)/FPS}]:
         if r["source_start"] > cursor:
@@ -328,7 +329,8 @@ def render(*, source: Path, suggestions_path: Path, output_dir: Path, subtitles:
         command = [melt, str(output_dir / "timeline.kdenlive"), "-consumer", f"avformat:{output}",
                    "vcodec=libx264", "acodec=aac", "pix_fmt=yuv420p", "crf=20", "ab=192k",
                    "ar=48000", "real_time=-1", "threads=2", f"out={frames(manifest['duration']) - 1}"]
-        with (output_dir / "melt.log").open("w", encoding="utf-8") as log:
+        log_path = output_dir / "melt.log"
+        with atomic_write_log_stream(log_path) as log:
             completed = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                        timeout=timeout_seconds, check=False,
                                        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})

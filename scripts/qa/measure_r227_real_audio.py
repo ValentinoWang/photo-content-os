@@ -7,12 +7,15 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+
+from atomic_write import write_json_atomic
 import argparse
 import copy
 import json
 import os
 from pathlib import Path
 import subprocess
+from uuid import uuid4
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -112,11 +115,22 @@ def melt_probe(root, source, path, *, neutral=False):
                     set_prop(effect, 'level', db(.14))
     project = path.with_suffix('.mlt')
     ET.ElementTree(selected).write(project, encoding='utf-8', xml_declaration=True)
-    with path.with_suffix('.log').open('wb') as log:
-        subprocess.run([melt_executable(), str(project), '-consumer', 'avformat:' + str(path),
-                        'f=wav', 'vn=1', 'acodec=pcm_s16le', 'ar=48000', 'channels=2',
-                        'real_time=-1', 'threads=2', 'out=659'], stdout=log, stderr=log,
-                       check=True, env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'})
+    destination = path.with_suffix('.log').resolve()
+    temporary = destination.with_name(f'.{destination.name}.{uuid4().hex}.tmp')
+    try:
+        try:
+            with temporary.open('wb') as log:
+                subprocess.run([melt_executable(), str(project), '-consumer', 'avformat:' + str(path),
+                                'f=wav', 'vn=1', 'acodec=pcm_s16le', 'ar=48000', 'channels=2',
+                                'real_time=-1', 'threads=2', 'out=659'], stdout=log, stderr=log,
+                               check=True, env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'})
+        finally:
+            if temporary.exists():
+                if destination.exists():
+                    temporary.chmod(destination.stat().st_mode & 0o7777)
+                os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
     return pcm(path)
 
 
@@ -263,7 +277,8 @@ def measure(directory):
             attributed = sum(matrix[:, i]*gains[i] for i in music_indices)
             music_levels.append(db(rms(attributed)))
         result[name]['crossfade_music_min_20ms_dbfs'] = min(music_levels)
-    (directory / 'measurements.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
+    report = directory / 'measurements.json'
+    write_json_atomic(report.resolve(), result, mode=report.stat().st_mode if report.exists() else None, create_parent=False, cleanup='error')
     print(json.dumps({'loudness_max_difference_db': max(differences),
                       'loudness_median_difference_db': float(np.median(differences)),
                       'pop_threshold_satisfied': {name: result[name]['pop_threshold_satisfied']

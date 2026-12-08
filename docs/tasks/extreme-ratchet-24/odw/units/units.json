@@ -1,0 +1,680 @@
+{
+  "schema": 1,
+  "source": "split",
+  "session": "c3e71002-1207-4e55-9a02-7f4b2d8e0202",
+  "odw": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw",
+  "units": [
+    {
+      "id": "U01",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U01.md",
+      "mode": "write",
+      "files": [
+        "studio/project_store.py",
+        "studio/media_review.py",
+        "studio/work_trash.py",
+        "studio/_project_paths.py",
+        "tests/test_project_import_order.py"
+      ],
+      "depends_on": [],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_project_import_order.py\" \"$unit_root/tests/test_p2_project_store.py\" \"$unit_root/tests/test_r275_work_delete.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U02",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U02.md",
+      "mode": "write",
+      "files": [
+        "scripts/direct_video/revisions.py",
+        "tests/test_revision_draft_errors.py"
+      ],
+      "depends_on": [],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_revision_draft_errors.py\" \"$unit_root/tests/test_r277_revisions.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U03",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U03.md",
+      "mode": "write",
+      "files": [
+        "scripts/intake/promote_inbox_batch_to_project.py",
+        "tests/test_promote_inbox_batch_to_project.py"
+      ],
+      "depends_on": [],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_promote_inbox_batch_to_project.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U04",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U04.md",
+      "mode": "write",
+      "files": [
+        "scripts/media.py",
+        "scripts/tooling/create_demo_project.py",
+        "tests/test_media_common_io.py",
+        "tests/test_demo_trial.py"
+      ],
+      "depends_on": [],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_media_common_io.py\" \"$unit_root/tests/test_demo_trial.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U05",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U05.md",
+      "mode": "write",
+      "files": [
+        "scripts/media_ops/rollback_media_migration.py",
+        "tests/test_media_migration_rollback.py"
+      ],
+      "depends_on": [],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_media_migration_rollback.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U06",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U06.md",
+      "mode": "write",
+      "files": [
+        "scripts/bridge/migrate_content_os.py",
+        "scripts/edit_backends/editors/chatcut_handoff.py",
+        "scripts/edit_backends/execution.py",
+        "scripts/intake/archive_project.py",
+        "scripts/intake/project_bootstrap.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U01",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（切断 Studio 项目存储、审片和回收站的导入环）"
+        },
+        {
+          "unit": "U02",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（记录镜头规则草案的模型故障）"
+        },
+        {
+          "unit": "U03",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（记录 Inbox 提升的三次回滚 journal 写入故障）"
+        },
+        {
+          "unit": "U04",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（明确图片预览读取失败与本地日期的时区）"
+        },
+        {
+          "unit": "U05",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（按物理换行解析迁移回滚账本）"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_migrate_content_os_v2.py\" \"$unit_root/tests/test_chatcut_mcp.py\" \"$unit_root/tests/test_archive_project.py\" \"$unit_root/tests/test_p2_photo_remaining.py\" \"$unit_root/tests/test_media_common_io.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U07",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U07.md",
+      "mode": "write",
+      "files": [
+        "scripts/direct_video/recipe_library.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U01",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（切断 Studio 项目存储、审片和回收站的导入环）"
+        },
+        {
+          "unit": "U02",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（记录镜头规则草案的模型故障）"
+        },
+        {
+          "unit": "U03",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（记录 Inbox 提升的三次回滚 journal 写入故障）"
+        },
+        {
+          "unit": "U04",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（明确图片预览读取失败与本地日期的时区）"
+        },
+        {
+          "unit": "U05",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（按物理换行解析迁移回滚账本）"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_pho_r05_recipe_library.py\" \"$unit_root/tests/test_media_common_io.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U08",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U08.md",
+      "mode": "write",
+      "files": [
+        "scripts/media_ops/migrate_media_layout.py",
+        "scripts/legacy_jianying/rewrite_media_references.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U01",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（切断 Studio 项目存储、审片和回收站的导入环）"
+        },
+        {
+          "unit": "U02",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（记录镜头规则草案的模型故障）"
+        },
+        {
+          "unit": "U03",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（记录 Inbox 提升的三次回滚 journal 写入故障）"
+        },
+        {
+          "unit": "U04",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（明确图片预览读取失败与本地日期的时区）"
+        },
+        {
+          "unit": "U05",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（按物理换行解析迁移回滚账本）"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_media_layout_migration.py\" \"$unit_root/tests/test_media_migration_rollback.py\" \"$unit_root/tests/test_media_common_io.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U09",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U09.md",
+      "mode": "write",
+      "files": [
+        "scripts/music_analysis/verify_runtime.py",
+        "scripts/qa/capture_nfd_gallery.py",
+        "scripts/qa/check_r223_design.py",
+        "scripts/qa/compare_r220_screenshots.py",
+        "scripts/qa/measure_r227_real_audio.py",
+        "scripts/qa/r275_screenshot_bundle.py",
+        "scripts/tooling/sync_obsidian_docs.py",
+        "tests/test_atomic_report_writers.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U01",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（切断 Studio 项目存储、审片和回收站的导入环）"
+        },
+        {
+          "unit": "U02",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（记录镜头规则草案的模型故障）"
+        },
+        {
+          "unit": "U03",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（记录 Inbox 提升的三次回滚 journal 写入故障）"
+        },
+        {
+          "unit": "U04",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（明确图片预览读取失败与本地日期的时区）"
+        },
+        {
+          "unit": "U05",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（按物理换行解析迁移回滚账本）"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_atomic_report_writers.py\" \"$unit_root/tests/test_capture_nfd_gallery.py\" \"$unit_root/tests/test_r223_music_analysis_runtime.py\" \"$unit_root/tests/test_obsidian_doc_sync.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U10",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U10.md",
+      "mode": "write",
+      "files": [
+        "scripts/video_tools/video_candidate.py",
+        "scripts/video_tools/video_subtitles.py",
+        "studio/video_workflow.py",
+        "tests/test_video_workflow_atomic_receipts.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U01",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（切断 Studio 项目存储、审片和回收站的导入环）"
+        },
+        {
+          "unit": "U02",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（记录镜头规则草案的模型故障）"
+        },
+        {
+          "unit": "U03",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（记录 Inbox 提升的三次回滚 journal 写入故障）"
+        },
+        {
+          "unit": "U04",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（明确图片预览读取失败与本地日期的时区）"
+        },
+        {
+          "unit": "U05",
+          "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（按物理换行解析迁移回滚账本）"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_video_workflow_atomic_receipts.py\" \"$unit_root/tests/test_ps3_video_workflow.py\" \"$unit_root/tests/test_candidate_download_path.py\" \"$unit_root/tests/test_video_subtitle_wrapping.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U11",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U11.md",
+      "mode": "write",
+      "files": [
+        "scripts/creative/schemas.py",
+        "tests/test_creative_state_literals.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U06",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将项目桥接、归档和编辑交接的收据改为原子写）"
+        },
+        {
+          "unit": "U07",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将直出镜头食谱的临时清单和索引改为原子写）"
+        },
+        {
+          "unit": "U08",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将素材迁移与剪映历史迁移的六处收据改为原子写）"
+        },
+        {
+          "unit": "U09",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将本地巡检、报告与同步清单改为原子写）"
+        },
+        {
+          "unit": "U10",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将视频流程状态、候选和字幕旁车改为原子写）"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_creative_state_literals.py\" \"$unit_root/tests/test_r227_audio.py\" \"$unit_root/tests/test_r227_preview.py\" \"$unit_root/tests/test_word_timing_and_spoken_edit.py\" \"$unit_root/tests/test_output_video_review.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U12",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U12.md",
+      "mode": "write",
+      "files": [
+        "scripts/constants.py",
+        "scripts/music_library/links.py",
+        "tests/test_page_and_link_kinds.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U06",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将项目桥接、归档和编辑交接的收据改为原子写）"
+        },
+        {
+          "unit": "U07",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将直出镜头食谱的临时清单和索引改为原子写）"
+        },
+        {
+          "unit": "U08",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将素材迁移与剪映历史迁移的六处收据改为原子写）"
+        },
+        {
+          "unit": "U09",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将本地巡检、报告与同步清单改为原子写）"
+        },
+        {
+          "unit": "U10",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将视频流程状态、候选和字幕旁车改为原子写）"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_page_and_link_kinds.py\" \"$unit_root/tests/test_capture_nfd_gallery.py\" \"$unit_root/tests/test_music_library.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U13",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U13.md",
+      "mode": "write",
+      "files": [
+        "studio/settings/archive_location_config.py",
+        "studio/settings/upstream_identity.py",
+        "studio/logging_setup.py",
+        "tests/test_logging_setup.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U06",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将项目桥接、归档和编辑交接的收据改为原子写）"
+        },
+        {
+          "unit": "U07",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将直出镜头食谱的临时清单和索引改为原子写）"
+        },
+        {
+          "unit": "U08",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将素材迁移与剪映历史迁移的六处收据改为原子写）"
+        },
+        {
+          "unit": "U09",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将本地巡检、报告与同步清单改为原子写）"
+        },
+        {
+          "unit": "U10",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将视频流程状态、候选和字幕旁车改为原子写）"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_archive_location_config.py\" \"$unit_root/tests/test_model_provider_config.py\" \"$unit_root/tests/test_desktop_upstream_identity.py\" \"$unit_root/tests/test_logging_setup.py\" \"$unit_root/tests/test_desktop_openapi_route_sync.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U14",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U14.md",
+      "mode": "write",
+      "files": [
+        "scripts/media.py",
+        "scripts/intake/promote_inbox_batch_to_project.py",
+        "scripts/media_ops/rename_media_file.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U06",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态，保留继承自 U03/U04 的回滚和预览修复（将项目桥接、归档和编辑交接的收据改为原子写）"
+        },
+        {
+          "unit": "U07",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态，保留继承自 U03/U04 的回滚和预览修复（将直出镜头食谱的临时清单和索引改为原子写）"
+        },
+        {
+          "unit": "U08",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态，保留继承自 U03/U04 的回滚和预览修复（将素材迁移与剪映历史迁移的六处收据改为原子写）"
+        },
+        {
+          "unit": "U09",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态，保留继承自 U03/U04 的回滚和预览修复（将本地巡检、报告与同步清单改为原子写）"
+        },
+        {
+          "unit": "U10",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态，保留继承自 U03/U04 的回滚和预览修复（将视频流程状态、候选和字幕旁车改为原子写）"
+        },
+        {
+          "unit": "U17",
+          "needs": "U14 改 scripts/media.py，须在原子写叶子模块抽出并合回后开始"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_media_common_io.py\" \"$unit_root/tests/test_promote_inbox_batch_to_project.py\" \"$unit_root/tests/test_media_trash_flow.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U15",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U15.md",
+      "mode": "write",
+      "files": [
+        "scripts/creative/match_materials_to_brief.py",
+        "scripts/edit_backends/handoff_pack.py",
+        "tests/test_material_match_report_contract.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U06",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将项目桥接、归档和编辑交接的收据改为原子写）"
+        },
+        {
+          "unit": "U07",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将直出镜头食谱的临时清单和索引改为原子写）"
+        },
+        {
+          "unit": "U08",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将素材迁移与剪映历史迁移的六处收据改为原子写）"
+        },
+        {
+          "unit": "U09",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将本地巡检、报告与同步清单改为原子写）"
+        },
+        {
+          "unit": "U10",
+          "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将视频流程状态、候选和字幕旁车改为原子写）"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_material_match_report_contract.py\" \"$unit_root/tests/test_edit_handoff_pack.py\" \"$unit_root/tests/test_jianying_native_import_package.py\" \"$unit_root/tests/test_jianying_draft_plan.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U16",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U16.md",
+      "mode": "write",
+      "files": [
+        "quality/extreme-debt-baseline.json",
+        ".harness/overlays/project-harness-adapter.yaml",
+        "docs/tasks/extreme-ratchet-24/残余清单.md"
+      ],
+      "depends_on": [
+        {
+          "unit": "U11",
+          "needs": "第三波状态或透传改动已合入，用最终可跟踪源码实测（收敛创作链路的有限状态和来源值）"
+        },
+        {
+          "unit": "U12",
+          "needs": "第三波状态或透传改动已合入，用最终可跟踪源码实测（为页面索引和音乐链接限定已有类型值）"
+        },
+        {
+          "unit": "U13",
+          "needs": "第三波状态或透传改动已合入，用最终可跟踪源码实测（删掉无消费者的设置和日志转发层）"
+        },
+        {
+          "unit": "U14",
+          "needs": "第三波状态或透传改动已合入，用最终可跟踪源码实测（让素材尺寸、Inbox 断链检测和 Live Photo 命名直接调用实现）"
+        },
+        {
+          "unit": "U15",
+          "needs": "第三波状态或透传改动已合入，用最终可跟踪源码实测（精简素材匹配与交接包的内部解析转发）"
+        },
+        {
+          "unit": "U17",
+          "needs": "收尾复测须含 U17"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -B -c '\"'\"'import hashlib, json, re, subprocess, sys, tempfile; from pathlib import Path; import yaml; root=Path.cwd(); probe, script, base=map(str,sys.argv[1:4]); scratch=tempfile.TemporaryDirectory(prefix=\"photo-extreme-\",dir=\"/tmp\"); report=Path(scratch.name)/\"findings.json\"; subprocess.run([sys.executable,\"-I\",script,probe,str(root),str(report)],cwd=probe,check=True); live=json.loads(report.read_text()); counts=live[\"debtCounts\"]; assert not live[\"cycles\"] and all(counts.get(r,0)==0 for r in (\"ARCH-12\",\"REL-21\",\"REL-22\")), counts; rel23=[x for x in live[\"online\"] if x[\"rule\"].startswith(\"REL-23-\")]; assert len(rel23)==5 and all(x[\"path\"].startswith(\"evidence/\") for x in rel23), rel23; old=json.loads(Path(sys.argv[4]).read_text()); key=lambda x:(x[\"rule\"],x[\"path\"],x[\"message\"]); from collections import Counter; assert not Counter(map(key,live[\"online\"]))-Counter(map(key,old[\"online\"])), live[\"byRule\"]; baseline=json.loads((root/\"quality/extreme-debt-baseline.json\").read_text()); digest=baseline.pop(\"sha256\"); assert all(re.fullmatch(r\"[A-Z]+-[0-9]+\",r) and type(n) is int and n>0 for r,n in counts.items()), counts; assert baseline==dict(schema=\"extreme-debt-baseline/v1\",project=\"photo-content-os\",debtCounts=counts,totalDebt=sum(counts.values())); assert digest==hashlib.sha256(json.dumps(baseline,ensure_ascii=False,sort_keys=True,separators=(\",\", \":\")).encode(\"utf-8\")).hexdigest(); adapter=yaml.safe_load((root/\".harness/overlays/project-harness-adapter.yaml\").read_text()); assert adapter[\"acceptance\"][\"machine_only_paths\"].count(\"quality/extreme-debt-baseline.json\")==1; residual=(root/\"docs/tasks/extreme-ratchet-24/残余清单.md\").read_text(); assert all(\"{}:{}\".format(x[\"path\"],x[\"line\"]) in residual for x in live[\"online\"]), \"残余清单缺当前点位\"; from studio.api_contract import route_inventory; before=json.loads(subprocess.check_output([\"git\",\"show\",base+\":schemas/studio-openapi.json\"],cwd=root)); methods={\"get\",\"post\",\"put\",\"patch\",\"delete\",\"head\",\"options\",\"trace\"}; assert {(m.upper(),p) for p,v in before[\"paths\"].items() for m in v if m.lower() in methods}=={(r[\"method\"],r[\"path\"]) for r in route_inventory()}; scratch.cleanup()'\"'\"' /Users/vsiyo/Desktop/Opensource_Tool/Harness_Engineering/agents-results/tmp/2026-12-07-extreme-ratchet-odw/probe /Users/vsiyo/Desktop/Opensource_Tool/Harness_Engineering/agents-results/tmp/2026-12-07-extreme-ratchet-odw/bin/full_findings.py e44101ed6fa957e00f01b95dcd5fa6e9ff8677bd /Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-before.json && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_desktop_openapi_route_sync.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U17",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U17.md",
+      "mode": "write",
+      "files": [
+        "scripts/atomic_write.py",
+        "scripts/media.py",
+        "tests/test_atomic_write_leaf.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U06",
+          "needs": "第二波调用方已合回任务分支"
+        },
+        {
+          "unit": "U07",
+          "needs": "第二波调用方已合回任务分支"
+        },
+        {
+          "unit": "U08",
+          "needs": "第二波调用方已合回任务分支"
+        },
+        {
+          "unit": "U09",
+          "needs": "第二波调用方已合回任务分支"
+        },
+        {
+          "unit": "U10",
+          "needs": "第二波调用方已合回任务分支"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest -p no:cacheprovider \"$unit_root/tests/test_atomic_write_leaf.py\" \"$unit_root/tests/test_atomic_report_writers.py\" \"$unit_root/tests/test_video_workflow_atomic_receipts.py\" -q'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    }
+  ]
+}

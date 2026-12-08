@@ -1,0 +1,3032 @@
+diff --git a/.harness/overlays/project-harness-adapter.yaml b/.harness/overlays/project-harness-adapter.yaml
+index 65e6ba1..ab5f7de 100644
+--- a/.harness/overlays/project-harness-adapter.yaml
++++ b/.harness/overlays/project-harness-adapter.yaml
+@@ -13,6 +13,7 @@ acceptance:
+     - .github/**
+     - .agents/skills/photo-remote-dev-box/**
+     - requirements-dev.txt
++    - quality/extreme-debt-baseline.json
+   # 用户直接看到的：工作台页面、风格库样张、项目模板。
+   visible_paths:
+     - studio/static/**
+diff --git "a/docs/tasks/extreme-ratchet-24/odw/03-\346\224\266\346\225\233\347\250\277.md" "b/docs/tasks/extreme-ratchet-24/odw/03-\346\224\266\346\225\233\347\250\277.md"
+index e4ea183..a3ad59b 100644
+--- "a/docs/tasks/extreme-ratchet-24/odw/03-\346\224\266\346\225\233\347\250\277.md"
++++ "b/docs/tasks/extreme-ratchet-24/odw/03-\346\224\266\346\225\233\347\250\277.md"
+@@ -51,3 +51,7 @@
+ 5. **异常边界**：采纳推荐——U04 预览读取失败走已确认的调用方错误出口；U03 优先维持可重试证据与已完成回滚语义。
+ 6. **测试解释器**：允许只读借用主检出 `.venv` 的 python 跑 pytest（`PYTHONDONTWRITEBYTECODE=1`，`-p no:cacheprovider`），测试目标一律在子工作区，禁写主检出；本机 `nice -n 10` 串行，只跑任务单列出的直接测试文件。
+ 7. **派发方式**：每个单元从任务分支当前集成 SHA 建子工作区再 `dispatch.py start --worker codex --model gpt-6.1-terra`；任务单中的任务根绝对路径换成子工作区路径执行。全部单元 worker=codex、model=gpt-6.1-terra、intent=diagnostic。
++15. **本机零测试与并发上限（执行期裁定，2026-12-07 06:40，用户续跑指令）**：
++    - 本机（Mac）不跑任何 pytest、unittest、node 测试、playwright、构建和全仓探针。测试一律用 `/Users/vsiyo/Desktop/Opensource_Tool/Harness_Engineering/agents-results/tmp/2026-12-07-extreme-ratchet-odw/bin/rtest.sh <子工作区> <media|photo> <测试文件…>`：把子工作区（排除 .git、gitignore、虚拟环境）rsync 到 cadenvo-dev2:/root/he-tests/<工作区名>，用远端 /root/he-tests/_venv-<media|photo>（按本机测试环境依赖清单在远端重建的 Python 3.12）跑。探针一律用 `/Users/vsiyo/Desktop/Opensource_Tool/Harness_Engineering/agents-results/tmp/2026-12-07-extreme-ratchet-odw/bin/rprobe.sh <子工作区> <本机 json 路径>` 在同一台机器上跑（约 30 秒）。不连已到期的 media-dev 等机器。
++    - 二线同一时刻最多 2 个执行方单元在跑，合一个删一个。
++    - 第三波（ARCH-13/10/15）每个单元最多再给一轮收尾：本轮落地的「已修／保留＋证据」照常记账；本轮未核对到的命中不再追加轮次，统一写进 `残余清单.md` 的「未逐条核对（棘轮锁定）」一节，由 `quality/extreme-debt-baseline.json` 锁住只降不升。理由：terra 每轮只能可靠核对 5–8 条状态字段，逐条核完 290 余条 ARCH 命中在 2 并发下要 8 小时以上；高优规则（REL/PERF）仍按清零要求逐条修完。
+diff --git a/docs/tasks/extreme-ratchet-24/odw/units/TASK-U16.md b/docs/tasks/extreme-ratchet-24/odw/units/TASK-U16.md
+index 72cb5ac..dd6f5ea 100644
+--- a/docs/tasks/extreme-ratchet-24/odw/units/TASK-U16.md
++++ b/docs/tasks/extreme-ratchet-24/odw/units/TASK-U16.md
+@@ -37,3 +37,17 @@
+ - 严禁整份读取 148KB 两份写代码规则卡或 >100KB 的体检/状态 JSON（前端体检用 `python3 -m nfd slice`，后端用 `python3 -m bflow slice`）；有规则卡短表就只按短表做。
+ - 验收首次失败最多改一次重跑；仍失败交回 tail -40、真实退出码与 git diff --stat。仅涉及改安全模型、稿外可见内容、用户签名/凭据、删数据或他人未提交改动时停下；其余小取舍按最简一致原则定并写进汇报「替总控定的」。
+ - rbox wait 返回 1 表示未跑完继续前台等；推集成分支只跑 pre-push 逐提交检查；结论标 A/B/C（A 附命令输出），完整细则按需查阅 `Core/skills/odw/references/worker-fixed-rules.md`。
++
++## 总控覆盖（2026-12-07 续跑，与上文冲突时以本节为准）
++
++记 HEP=`/Users/vsiyo/Desktop/Opensource_Tool/Harness_Engineering/agents-results/tmp/2026-12-07-extreme-ratchet-odw`，CHK=`/Users/vsiyo/.local/share/task-worktrees/planning-desk-pd-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/tools/check_baseline.py`（只读使用）。
++
++1. **本机严禁跑任何 pytest、unittest、node 测试或构建，也不在本机跑探针**（硬红线）。上文「本机串行验证」作废。测试只用 `bash $HEP/bin/rtest.sh <子工作区> photo <测试文件…> -q`；探针只用 `bash $HEP/bin/rprobe.sh <子工作区> /tmp/xr24-u16.json`，在远端跑，约 30 秒。
++2. **验证命令替换**：上文单元表里那条本机命令不要跑，改为三步：
++   - ① 跑 rprobe.sh，得到 /tmp/xr24-u16.json。基线 debtCounts 取其中的 `debtCounts`，再显式加一项 `"ARCH-12": <cycles 数，应为 0>`。零值键要保留，上文「每个计数 >0」的断言作废。totalDebt 为各计数之和；sha256 = `hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()`。
++   - ② `python3 $CHK <子工作区> /tmp/xr24-u16.json photo-content-os e44101ed6fa957e00f01b95dcd5fa6e9ff8677bd`
++   - ③ `bash $HEP/bin/rtest.sh <子工作区> photo tests/test_desktop_openapi_route_sync.py -q`
++   - 交回三步的输出和退出码。
++3. 仍须满足：循环为 0；REL-21、REL-22 为 0；REL-23 只剩 evidence/ 下原有的 5 处（冻结）。比初盘新出现的 online 条目（例如拆文件后新增的 ARCH-15）不算失败，但必须在残余清单里写明来源单元和保留理由。
++4. **残余清单格式**：findings 的 `online` 每一条写一行表格 `| 规则 | path:line | 处置 | 理由/证据 |`，可以用脚本生成。已逐条核对过的，引用各单元汇报的结论；没核对过的放进单独一节「未逐条核对（棘轮锁定）」，理由按 03-收敛稿.md 总控裁定最后一条写。
++5. adapter 的 `acceptance.machine_only_paths` 只追加一行 `quality/extreme-debt-baseline.json`。基线、adapter 和残余清单放进同一笔提交，不要 push。
+diff --git a/docs/tasks/extreme-ratchet-24/odw/units/TASK-U17.md b/docs/tasks/extreme-ratchet-24/odw/units/TASK-U17.md
+new file mode 100644
+index 0000000..538f6bd
+--- /dev/null
++++ b/docs/tasks/extreme-ratchet-24/odw/units/TASK-U17.md
+@@ -0,0 +1,28 @@
++<!-- drive-task-kind: unit -->
++
++## 背景
++
++第 2 波收口（总控新增单元，起因：U09、U06 汇报）。共享原子写入器 `write_text_atomic/write_bytes_atomic/write_json_atomic/_write_content` 位于 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/media.py`，该模块顶层 `import yaml`，使第二波改用它的纯标准库脚本入口（如 `scripts/qa/*`、`scripts/tooling/sync_obsidian_docs.py`、`scripts/music_analysis/verify_runtime.py`）多了 PyYAML 运行依赖；另外默认 `random_temp=False` 用固定临时文件名，同一目标并发写有竞争。总控裁定见 03-收敛稿.md「总控裁定」第 4 条（替换后恢复原权限位、符号链接解析后对真实路径原子替换）。
++
++## 单元
++
++| 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
++| --- | --- | --- | --- | --- | --- |
++| U17 | 新建 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/atomic_write.py`；改 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/media.py`（只改原子写段落为转出）；改第二波已接入共享写入器的调用文件（用 `git -C <子工作区> grep -lE "write_(text|bytes|json)_atomic" -- scripts studio` 列全）；新建 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_atomic_write_leaf.py` | `scripts/media.py` 约 800–910 行原子写段落 | 1) 把 `_write_content` 与 `write_text_atomic/write_bytes_atomic/write_json_atomic` 原样迁到只依赖标准库的叶子模块 `scripts/atomic_write.py`；叶子模块默认使用同目录随机临时文件（`tempfile.mkstemp(dir=目标目录)`）+ flush + fsync + `os.replace` + 失败清理，目标已存在时替换后恢复原权限位，目标是符号链接时对解析后的真实路径原子替换；保留原有全部关键字参数（显式传 `random_temp=False` 仍按旧行为）。2) `scripts/media.py` 改为 `from scripts.atomic_write import ...`（按仓内现有 import 方式，保证 `scripts/media.py` 被以脚本和包两种方式导入都能用）并保留同名对象，`write_yaml_atomic` 留在 media.py 但调用叶子模块。3) 纯标准库入口脚本（不 import yaml 的那些）改为从叶子模块导入；其余调用方可保持从 media.py 导入。4) 新测试覆盖：叶子模块可在不安装 PyYAML 的解释器里导入（用 `python3 -I -c` 子进程 + 屏蔽 yaml 的方式断言）、权限保留、符号链接目标替换、替换失败旧文件不变且临时文件被清理、并发两次写不互相覆盖临时文件、`media.write_text_atomic is atomic_write.write_text_atomic`。 | `cd /Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24 && PYTHONDONTWRITEBYTECODE=1 nice -n 10 /Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3 -m pytest -p no:cacheprovider /Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_atomic_write_leaf.py /Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_atomic_report_writers.py /Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_video_workflow_atomic_receipts.py -q` | 验证命令全部退出 0；复跑探针 REL-23 非原子写在 evidence/ 以外为 0，ARCH-12 循环为 0；一笔本地提交 |
++
++- 目标层：small / medium
++
++## 查重记录
++
++- 新增依赖：无
++- 新增公共函数：`scripts.atomic_write`（叶子模块，承接已有符号，非新能力）
++
++记录：查重结论写在本任务单「背景」节——复用 scripts/media.py 现有 `_write_content` 实现原样搬迁到叶子模块，仓内无其他纯标准库原子写工具（grep `os.replace` 已核）
++
++## 固定规则
++
++- 工作区主人是派你的会话 c3e71002-1207-4e55-9a02-7f4b2d8e0202，你是它派的执行方，不运行 claim、adopt，只在授权工作区与范围内提交，不动他人改动或进程。
++- 测试/构建/服务在前台跑完拿真实退出码（管道启 pipefail），服务用完停掉；长输出只读 tail -40，源码先 rg -n --max-columns 300 定位（仅文件名用 rg -l）再读区间，不整份打印。
++- 严禁整份读取 148KB 两份写代码规则卡或 >100KB 的体检/状态 JSON（前端体检用 `python3 -m nfd slice`，后端用 `python3 -m bflow slice`）；有规则卡短表就只按短表做。
++- 验收首次失败最多改一次重跑；仍失败交回 tail -40、真实退出码与 git diff --stat。仅涉及改安全模型、稿外可见内容、用户签名/凭据、删数据或他人未提交改动时停下；其余小取舍按最简一致原则定并写进汇报「替总控定的」。
++- rbox wait 返回 1 表示未跑完继续前台等；推集成分支只跑 pre-push 逐提交检查；结论标 A/B/C（A 附命令输出），完整细则按需查阅 `Core/skills/odw/references/worker-fixed-rules.md`。
+diff --git a/docs/tasks/extreme-ratchet-24/odw/units/units.json b/docs/tasks/extreme-ratchet-24/odw/units/units.json
+index 3c5563e..45a57a2 100644
+--- a/docs/tasks/extreme-ratchet-24/odw/units/units.json
++++ b/docs/tasks/extreme-ratchet-24/odw/units/units.json
+@@ -518,6 +518,10 @@
+         {
+           "unit": "U10",
+           "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态，保留继承自 U03/U04 的回滚和预览修复（将视频流程状态、候选和字幕旁车改为原子写）"
++        },
++        {
++          "unit": "U17",
++          "needs": "U14 改 scripts/media.py，须在原子写叶子模块抽出并合回后开始"
+         }
+       ],
+       "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_media_common_io.py\" \"$unit_root/tests/test_promote_inbox_batch_to_project.py\" \"$unit_root/tests/test_media_trash_flow.py\" -q'",
+@@ -608,6 +612,10 @@
+         {
+           "unit": "U15",
+           "needs": "第三波状态或透传改动已合入，用最终可跟踪源码实测（精简素材匹配与交接包的内部解析转发）"
++        },
++        {
++          "unit": "U17",
++          "needs": "收尾复测须含 U17"
+         }
+       ],
+       "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -B -c '\"'\"'import hashlib, json, re, subprocess, sys, tempfile; from pathlib import Path; import yaml; root=Path.cwd(); probe, script, base=map(str,sys.argv[1:4]); scratch=tempfile.TemporaryDirectory(prefix=\"photo-extreme-\",dir=\"/tmp\"); report=Path(scratch.name)/\"findings.json\"; subprocess.run([sys.executable,\"-I\",script,probe,str(root),str(report)],cwd=probe,check=True); live=json.loads(report.read_text()); counts=live[\"debtCounts\"]; assert not live[\"cycles\"] and all(counts.get(r,0)==0 for r in (\"ARCH-12\",\"REL-21\",\"REL-22\")), counts; rel23=[x for x in live[\"online\"] if x[\"rule\"].startswith(\"REL-23-\")]; assert len(rel23)==5 and all(x[\"path\"].startswith(\"evidence/\") for x in rel23), rel23; old=json.loads(Path(sys.argv[4]).read_text()); key=lambda x:(x[\"rule\"],x[\"path\"],x[\"message\"]); from collections import Counter; assert not Counter(map(key,live[\"online\"]))-Counter(map(key,old[\"online\"])), live[\"byRule\"]; baseline=json.loads((root/\"quality/extreme-debt-baseline.json\").read_text()); digest=baseline.pop(\"sha256\"); assert all(re.fullmatch(r\"[A-Z]+-[0-9]+\",r) and type(n) is int and n>0 for r,n in counts.items()), counts; assert baseline==dict(schema=\"extreme-debt-baseline/v1\",project=\"photo-content-os\",debtCounts=counts,totalDebt=sum(counts.values())); assert digest==hashlib.sha256(json.dumps(baseline,ensure_ascii=False,sort_keys=True,separators=(\",\", \":\")).encode(\"utf-8\")).hexdigest(); adapter=yaml.safe_load((root/\".harness/overlays/project-harness-adapter.yaml\").read_text()); assert adapter[\"acceptance\"][\"machine_only_paths\"].count(\"quality/extreme-debt-baseline.json\")==1; residual=(root/\"docs/tasks/extreme-ratchet-24/残余清单.md\").read_text(); assert all(\"{}:{}\".format(x[\"path\"],x[\"line\"]) in residual for x in live[\"online\"]), \"残余清单缺当前点位\"; from studio.api_contract import route_inventory; before=json.loads(subprocess.check_output([\"git\",\"show\",base+\":schemas/studio-openapi.json\"],cwd=root)); methods={\"get\",\"post\",\"put\",\"patch\",\"delete\",\"head\",\"options\",\"trace\"}; assert {(m.upper(),p) for p,v in before[\"paths\"].items() for m in v if m.lower() in methods}=={(r[\"method\"],r[\"path\"]) for r in route_inventory()}; scratch.cleanup()'\"'\"' /Users/vsiyo/Desktop/Opensource_Tool/Harness_Engineering/agents-results/tmp/2026-12-07-extreme-ratchet-odw/probe /Users/vsiyo/Desktop/Opensource_Tool/Harness_Engineering/agents-results/tmp/2026-12-07-extreme-ratchet-odw/bin/full_findings.py e44101ed6fa957e00f01b95dcd5fa6e9ff8677bd /Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-before.json && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_desktop_openapi_route_sync.py\" -q'",
+@@ -623,6 +631,50 @@
+       "ended_at": null,
+       "hold_reason": null,
+       "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
++    },
++    {
++      "id": "U17",
++      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U17.md",
++      "mode": "write",
++      "files": [
++        "scripts/atomic_write.py",
++        "scripts/media.py",
++        "tests/test_atomic_write_leaf.py"
++      ],
++      "depends_on": [
++        {
++          "unit": "U06",
++          "needs": "第二波调用方已合回任务分支"
++        },
++        {
++          "unit": "U07",
++          "needs": "第二波调用方已合回任务分支"
++        },
++        {
++          "unit": "U08",
++          "needs": "第二波调用方已合回任务分支"
++        },
++        {
++          "unit": "U09",
++          "needs": "第二波调用方已合回任务分支"
++        },
++        {
++          "unit": "U10",
++          "needs": "第二波调用方已合回任务分支"
++        }
++      ],
++      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest -p no:cacheprovider \"$unit_root/tests/test_atomic_write_leaf.py\" \"$unit_root/tests/test_atomic_report_writers.py\" \"$unit_root/tests/test_video_workflow_atomic_receipts.py\" -q'",
++      "intent": "diagnostic",
++      "worker": "codex",
++      "model": "gpt-6.1-terra",
++      "effort": null,
++      "state": "pending",
++      "thread_id": null,
++      "ready_at": null,
++      "launched_at": null,
++      "ended_at": null,
++      "hold_reason": null,
++      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+     }
+   ]
+ }
+diff --git "a/docs/tasks/extreme-ratchet-24/\346\256\213\344\275\231\346\270\205\345\215\225.md" "b/docs/tasks/extreme-ratchet-24/\346\256\213\344\275\231\346\270\205\345\215\225.md"
+new file mode 100644
+index 0000000..bb3a0ad
+--- /dev/null
++++ "b/docs/tasks/extreme-ratchet-24/\346\256\213\344\275\231\346\270\205\345\215\225.md"
+@@ -0,0 +1,36 @@
++# 极限棘轮残余清单
++
++基于集成提交 `851a450bef898c4224224a26033e35f2c7fd9993` 的远端探针。ARCH-12 循环、REL-21、REL-22 为 0；REL-23 仅保留冻结证据 5 处。ARCH-13 从 16 降至 2，ARCH-15 从 15 降至 8，两者合计下降 21；ARCH-10 为 6 → 6。
++
++## 已核对保留
++
++| 规则 | path:line | 处置 | 理由/证据 |
++| --- | --- | --- | --- |
++| REL-23-non-atomic-state-write | `evidence/2026-10-12/OA/timeout-in-flight.py:39` | 保留 | 总控裁定冻结 evidence 历史证据，不改原脚本；直接覆写风险保留并计入基线。 |
++| REL-23-non-atomic-state-write | `evidence/2026-10-20/r210-music-link-import/phase2e/compare-request-structure.py:60` | 保留 | 总控裁定冻结 evidence 历史证据，不改原脚本；直接覆写风险保留并计入基线。 |
++| REL-23-non-atomic-state-write | `evidence/2026-10-26/R277-shot-visual-revision/capture_api.py:41` | 保留 | 总控裁定冻结 evidence 历史证据，不改原脚本；直接覆写风险保留并计入基线。 |
++| REL-23-non-atomic-state-write | `evidence/2026-10-26/R277-shot-visual-revision/probe_opus.py:24` | 保留 | 总控裁定冻结 evidence 历史证据，不改原脚本；直接覆写风险保留并计入基线。 |
++| REL-23-non-atomic-state-write | `evidence/2026-10-26/R278-direct-rescript/live_sample.py:32` | 保留 | 总控裁定冻结 evidence 历史证据，不改原脚本；直接覆写风险保留并计入基线。 |
++| ARCH-10-single-impl-abstraction | `studio/settings/model_provider_config.py:530` | 保留 | U13 保留注入协议；tests/test_model_provider_config.py:35、224 使用 _FakeProbe。 |
++| ARCH-10-single-impl-abstraction | `scripts/edit_backends/interface.py:45` | 保留 | scripts/edit_backends/registry.py:38 使用 runtime_checkable 协议校验后端；tests/test_edit_backend_interface.py:19 验证。 |
++| ARCH-10-single-impl-abstraction | `scripts/pipeline/transcribe_audio.py:63` | 保留 | scripts/pipeline/transcribe_audio.py:298、340 有 SidecarProvider 与 OpenAIProvider 两种结构实现。 |
++| ARCH-10-single-impl-abstraction | `scripts/media_ops/media_trash_flow.py:73` | 保留 | scripts/media_ops/media_trash_flow.py:136 有系统实现，tests/test_media_trash_flow.py:43、113 注入替身。 |
++| ARCH-10-single-impl-abstraction | `scripts/bridge/upstream_identity.py:36` | 保留 | scripts/bridge/upstream_identity.py:167 接受客户端注入；tests/test_upstream_identity.py:40、65 使用替身。 |
++| ARCH-10-single-impl-abstraction | `studio/settings/upstream_session.py:62` | 保留 | studio/settings/upstream_session.py:212 接受 reader；tests/test_upstream_session.py:125 注入 lambda。 |
++| ARCH-15-passthrough-layer | `studio/project_store.py:376` | 保留 | U01 拆环后新命中；studio/server.py:1268、tests/test_r275_work_delete.py:82 调用该入口。 |
++| ARCH-15-passthrough-layer | `studio/project_store.py:373` | 保留 | U01 拆环后新命中；studio/server.py:1266、tests/test_r275_runtime_readiness.py:14 调用。 |
++| ARCH-15-passthrough-layer | `studio/settings/model_provider_config.py:506` | 保留 | U13 保留已导出入口；studio/settings/model_provider_config.py:820 列入 __all__。 |
++| ARCH-15-passthrough-layer | `studio/project_store.py:386` | 保留 | U01 拆环后新命中；tests/test_r275_work_delete.py:183 调用，保留存储入口。 |
++| ARCH-15-passthrough-layer | `scripts/legacy_jianying/jianying_roughcut.py:165` | 保留 | U15 保留历史跨模块入口；scripts/legacy_jianying/create_native_import_pack.py:26、397 和 generate_jianying_draft_plan.py:19、34 调用。 |
++| ARCH-15-passthrough-layer | `studio/project_store.py:383` | 保留 | U01 拆环后新命中；studio/server.py:1273、tests/test_r275_work_delete.py:88 调用。 |
++
++## 未逐条核对（棘轮锁定）
++
++按总控裁定第三波每单元最多一轮收尾，逐条核完 290 余项在双并发下需 8 小时以上；未核对项由基线锁定只降不升，不代表已确认安全。
++
++| 规则 | path:line | 处置 | 理由/证据 |
++| --- | --- | --- | --- |
++| ARCH-13-stringly-typed-state | `scripts/creative/schemas.py:150` | 保留 | U11 范围后仍未逐条核对该状态字段的完整取值；暂保留现有字符串标注，由基线锁定。 |
++| ARCH-13-stringly-typed-state | `scripts/creative/schemas.py:193` | 保留 | U11 范围后仍未逐条核对该状态字段的完整取值；暂保留现有字符串标注，由基线锁定。 |
++| ARCH-15-passthrough-layer | `scripts/edit_backends/editors/otio_kdenlive.py:176` | 保留 | 初盘未命中，现存代码早于本轮、U15 范围外，尚未逐条核对公开契约；scripts/edit_backends/editors/otio_kdenlive.py:237、472 有内部调用。 |
++| ARCH-15-passthrough-layer | `scripts/creative/generate_storyboard_edl.py:67` | 保留 | 初盘未命中，现存代码早于本轮、U15 范围外，尚未逐条核对公开契约；tests/test_p5b_storyboard_contracts.py:56、82 调用。 |
+diff --git a/quality/extreme-debt-baseline.json b/quality/extreme-debt-baseline.json
+new file mode 100644
+index 0000000..1978c01
+--- /dev/null
++++ b/quality/extreme-debt-baseline.json
+@@ -0,0 +1,13 @@
++{
++  "schema": "extreme-debt-baseline/v1",
++  "project": "photo-content-os",
++  "debtCounts": {
++    "ARCH-10": 6,
++    "ARCH-13": 2,
++    "ARCH-15": 8,
++    "REL-23": 5,
++    "ARCH-12": 0
++  },
++  "totalDebt": 21,
++  "sha256": "4d7de449e307243299697dbdeacfd89a3f805bae8a7bc52318540a1b28e9836f"
++}
+diff --git a/scripts/atomic_write.py b/scripts/atomic_write.py
+new file mode 100644
+index 0000000..4f1c7cf
+--- /dev/null
++++ b/scripts/atomic_write.py
+@@ -0,0 +1,127 @@
++from __future__ import annotations
++
++import json
++import os
++import tempfile
++from pathlib import Path
++from typing import Any, Callable
++
++
++def _atomic_temp_path(path: Path, *, hidden_temp: bool) -> Path:
++    if hidden_temp:
++        return path.with_name(f".{path.name}.tmp")
++    return path.with_suffix(f"{path.suffix}.tmp")
++
++
++def write_json_atomic(
++    path: Path,
++    data: Any,
++    *,
++    sort_keys: bool = False,
++    hidden_temp: bool = False,
++    trailing_newline: bool = True,
++    ensure_ascii: bool = False,
++    indent: int | None = 2,
++    allow_nan: bool = True,
++    atomic: bool = True,
++    random_temp: bool = True,
++    temp_prefix: str | None = None,
++    temp_suffix: str = '',
++    temp_path: Path | None = None,
++    fsync: bool = True,
++    cleanup: str = 'error',
++    ignore_cleanup_errors: bool = False,
++    create_parent: bool = True,
++    mode: int | None = None,
++    encoding: str | None = 'utf-8',
++    newline: str | None = None,
++    data_factory: bool = False,
++) -> None:
++    """Write JSON atomically: mkdir + temp file + os.replace.
++
++    Skeleton taken from edit_backends/handoff_pack.py's write_json(). That
++    function always passes sort_keys=True; this shared version defaults to
++    False (most JSON writers in this codebase do not sort keys) and leaves
++    it to each caller to pass what its own current output already does.
++    """
++    def write(handle):
++        json.dump(data() if data_factory else data, handle, ensure_ascii=ensure_ascii, indent=indent, sort_keys=sort_keys, allow_nan=allow_nan)
++        if trailing_newline:
++            handle.write("\n")
++    _write_content(path, write, binary=False, atomic=atomic, hidden_temp=hidden_temp,
++                   random_temp=random_temp, temp_prefix=temp_prefix, temp_suffix=temp_suffix,
++                   temp_path=temp_path, fsync=fsync, cleanup=cleanup,
++                   ignore_cleanup_errors=ignore_cleanup_errors, create_parent=create_parent,
++                   mode=mode, encoding=encoding, newline=newline)
++
++
++def _write_content(path, writer, *, binary, atomic=True, hidden_temp=False,
++                   random_temp=True, temp_prefix=None, temp_suffix='', temp_path=None,
++                   fsync=True, cleanup='error', ignore_cleanup_errors=False,
++                   create_parent=True, mode=None, encoding='utf-8', newline=None):
++    if cleanup not in {'never', 'always', 'error', 'write_error', 'replace_error'}:
++        raise ValueError('invalid cleanup policy')
++    if create_parent:
++        path.parent.mkdir(parents=True, exist_ok=True)
++    if atomic and path.is_symlink():
++        path = path.resolve()
++    existing_mode = None
++    if atomic:
++        try:
++            existing_mode = path.stat().st_mode & 0o7777
++        except FileNotFoundError:
++            pass
++    temporary = None
++    phase = 'write'
++    try:
++        if atomic and random_temp and temp_path is None:
++            fd, name = tempfile.mkstemp(dir=path.parent, prefix=temp_prefix, suffix=temp_suffix)
++            temporary = Path(name)
++            try:
++                if mode is not None:
++                    os.fchmod(fd, mode)
++                handle = os.fdopen(fd, 'wb' if binary else 'w', **({} if binary else {'encoding': encoding, 'newline': newline}))
++            except BaseException:
++                os.close(fd)
++                raise
++        else:
++            temporary = (temp_path or _atomic_temp_path(path, hidden_temp=hidden_temp)) if atomic else path
++            handle = temporary.open('wb' if binary else 'w', **({} if binary else {'encoding': encoding, 'newline': newline}))
++            if mode is not None:
++                try:
++                    os.fchmod(handle.fileno(), mode)
++                except BaseException:
++                    handle.close()
++                    raise
++        with handle:
++            writer(handle)
++            if fsync:
++                handle.flush()
++                os.fsync(handle.fileno())
++        phase = 'replace'
++        if atomic and existing_mode is not None and mode is None:
++            os.chmod(temporary, existing_mode)
++        if atomic:
++            os.replace(temporary, path)
++        phase = 'done'
++    finally:
++        should_clean = atomic and temporary is not None and (cleanup == 'always' or
++                       (cleanup == 'error' and phase != 'done') or
++                       (cleanup == 'write_error' and phase == 'write') or
++                       (cleanup == 'replace_error' and phase == 'replace'))
++        if should_clean:
++            try:
++                temporary.unlink(missing_ok=True)
++            except OSError:
++                if not ignore_cleanup_errors:
++                    raise
++
++
++def write_text_atomic(path: Path, text: str | Callable[[], str], **options) -> None:
++    _write_content(path, lambda handle: handle.write(text() if callable(text) else text), binary=False, **options)
++
++
++def write_bytes_atomic(path: Path, data: bytes, **options) -> None:
++    _write_content(path, lambda handle: handle.write(data), binary=True, **options)
++
++
+diff --git a/scripts/bridge/migrate_content_os.py b/scripts/bridge/migrate_content_os.py
+index 04bc956..03e6181 100644
+--- a/scripts/bridge/migrate_content_os.py
++++ b/scripts/bridge/migrate_content_os.py
+@@ -20,6 +20,7 @@ from pathlib import Path
+ from typing import Any
+ 
+ from llm import parse_markdown_frontmatter, render_markdown_frontmatter
++from media import write_text_atomic
+ 
+ 
+ if __package__ and "." in __package__:
+@@ -166,7 +167,9 @@ def generate_registry(project_paths: list[Path], registry_path: Path, today: str
+     text = "\n".join(lines) + "\n"
+     if apply:
+         registry_path.parent.mkdir(parents=True, exist_ok=True)
+-        registry_path.write_text(text, encoding="utf-8")
++        target = registry_path.resolve()
++        write_text_atomic(target, text, create_parent=False, fsync=True, cleanup="error",
++                          mode=target.stat().st_mode if target.exists() else None)
+     return text
+ 
+ 
+diff --git a/scripts/constants.py b/scripts/constants.py
+index 73d34ce..23f9dd0 100644
+--- a/scripts/constants.py
++++ b/scripts/constants.py
+@@ -8,6 +8,7 @@ import os
+ from pathlib import Path
+ import re
+ import sys
++from typing import Literal
+ import uuid
+ 
+ # --- media.py ---
+@@ -1500,7 +1501,7 @@ class PageSpec:
+     group_id: str
+     group_title: str
+     route: str
+-    kind: str
++    kind: Literal["页面", "子页面"]
+     is_primary_entry: bool
+     control_label: str
+ 
+diff --git a/scripts/creative/match_materials_to_brief.py b/scripts/creative/match_materials_to_brief.py
+index 52cff4f..9326309 100644
+--- a/scripts/creative/match_materials_to_brief.py
++++ b/scripts/creative/match_materials_to_brief.py
+@@ -64,10 +64,6 @@ MAX_SUMMARY_CHARS = MAX_PROMPT_SUMMARY_CHARS
+ 
+ 
+ 
+-def parse_frontmatter(text: str) -> JsonObject:
+-    return parse_markdown_frontmatter_or_empty(text)
+-
+-
+ def summary_text(project: Path, item: ManifestItem) -> str:
+     return _shared_summary_text(project, item, max_chars=MAX_SUMMARY_CHARS)
+ 
+@@ -118,7 +114,7 @@ def build_user_prompt(
+     reasoning: str,
+ ) -> str:
+     brief_text = read_text(brief_path)
+-    brief_meta = parse_frontmatter(brief_text)
++    brief_meta = parse_markdown_frontmatter_or_empty(brief_text)
+     script_text = read_text(script_path) if script_path and script_path.exists() else "未提供 04_script.md。"
+     manifest = load_manifest(project)
+     payload = {
+@@ -149,7 +145,7 @@ def validate_report(text: str, output_path: Path) -> None:
+         raise RuntimeError("LLM material match report is empty")
+     if text.lstrip().startswith("```"):
+         raise RuntimeError("LLM material match report must not be wrapped in a code fence")
+-    meta = parse_frontmatter(text)
++    meta = parse_markdown_frontmatter_or_empty(text)
+     missing = [
+         key
+         for key in REQUIRED_REPORT_FRONTMATTER
+diff --git a/scripts/creative/schemas.py b/scripts/creative/schemas.py
+index b0425e4..3eaad83 100644
+--- a/scripts/creative/schemas.py
++++ b/scripts/creative/schemas.py
+@@ -11,7 +11,7 @@ JsonObject = Mapping[str, object]
+ 
+ # --- roughcut_capabilities.py ---
+ class CapabilityCell(TypedDict):
+-    mode: str
++    mode: Literal["auto", "manual"]
+     support: str
+     reason: str | None
+ 
+@@ -43,7 +43,7 @@ class AudioSourceFact(TypedDict):
+ 
+ 
+ class GainFactor(TypedDict):
+-    kind: str
++    kind: Literal["base_and_fade", "duck", "loop_cut_in", "loop_cut_out"]
+     points: list[list[float]]
+ 
+ 
+@@ -67,7 +67,7 @@ class SpeechRegion(TypedDict):
+ 
+ class AudioSegment(TypedDict, total=False):
+     id: str
+-    kind: str
++    kind: Literal["clip", "bed", "music"]
+     source: str
+     timeline_start_sec: float
+     timeline_end_sec: float
+@@ -130,7 +130,7 @@ class PreviewClipRecord(TypedDict):
+ 
+ class PreviewRenderPlan(TypedDict):
+     schema_version: str
+-    mode: str
++    mode: Literal["mixed_roughcut"]
+     audio_plan: AudioPlan
+     project_ref: str
+     output_name: str
+@@ -313,7 +313,7 @@ class UnmatchedAnimation(TypedDict):
+ class AlignmentSentenceRow(TypedDict, total=False):
+     sentence_index: int
+     text: str
+-    status: str
++    status: Literal["matched", "missing"]
+     start: float
+     end: float
+ 
+@@ -324,7 +324,7 @@ class MissingSentenceRow(TypedDict):
+ 
+ 
+ class ScriptAlignmentReceipt(TypedDict, total=False):
+-    mode: str
++    mode: Literal["transcript_only", "script"]
+     notice: str
+     reason: str
+     threshold: float
+@@ -355,7 +355,7 @@ class EditSuggestionsParameters(TypedDict):
+ 
+ class EditSuggestionsPayload(TypedDict):
+     schema_version: str
+-    status: str
++    status: Literal["candidate"]
+     source_sha256: str
+     media_id: str
+     duration: float
+@@ -396,13 +396,13 @@ class FFprobeResult(TypedDict, total=False):
+ 
+ class CheckEntry(TypedDict):
+     check: str
+-    status: str
++    status: Literal["passed", "failed", "unknown"]
+     error_codes: list[str]
+     details: JsonObject
+ 
+ 
+ class OutputCheckReport(TypedDict, total=False):
+-    status: str
++    status: Literal["passed", "failed", "unknown"]
+     error_codes: list[str]
+     checks: list[CheckEntry]
+ 
+@@ -630,7 +630,7 @@ class ScoreDimensionDetail(TypedDict, total=False):
+     estimated_bpm: float | int | None
+     tags: list[str]
+     confidence: str
+-    status: str
++    status: Literal["needs_visual_semantic_review", "automated_vlm_review", "automated"]
+     method: str
+     expected_checks: list[str]
+     notes: list[str]
+@@ -645,7 +645,7 @@ class CreativeReview(TypedDict, total=False):
+     weights: Mapping[str, float]
+     narrative_tags: list[str]
+     dimensions: Mapping[str, ScoreDimensionDetail]
+-    status: str
++    status: Literal["complete", "partial"]
+     human_review_required: bool
+     available_weight_ratio: float
+     missing_dimensions: list[str]
+@@ -682,7 +682,7 @@ class CompactVersionContext(TypedDict):
+ 
+ class VlmSemanticReview(TypedDict, total=False):
+     schema_version: str
+-    status: str
++    status: Literal["unavailable", "failed", "success"]
+     preferred_version: str
+     confidence: str
+     versions: list[JsonObject]
+diff --git a/scripts/direct_video/recipe_library.py b/scripts/direct_video/recipe_library.py
+index 3932545..e2048a0 100644
+--- a/scripts/direct_video/recipe_library.py
++++ b/scripts/direct_video/recipe_library.py
+@@ -6,12 +6,15 @@ import json
+ import os
+ import re
+ import shutil
++import stat
+ import subprocess
+ import sys
+ import tempfile
++import uuid
+ from pathlib import Path
+ 
+ if __package__:
++    from ..media import write_json_atomic
+     from .constants import (
+         RECIPE_LIBRARY_ROOT as ROOT,
+         RECIPE_LIBRARY_MEDIA as MEDIA,
+@@ -28,6 +31,11 @@ if __package__:
+         CLIP_DIR,
+     )
+ else:
++    project_dir = str(Path(__file__).resolve().parents[2])
++    if project_dir not in sys.path:
++        sys.path.insert(0, project_dir)
++    from scripts.media import write_json_atomic
++
+     try:
+         from scripts.direct_video.constants import (
+             RECIPE_LIBRARY_ROOT as ROOT,
+@@ -67,6 +75,17 @@ else:
+ # Reviewed against the card action and timing for the pinned source.
+ 
+ 
++def _write_json(path, data):
++    path = path.resolve()
++    try:
++        mode = stat.S_IMODE(path.stat().st_mode)
++    except FileNotFoundError:
++        mode = None
++    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
++    write_json_atomic(path, data, temp_path=temporary, fsync=True, cleanup="error",
++                      create_parent=False, mode=mode)
++
++
+ def read_card(path, category):
+     text = path.read_text(encoding='utf-8')
+     frontmatter, delimiter, _ = text.removeprefix("---\n").partition("\n---\n")
+@@ -194,7 +213,7 @@ def render_openmotion_preview(recipe_id, *, clip_dest=None, poster_dest=None):
+     with tempfile.TemporaryDirectory(prefix=f"om-preview-{recipe_id}-") as tmp:
+         tmp_dir = Path(tmp)
+         manifest_path = tmp_dir / "manifest.json"
+-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
++        _write_json(manifest_path, manifest)
+         result = teaching_clips(manifest_path, tmp_dir / "out", transparent=False)
+         clip_info = result["clips"][0] if result.get("clips") else {}
+         if result.get("status") != "completed" or clip_info.get("status") != "completed":
+@@ -280,9 +299,9 @@ def render_openmotion_previews(recipe_ids=None, *, workers=1):
+             "source": LOCAL_CLIP_SOURCE,
+         }
+     clips_data["clips"] = dict(sorted(clips.items()))
+-    CLIPS_MANIFEST.write_text(json.dumps(clips_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
++    _write_json(CLIPS_MANIFEST, clips_data)
+     entries = build_index()
+-    (ROOT / "index.json").write_text(json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
++    _write_json(ROOT / "index.json", entries)
+     print(f"OK: rendered {len(results)} OpenMotion previews into {CLIP_DIR} and posters into {MEDIA / 'posters'}")
+     return results
+ 
+@@ -535,7 +554,7 @@ def main():
+             check(args.upstream)
+         else:
+             entries = build_index()
+-            (ROOT / 'index.json').write_text(json.dumps(entries, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
++            _write_json(ROOT / 'index.json', entries)
+     except (OSError, ValueError, subprocess.SubprocessError) as exc:
+         parser.exit(1, f'{exc}\n')
+ 
+diff --git a/scripts/direct_video/revisions.py b/scripts/direct_video/revisions.py
+index 01ffccd..bbd4a9b 100644
+--- a/scripts/direct_video/revisions.py
++++ b/scripts/direct_video/revisions.py
+@@ -3,8 +3,10 @@ from __future__ import annotations
+ 
+ import copy
+ import json
++import logging
+ import shutil
+ 
++import llm
+ from direct_video.media import atomic_bytes
+ from direct_video.revision_library import read_json
+ 
+@@ -163,6 +165,7 @@ class RevisionMixin:
+         self.draft_rules()
+ 
+     def draft_rules(self):
++        from direct_video.generate import DirectVideoError, failure_code
+         with self.lock:
+             candidates = self.library.draft_candidates()
+         for proposal, texts in candidates:
+@@ -172,9 +175,13 @@ class RevisionMixin:
+                                   {'category': proposal['category'], 'requests': texts})
+                 if isinstance(value.get('rule'), str) and 0 < len(value['rule'].strip()) <= 1000:
+                     text = value['rule'].strip()
+-            except Exception:
+-                # A failed draft stays visible and never enters active rules.
+-                pass
++                else:
++                    logging.getLogger(__name__).warning('Rule draft failed: model_json_invalid')
++            except (DirectVideoError, llm.LLMError) as exc:
++                code = failure_code(exc)
++                if code not in {'model_json_invalid', 'model_timeout', 'claude_cli_unavailable', 'model_failed'}:
++                    code = 'generation_failed'
++                logging.getLogger(__name__).warning('Rule draft failed: %s', code)
+             with self.lock:
+                 self.library.finish_draft(proposal['proposalId'], text)
+ 
+diff --git a/scripts/edit_backends/editors/chatcut_handoff.py b/scripts/edit_backends/editors/chatcut_handoff.py
+index ccbd75f..eb730d0 100644
+--- a/scripts/edit_backends/editors/chatcut_handoff.py
++++ b/scripts/edit_backends/editors/chatcut_handoff.py
+@@ -14,12 +14,18 @@ for directory in (SYSTEM, SYSTEM / "scripts"):
+     if str(directory) not in sys.path:
+         sys.path.insert(0, str(directory))
+ from studio.settings.chatcut_mcp import LocalMcpSession
+-from media import file_sha256
++from media import file_sha256, write_text_atomic
+ from creative.audio_plan import audio_operations, UNVERIFIED_AUDIO
+ from edit_backends.editors.kdenlive_render import plan_ranges, probe_media
+ from edit_backends.precut import executable_cuts
+ 
+ 
++def _write_receipt(path: Path, text: str) -> None:
++    target = path.resolve()
++    write_text_atomic(target, text, create_parent=False, fsync=True, cleanup="error",
++                      mode=target.stat().st_mode if target.exists() else None)
++
++
+ def schema_digest(schema: dict) -> str:
+     return hashlib.sha256(json.dumps(schema, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+ 
+@@ -63,7 +69,7 @@ def prepare_package(*, source: Path, subtitles: Path, animations: list[Path], su
+     operations = audio_operations(raw)
+     if operations:
+         manifest.update(audio_operations=operations, status="audio_unverified", message=UNVERIFIED_AUDIO)
+-    (output_dir / "handoff.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
++    _write_receipt(output_dir / "handoff.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+     return manifest
+ 
+ 
+@@ -120,7 +126,7 @@ def execute_handoff(package: Path, *, adapter: dict | None = None, live: bool =
+             with session_factory() as session:
+                 tools = session.list_tools()
+                 result["connection_verified"] = True
+-                (package / "tools.json").write_text(json.dumps(tools, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
++                _write_receipt(package / "tools.json", json.dumps(tools, ensure_ascii=False, indent=2) + "\n")
+                 by_name = {tool["name"]: tool for tool in tools}
+                 if not adapter:
+                     result.update(status="schema_adapter_required", reason="no_verified_tool_bindings")
+@@ -146,7 +152,7 @@ def execute_handoff(package: Path, *, adapter: dict | None = None, live: bool =
+                         validate_arguments(by_name[binding["name"]]["inputSchema"], arguments)
+                         results[phase] = session.call_tool(binding["name"], arguments)
+                     # Editor outputs remain local candidates; no cloud or adoption here.
+-                    (package / "mcp-results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
++                    _write_receipt(package / "mcp-results.json", json.dumps(results, ensure_ascii=False, indent=2) + "\n")
+                     result.update(status="candidate", message=None)
+         except Exception as exc:
+             result.update(status="failed" if result["connection_verified"] else "awaiting_chatcut_login",
+@@ -154,7 +160,7 @@ def execute_handoff(package: Path, *, adapter: dict | None = None, live: bool =
+     for item in manifest["files"]:
+         if file_sha256(package / item["path"]) != item["sha256"]:
+             result.update(status="failed", reason="handoff_input_changed")
+-    (package / "handoff-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
++    _write_receipt(package / "handoff-result.json", json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+     return result
+ 
+ 
+diff --git a/scripts/edit_backends/execution.py b/scripts/edit_backends/execution.py
+index f1acba3..6762dd8 100644
+--- a/scripts/edit_backends/execution.py
++++ b/scripts/edit_backends/execution.py
+@@ -1,6 +1,7 @@
+ """Registry dispatch for an explicitly chosen local editor; no substitution."""
+ from pathlib import Path
+ import json
++from media import write_text_atomic
+ from .registry import get_backend
+ 
+ 
+@@ -19,7 +20,10 @@ def render(*, backend_id='otio_kdenlive', editing_method='open_source', **kwargs
+         # Detailed diagnostics and locators stay in the local receipt/log.
+         output.mkdir(parents=True, exist_ok=True)
+         receipt = {'status': 'failed', 'editor_backend': backend_id, 'reason': str(exc)}
+-        (output / 'editor-failure.json').write_text(json.dumps(receipt), encoding='utf-8')
++        text = json.dumps(receipt)
++        target = (output / 'editor-failure.json').resolve()
++        write_text_atomic(target, text, create_parent=False, fsync=True, cleanup='error',
++                          mode=target.stat().st_mode if target.exists() else None)
+         return receipt
+     finally:
+         if backend is not None:
+diff --git a/scripts/edit_backends/handoff_pack.py b/scripts/edit_backends/handoff_pack.py
+index adf09c0..eb06b85 100644
+--- a/scripts/edit_backends/handoff_pack.py
++++ b/scripts/edit_backends/handoff_pack.py
+@@ -119,11 +119,6 @@ def read_json_object(path: Path, *, label: str) -> dict[str, Any]:
+     return data
+ 
+ 
+-def is_raw360(path: Path) -> bool:
+-    """Delegates to the shared media.is_raw360_path (see L-02 dedup)."""
+-    return is_raw360_path(path)
+-
+-
+ def parse_seconds(value: Any, *, field: str) -> float:
+     """Validate a seconds value using the shared edl_contract.parse_seconds.
+ 
+@@ -276,7 +271,7 @@ def choose_source(
+         if not isinstance(candidate, str) or not candidate.strip():
+             continue
+         source = resolve_path(candidate, bases)
+-        if is_raw360(source):
++        if is_raw360_path(source):
+             raw_sources.append(str(source))
+             continue
+         if source.is_file():
+@@ -1004,7 +999,7 @@ def validate(manifest_path: Path) -> dict[str, Any]:
+                     "timeline_gap_or_overlap", "clips.csv 主轴时间线必须连续且无重叠"
+                 )
+             previous_end = end
+-        if is_raw360(Path(row["source_file"])):
++        if is_raw360_path(Path(row["source_file"])):
+             raise HandoffError("raw360_reframe_required", "交接包不得直接使用 360 原始材料")
+         source = Path(row["source_file"])
+         if not source.is_file():
+diff --git a/scripts/intake/archive_project.py b/scripts/intake/archive_project.py
+index b554ea3..ac3fdf2 100644
+--- a/scripts/intake/archive_project.py
++++ b/scripts/intake/archive_project.py
+@@ -14,7 +14,7 @@ import shutil
+ from pathlib import Path
+ from typing import Any
+ 
+-from media import ANALYSIS_DIR, file_sha256 as sha256_file, now_iso, project_path, safe_slug
++from media import ANALYSIS_DIR, file_sha256 as sha256_file, now_iso, project_path, safe_slug, write_text_atomic
+ 
+ 
+ if __package__ and "." in __package__:
+@@ -177,7 +177,10 @@ def main() -> None:
+     if args.write:
+         archive_dir = project / "archive" / "completed-projects" / project.name
+         archive_dir.mkdir(parents=True, exist_ok=True)
+-        (archive_dir / "archive_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
++        text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
++        target = (archive_dir / "archive_manifest.json").resolve()
++        write_text_atomic(target, text, create_parent=False, fsync=True, cleanup="error",
++                          mode=target.stat().st_mode if target.exists() else None)
+         index_dir = project / "library" / "project-archive-index"
+         index_dir.mkdir(parents=True, exist_ok=True)
+         (index_dir / f"{project.name}.archive.md").write_text(index_card(project, gate, manifest), encoding="utf-8")
+diff --git a/scripts/intake/project_bootstrap.py b/scripts/intake/project_bootstrap.py
+index bf69826..68282e2 100644
+--- a/scripts/intake/project_bootstrap.py
++++ b/scripts/intake/project_bootstrap.py
+@@ -15,7 +15,7 @@ import subprocess
+ from pathlib import Path
+ from typing import Any
+ 
+-from media import directory_slug, ANALYSIS_DIR, MEDIA_EXTS, now_iso, path_inside as inside, safe_slug
++from media import directory_slug, ANALYSIS_DIR, MEDIA_EXTS, now_iso, path_inside as inside, safe_slug, write_text_atomic
+ 
+ 
+ SCRIPT_DIR = Path(__file__).resolve().parents[1]
+@@ -398,7 +398,10 @@ def ensure_formal_project_for_batch(
+     title = optional_task_text(task, "topic") or fields.get("event") or batch_dir.name
+     manifest = project_dir / "project-manifest.json"
+     if not manifest.exists():
+-        manifest.write_text(json.dumps({"title": title, "directory": project_dir.name}, ensure_ascii=False, indent=2) + "\n")
++        text = json.dumps({"title": title, "directory": project_dir.name}, ensure_ascii=False, indent=2) + "\n"
++        target = manifest.resolve()
++        write_text_atomic(target, text, create_parent=False, fsync=True, cleanup="error",
++                          mode=target.stat().st_mode if target.exists() else None)
+     changed_fields = update_batch_note_project_fields(note_path, batch_dir, project_dir) if note_path.exists() else []
+     project_link = write_project_link(batch_dir, project_dir, created=not existed_before, warnings=warnings)
+ 
+diff --git a/scripts/intake/promote_inbox_batch_to_project.py b/scripts/intake/promote_inbox_batch_to_project.py
+index 553da50..9df9574 100644
+--- a/scripts/intake/promote_inbox_batch_to_project.py
++++ b/scripts/intake/promote_inbox_batch_to_project.py
+@@ -10,6 +10,7 @@ if _SCRIPTS_ROOT_DIR not in _sys.path:
+     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+ import argparse
+ import json
++import logging
+ import os
+ import shutil
+ from pathlib import Path
+@@ -19,6 +20,8 @@ from media import ANALYSIS_DIR, MEDIA_EXTS, now_iso, safe_slug, write_json_atomi
+ from media import write_text_atomic as _shared_write_text_atomic
+ from intake.project_bootstrap import ensure_formal_project_for_batch
+ 
++_LOGGER = logging.getLogger(__name__)
++
+ if __package__ and "." in __package__:
+     from ..constants import (
+         WORKSPACE_ROOT,
+@@ -79,12 +82,6 @@ def assert_inbox_batch(batch_dir: Path, workspace_root: Path) -> None:
+         raise PromoteError(f"batch_dir must stay under inbox: {batch_dir}") from exc
+ 
+ 
+-def path_exists(path: Path) -> bool:
+-    """Return true for regular paths and broken symlinks."""
+-
+-    return os.path.lexists(path)
+-
+-
+ def json_temp_path(path: Path) -> Path:
+     return path.with_suffix(f"{path.suffix}.tmp")
+ 
+@@ -97,7 +94,7 @@ def write_json_cleanly(path: Path, data: Any) -> None:
+         write_json_atomic(path, data)
+     except Exception as exc:
+         try:
+-            if path_exists(temporary) and not temporary.is_dir():
++            if os.path.lexists(temporary) and not temporary.is_dir():
+                 temporary.unlink()
+         except OSError as cleanup_exc:
+             raise PromoteError(
+@@ -113,7 +110,7 @@ def write_text_atomic(path: Path, text: str) -> None:
+         _shared_write_text_atomic(path, text, create_parent=False)
+     except Exception as exc:
+         try:
+-            if path_exists(temporary) and not temporary.is_dir():
++            if os.path.lexists(temporary) and not temporary.is_dir():
+                 temporary.unlink()
+         except OSError as cleanup_exc:
+             raise PromoteError(
+@@ -150,13 +147,13 @@ def assert_target_inside_project(target: Path, project_dir: Path) -> None:
+ 
+ 
+ def move_path(source: Path, target: Path) -> Path:
+-    if not path_exists(source):
++    if not os.path.lexists(source):
+         raise PromoteError(f"promotion source disappeared before move: {source}")
+-    if path_exists(target):
++    if os.path.lexists(target):
+         raise PromoteError(f"promotion target already exists: {target}")
+     target.parent.mkdir(parents=True, exist_ok=True)
+     shutil.move(str(source), str(target))
+-    if path_exists(source) or not path_exists(target):
++    if os.path.lexists(source) or not os.path.lexists(target):
+         raise PromoteError(f"move did not reach its exact target: {source} -> {target}")
+     return target
+ 
+@@ -238,13 +235,13 @@ def validate_move_plan(
+     for operation in plan:
+         source = Path(operation["source"])
+         target = Path(operation["target"])
+-        if not path_exists(source):
++        if not os.path.lexists(source):
+             collisions.append(f"source is missing: {source}")
+         try:
+             assert_target_inside_project(target, project_dir)
+         except PromoteError as exc:
+             collisions.append(str(exc))
+-        if path_exists(target):
++        if os.path.lexists(target):
+             collisions.append(f"target already exists: {target}")
+         target_key = target.absolute()
+         if target_key in seen_targets:
+@@ -254,7 +251,7 @@ def validate_move_plan(
+ 
+         ancestor = target.parent
+         while ancestor != project_dir and ancestor != ancestor.parent:
+-            if path_exists(ancestor) and not ancestor.is_dir():
++            if os.path.lexists(ancestor) and not ancestor.is_dir():
+                 collisions.append(f"target ancestor is not a directory: {ancestor}")
+                 break
+             ancestor = ancestor.parent
+@@ -276,14 +273,14 @@ def validate_move_plan(
+                 collisions.append(f"planned parent target cannot contain another target: {parent_target}")
+                 continue
+             nested_source_path = parent_source / child_relative
+-            if path_exists(nested_source_path):
++            if os.path.lexists(nested_source_path):
+                 collisions.append(
+                     f"planned nested target collides with content already in {parent_source}: {child_target}"
+                 )
+                 continue
+             nested_parent = nested_source_path.parent
+             while nested_parent != parent_source:
+-                if path_exists(nested_parent) and not nested_parent.is_dir():
++                if os.path.lexists(nested_parent) and not nested_parent.is_dir():
+                     collisions.append(f"planned nested target has a non-directory ancestor: {nested_parent}")
+                     break
+                 nested_parent = nested_parent.parent
+@@ -293,7 +290,7 @@ def validate_move_plan(
+             assert_target_inside_project(output, project_dir)
+         except PromoteError as exc:
+             collisions.append(str(exc))
+-        if path_exists(output):
++        if os.path.lexists(output):
+             collisions.append(f"transaction output already exists: {output}")
+ 
+     if collisions:
+@@ -306,7 +303,7 @@ def missing_parent_dirs(paths: list[Path], project_dir: Path) -> list[str]:
+     for path in paths:
+         parent = path.parent
+         while parent != project_dir and parent != parent.parent:
+-            if not path_exists(parent):
++            if not os.path.lexists(parent):
+                 missing.add(parent)
+             parent = parent.parent
+     return [str(path) for path in sorted(missing, key=lambda item: (len(item.parts), str(item)))]
+@@ -342,7 +339,7 @@ def write_promotion_record(
+         "bootstrap": bootstrap,
+     }
+     output, _journal_path = promotion_paths(project_dir, safe_slug(batch_dir.name, 80))
+-    if path_exists(output):
++    if os.path.lexists(output):
+         raise PromoteError(f"promotion record already exists: {output}")
+     write_json_cleanly(output, record)
+     return output
+@@ -380,7 +377,7 @@ def persist_journal(journal: dict[str, Any]) -> None:
+ 
+ def unlink_file(path: Path, errors: list[str], label: str) -> None:
+     try:
+-        if not path_exists(path):
++        if not os.path.lexists(path):
+             return
+         if path.is_dir() and not path.is_symlink():
+             errors.append(f"{label} is unexpectedly a directory: {path}")
+@@ -398,11 +395,10 @@ def rollback_transaction(journal: dict[str, Any]) -> list[str]:
+ 
+     journal["status"] = "rolling_back"
+     try:
+-        if path_exists(journal_path):
++        if os.path.lexists(journal_path):
+             persist_journal(journal)
+-    except Exception:
+-        # The on-disk journal remains useful even if this progress update fails.
+-        pass
++    except (OSError, PromoteError, TypeError, ValueError) as exc:
++        _LOGGER.warning("cannot persist rolling_back journal %s: %s", journal_path, exc)
+ 
+     log_before = journal.get("project_log_before")
+     if log_before is None:
+@@ -434,8 +430,8 @@ def rollback_transaction(journal: dict[str, Any]) -> list[str]:
+             continue
+         source = Path(source_value)
+         target = Path(target_value)
+-        source_exists = path_exists(source)
+-        target_exists = path_exists(target)
++        source_exists = os.path.lexists(source)
++        target_exists = os.path.lexists(target)
+         if source_exists and not target_exists:
+             operation["status"] = "rolled_back"
+             continue
+@@ -448,7 +444,7 @@ def rollback_transaction(journal: dict[str, Any]) -> list[str]:
+         try:
+             source.parent.mkdir(parents=True, exist_ok=True)
+             shutil.move(str(target), str(source))
+-            if not path_exists(source) or path_exists(target):
++            if not os.path.lexists(source) or os.path.lexists(target):
+                 raise PromoteError(f"rollback move did not restore exact source: {target} -> {source}")
+             operation["status"] = "rolled_back"
+         except Exception as exc:
+@@ -459,15 +455,15 @@ def rollback_transaction(journal: dict[str, Any]) -> list[str]:
+         journal["rollback_errors"] = errors
+         try:
+             persist_journal(journal)
+-        except Exception:
+-            pass
++        except (OSError, PromoteError, TypeError, ValueError) as exc:
++            _LOGGER.warning("cannot persist rollback_failed journal %s: %s", journal_path, exc)
+         return errors
+ 
+     journal["status"] = "rolled_back"
+     try:
+         persist_journal(journal)
+-    except Exception:
+-        pass
++    except (OSError, PromoteError, TypeError, ValueError) as exc:
++        _LOGGER.warning("cannot persist rolled_back journal %s: %s", journal_path, exc)
+     unlink_file(journal_path, errors, "promotion journal")
+     unlink_file(json_temp_path(journal_path), errors, "promotion journal temp file")
+ 
+@@ -477,7 +473,7 @@ def rollback_transaction(journal: dict[str, Any]) -> list[str]:
+         reverse=True,
+     ):
+         directory = Path(str(raw_path))
+-        if not path_exists(directory):
++        if not os.path.lexists(directory):
+             continue
+         if not directory.is_dir() or directory.is_symlink():
+             errors.append(f"created parent is no longer an ordinary directory: {directory}")
+@@ -518,11 +514,11 @@ def discover_artifact(
+ 
+ def finalize_source_batch(batch_dir: Path) -> bool:
+     if not batch_dir.is_dir():
+-        return not path_exists(batch_dir)
++        return not os.path.lexists(batch_dir)
+     for name in sorted(IGNORED_NAMES):
+         path = batch_dir / name
+         try:
+-            if path_exists(path) and (not path.is_dir() or path.is_symlink()):
++            if os.path.lexists(path) and (not path.is_dir() or path.is_symlink()):
+                 path.unlink()
+         except OSError:
+             return False
+@@ -571,7 +567,7 @@ def result_from_completed_record(
+         if source.parent != batch_dir:
+             raise PromoteError(f"promotion record source is outside the batch: {source}")
+         assert_target_inside_project(target, project_dir)
+-        if path_exists(source) or not path_exists(target):
++        if os.path.lexists(source) or not os.path.lexists(target):
+             raise PromoteError(f"completed promotion move does not match disk state: {source} -> {target}")
+         if str(target) in targets:
+             raise PromoteError(f"promotion record repeats a target: {target}")
+@@ -587,13 +583,13 @@ def result_from_completed_record(
+         if target.name not in GENERATED_PROJECT_DIRS | GENERATED_PROJECT_FILES:
+             raise PromoteError(f"promotion record has an unknown scaffold archive: {target}")
+         source = batch_dir / target.name
+-        if path_exists(source) or not path_exists(target):
++        if os.path.lexists(source) or not os.path.lexists(target):
+             raise PromoteError(f"completed scaffold archive does not match disk state: {source} -> {target}")
+         if str(target) in targets:
+             raise PromoteError(f"promotion record repeats a target: {target}")
+         targets.add(str(target))
+ 
+-    if path_exists(batch_dir) and not batch_dir.is_dir():
++    if os.path.lexists(batch_dir) and not batch_dir.is_dir():
+         raise PromoteError(f"completed promotion source path is no longer a directory: {batch_dir}")
+     if batch_dir.is_dir():
+         leftovers = [path for path in batch_dir.iterdir() if path.name not in IGNORED_NAMES]
+@@ -795,7 +791,7 @@ def promote_batch(batch_dir: Path, workspace_root: Path) -> dict[str, Any]:
+         raise PromoteError(f"project log cannot be a symlink during promotion: {log_path}")
+ 
+     try:
+-        log_before: str | None = log_path.read_text(encoding="utf-8") if path_exists(log_path) else None
++        log_before: str | None = log_path.read_text(encoding="utf-8") if os.path.lexists(log_path) else None
+     except OSError as exc:
+         raise PromoteError(f"cannot capture project log before promotion: {log_path}: {exc}") from exc
+     created_parent_dirs = missing_parent_dirs(
+diff --git a/scripts/legacy_jianying/rewrite_media_references.py b/scripts/legacy_jianying/rewrite_media_references.py
+index 80a217b..80f0d7f 100644
+--- a/scripts/legacy_jianying/rewrite_media_references.py
++++ b/scripts/legacy_jianying/rewrite_media_references.py
+@@ -13,7 +13,7 @@ import json
+ import os
+ from pathlib import Path
+ 
+-from media_ops.migrate_media_layout import mapped_path
++from media_ops.migrate_media_layout import _write_report, mapped_path
+ from media import write_bytes_atomic
+ 
+ 
+@@ -163,7 +163,7 @@ def rewrite_drafts(plan: dict, *, draft_root: Path, backup_root: Path,
+     result = {'dry_run': not execute, 'records': proposed, 'unchanged_missing': missing,
+               'unparseable_files_untouched': skipped}
+     evidence.mkdir(parents=True, exist_ok=True)
+-    (evidence / 'draft-rewrite-plan.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
++    _write_report(evidence / 'draft-rewrite-plan.json', json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+     if execute:
+         # Finish and verify all backups before the first source JSON is edited.
+         for record in proposed:
+@@ -181,14 +181,14 @@ def rewrite_drafts(plan: dict, *, draft_root: Path, backup_root: Path,
+                 raise ValueError(f'backup verification failed: {backup}')
+         manifest = {'draft_root': str(draft_root), 'files': [
+             {key: record[key] for key in ('file', 'backup', 'before_sha256', 'bytes')} for record in proposed]}
+-        (backup_root / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
++        _write_report(backup_root / 'manifest.json', json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+         for record in proposed:
+             source = Path(record['file'])
+             if sha256(source.read_bytes()) != record['before_sha256']:
+                 raise ValueError(f'draft changed after backup: {source}')
+             write_atomic(source, replace_fields(Path(record['backup']).read_bytes(), record['changes']))
+             verify_rewrite(record, require_targets=False)
+-        (evidence / 'draft-rewrite.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
++        _write_report(evidence / 'draft-rewrite.json', json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+     print(json.dumps({'changed_files': len(proposed), 'changed_fields': sum(len(x['changes']) for x in proposed),
+                       'unchanged_missing': len(missing), 'dry_run': not execute}))
+     return result
+diff --git a/scripts/media.py b/scripts/media.py
+index 13db36e..f3a2827 100644
+--- a/scripts/media.py
++++ b/scripts/media.py
+@@ -16,6 +16,7 @@ from dataclasses import dataclass
+ from datetime import datetime, timezone
+ from pathlib import Path
+ from typing import Any, Callable
++from zoneinfo import ZoneInfo
+ 
+ import yaml
+ 
+@@ -139,7 +140,7 @@ def utc_now_datetime() -> datetime:
+ 
+ 
+ def local_now_compact() -> str:
+-    return datetime.now().strftime("%Y%m%d_%H%M%S")
++    return datetime.now(timezone.utc).astimezone(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d_%H%M%S")
+ 
+ 
+ def utc_now_z() -> str:
+@@ -414,10 +415,6 @@ def live_status_for(
+ 
+ 
+ def media_dimensions_for_image(path: Path) -> tuple[int | None, int | None]:
+-    return _sips_dimensions(path)
+-
+-
+-def _sips_dimensions(path: Path) -> tuple[int | None, int | None]:
+     if not shutil.which("sips"):
+         return None, None
+     try:
+@@ -568,7 +565,7 @@ def image_info_for_image(path: Path) -> dict[str, Any]:
+     try:
+         from PIL import Image, UnidentifiedImageError
+     except ImportError:
+-        width, height = _sips_dimensions(path)
++        width, height = media_dimensions_for_image(path)
+         if width is not None and height is not None:
+             return _image_probe_result("healthy", "sips_probe", width=width, height=height)
+         return _image_probe_result("probe_unavailable", "probe_unavailable")
+@@ -591,7 +588,7 @@ def image_info_for_image(path: Path) -> dict[str, Any]:
+     except (PermissionError, FileNotFoundError):
+         return _image_probe_result("unreadable", "read_error")
+     except UnidentifiedImageError:
+-        width, height = _sips_dimensions(path)
++        width, height = media_dimensions_for_image(path)
+         if width is not None and height is not None:
+             return _image_probe_result("healthy", "sips_probe", width=width, height=height)
+         return _image_probe_result("malformed", "malformed_image")
+@@ -793,112 +790,12 @@ def read_json_object(
+ # which is explicitly out of scope for this pass.
+ 
+ 
+-def _atomic_temp_path(path: Path, *, hidden_temp: bool) -> Path:
+-    if hidden_temp:
+-        return path.with_name(f".{path.name}.tmp")
+-    return path.with_suffix(f"{path.suffix}.tmp")
+-
+-
+-def write_json_atomic(
+-    path: Path,
+-    data: Any,
+-    *,
+-    sort_keys: bool = False,
+-    hidden_temp: bool = False,
+-    trailing_newline: bool = True,
+-    ensure_ascii: bool = False,
+-    indent: int | None = 2,
+-    allow_nan: bool = True,
+-    atomic: bool = True,
+-    random_temp: bool = False,
+-    temp_prefix: str | None = None,
+-    temp_suffix: str = '',
+-    temp_path: Path | None = None,
+-    fsync: bool = False,
+-    cleanup: str = 'never',
+-    ignore_cleanup_errors: bool = False,
+-    create_parent: bool = True,
+-    mode: int | None = None,
+-    encoding: str | None = 'utf-8',
+-    newline: str | None = None,
+-    data_factory: bool = False,
+-) -> None:
+-    """Write JSON atomically: mkdir + temp file + os.replace.
+-
+-    Skeleton taken from edit_backends/handoff_pack.py's write_json(). That
+-    function always passes sort_keys=True; this shared version defaults to
+-    False (most JSON writers in this codebase do not sort keys) and leaves
+-    it to each caller to pass what its own current output already does.
+-    """
+-    def write(handle):
+-        json.dump(data() if data_factory else data, handle, ensure_ascii=ensure_ascii, indent=indent, sort_keys=sort_keys, allow_nan=allow_nan)
+-        if trailing_newline:
+-            handle.write("\n")
+-    _write_content(path, write, binary=False, atomic=atomic, hidden_temp=hidden_temp,
+-                   random_temp=random_temp, temp_prefix=temp_prefix, temp_suffix=temp_suffix,
+-                   temp_path=temp_path, fsync=fsync, cleanup=cleanup,
+-                   ignore_cleanup_errors=ignore_cleanup_errors, create_parent=create_parent,
+-                   mode=mode, encoding=encoding, newline=newline)
+-
+-
+-def _write_content(path, writer, *, binary, atomic=True, hidden_temp=False,
+-                   random_temp=False, temp_prefix=None, temp_suffix='', temp_path=None,
+-                   fsync=False, cleanup='never', ignore_cleanup_errors=False,
+-                   create_parent=True, mode=None, encoding='utf-8', newline=None):
+-    if cleanup not in {'never', 'always', 'error', 'write_error', 'replace_error'}:
+-        raise ValueError('invalid cleanup policy')
+-    if create_parent:
+-        path.parent.mkdir(parents=True, exist_ok=True)
+-    temporary = None
+-    phase = 'write'
+-    try:
+-        if atomic and random_temp:
+-            fd, name = tempfile.mkstemp(dir=path.parent, prefix=temp_prefix, suffix=temp_suffix)
+-            temporary = Path(name)
+-            try:
+-                if mode is not None:
+-                    os.fchmod(fd, mode)
+-                handle = os.fdopen(fd, 'wb' if binary else 'w', **({} if binary else {'encoding': encoding, 'newline': newline}))
+-            except BaseException:
+-                os.close(fd)
+-                raise
+-        else:
+-            temporary = (temp_path or _atomic_temp_path(path, hidden_temp=hidden_temp)) if atomic else path
+-            handle = temporary.open('wb' if binary else 'w', **({} if binary else {'encoding': encoding, 'newline': newline}))
+-            if mode is not None:
+-                try:
+-                    os.fchmod(handle.fileno(), mode)
+-                except BaseException:
+-                    handle.close()
+-                    raise
+-        with handle:
+-            writer(handle)
+-            if fsync:
+-                handle.flush()
+-                os.fsync(handle.fileno())
+-        phase = 'replace'
+-        if atomic:
+-            os.replace(temporary, path)
+-        phase = 'done'
+-    finally:
+-        should_clean = atomic and temporary is not None and (cleanup == 'always' or
+-                       (cleanup == 'error' and phase != 'done') or
+-                       (cleanup == 'write_error' and phase == 'write') or
+-                       (cleanup == 'replace_error' and phase == 'replace'))
+-        if should_clean:
+-            try:
+-                temporary.unlink(missing_ok=True)
+-            except OSError:
+-                if not ignore_cleanup_errors:
+-                    raise
+-
+-
+-def write_text_atomic(path: Path, text: str | Callable[[], str], **options) -> None:
+-    _write_content(path, lambda handle: handle.write(text() if callable(text) else text), binary=False, **options)
+-
+-
+-def write_bytes_atomic(path: Path, data: bytes, **options) -> None:
+-    _write_content(path, lambda handle: handle.write(data), binary=True, **options)
++try:
++    from scripts.atomic_write import _write_content, write_bytes_atomic, write_json_atomic, write_text_atomic
++except ModuleNotFoundError as exc:
++    if exc.name != 'scripts':
++        raise
++    from atomic_write import _write_content, write_bytes_atomic, write_json_atomic, write_text_atomic
+ 
+ 
+ def write_yaml_atomic(
+@@ -913,11 +810,9 @@ def write_yaml_atomic(
+     Added alongside write_json_atomic because this round's two named
+     migration targets are both YAML writers, not JSON.
+     """
+-    path.parent.mkdir(parents=True, exist_ok=True)
+-    temporary = _atomic_temp_path(path, hidden_temp=hidden_temp)
+-    with temporary.open("w", encoding="utf-8") as handle:
+-        yaml.safe_dump(data, handle, allow_unicode=True, sort_keys=sort_keys)
+-    os.replace(temporary, path)
++    _write_content(path, lambda handle: yaml.safe_dump(
++        data, handle, allow_unicode=True, sort_keys=sort_keys
++    ), binary=False, hidden_temp=hidden_temp)
+ 
+ 
+ def save_manifest(project: Path, data: dict[str, Any]) -> None:
+@@ -1020,32 +915,48 @@ def extract_video_keyframes(
+     return frames
+ 
+ 
++class StillPreviewError(RuntimeError):
++    """A still image could not be converted into a usable preview."""
++
++
+ def extract_still_frame_preview(source: Path, output_dir: Path) -> list[Path]:
+     """sips (macOS) or Pillow fallback: a single still-image preview into output_dir."""
+     output = output_dir / "frame_0001_image.jpg"
+-    if shutil.which("sips"):
+-        result = subprocess.run(
+-            ["sips", "-s", "format", "jpeg", str(source), "--out", str(output)],
+-            stdout=subprocess.DEVNULL,
+-            stderr=subprocess.DEVNULL,
+-            check=False,
+-        )
+-        if result.returncode == 0 and output.exists() and output.stat().st_size > 0:
+-            return [output]
+-
+     try:
+-        from PIL import Image
+-    except ImportError:
+-        return []
+-    try:
+-        image = Image.open(source).convert("RGB")
+-        image.thumbnail((960, 960))
+-        image.save(output, quality=90)
+-    except Exception:
+-        return []
+-    if output.exists() and output.stat().st_size > 0:
+-        return [output]
+-    return []
++        with tempfile.TemporaryDirectory(prefix=".preview-", dir=output_dir) as temp_dir:
++            candidate = Path(temp_dir) / output.name
++            if shutil.which("sips"):
++                try:
++                    result = subprocess.run(
++                        ["sips", "-s", "format", "jpeg", str(source), "--out", str(candidate)],
++                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
++                    )
++                except OSError:
++                    result = None
++                if result is not None and result.returncode == 0 and candidate.is_file() and candidate.stat().st_size > 0:
++                    candidate.replace(output)
++                    return [output]
++
++            try:
++                from PIL import Image
++            except ImportError as exc:
++                raise StillPreviewError("still preview unavailable: sips failed or missing and Pillow unavailable") from exc
++            try:
++                with Image.open(source) as original:
++                    image = original.convert("RGB")
++                image.thumbnail((960, 960))
++            except (OSError, ValueError, SyntaxError) as exc:
++                raise StillPreviewError("still preview input read or decode failed") from exc
++            try:
++                image.save(candidate, quality=90)
++                if not candidate.is_file() or candidate.stat().st_size == 0:
++                    raise OSError("empty preview output")
++                candidate.replace(output)
++            except (OSError, ValueError) as exc:
++                raise StillPreviewError("still preview write failed") from exc
++            return [output]
++    except OSError as exc:
++        raise StillPreviewError("still preview output unavailable") from exc
+ 
+ 
+ def build_frame_contact_sheet(frames: list[Path], output_path: Path) -> Path | None:
+diff --git a/scripts/media_ops/migrate_media_layout.py b/scripts/media_ops/migrate_media_layout.py
+index 5a08be3..5863cdf 100644
+--- a/scripts/media_ops/migrate_media_layout.py
++++ b/scripts/media_ops/migrate_media_layout.py
+@@ -11,6 +11,17 @@ import hashlib
+ import json
+ from pathlib import Path
+ 
++from media import write_text_atomic
++
++
++def _write_report(path: Path, text: str) -> None:
++    path = path.resolve()
++    try:
++        mode = path.stat().st_mode
++    except FileNotFoundError:
++        mode = None
++    write_text_atomic(path, text, mode=mode, encoding=None, create_parent=False, cleanup='always')
++
+ 
+ def mapped_path(path: Path, moves: dict[Path, Path]) -> Path:
+     seen = set()
+@@ -51,7 +62,7 @@ def apply_plan(plan: dict, *, execute: bool, evidence: Path) -> dict:
+             raise FileExistsError(target)
+         print(f'{source} -> {target}')
+     evidence.mkdir(parents=True, exist_ok=True)
+-    (evidence / 'before-files.json').write_text(json.dumps(before, ensure_ascii=False, indent=2))
++    _write_report(evidence / 'before-files.json', json.dumps(before, ensure_ascii=False, indent=2))
+     totals = {'files': len(before), 'bytes': sum(x['bytes'] for x in before.values())}
+     if not execute:
+         result = {'dry_run': True, 'moves': len(moves), 'before': totals}
+@@ -76,8 +87,8 @@ def apply_plan(plan: dict, *, execute: bool, evidence: Path) -> dict:
+             raise RuntimeError('file identities, byte counts or hashes changed during rename; retain evidence and stop')
+         result = {'dry_run': False, 'moves': len(moves), 'before': totals,
+                   'after': {'files': len(after), 'bytes': sum(x['bytes'] for x in after.values())}, 'hashes_equal': True}
+-        (evidence / 'after-files.json').write_text(json.dumps(after, ensure_ascii=False, indent=2))
+-    (evidence / ('dry-run.json' if not execute else 'migration.json')).write_text(json.dumps(result, indent=2))
++        _write_report(evidence / 'after-files.json', json.dumps(after, ensure_ascii=False, indent=2))
++    _write_report(evidence / ('dry-run.json' if not execute else 'migration.json'), json.dumps(result, indent=2))
+     print(json.dumps(result))
+     return result
+ 
+diff --git a/scripts/media_ops/rename_media_file.py b/scripts/media_ops/rename_media_file.py
+index 75d3155..dfc763b 100755
+--- a/scripts/media_ops/rename_media_file.py
++++ b/scripts/media_ops/rename_media_file.py
+@@ -273,11 +273,6 @@ def safe_stem_for_group(group: list[Path], base_stem: str) -> str:
+     return f"{base_stem}{suffix}_{media_id(base_stem)}"
+ 
+ 
+-def live_safe_stem(group: list[Path], base_stem: str) -> str:
+-    # Backward-compatible wrapper for older callers.
+-    return safe_stem_for_group(group, base_stem)
+-
+-
+ def unique_single_stem(source: Path, base_stem: str) -> str:
+     if source.stem == base_stem:
+         return base_stem
+diff --git a/scripts/media_ops/rollback_media_migration.py b/scripts/media_ops/rollback_media_migration.py
+index 64fdba2..5d1e3f6 100644
+--- a/scripts/media_ops/rollback_media_migration.py
++++ b/scripts/media_ops/rollback_media_migration.py
+@@ -30,7 +30,8 @@ def rollback(evidence: Path, *, execute: bool) -> dict:
+     for record in final['created_files']:
+         if sha256(Path(record['file']).read_bytes()) != record['sha256']:
+             raise ValueError(f'new metadata edited since migration: {record["file"]}')
+-    operations = [json.loads(line) for line in (evidence / 'rename/completed-moves.jsonl').read_text().splitlines()]
++    with (evidence / 'rename/completed-moves.jsonl').open(encoding='utf-8', newline='\n') as stream:
++        operations = [json.loads(line) for line in stream]
+     result = {'dry_run': not execute, 'restored_text_files': len(changes),
+               'removed_created_metadata': len(final['created_files']), 'reverse_moves': len(operations)}
+     if execute:
+diff --git a/scripts/music_analysis/verify_runtime.py b/scripts/music_analysis/verify_runtime.py
+index d44a81b..353747a 100644
+--- a/scripts/music_analysis/verify_runtime.py
++++ b/scripts/music_analysis/verify_runtime.py
+@@ -17,6 +17,8 @@ import math
+ ROOT=Path(__file__).resolve().parents[2]
+ sys.path[:0]=[str(ROOT),str(ROOT/'scripts')]
+ 
++from atomic_write import write_json_atomic
++
+ 
+ def main():
+     parser=argparse.ArgumentParser(description=__doc__)
+@@ -95,8 +97,9 @@ def main():
+             raw=json.loads((media/'library/music'/track['file_sha256']/'analysis.json').read_text())
+             counts[track['title']]={head:len(v) for head,v in raw['tags']['scores'].items()}
+         summary=dict(status='passed',port=port,tracks=3,import_method='HTTP folder import',queue_states=states,score_counts=counts,failure='audio_unreadable',retry='tags only; beat unchanged',startup_backfill=True,model_network='worker socket connections denied',media_hashes={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()})
+-        (evidence/'runtime.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2)+'\n')
+-        (evidence/'api-final.json').write_text(json.dumps(restored,ensure_ascii=False,indent=2)+'\n')
++        for filename, data in (('runtime.json', summary), ('api-final.json', restored)):
++            report = evidence / filename
++            write_json_atomic(report.resolve(), data, mode=report.stat().st_mode if report.exists() else None, create_parent=False, cleanup='error')
+         # Local-only location for subsequent screenshot checks; never stored in Git evidence.
+         Path('/tmp/r223-media-location').write_text(str(media))
+         print(json.dumps({k:v for k,v in summary.items() if k not in ('queue_states','media_hashes')}),flush=True)
+diff --git a/scripts/music_library/links.py b/scripts/music_library/links.py
+index 0d400df..50f5ee1 100644
+--- a/scripts/music_library/links.py
++++ b/scripts/music_library/links.py
+@@ -1,6 +1,7 @@
+ import html
+ import re
+ from dataclasses import dataclass
++from typing import Literal, cast
+ from urllib.parse import parse_qs, urlencode, urlsplit
+ 
+ from .errors import MusicError
+@@ -9,7 +10,7 @@ from .errors import MusicError
+ @dataclass(frozen=True)
+ class Link:
+     platform: str
+-    kind: str
++    kind: Literal['song', 'share', 'music', 'video', 'note']
+     platform_id: str | None
+     url: str
+ 
+@@ -45,7 +46,8 @@ def parse_link(text: str) -> Link:
+     if host in ('douyin.com', 'www.douyin.com', 'iesdouyin.com', 'www.iesdouyin.com'):
+         match = re.fullmatch(r'/(?:share/)?(music|video|note)/(\d+)', path)
+         if match:
+-            kind, identity = match.groups()
++            matched_kind, identity = match.groups()
++            kind = cast(Literal['music', 'video', 'note'], matched_kind)
+             return Link('douyin', kind, identity, f'https://www.douyin.com/{kind}/{identity}')
+     if host == 'v.douyin.com' and re.fullmatch(r'/[\w-]+', path):
+         return Link('douyin', 'share', None, f'https://v.douyin.com{path}/')
+diff --git a/scripts/qa/capture_nfd_gallery.py b/scripts/qa/capture_nfd_gallery.py
+index 8643cef..988f367 100644
+--- a/scripts/qa/capture_nfd_gallery.py
++++ b/scripts/qa/capture_nfd_gallery.py
+@@ -12,6 +12,8 @@ from pathlib import Path as _Path
+ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
+ if _SCRIPTS_ROOT_DIR not in _sys.path:
+     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
++
++from atomic_write import write_json_atomic
+ import argparse
+ import hashlib
+ import io
+@@ -871,14 +873,10 @@ def write_package_from_raw(
+     manifest = build_manifest(records, generated_at=generated_at, source_commit=source_commit)
+     steps_payload = build_steps_payload(raw_data["transitions"], generated_at=generated_at)
+ 
+-    (out_dir / "manifest.json").write_text(
+-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+-        encoding="utf-8",
+-    )
+-    (out_dir / "steps.json").write_text(
+-        json.dumps(steps_payload, ensure_ascii=False, indent=2) + "\n",
+-        encoding="utf-8",
+-    )
++    for filename, data in (("manifest.json", manifest), ("steps.json", steps_payload)):
++        report = out_dir / filename
++        write_json_atomic(report.resolve(), data, mode=report.stat().st_mode if report.exists() else None,
++                          create_parent=False, cleanup="error")
+     return {
+         "out_dir": str(out_dir),
+         "pages": [
+diff --git a/scripts/qa/check_r223_design.py b/scripts/qa/check_r223_design.py
+index 040a603..655780e 100644
+--- a/scripts/qa/check_r223_design.py
++++ b/scripts/qa/check_r223_design.py
+@@ -4,6 +4,8 @@ from pathlib import Path as _Path
+ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
+ if _SCRIPTS_ROOT_DIR not in _sys.path:
+     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
++
++from atomic_write import write_json_atomic
+ import json
+ import os
+ from pathlib import Path
+@@ -47,7 +49,8 @@ def main() -> None:
+                    '--approved-extras', str(evidence / (key + '-extras.json')), '--json']
+         result = subprocess.run(command, capture_output=True, text=True)
+         summary.append(dict(key=key, exit_code=result.returncode, **json.loads(result.stdout)))
+-    (evidence / 'design-checks.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2) + '\n')
++    report = evidence / 'design-checks.json'
++    write_json_atomic(report.resolve(), summary, mode=report.stat().st_mode if report.exists() else None, create_parent=False, cleanup='error')
+     failures = [item for item in summary if item['exit_code']]
+     print('Inventories:', len(summary), 'failing:', len(failures))
+     print(json.dumps(failures[:4], ensure_ascii=False, indent=2))
+diff --git a/scripts/qa/compare_r220_screenshots.py b/scripts/qa/compare_r220_screenshots.py
+index d4d31c0..baf9af1 100644
+--- a/scripts/qa/compare_r220_screenshots.py
++++ b/scripts/qa/compare_r220_screenshots.py
+@@ -5,6 +5,8 @@ from pathlib import Path as _Path
+ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
+ if _SCRIPTS_ROOT_DIR not in _sys.path:
+     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
++
++from atomic_write import write_json_atomic
+ import argparse
+ import hashlib
+ import html
+@@ -48,8 +50,9 @@ def main():
+                                     sha256=sha(root / target), design_sha256=sha(design),
+                                     implementation_sha256=item['sha256'], output_dimensions=list(pair.size)))
+     assert len(comparisons) == 29 * 4
+-    (root / 'screenshot-manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+-    (root / 'comparison-manifest.json').write_text(json.dumps(comparisons, ensure_ascii=False, indent=2) + '\n')
++    for filename, data in (('screenshot-manifest.json', manifest), ('comparison-manifest.json', comparisons)):
++        report = root / filename
++        write_json_atomic(report.resolve(), data, mode=report.stat().st_mode if report.exists() else None, create_parent=False, cleanup='error')
+     states = list(dict.fromkeys(i['state'] for i in comparisons))
+     links = []
+     for state in states:
+@@ -75,7 +78,8 @@ def main():
+     targets = set(re.findall(r'(?:href|src)="([^"#]+)"', content))
+     for target in targets:
+         assert (root / target).is_file(), target
+-    (root / 'artifact-verification.json').write_text(json.dumps(dict(states=len(states), screenshots=len(manifest), comparisons=len(comparisons), gallery_targets=len(targets), missing_files=0, hash_drift=0), indent=2) + '\n')
++    report = root / 'artifact-verification.json'
++    write_json_atomic(report.resolve(), dict(states=len(states), screenshots=len(manifest), comparisons=len(comparisons), gallery_targets=len(targets), missing_files=0, hash_drift=0), ensure_ascii=True, mode=report.stat().st_mode if report.exists() else None, create_parent=False, cleanup='error')
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/scripts/qa/measure_r227_real_audio.py b/scripts/qa/measure_r227_real_audio.py
+index 4a2dcf7..a156e11 100644
+--- a/scripts/qa/measure_r227_real_audio.py
++++ b/scripts/qa/measure_r227_real_audio.py
+@@ -7,6 +7,8 @@ from pathlib import Path as _Path
+ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
+ if _SCRIPTS_ROOT_DIR not in _sys.path:
+     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
++
++from atomic_write import write_json_atomic
+ import argparse
+ import copy
+ import json
+@@ -263,7 +265,8 @@ def measure(directory):
+             attributed = sum(matrix[:, i]*gains[i] for i in music_indices)
+             music_levels.append(db(rms(attributed)))
+         result[name]['crossfade_music_min_20ms_dbfs'] = min(music_levels)
+-    (directory / 'measurements.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
++    report = directory / 'measurements.json'
++    write_json_atomic(report.resolve(), result, mode=report.stat().st_mode if report.exists() else None, create_parent=False, cleanup='error')
+     print(json.dumps({'loudness_max_difference_db': max(differences),
+                       'loudness_median_difference_db': float(np.median(differences)),
+                       'pop_threshold_satisfied': {name: result[name]['pop_threshold_satisfied']
+diff --git a/scripts/qa/r275_screenshot_bundle.py b/scripts/qa/r275_screenshot_bundle.py
+index a91690e..5aa6739 100644
+--- a/scripts/qa/r275_screenshot_bundle.py
++++ b/scripts/qa/r275_screenshot_bundle.py
+@@ -5,6 +5,8 @@ from pathlib import Path as _Path
+ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
+ if _SCRIPTS_ROOT_DIR not in _sys.path:
+     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
++
++from atomic_write import write_json_atomic
+ import argparse
+ import hashlib
+ import html
+@@ -71,7 +73,8 @@ for state in states:
+ for item in manifest['screenshots']:
+     source = Path(item['path'])
+     assert source.is_file() and hashlib.sha256(source.read_bytes()).hexdigest() == item['sha256']
+-(evidence / 'screenshot-manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
++report = evidence / 'screenshot-manifest.json'
++write_json_atomic(report.resolve(), manifest, mode=report.stat().st_mode if report.exists() else None, create_parent=False, cleanup='error')
+ rows = []
+ for state in states:
+     rows.append(f'<section><h2>{html.escape(state)}</h2><div class="pair"><a href="design/{state}.png"><b>设计稿</b><img src="design/{state}.png"></a><a href="{state}.png"><b>实现</b><img src="{state}.png"></a></div></section>')
+diff --git a/scripts/tooling/create_demo_project.py b/scripts/tooling/create_demo_project.py
+index cb532e4..f1746a5 100644
+--- a/scripts/tooling/create_demo_project.py
++++ b/scripts/tooling/create_demo_project.py
+@@ -13,9 +13,9 @@ import base64
+ import json
+ import subprocess
+ import sys
+-from datetime import datetime
+ from pathlib import Path
+ 
++from media import local_now_compact
+ from media import manifest_path as _manifest_path
+ from runtime_paths import repository_root as _repository_root
+ 
+@@ -87,7 +87,7 @@ def main() -> None:
+     )
+     parser.add_argument(
+         "--project-name",
+-        default=f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_照片整理试用",
++        default=f"{local_now_compact()}_照片整理试用",
+         help="试用项目目录名；已存在时拒绝覆盖",
+     )
+     args = parser.parse_args()
+diff --git a/scripts/tooling/sync_obsidian_docs.py b/scripts/tooling/sync_obsidian_docs.py
+index 49cd07f..ca64c7c 100644
+--- a/scripts/tooling/sync_obsidian_docs.py
++++ b/scripts/tooling/sync_obsidian_docs.py
+@@ -6,6 +6,8 @@ from pathlib import Path as _Path
+ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
+ if _SCRIPTS_ROOT_DIR not in _sys.path:
+     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
++
++from atomic_write import write_json_atomic
+ import argparse
+ import json
+ import re
+@@ -29,7 +31,8 @@ def sync(mapping: dict[str, str], *, vault: Path, evidence: Path) -> list[str]:
+         shutil.copy2(target, evidence / f"document-{index}.md")
+         target.write_text(rewritten, encoding="utf-8")
+         updated.append(str(target))
+-    (evidence / "updated-documents.json").write_text(json.dumps(updated, ensure_ascii=False, indent=2))
++    report = evidence / "updated-documents.json"
++    write_json_atomic(report.resolve(), updated, trailing_newline=False, mode=report.stat().st_mode if report.exists() else None, create_parent=False, cleanup="error")
+     return updated
+ 
+ 
+diff --git a/scripts/video_tools/video_candidate.py b/scripts/video_tools/video_candidate.py
+index 4f4180d..a1a7373 100644
+--- a/scripts/video_tools/video_candidate.py
++++ b/scripts/video_tools/video_candidate.py
+@@ -16,13 +16,25 @@ from pathlib import Path
+ import re
+ import subprocess
+ import tempfile
++import uuid
+ 
+ from edit_backends.editors.kdenlive_render import probe_media, review_module
+-from media import file_sha256
++from media import file_sha256, write_text_atomic
+ from bridge.openclaw_product_contract import ProductContractError, load_snapshot, video_digest
+ from video_tools.video_subtitles import burn_subtitles, write_direct_subtitles
+ 
+ 
++def _write_receipt(path, content):
++    path = path.resolve()
++    try:
++        mode = path.stat().st_mode & 0o7777
++    except FileNotFoundError:
++        mode = None
++    temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
++    write_text_atomic(path, content, temp_path=temporary, mode=mode, fsync=True,
++                      cleanup='error', create_parent=False)
++
++
+ def ffmpeg(args, *, cwd=None):
+     return subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-v', 'error', '-xerror', '-y', *args],
+                           cwd=cwd, capture_output=True, timeout=1800, check=True)
+@@ -320,7 +332,7 @@ def project_candidate(*, native: dict, descriptor: dict, source: Path, original_
+     encoded = json.dumps(payload, ensure_ascii=True, allow_nan=False)
+     if len(encoded.encode()) > 1_000_000:
+         raise ProductContractError('video_candidate_size_rejected')
+-    (output_dir / 'candidate.json').write_text(encoded + '\n')
++    _write_receipt(output_dir / 'candidate.json', encoded + '\n')
+     return payload
+ 
+ 
+diff --git a/scripts/video_tools/video_subtitles.py b/scripts/video_tools/video_subtitles.py
+index 13f571b..7663b98 100644
+--- a/scripts/video_tools/video_subtitles.py
++++ b/scripts/video_tools/video_subtitles.py
+@@ -17,12 +17,25 @@ import subprocess
+ import tempfile
+ import platform
+ import unicodedata
++import uuid
+ 
+ from edit_backends.editors.kdenlive_render import probe_media, review_module
++from media import write_text_atomic
+ from bridge.openclaw_product_contract import ProductContractError
+ from video_tools.video_subtitle_bilingual import bilingual_layout, caption_text_width
+ 
+ 
++def _write_receipt(path, content):
++    path = path.resolve()
++    try:
++        mode = path.stat().st_mode & 0o7777
++    except FileNotFoundError:
++        mode = None
++    temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
++    write_text_atomic(path, content, temp_path=temporary, mode=mode, fsync=True,
++                      cleanup='error', create_parent=False)
++
++
+ def _reject():
+     raise ProductContractError('photo_subtitle_projection_rejected')
+ 
+@@ -209,7 +222,7 @@ def write_direct_subtitles(descriptor, path, *, fps, total_frames):
+     sidecar = {'schemaVersion': 'photo.video.subtitles.frames.v1', 'rate': [rate.numerator, rate.denominator],
+                'totalFrames': total_frames, 'subtitleSha256': hashlib.sha256(body.encode()).hexdigest(),
+                'source': 'narration' if (descriptor.get('narration') or {}).get('sentenceTimings') else 'storyboard', 'cues': cues}
+-    path.with_suffix('.frames.json').write_text(json.dumps(sidecar, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
++    _write_receipt(path.with_suffix('.frames.json'), json.dumps(sidecar, ensure_ascii=False, indent=2)+'\n')
+     return cues
+ 
+ 
+@@ -286,5 +299,5 @@ def burn_subtitles(video: Path, subtitles: Path, output: Path) -> float:
+                         '-/filter_complex','captions.filters','-map','[captioned]','-map','0:a:0',
+                         '-c:v','libx264','-threads','1','-crf','18','-pix_fmt','yuv420p','-c:a','copy',
+                         '-map_metadata','-1','-movflags','+faststart',str(output)],cwd=root,capture_output=True,timeout=1800,check=True)
+-    output.with_suffix('.subtitle-style.json').write_text(json.dumps(style,indent=2)+'\n')
++    _write_receipt(output.with_suffix('.subtitle-style.json'), json.dumps(style,indent=2)+'\n')
+     return .8
+diff --git a/studio/_project_paths.py b/studio/_project_paths.py
+new file mode 100644
+index 0000000..58c9577
+--- /dev/null
++++ b/studio/_project_paths.py
+@@ -0,0 +1,51 @@
++"""Shared project record helpers without Studio business dependencies."""
++from dataclasses import dataclass
++from datetime import datetime
++import json
++from pathlib import Path
++import re
++
++
++@dataclass
++class ProjectStoreError(ValueError):
++    code: str
++    message: str
++    def __str__(self) -> str: return f"{self.code}: {self.message}"
++
++
++def read_json(path, *, optional=False):
++    try:
++        return json.loads(Path(path).read_text(encoding='utf-8'))
++    except FileNotFoundError:
++        if optional and not Path(path).is_symlink():
++            return None
++        raise ProjectStoreError('review_unreadable', '无法读取本机记录')
++    except (OSError, ValueError, UnicodeError) as exc:
++        raise ProjectStoreError('review_unreadable', '无法读取本机记录') from exc
++
++
++def media_counts(root, *, manifest=...):
++    if manifest is ...:
++        manifest = read_json(root / 'ai-analysis/media-manifest.json', optional=True)
++    if manifest is None:
++        return dict(videos=0, photos=0)
++    if (not isinstance(manifest, dict) or not isinstance(manifest.get('items'), list)
++            or any(not isinstance(item, dict) for item in manifest['items'])):
++        raise ProjectStoreError('review_unreadable', '无法读取素材清单')
++    return dict(videos=sum(x.get('media_type', x.get('type')) == 'video' for x in manifest['items']),
++                photos=sum(x.get('media_type', x.get('type')) == 'image' for x in manifest['items']))
++
++
++def piece_display_name(title):
++    """The catalog owns display names; every browser surface consumes this projection."""
++    match = re.match(r'^(\d{4})(\d{2})(\d{2})_(.*)$', title)
++    if not match:
++        return dict(title=title.replace('_', ' · '), date=None)
++    year, month, day, name = match.groups()
++    try:
++        date = datetime(int(year), int(month), int(day))
++    except ValueError as exc:
++        raise ProjectStoreError('review_unreadable', '无法读取作品日期') from exc
++    return dict(title=name.replace('_', ' · '), date=f'{date.year}/{date.month}/{date.day}')
++
++
+diff --git a/studio/logging_setup.py b/studio/logging_setup.py
+index a7cd3ee..6c33ac7 100644
+--- a/studio/logging_setup.py
++++ b/studio/logging_setup.py
+@@ -68,9 +68,3 @@ def ensure_logging_configured(level: str | None = None) -> str:
+     if logging.getLogger().handlers and not _configured:
+         return resolve_log_level(level)
+     return configure_logging(level=level, force=False)
+-
+-
+-def get_logger(name: str) -> logging.Logger:
+-    """Return a module-scoped standard-library logger."""
+-
+-    return logging.getLogger(name)
+diff --git a/studio/media_review.py b/studio/media_review.py
+index ccc5b34..994cca8 100644
+--- a/studio/media_review.py
++++ b/studio/media_review.py
+@@ -40,7 +40,8 @@ else:
+ if str(SCRIPTS) not in sys.path:
+     sys.path.insert(0, str(SCRIPTS))
+ 
+-from studio.project_store import ProjectStoreError, _atomic, _thread_lock
++from studio._project_paths import ProjectStoreError, media_counts, piece_display_name, read_json
++from studio.project_store import _atomic, _thread_lock
+ from media import utc_now_iso as now
+ from runtime_paths import local_media_root
+ from music_library.library import MusicLibrary
+@@ -72,29 +73,6 @@ def promo_beat(track_id, media_root):
+             'sections': sections, 'firstBuildBar': next((s['startBar'] for s in sections if s['kind'] == 'build'), None)}
+ 
+ 
+-def read_json(path, *, optional=False):
+-    try:
+-        return json.loads(Path(path).read_text(encoding='utf-8'))
+-    except FileNotFoundError:
+-        if optional and not Path(path).is_symlink():
+-            return None
+-        raise ProjectStoreError('review_unreadable', '无法读取本机记录')
+-    except (OSError, ValueError, UnicodeError) as exc:
+-        raise ProjectStoreError('review_unreadable', '无法读取本机记录') from exc
+-
+-
+-def media_counts(root, *, manifest=...):
+-    if manifest is ...:
+-        manifest = read_json(root / 'ai-analysis/media-manifest.json', optional=True)
+-    if manifest is None:
+-        return dict(videos=0, photos=0)
+-    if (not isinstance(manifest, dict) or not isinstance(manifest.get('items'), list)
+-            or any(not isinstance(item, dict) for item in manifest['items'])):
+-        raise ProjectStoreError('review_unreadable', '无法读取素材清单')
+-    return dict(videos=sum(x.get('media_type', x.get('type')) == 'video' for x in manifest['items']),
+-                photos=sum(x.get('media_type', x.get('type')) == 'image' for x in manifest['items']))
+-
+-
+ def digest(value):
+     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+ 
+@@ -111,19 +89,6 @@ def scene_name(scene):
+     return ' · '.join('待选素材' if part == 'raw-pending' else SCENE_NAMES.get(part, part) for part in scene.split('/'))
+ 
+ 
+-def piece_display_name(title):
+-    """The catalog owns display names; every browser surface consumes this projection."""
+-    match = re.match(r'^(\d{4})(\d{2})(\d{2})_(.*)$', title)
+-    if not match:
+-        return dict(title=title.replace('_', ' · '), date=None)
+-    year, month, day, name = match.groups()
+-    try:
+-        date = datetime(int(year), int(month), int(day))
+-    except ValueError as exc:
+-        raise ProjectStoreError('review_unreadable', '无法读取作品日期') from exc
+-    return dict(title=name.replace('_', ' · '), date=f'{date.year}/{date.month}/{date.day}')
+-
+-
+ def safe_file(path, root):
+     # A derived locator must never follow a symlink back to a camera original.
+     path, root = Path(path), Path(root).resolve()
+diff --git a/studio/project_store.py b/studio/project_store.py
+index 7590597..8339708 100644
+--- a/studio/project_store.py
++++ b/studio/project_store.py
+@@ -4,11 +4,12 @@ from __future__ import annotations
+ 
+ import copy, difflib, hashlib, json, os, re, secrets, threading, urllib.parse
+ from contextlib import contextmanager
+-from dataclasses import dataclass
+ from datetime import datetime, timezone
+ from pathlib import Path
+ from typing import Any, Iterator, Mapping
+ from scripts.media import write_text_atomic
++from studio._project_paths import ProjectStoreError
++from studio.work_trash import WorkTrash
+ 
+ try:
+     import fcntl
+@@ -73,12 +74,6 @@ else:
+ _THREAD_LOCKS: dict[str, threading.RLock] = {}
+ _THREAD_LOCKS_GUARD = threading.Lock()
+ 
+-@dataclass
+-class ProjectStoreError(ValueError):
+-    code: str
+-    message: str
+-    def __str__(self) -> str: return f"{self.code}: {self.message}"
+-
+ # Semantic baseline: scripts/media.py's utc_now_z() (TF-09) -- byte-identical
+ # to this function. Kept as its own definition rather than importing across the
+ # studio/ <-> scripts/ boundary: studio/server.py adds scripts/ to sys.path before
+@@ -376,24 +371,19 @@ class ProjectStore:
+     def list_projects(self) -> list[dict[str, Any]]: return [_public(p) for p in sorted([p for p in self._load()["projects"] if not p.get("deletion")], key=lambda x: x.get("updated_at", ""), reverse=True)]
+     def get_project(self, project_id: str) -> dict[str, Any]: return _public(self._find(self._load(), project_id))
+     def deletion_preview(self, project_ids):
+-        from studio.work_trash import WorkTrash
+         return WorkTrash(self).preview(project_ids)
+ 
+     def delete_projects(self, project_ids, *, expected_revisions, move_folders=False, folder_project_ids=None):
+-        from studio.work_trash import WorkTrash
+         return WorkTrash(self).delete(project_ids, expected_revisions=expected_revisions,
+                                       move_folders=move_folders, folder_project_ids=folder_project_ids)
+ 
+     def deleted_projects(self):
+-        from studio.work_trash import WorkTrash
+         return WorkTrash(self).deleted()
+ 
+     def restore_projects(self, project_ids, *, expected_revisions, batch_id=None):
+-        from studio.work_trash import WorkTrash
+         return WorkTrash(self).restore(project_ids, expected_revisions=expected_revisions, batch_id=batch_id)
+ 
+     def dismiss_deleted_project(self, project_id, *, expected_revision):
+-        from studio.work_trash import WorkTrash
+         return WorkTrash(self).dismiss(project_id, expected_revision=expected_revision)
+ 
+     def create_project(self, *, title: str, platform: str = "未指定", local_workspace: str | None = None, account: str = "") -> dict[str, Any]:
+diff --git a/studio/settings/archive_location_config.py b/studio/settings/archive_location_config.py
+index 03e848f..f2217a3 100644
+--- a/studio/settings/archive_location_config.py
++++ b/studio/settings/archive_location_config.py
+@@ -446,17 +446,11 @@ class ArchiveLocationConfig:
+         )
+         return replace(self, locations=self.locations + (record,))
+ 
+-    def register_location(self, **kwargs: Any) -> "ArchiveLocationConfig":
+-        return self.add_location(**kwargs)
+-
+     def with_lifecycle(self, lifecycle: LifecycleState | str) -> "ArchiveLocationConfig":
+         """Change only the top-level lifecycle enum."""
+ 
+         return replace(self, lifecycle=_coerce_lifecycle(lifecycle))
+ 
+-    def update_lifecycle(self, lifecycle: LifecycleState | str) -> "ArchiveLocationConfig":
+-        return self.with_lifecycle(lifecycle)
+-
+     def with_readback(
+         self,
+         location_id: str,
+@@ -486,16 +480,6 @@ class ArchiveLocationConfig:
+         locations = tuple(updated if item.location_id == current.location_id else item for item in self.locations)
+         return replace(self, locations=locations)
+ 
+-    def readback_location(
+-        self,
+-        location_id: str,
+-        reader: ReadbackReader | Any,
+-        *,
+-        checked_at: str | datetime | None = None,
+-    ) -> "ArchiveLocationConfig":
+-        return self.with_readback(location_id, reader, checked_at=checked_at)
+-
+-
+ def _readback_result(reader: ReadbackReader | Any, location: LocationRecord) -> ReadbackResult:
+     callback = reader if callable(reader) else getattr(reader, "readback", None)
+     if not callable(callback):
+@@ -564,25 +548,16 @@ class ArchiveLocationConfigStore:
+         self.save(config)
+         return config
+ 
+-    def create(self, lifecycle: LifecycleState | str = LifecycleState.ACTIVE) -> ArchiveLocationConfig:
+-        return self.initialize(lifecycle)
+-
+     def add_location(self, **kwargs: Any) -> ArchiveLocationConfig:
+         updated = self.load().add_location(**kwargs)
+         self.save(updated)
+         return updated
+ 
+-    def register_location(self, **kwargs: Any) -> ArchiveLocationConfig:
+-        return self.add_location(**kwargs)
+-
+     def update_lifecycle(self, lifecycle: LifecycleState | str) -> ArchiveLocationConfig:
+         updated = self.load().with_lifecycle(lifecycle)
+         self.save(updated)
+         return updated
+ 
+-    def set_lifecycle(self, lifecycle: LifecycleState | str) -> ArchiveLocationConfig:
+-        return self.update_lifecycle(lifecycle)
+-
+     def readback_location(
+         self,
+         location_id: str,
+@@ -594,16 +569,6 @@ class ArchiveLocationConfigStore:
+         self.save(updated)
+         return updated
+ 
+-    def readback(
+-        self,
+-        location_id: str,
+-        reader: ReadbackReader | Any,
+-        *,
+-        checked_at: str | datetime | None = None,
+-    ) -> ArchiveLocationConfig:
+-        return self.readback_location(location_id, reader, checked_at=checked_at)
+-
+-
+ def create_config(lifecycle: LifecycleState | str = LifecycleState.ACTIVE) -> ArchiveLocationConfig:
+     return ArchiveLocationConfig(lifecycle=_coerce_lifecycle(lifecycle))
+ 
+diff --git a/studio/settings/upstream_identity.py b/studio/settings/upstream_identity.py
+index 7622ea5..8591acf 100644
+--- a/studio/settings/upstream_identity.py
++++ b/studio/settings/upstream_identity.py
+@@ -60,14 +60,6 @@ class UpstreamIdentityDiagnosis:
+         }
+ 
+ 
+-def _diagnosis(
+-    state: UpstreamIdentityDiagnosisState,
+-    platform: str,
+-    reason_code: str | None,
+-) -> UpstreamIdentityDiagnosis:
+-    return UpstreamIdentityDiagnosis(state=state, platform=platform, reason_code=reason_code)
+-
+-
+ def _field(value: object, name: str) -> object:
+     if isinstance(value, Mapping):
+         return value.get(name)
+@@ -81,22 +73,22 @@ def diagnose_upstream_identity(
+     """Diagnose pairing without transport, persistence, or login side effects."""
+ 
+     if not isinstance(platform, str) or not platform.strip():
+-        return _diagnosis(UpstreamIdentityDiagnosisState.ERROR, "unknown", "platform_invalid")
++        return UpstreamIdentityDiagnosis(UpstreamIdentityDiagnosisState.ERROR, "unknown", "platform_invalid")
+     normalized_platform = platform.strip().lower()
+     if normalized_platform not in LOCAL_DEVICE_PLATFORMS:
+-        return _diagnosis(
++        return UpstreamIdentityDiagnosis(
+             UpstreamIdentityDiagnosisState.ERROR,
+             "unknown",
+             "local_platform_unknown",
+         )
+     if normalized_platform not in UPSTREAM_DEVICE_PLATFORMS:
+-        return _diagnosis(
++        return UpstreamIdentityDiagnosis(
+             UpstreamIdentityDiagnosisState.UNSUPPORTED,
+             normalized_platform,
+             "upstream_platform_unsupported",
+         )
+     if compatibility_checker is None:
+-        return _diagnosis(
++        return UpstreamIdentityDiagnosis(
+             UpstreamIdentityDiagnosisState.UNAVAILABLE,
+             normalized_platform,
+             "upstream_probe_unavailable",
+@@ -105,7 +97,7 @@ def diagnose_upstream_identity(
+     try:
+         compatibility = compatibility_checker(require_cloud_platform=True)
+     except Exception:
+-        return _diagnosis(
++        return UpstreamIdentityDiagnosis(
+             UpstreamIdentityDiagnosisState.ERROR,
+             normalized_platform,
+             "upstream_probe_error",
+@@ -116,36 +108,36 @@ def diagnose_upstream_identity(
+     diagnosed_platform = _field(compatibility, "platform")
+     reason = _field(compatibility, "reason")
+     if type(available) is not bool or type(compatible) is not bool or not isinstance(diagnosed_platform, str):
+-        return _diagnosis(
++        return UpstreamIdentityDiagnosis(
+             UpstreamIdentityDiagnosisState.ERROR,
+             normalized_platform,
+             "upstream_probe_invalid",
+         )
+     if diagnosed_platform.strip().lower() != normalized_platform:
+-        return _diagnosis(
++        return UpstreamIdentityDiagnosis(
+             UpstreamIdentityDiagnosisState.ERROR,
+             normalized_platform,
+             "upstream_platform_mismatch",
+         )
+     if reason == "upstream_platform_unsupported":
+-        return _diagnosis(
++        return UpstreamIdentityDiagnosis(
+             UpstreamIdentityDiagnosisState.UNSUPPORTED,
+             normalized_platform,
+             "upstream_platform_unsupported",
+         )
+     if not available:
+-        return _diagnosis(
++        return UpstreamIdentityDiagnosis(
+             UpstreamIdentityDiagnosisState.UNAVAILABLE,
+             normalized_platform,
+             "upstream_dependency_unavailable",
+         )
+     if not compatible or reason is not None:
+-        return _diagnosis(
++        return UpstreamIdentityDiagnosis(
+             UpstreamIdentityDiagnosisState.ERROR,
+             normalized_platform,
+             "upstream_contract_incompatible",
+         )
+-    return _diagnosis(UpstreamIdentityDiagnosisState.READY, normalized_platform, None)
++    return UpstreamIdentityDiagnosis(UpstreamIdentityDiagnosisState.READY, normalized_platform, None)
+ 
+ 
+ __all__ = [
+diff --git a/studio/video_workflow.py b/studio/video_workflow.py
+index 844905f..883808f 100644
+--- a/studio/video_workflow.py
++++ b/studio/video_workflow.py
+@@ -10,6 +10,7 @@ import subprocess
+ import threading
+ import time
+ import uuid
++from media import write_text_atomic
+ from edit_backends.registry import BACKENDS, get_backend
+ from edit_backends.editors.kdenlive_render import probe_media, sha256_file
+ from media_ops.media_project_selection import RefineRun, SelectionError, delivered_context
+@@ -17,6 +18,17 @@ from studio.direct.handoff_contract import read_delivered_handoff, read_handoff
+ from studio.project_store import ProjectStoreError
+ 
+ 
++def _write_receipt(path, content):
++    path = path.resolve()
++    try:
++        mode = path.stat().st_mode & 0o7777
++    except FileNotFoundError:
++        mode = None
++    temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
++    write_text_atomic(path, content, temp_path=temporary, mode=mode, fsync=True,
++                      cleanup='error', create_parent=False)
++
++
+ def candidate_failed(candidate):
+     checks = candidate.get('checks', {})
+     return candidate.get('status') in ('failed', 'check_failed') or (isinstance(checks, dict) and any(v in ('fail', 'failed') for v in checks.values() if isinstance(v, str))) or (isinstance(checks, list) and any(c.get('status') in ('fail', 'failed') for c in checks))
+@@ -295,7 +307,7 @@ class VideoWorkflow:
+         package=Backend()._package()
+         shutil.copy2(package/'studio/server/film-subtitle.mjs',assets/'film-subtitle.js')
+         # Public static configuration carries no CSRF or editor capability key.
+-        (assets/'session.json').write_text(json.dumps({'photoOrigin':self.origin,'projectId':project_id}),encoding='utf-8')
++        _write_receipt(assets/'session.json', json.dumps({'photoOrigin':self.origin,'projectId':project_id}))
+         shell=(static/'index.html').read_text()
+         sidebar=shell[shell.index('<aside class="side"'):shell.index('</aside>')+8]
+         prefix='/'+self._host_asset_path
+@@ -496,7 +508,7 @@ class VideoWorkflow:
+             if own: backend.close()
+             native = backend.render(output_dir=output, **args)
+             native['editingMethod']='software_workflow' if own else 'open_source'
+-            (ctx['run'] / 'native-editor.json').write_text(json.dumps(native, default=str), encoding='utf-8')
++            _write_receipt(ctx['run'] / 'native-editor.json', json.dumps(native, default=str))
+             if native.get('status') != 'candidate':
+                 raise ValueError('selected_editor_export_failed')
+             session.update(backend=backend, project_dir=output if not own else session['project_dir'])
+@@ -516,12 +528,12 @@ class VideoWorkflow:
+             if not own and not candidate_failed(payload['candidate']): session['public']['state'] = 'refine'
+         except Exception as exc:
+             session['public'].update(state='self-export-failed' if own else 'failed', failureCode=type(exc).__name__)
+-            (ctx['run'] / 'studio-failure.json').write_text(json.dumps({'identity':ctx['identity'], 'editor_backend':bid, 'status':'failed', 'reason':str(exc)}))
++            _write_receipt(ctx['run'] / 'studio-failure.json', json.dumps({'identity':ctx['identity'], 'editor_backend':bid, 'status':'failed', 'reason':str(exc)}))
+             history=self.app._video_json(ctx['run'],'studio-candidates.json')
+             method='software_workflow' if own else 'open_source'
+             rows=[c for c in history.get('candidates',[]) if c.get('identity')==ctx['identity'] and (c.get('editingMethod'),c.get('editor',{}).get('toolId'))!=(method,bid)]
+             rows.append({'identity':ctx['identity'],'status':'failed','editingMethod':method,'editor':{'toolId':bid,'displayName':next(r['display_name'] for r in self.editors() if r['id']==bid)}})
+-            (ctx['run']/'studio-candidates.json').write_text(json.dumps({**history,'candidates':rows[-12:]},default=str),encoding='utf-8')
++            _write_receipt(ctx['run']/'studio-candidates.json', json.dumps({**history,'candidates':rows[-12:]},default=str))
+         finally:
+             if own:
+                 exported_state=session['public']['state']
+@@ -562,8 +574,8 @@ class VideoWorkflow:
+         if payload.get('preview_ref'): previews[candidate['publicCandidateId']]=payload['preview_ref']
+         edls=history.get('preview_edls',{})
+         if payload.get('preview_edl_digest'): edls[candidate['publicCandidateId']]=payload['preview_edl_digest']
+-        (ctx['run']/'studio-candidates.json').write_text(json.dumps({'candidates':entries[-12:],'previews':previews,'preview_edls':edls},default=str),encoding='utf-8')
+-        (ctx['run']/'studio-candidate.json').write_text(json.dumps(payload,default=str),encoding='utf-8')
++        _write_receipt(ctx['run']/'studio-candidates.json', json.dumps({'candidates':entries[-12:],'previews':previews,'preview_edls':edls},default=str))
++        _write_receipt(ctx['run']/'studio-candidate.json', json.dumps(payload,default=str))
+         session['public'].update(editorName=name,
+                                  candidate={k:v for k,v in candidate.items() if k in ('status','durationSeconds','frameCount','cutCount','removedSeconds','returnedAt','checks','provenance')},
+                                  state='check-failed' if candidate_failed(candidate) else 'returned', uploaded=False)
+@@ -653,7 +665,7 @@ class VideoWorkflow:
+             candidate['reviewNotice'] = notice
+         public = {'state': 'check-failed', 'candidate': candidate, 'uploaded': False}
+         self._session(ctx)['public'].update(public)
+-        (ctx['run']/'studio-check.json').write_text(json.dumps({'identity':ctx['identity'],'public':public}),encoding='utf-8')
++        _write_receipt(ctx['run']/'studio-check.json', json.dumps({'identity':ctx['identity'],'public':public}))
+         return self.projection(ctx['identity']['photoProjectId'], ctx['data'], ctx=ctx)
+ 
+     def subtitles(self, project_id):
+diff --git a/studio/work_trash.py b/studio/work_trash.py
+index 91859d9..e9e3a00 100644
+--- a/studio/work_trash.py
++++ b/studio/work_trash.py
+@@ -15,8 +15,12 @@ from functools import cached_property
+ from datetime import datetime, timezone
+ from pathlib import Path
+ 
+-from studio.project_store import ProjectStoreError
+-from studio.media_review import media_counts, piece_display_name, read_json
++from studio._project_paths import ProjectStoreError, media_counts, piece_display_name, read_json
++from studio.constants import PROJECT_STORE_SAFE_ID as SAFE_ID, SCRIPTS
++
++if str(SCRIPTS) not in sys.path:
++    sys.path.insert(0, str(SCRIPTS))
++
+ from runtime_paths import local_media_root
+ from media_ops.media_trash_flow import MacOSSystemTrashBackend, MediaTrashFlowError, _MACOS_TRASH_TIMEOUT_SECONDS
+ 
+@@ -146,7 +150,6 @@ def fingerprint(folder):
+ 
+ 
+ def ids(value):
+-    from studio.project_store import SAFE_ID
+     if (not isinstance(value, list) or not value or len(value) > 500
+             or any(not isinstance(p, str) or not SAFE_ID.fullmatch(p) for p in value)
+             or len(set(value)) != len(value)):
+diff --git a/tests/test_atomic_report_writers.py b/tests/test_atomic_report_writers.py
+new file mode 100644
+index 0000000..e49dc92
+--- /dev/null
++++ b/tests/test_atomic_report_writers.py
+@@ -0,0 +1,76 @@
++"""Report generators preserve their output contract when replacing files."""
++import json
++import os
++from pathlib import Path
++import sys
++from types import SimpleNamespace
++
++import pytest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
++from qa import capture_nfd_gallery as gallery
++from qa import check_r223_design as design
++from tooling import sync_obsidian_docs as sync_docs
++
++
++# Test-Atom: gallery reports retain symlinks, modes and UTF-8 JSON formatting.
++def test_gallery_reports_follow_links_and_preserve_modes(tmp_path):
++    out = tmp_path / 'out'
++    out.mkdir()
++    target = tmp_path / 'manifest-target.json'
++    target.write_text('old', encoding='utf-8')
++    target.chmod(0o640)
++    (out / 'manifest.json').symlink_to(target)
++    gallery.write_package_from_raw({'captures': [], 'transitions': []}, out_dir=out, source_commit='abc')
++    assert (out / 'manifest.json').is_symlink()
++    assert target.stat().st_mode & 0o777 == 0o640
++    for name in ('manifest.json', 'steps.json'):
++        content = (out / name).read_bytes()
++        assert content == (json.dumps(json.loads(content), ensure_ascii=False, indent=2) + '\n').encode()
++
++
++# Test-Atom: a failed atomic replace leaves a previous report intact and visible.
++def test_gallery_report_replace_failure_preserves_old_file(tmp_path, monkeypatch):
++    out = tmp_path / 'out'
++    out.mkdir()
++    report = out / 'manifest.json'
++    report.write_text('old', encoding='utf-8')
++    def fail_replace(source, target):
++        raise OSError('injected replace failure')
++    monkeypatch.setattr(os, 'replace', fail_replace)
++    with pytest.raises(OSError, match='injected replace failure'):
++        gallery.write_package_from_raw({'captures': [], 'transitions': []}, out_dir=out, source_commit='abc')
++    assert report.read_text(encoding='utf-8') == 'old'
++    assert not (out / 'manifest.json.tmp').exists()
++
++
++# Test-Atom: isolated design checker records subprocess failures with the original exit status.
++def test_design_report_and_exit_status_with_subprocess_stub(tmp_path, monkeypatch):
++    evidence = tmp_path / 'evidence/2026-10-21/R223-music-beat-map/phase-b'
++    evidence.mkdir(parents=True)
++    monkeypatch.chdir(tmp_path)
++    monkeypatch.setenv('DESIGN_CONTRACT_CHECKER', '/unused/checker')
++    monkeypatch.setattr(design, 'SCENARIOS', ['music-filter-empty'])
++    keys = ['music-filter-empty-1440', 'music-filter-empty-1180', 'music-filter-empty-430',
++            'optimistic-beat', 'optimistic-tags', 'optimistic-concurrent']
++    (evidence / 'inventory-index.json').write_text(json.dumps([{'key': k} for k in keys]))
++    monkeypatch.setattr(design.subprocess, 'run', lambda *a, **kw: SimpleNamespace(returncode=1, stdout='{"message":"失败"}'))
++    with pytest.raises(SystemExit) as exc:
++        design.main()
++    assert exc.value.code is True
++    data = json.loads((evidence / 'design-checks.json').read_text(encoding='utf-8'))
++    assert len(data) == len(keys) and data[0]['message'] == '失败'
++    assert (evidence / 'design-checks.json').read_bytes().endswith(b'\n')
++
++
++# Test-Atom: the sync inventory keeps its no-newline format using isolated documents.
++def test_sync_inventory_preserves_format(tmp_path, monkeypatch):
++    target = tmp_path / 'doc.md'
++    target.write_text('旧路径', encoding='utf-8')
++    monkeypatch.setattr(sync_docs, 'repository_root', lambda: tmp_path)
++    monkeypatch.setattr(sync_docs, 'load_contract', lambda _: {'pairs': [{}]})
++    monkeypatch.setattr(sync_docs, 'resolve_target_paths', lambda *a: [{'resolved_path': target}])
++    evidence = tmp_path / 'evidence'
++    assert sync_docs.sync({'旧': '新'}, vault=tmp_path, evidence=evidence) == [str(target)]
++    assert target.read_text(encoding='utf-8') == '新路径'
++    assert (evidence / 'updated-documents.json').read_bytes() == json.dumps([str(target)], ensure_ascii=False, indent=2).encode()
+diff --git a/tests/test_atomic_write_leaf.py b/tests/test_atomic_write_leaf.py
+new file mode 100644
+index 0000000..0322ee3
+--- /dev/null
++++ b/tests/test_atomic_write_leaf.py
+@@ -0,0 +1,66 @@
++import os
++import subprocess
++import sys
++import threading
++from pathlib import Path
++from unittest.mock import patch
++
++import pytest
++
++from scripts import atomic_write, media
++
++
++def test_isolated_without_yaml():
++    root = str(Path(__file__).resolve().parents[1])
++    code = f"""import sys, builtins
++sys.path.insert(0, {root!r})
++old = builtins.__import__
++def guarded(name, *args, **kwargs):
++    if name == 'yaml': raise ImportError('blocked')
++    return old(name, *args, **kwargs)
++builtins.__import__ = guarded
++import scripts.atomic_write
++"""
++    subprocess.run([sys.executable, '-I', '-c', code], check=True)
++    assert media.write_text_atomic is atomic_write.write_text_atomic
++
++
++def test_permissions_and_symlink(tmp_path):
++    target = tmp_path / 'target'
++    target.write_text('old')
++    target.chmod(0o640)
++    link = tmp_path / 'link'
++    link.symlink_to(target.name)
++    atomic_write.write_text_atomic(link, 'new')
++    assert link.is_symlink() and target.read_text() == 'new'
++    assert target.stat().st_mode & 0o777 == 0o640
++
++
++def test_replace_failure_cleans_temp(tmp_path):
++    target = tmp_path / 'target'
++    target.write_text('old')
++    with patch('scripts.atomic_write.os.replace', side_effect=OSError('failure')):
++        with pytest.raises(OSError):
++            atomic_write.write_text_atomic(target, 'new')
++    assert target.read_text() == 'old'
++    assert list(tmp_path.iterdir()) == [target]
++
++
++def test_concurrent_writes_use_distinct_temps(tmp_path):
++    target = tmp_path / 'target'
++    barrier = threading.Barrier(2)
++    errors = []
++    def run(value):
++        try:
++            def content():
++                barrier.wait(timeout=5)
++                return value
++            atomic_write.write_text_atomic(target, content)
++        except Exception as exc:
++            errors.append(exc)
++    threads = [threading.Thread(target=run, args=(value,)) for value in ('a', 'b')]
++    for thread in threads: thread.start()
++    for thread in threads: thread.join()
++    assert not errors
++    assert target.read_text() in ('a', 'b')
++    assert list(tmp_path.iterdir()) == [target]
+diff --git a/tests/test_creative_state_literals.py b/tests/test_creative_state_literals.py
+new file mode 100644
+index 0000000..0ee8804
+--- /dev/null
++++ b/tests/test_creative_state_literals.py
+@@ -0,0 +1,67 @@
++"""State annotations cover the strings emitted and consumed by creative workflows."""
++import json
++from pathlib import Path
++import sys
++from typing import get_args, get_type_hints
++
++import pytest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
++from creative import audio_plan, roughcut_capabilities, schemas, spoken_edit
++
++
++# Test-Atom: every closed state retains all historical wire spellings and optionality.
++@pytest.mark.parametrize("shape,field,values", [
++    (schemas.CapabilityCell, "mode", {"auto", "manual"}),
++    (schemas.GainFactor, "kind", {"base_and_fade", "duck", "loop_cut_in", "loop_cut_out"}),
++    (schemas.AudioSegment, "kind", {"clip", "bed", "music"}),
++    (schemas.PreviewRenderPlan, "mode", {"mixed_roughcut"}),
++    (schemas.AlignmentSentenceRow, "status", {"matched", "missing"}),
++    (schemas.ScriptAlignmentReceipt, "mode", {"transcript_only", "script"}),
++    (schemas.EditSuggestionsPayload, "status", {"candidate"}),
++    (schemas.CheckEntry, "status", {"passed", "failed", "unknown"}),
++    (schemas.OutputCheckReport, "status", {"passed", "failed", "unknown"}),
++    (schemas.ScoreDimensionDetail, "status", {"needs_visual_semantic_review", "automated_vlm_review", "automated"}),
++    (schemas.CreativeReview, "status", {"complete", "partial"}),
++    (schemas.VlmSemanticReview, "status", {"unavailable", "failed", "success"}),
++])
++def test_wire_literals(shape, field, values):
++    assert set(get_args(get_type_hints(shape)[field])) == values
++    for value in values:
++        assert json.loads(json.dumps({field: value}))[field] == value
++    if shape in (schemas.AudioSegment, schemas.AlignmentSentenceRow, schemas.ScriptAlignmentReceipt,
++                 schemas.OutputCheckReport, schemas.ScoreDimensionDetail, schemas.CreativeReview,
++                 schemas.VlmSemanticReview):
++        assert field in shape.__optional_keys__
++
++
++# Test-Atom: capability matrix emits both modes; audio values survive a plan consumer.
++def test_capability_and_audio_production():
++    modes = set()
++    for editor in ("concat", "otio_kdenlive", "chatcut", "openchatcut", "openfilm"):
++        for method in ("external", "guide", "self"):
++            result = roughcut_capabilities.capabilities_for_choice({"editor": editor, "method": method}, ready=True)
++            modes.update(cell["mode"] for cell in [*result["techniques"].values(), result["swap"]])
++    assert modes == {"auto", "manual"}
++    for kind in ("clip", "bed", "music"):
++        segment = audio_plan._segment(identity=kind, kind=kind, source="x", start=0, end=4,
++            source_start=0, volume=1, fade_in=0, fade_out=0,
++            ducks=[{"start_sec": 1, "end_sec": 2, "ramp_sec": .1, "gain": .5}])
++        segment = json.loads(json.dumps(segment))
++        assert segment["kind"] == kind
++        assert {factor["kind"] for factor in segment["gain_envelope"]["factors"]} == {"base_and_fade", "duck"}
++        assert audio_plan.gain_at(segment, 1.5) == .5
++
++
++# Test-Atom: script alignment emits both modes and both sentence outcomes without changing JSON.
++@pytest.mark.parametrize("handoff,expected_mode,expected_rows", [
++    (None, "transcript_only", []),
++    ({"identity": {"work_id": "w", "work_revision": 1}, "script": "你好。再见。"}, "script", ["matched", "missing"]),
++])
++def test_alignment_paths(handoff, expected_mode, expected_rows):
++    document = {"segments": [{"precision": "word", "speaker": None, "words": [
++        {"text": "你好。", "start": 0, "end": 1}]}], "auto_cut_allowed": True}
++    receipt, _, _ = spoken_edit.script_alignment(document, handoff, threshold=.4, min_chars=1)
++    receipt = json.loads(json.dumps(receipt, ensure_ascii=False))
++    assert receipt["mode"] == expected_mode
++    assert [row["status"] for row in receipt["sentences"]] == expected_rows
+diff --git a/tests/test_demo_trial.py b/tests/test_demo_trial.py
+index edaface..7754d4c 100644
+--- a/tests/test_demo_trial.py
++++ b/tests/test_demo_trial.py
+@@ -13,6 +13,16 @@ SCRIPT = ROOT / "scripts" / "tooling/create_demo_project.py"
+ 
+ 
+ class DemoTrialTest(unittest.TestCase):
++    def test_default_project_name_uses_shared_local_clock(self) -> None:
++        from unittest.mock import patch
++        sys.path.insert(0, str(ROOT / 'scripts'))
++        from tooling import create_demo_project
++        with patch.object(create_demo_project, 'local_now_compact', return_value='20260102_000000'), \
++             patch.object(create_demo_project, 'create_demo', return_value={}) as create, \
++             patch.object(sys, 'argv', ['create_demo_project', '--workspace-root', '/tmp']):
++            create_demo_project.main()
++        self.assertEqual(create.call_args.args[1], '20260102_000000_照片整理试用')
++
+     def test_creates_scannable_synthetic_project(self) -> None:
+         with tempfile.TemporaryDirectory() as temp_dir:
+             workspace = Path(temp_dir)
+diff --git a/tests/test_logging_setup.py b/tests/test_logging_setup.py
+index 0c8aead..efc78cd 100644
+--- a/tests/test_logging_setup.py
++++ b/tests/test_logging_setup.py
+@@ -48,9 +48,14 @@ class LoggingSetupTests(unittest.TestCase):
+         with self.assertRaises(ValueError):
+             logging_setup.resolve_log_level("VERBOSE")
+ 
+-    def test_get_logger_returns_module_logger(self) -> None:
+-        logger = logging_setup.get_logger("studio.server")
++    def test_server_uses_standard_module_logger(self) -> None:
++        from studio.server import LOGGER as logger
++
+         self.assertEqual(logger.name, "studio.server")
++        self.assertIs(logger, logging.getLogger("studio.server"))
++        with self.assertLogs(logger, level="INFO") as captured:
++            logger.info("logging configured")
++        self.assertEqual(captured.output, ["INFO:studio.server:logging configured"])
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_material_match_report_contract.py b/tests/test_material_match_report_contract.py
+index e26c2f1..5da5e55 100644
+--- a/tests/test_material_match_report_contract.py
++++ b/tests/test_material_match_report_contract.py
+@@ -70,8 +70,7 @@ class MaterialMatchReportContractTests(unittest.TestCase):
+         the report used to pass validate_report despite its frontmatter fence
+         never actually being closed per the strict_contract format.
+ 
+-        After the fix (parse_frontmatter now delegates to llm's
+-        line-exact "---" closing detection), "---foo" is no longer treated as
++        With llm's line-exact "---" closing detection, "---foo" is not treated as
+         a closing fence, this document has no usable frontmatter at all, and
+         validate_report must reject it as missing every required field
+         instead of silently accepting the malformed markdown.
+@@ -100,9 +99,8 @@ class MaterialMatchReportContractTests(unittest.TestCase):
+             body.extend([f"## {section}", "内容"])
+         text = "\n".join([*lines, *body])
+ 
+-        # The malformed fence yields no real frontmatter, so parse_frontmatter
+-        # must fall back to {} rather than the old lenient (and wrong) parse.
+-        self.assertEqual(MODULE.parse_frontmatter(text), {})
++        # The malformed fence yields no real frontmatter.
++        self.assertEqual(MODULE.parse_markdown_frontmatter_or_empty(text), {})
+         with tempfile.TemporaryDirectory() as temp_dir:
+             with self.assertRaisesRegex(RuntimeError, "frontmatter missing"):
+                 MODULE.validate_report(text, Path(temp_dir) / "report.md")
+diff --git a/tests/test_media_common_io.py b/tests/test_media_common_io.py
+index 0a7e8fa..6250d40 100644
+--- a/tests/test_media_common_io.py
++++ b/tests/test_media_common_io.py
+@@ -4,6 +4,9 @@ import sys
+ import json
+ import os
+ import pytest
++import time
++import builtins
++from types import SimpleNamespace
+ 
+ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+ 
+@@ -22,10 +25,91 @@ def test_time_entry_points_preserve_local_and_utc_types(monkeypatch):
+             return datetime(2026, 11, 28, 1, 2, 3, 456789, tzinfo=tz)
+ 
+     monkeypatch.setattr(media, 'datetime', FixedDatetime)
+-    assert jianying_roughcut.now_compact() == '20261128_010203'
++    assert jianying_roughcut.now_compact() == '20261128_090203'
+     assert media_project_selection._now() == datetime(2026, 11, 28, 1, 2, 3, 456789, tzinfo=timezone.utc)
+ 
+ 
++@pytest.mark.parametrize('host_tz', ['UTC', 'America/New_York', 'Asia/Shanghai'])
++@pytest.mark.parametrize('instant,expected', [
++    (datetime(2026, 1, 1, 15, 59, 59, tzinfo=timezone.utc), '20260101_235959'),
++    (datetime(2026, 1, 1, 16, 0, 0, tzinfo=timezone.utc), '20260102_000000'),
++    (datetime(2026, 1, 2, 0, 0, 0, tzinfo=timezone.utc), '20260102_080000'),
++])
++def test_compact_time_uses_shanghai_independent_of_host(monkeypatch, host_tz, instant, expected):
++    class FixedDatetime:
++        @staticmethod
++        def now(tz):
++            assert tz is timezone.utc
++            return instant
++    monkeypatch.setattr(media, 'datetime', FixedDatetime)
++    previous_tz = os.environ.get('TZ')
++    monkeypatch.setenv('TZ', host_tz)
++    time.tzset()
++    try:
++        assert media.local_now_compact() == expected
++    finally:
++        if previous_tz is None:
++            monkeypatch.delenv('TZ', raising=False)
++        else:
++            monkeypatch.setenv('TZ', previous_tz)
++        time.tzset()
++
++
++def test_still_preview_success_and_sips_fallback(tmp_path, monkeypatch):
++    from PIL import Image
++    source = tmp_path / 'input.png'
++    Image.new('RGB', (4, 4), 'red').save(source)
++    monkeypatch.setattr(media.shutil, 'which', lambda name: '/sips')
++    monkeypatch.setattr(media.subprocess, 'run', lambda *a, **kw: SimpleNamespace(returncode=1))
++    output = media.extract_still_frame_preview(source, tmp_path)[0]
++    with Image.open(output) as image:
++        assert image.format == 'JPEG'
++    def sips_success(cmd, **kwargs):
++        Path(cmd[-1]).write_bytes(b'new preview')
++        return SimpleNamespace(returncode=0)
++    monkeypatch.setattr(media.subprocess, 'run', sips_success)
++    assert media.extract_still_frame_preview(source, tmp_path) == [output]
++    assert output.read_bytes() == b'new preview'
++
++
++def test_still_preview_failures_do_not_return_stale_output(tmp_path, monkeypatch):
++    source = tmp_path / 'broken.png'
++    source.write_bytes(b'not an image')
++    old = tmp_path / 'frame_0001_image.jpg'
++    old.write_bytes(b'old')
++    monkeypatch.setattr(media.shutil, 'which', lambda name: None)
++    with pytest.raises(media.StillPreviewError, match='read or decode'):
++        media.extract_still_frame_preview(source, tmp_path)
++    assert old.read_bytes() == b'old'
++    original_import = builtins.__import__
++    def missing_pillow(name, *args, **kwargs):
++        if name == 'PIL':
++            raise ImportError('unavailable')
++        return original_import(name, *args, **kwargs)
++    monkeypatch.setattr(builtins, '__import__', missing_pillow)
++    with pytest.raises(media.StillPreviewError, match='Pillow unavailable'):
++        media.extract_still_frame_preview(source, tmp_path)
++
++
++def test_still_preview_write_failure_and_callers_propagate(tmp_path, monkeypatch):
++    from PIL import Image
++    from media_ops import rename_media_file
++    from intake import plan_additions_merge
++    source = tmp_path / 'input.png'
++    Image.new('RGB', (4, 4)).save(source)
++    monkeypatch.setattr(media.shutil, 'which', lambda name: None)
++    def fail_save(*args, **kwargs):
++        raise PermissionError('denied')
++    monkeypatch.setattr(Image.Image, 'save', fail_save)
++    with pytest.raises(media.StillPreviewError, match='write failed'):
++        media.extract_still_frame_preview(source, tmp_path)
++    with pytest.raises(media.StillPreviewError):
++        rename_media_file.extract_content_frames(tmp_path, source)
++    with pytest.raises(media.StillPreviewError):
++        plan_additions_merge.visual_media_classification(source, tmp_path, {'media_type': 'image', 'media_id': 'sample'})
++    assert plan_additions_merge.visual_media_classification(source, tmp_path, {'media_type': 'other'})['frames'] == []
++
++
+ def test_shared_writers_support_format_random_name_fsync_and_mode(tmp_path, monkeypatch):
+     calls = []
+     monkeypatch.setattr(os, 'fsync', lambda fd: calls.append(fd))
+diff --git a/tests/test_media_migration_rollback.py b/tests/test_media_migration_rollback.py
+index 7164969..cb32b46 100644
+--- a/tests/test_media_migration_rollback.py
++++ b/tests/test_media_migration_rollback.py
+@@ -10,7 +10,7 @@ rollback=load_script('media_ops/rollback_media_migration.py','media_migration_ro
+ class MediaMigrationRollbackTests(unittest.TestCase):
+     def test_reverse_moves_restore_every_original_byte(self):
+         with tempfile.TemporaryDirectory() as directory:
+-            root=Path(directory);old=root/'old';(old/'child').mkdir(parents=True)
++            root=Path(directory);old=root/'旧\u2028\u0085';(old/'child').mkdir(parents=True)
+             (old/'child/IMG_1234.MOV').write_bytes(b'original');(old/'child/note.md').write_bytes(b'old path')
+             plan={'roots':[str(old)],'final_roots':[str(root/'new')], 'moves':[{'from':str(old),'to':str(root/'new')},{'from':str(old/'child'),'to':str(old/'renamed')}]}
+             evidence=root/'evidence';layout.apply_plan(plan,execute=True,evidence=evidence/'rename')
+@@ -20,6 +20,8 @@ class MediaMigrationRollbackTests(unittest.TestCase):
+             (evidence/'metadata-migration.json').write_text(json.dumps({'records':[record]}));(evidence/'draft-rewrite.json').write_text(json.dumps({'records':[]}))
+             (evidence/'final-verification.json').write_text(json.dumps({'created_files':[{'file':str(created),'sha256':rollback.sha256(created.read_bytes())}],'original_roots':[str(old)],'final_roots':[str(root/'new')]}))
+             (evidence/'final-files.json').write_text(json.dumps(layout.inventory([root/'new'])))
++            ledger=evidence/'rename/completed-moves.jsonl'
++            ledger.write_bytes(ledger.read_bytes().rstrip(b'\n'))
+             self.assertTrue(rollback.rollback(evidence,execute=False)['dry_run']);self.assertTrue(note.exists())
+             note.write_bytes(b'user edit')
+             with self.assertRaisesRegex(ValueError,'tree edited'):rollback.rollback(evidence,execute=False)
+@@ -30,3 +32,29 @@ class MediaMigrationRollbackTests(unittest.TestCase):
+             self.assertFalse(created.exists())
+             note=old/'child/note.md';note.write_bytes(b'user edit')
+             with self.assertRaises((ValueError,FileNotFoundError)):rollback.rollback(evidence,execute=False)
++
++    def test_invalid_physical_lines_prevent_all_rollback_changes(self):
++        for suffix in (b'\n', b'{broken', b'{broken\n'):
++            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as directory:
++                root=Path(directory);old=root/'old';old.mkdir()
++                (old/'media').write_bytes(b'original')
++                evidence=root/'evidence';new=root/'new'
++                plan={'roots':[str(old)],'final_roots':[str(new)],'moves':[{'from':str(old),'to':str(new)}]}
++                layout.apply_plan(plan,execute=True,evidence=evidence/'rename')
++                note=new/'note';note.write_bytes(b'changed')
++                backup=evidence/'backup';backup.write_bytes(b'before')
++                created=new/'created';created.write_bytes(b'created')
++                record={'file':str(note),'backup':str(backup),'before_sha256':rollback.sha256(b'before'),'after_sha256':rollback.sha256(b'changed')}
++                (evidence/'metadata-migration.json').write_text(json.dumps({'records':[record]}))
++                (evidence/'draft-rewrite.json').write_text(json.dumps({'records':[]}))
++                (evidence/'final-verification.json').write_text(json.dumps({'created_files':[{'file':str(created),'sha256':rollback.sha256(b'created')}],'original_roots':[str(old)],'final_roots':[str(new)]}))
++                (evidence/'final-files.json').write_text(json.dumps(layout.inventory([new])))
++                ledger=evidence/'rename/completed-moves.jsonl'
++                ledger.write_bytes(ledger.read_bytes()+suffix)
++                with self.assertRaises(json.JSONDecodeError):
++                    rollback.rollback(evidence,execute=True)
++                self.assertEqual(note.read_bytes(),b'changed')
++                self.assertEqual(created.read_bytes(),b'created')
++                self.assertEqual((new/'media').read_bytes(),b'original')
++                self.assertFalse(old.exists())
++                self.assertFalse((evidence/'rollback-result.json').exists())
+diff --git a/tests/test_page_and_link_kinds.py b/tests/test_page_and_link_kinds.py
+new file mode 100644
+index 0000000..de2a236
+--- /dev/null
++++ b/tests/test_page_and_link_kinds.py
+@@ -0,0 +1,40 @@
++"""Finite page and music-link kinds retain their published values."""
++
++import sys
++from pathlib import Path
++from typing import get_args, get_type_hints
++
++import pytest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
++from constants import PAGE_SPECS_BY_ID, PageSpec
++from music_library.links import Link, parse_link
++from qa.capture_nfd_gallery import build_manifest_record
++
++
++@pytest.mark.parametrize('page_id,kind', [
++    ('studio-home', '页面'),
++    ('studio-project-detail', '子页面'),
++])
++def test_page_kind_is_preserved_in_manifest(page_id, kind):
++    spec = PAGE_SPECS_BY_ID[page_id]
++    record = build_manifest_record(
++        spec, relative_file='page.png', width=390, height=900,
++        scroll_height=900, sha256_hex='a' * 64, captured_at='2026-12-07T00:00:00Z',
++    )
++    assert spec.kind == record['kind'] == kind
++    assert kind in get_args(get_type_hints(PageSpec)['kind'])
++
++
++@pytest.mark.parametrize('text,platform,kind,identity,url', [
++    ('https://music.163.com/song?id=123', 'netease', 'song', '123', 'https://music.163.com/song?id=123'),
++    ('https://163cn.tv/abc/', 'netease', 'share', None, 'https://163cn.tv/abc'),
++    ('https://www.douyin.com/music/123', 'douyin', 'music', '123', 'https://www.douyin.com/music/123'),
++    ('https://www.iesdouyin.com/share/video/123/', 'douyin', 'video', '123', 'https://www.douyin.com/video/123'),
++    ('https://www.iesdouyin.com/share/note/123/', 'douyin', 'note', '123', 'https://www.douyin.com/note/123'),
++])
++def test_link_kind_preserves_parsing_and_key(text, platform, kind, identity, url):
++    link = parse_link(text)
++    assert link == Link(platform, kind, identity, url)
++    assert link.key == f'{platform}:{kind}:{identity or url}'
++    assert kind in get_args(get_type_hints(Link)['kind'])
+diff --git a/tests/test_project_import_order.py b/tests/test_project_import_order.py
+new file mode 100644
+index 0000000..fade58c
+--- /dev/null
++++ b/tests/test_project_import_order.py
+@@ -0,0 +1,46 @@
++"""Import order and shared project-record contracts."""
++import os
++from pathlib import Path
++import subprocess
++import sys
++
++import pytest
++
++from studio import _project_paths, media_review, project_store, work_trash
++
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++# Test-Atom: ARCH-12 independent import order under both supported path setups.
++@pytest.mark.parametrize('first', ['project_store', 'media_review', 'work_trash'])
++@pytest.mark.parametrize('scripts_first', [False, True])
++def test_independent_import_order(first, scripts_first):
++    code = f"""
++import importlib, sys
++if {scripts_first!r}:
++    sys.path.insert(0, {str(ROOT / 'scripts')!r})
++for name in ({first!r}, 'project_store', 'media_review', 'work_trash'):
++    importlib.import_module('studio.' + name)
++"""
++    result = subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=os.environ.copy(),
++                            capture_output=True, text=True, timeout=30)
++    assert result.returncode == 0, result.stderr
++
++
++# Test-Atom: shared symbols preserve identity, failure semantics and projections.
++def test_shared_helpers_keep_old_entrypoints_and_behavior(tmp_path):
++    assert project_store.ProjectStoreError is media_review.ProjectStoreError is work_trash.ProjectStoreError is _project_paths.ProjectStoreError
++    for name in ('read_json', 'media_counts', 'piece_display_name'):
++        assert getattr(media_review, name) is getattr(work_trash, name) is getattr(_project_paths, name)
++    assert media_review.read_json(tmp_path / 'missing', optional=True) is None
++    assert media_review.media_counts(tmp_path) == {'videos': 0, 'photos': 0}
++    assert media_review.media_counts(tmp_path, manifest={'items': [{'type': 'video'}, {'media_type': 'image'}]}) == {'videos': 1, 'photos': 1}
++    assert media_review.piece_display_name('20261207_my_work') == {'title': 'my · work', 'date': '2026/12/7'}
++    (tmp_path / 'bad.json').write_text('{', encoding='utf-8')
++    for call in (lambda: media_review.read_json(tmp_path / 'bad.json'),
++                 lambda: media_review.media_counts(tmp_path, manifest={'items': [None]}),
++                 lambda: media_review.piece_display_name('20261340_bad')):
++        with pytest.raises(project_store.ProjectStoreError) as error:
++            call()
++        assert error.value.code == 'review_unreadable'
+diff --git a/tests/test_promote_inbox_batch_to_project.py b/tests/test_promote_inbox_batch_to_project.py
+index 0595804..c997cd4 100644
+--- a/tests/test_promote_inbox_batch_to_project.py
++++ b/tests/test_promote_inbox_batch_to_project.py
+@@ -189,6 +189,72 @@ class PromoteInboxBatchTests(unittest.TestCase):
+         self.assertEqual(result["moved_count"], 2)
+         self.assertEqual(list(self.project.rglob(f"*{PROMOTE.PROMOTION_JOURNAL_SUFFIX}")), [])
+ 
++    def test_journal_write_failures_keep_rollback_retryable(self) -> None:
++        for stage in ("rolling_back", "rollback_failed", "rolled_back"):
++            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory:
++                self.workspace = Path(directory)
++                self.project = self.workspace / "projects" / "demo"
++                self.project.mkdir(parents=True)
++                batch = self.make_batch("a.mp4", "b.mp4")
++                real_move = PROMOTE.move_path
++                real_persist = PROMOTE.persist_journal
++                real_unlink = PROMOTE.unlink_file
++                real_shutil_move = PROMOTE.shutil.move
++                moves = 0
++
++                def fail_second_move(source, target):
++                    nonlocal moves
++                    moves += 1
++                    if moves == 2:
++                        raise OSError("injected promotion failure")
++                    return real_move(source, target)
++
++                def fail_stage(journal):
++                    if journal["status"] == stage:
++                        raise PROMOTE.PromoteError("injected journal write failure")
++                    return real_persist(journal)
++
++                def retain_journal(path, errors, label):
++                    if stage == "rolled_back" and label == "promotion journal":
++                        errors.append("injected journal removal failure")
++                    else:
++                        real_unlink(path, errors, label)
++
++                def fail_rollback_move(source, target):
++                    if Path(source).resolve().is_relative_to(self.project.resolve()):
++                        raise OSError("injected rollback failure")
++                    return real_shutil_move(source, target)
++
++                with self.resolved_project(), patch.object(PROMOTE, "move_path", side_effect=fail_second_move), \
++                     patch.object(PROMOTE, "persist_journal", side_effect=fail_stage), \
++                     patch.object(PROMOTE, "unlink_file", side_effect=retain_journal), \
++                     self.assertLogs(PROMOTE.__name__, level="WARNING") as logs:
++                    if stage == "rollback_failed":
++                        with patch.object(PROMOTE.shutil, "move", side_effect=fail_rollback_move):
++                            with self.assertRaisesRegex(PROMOTE.PromoteError, "rollback incomplete.*injected rollback failure"):
++                                PROMOTE.promote_batch(batch, self.workspace)
++                    else:
++                        expected = "rollback incomplete.*journal removal" if stage == "rolled_back" else "was rolled back"
++                        with self.assertRaisesRegex(PROMOTE.PromoteError, expected):
++                            PROMOTE.promote_batch(batch, self.workspace)
++
++                self.assertIn(f"cannot persist {stage} journal", "\n".join(logs.output))
++                self.assertIn("injected journal write failure", "\n".join(logs.output))
++                journals = list(self.project.rglob(f"*{PROMOTE.PROMOTION_JOURNAL_SUFFIX}"))
++                self.assertEqual(len(journals), 0 if stage == "rolling_back" else 1)
++                self.assertEqual((batch / "b.mp4").read_bytes(), b"fixture-b.mp4")
++                if stage == "rollback_failed":
++                    self.assertFalse((batch / "a.mp4").exists())
++                    self.assertEqual((self.project / "unclassified" / "a.mp4").read_bytes(), b"fixture-a.mp4")
++                else:
++                    self.assertEqual((batch / "a.mp4").read_bytes(), b"fixture-a.mp4")
++                    self.assertFalse((self.project / "unclassified" / "a.mp4").exists())
++
++                with self.resolved_project():
++                    result = PROMOTE.promote_batch(batch, self.workspace)
++                self.assertEqual(result["moved_count"], 2)
++                self.assertEqual(list(self.project.rglob(f"*{PROMOTE.PROMOTION_JOURNAL_SUFFIX}")), [])
++
+     def test_retry_after_success_returns_existing_result_without_duplication(self) -> None:
+         batch = self.make_batch("clip.mp4")
+         with self.resolved_project():
+diff --git a/tests/test_revision_draft_errors.py b/tests/test_revision_draft_errors.py
+new file mode 100644
+index 0000000..b7d800e
+--- /dev/null
++++ b/tests/test_revision_draft_errors.py
+@@ -0,0 +1,63 @@
++"""Failure isolation and private diagnostics for generated revision rules."""
++import json
++import logging
++from pathlib import Path
++import sys
++
++import pytest
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
++
++import llm
++from direct_video.generate import Generator
++from direct_video.revision_library import CATEGORIES
++
++
++@pytest.mark.parametrize(('first', 'reason'), [
++    ('gateway', 'model_failed'),
++    ('parse', 'model_json_invalid'),
++    ('field', 'model_json_invalid'),
++])
++def test_draft_failure_is_private_and_next_candidate_succeeds(tmp_path, caplog, first, reason):
++    # Test-Atom: draft failures retain public state and never expose model input/output.
++    secret = 'PRIVATE_REQUEST_AND_RAW_RESPONSE'
++    replies = iter([first, 'success'])
++
++    def model(**kwargs):
++        mode = next(replies)
++        if mode == 'gateway':
++            raise llm.LLMError(secret)
++        if mode == 'parse':
++            return secret
++        if mode == 'field':
++            return json.dumps({'rule': secret * 1001})
++        return json.dumps({'rule': '  有效规则  '}, ensure_ascii=False)
++
++    gen = Generator(tmp_path, model_call=model)
++    categories = list(dict.fromkeys(CATEGORIES.values()))[:2]
++    state = gen.library.rules_state()
++    state['issues'] = [{'category': category, 'text': secret} for category in categories for _ in range(3)]
++    gen.library.save_rules(state)
++    with caplog.at_level(logging.WARNING, logger='direct_video.revisions'):
++        gen.draft_rules()
++    failed, successful = gen.library.rules_state()['proposals']
++    assert (failed['status'], failed['text'], failed['failureCode']) == ('failed', None, 'model_failed')
++    assert (successful['status'], successful['text'], successful['failureCode']) == ('pending', '有效规则', None)
++    assert len(caplog.records) == 1
++    assert reason in caplog.text
++    assert secret not in caplog.text
++
++
++def test_unexpected_programming_error_is_not_swallowed(tmp_path):
++    # Test-Atom: unexpected defects remain visible to the caller.
++    def broken(**kwargs):
++        raise RuntimeError('unexpected')
++
++    gen = Generator(tmp_path, model_call=broken)
++    category = next(iter(CATEGORIES.values()))
++    state = gen.library.rules_state()
++    state['issues'] = [{'category': category, 'text': 'request'} for _ in range(3)]
++    gen.library.save_rules(state)
++    with pytest.raises(RuntimeError, match='unexpected'):
++        gen.draft_rules()
+diff --git a/tests/test_video_workflow_atomic_receipts.py b/tests/test_video_workflow_atomic_receipts.py
+new file mode 100644
+index 0000000..82ea9a3
+--- /dev/null
++++ b/tests/test_video_workflow_atomic_receipts.py
+@@ -0,0 +1,71 @@
++"""Atomic video receipts preserve readable prior state and file semantics."""
++import json
++from pathlib import Path
++from unittest.mock import patch
++
++import pytest
++
++from studio.video_workflow import VideoWorkflow
++from video_tools import video_candidate, video_subtitles
++import studio.video_workflow as video_workflow
++
++
++@pytest.mark.parametrize('module', [video_candidate, video_subtitles, video_workflow])
++def test_receipt_replace_failure_retry_and_symlink_permissions(tmp_path, module):
++    target = tmp_path / 'actual.json'
++    target.write_text('old receipt', encoding='utf-8')
++    target.chmod(0o640)
++    link = tmp_path / 'receipt.json'
++    link.symlink_to(target.name)
++    with patch('media.os.replace', side_effect=OSError('replace failed')):
++        with pytest.raises(OSError, match='replace failed'):
++            module._write_receipt(link, '新收据\n')
++    assert link.is_symlink() and link.read_text(encoding='utf-8') == 'old receipt'
++    assert sorted(p.name for p in tmp_path.iterdir()) == ['actual.json', 'receipt.json']
++    module._write_receipt(link, '新收据\n')
++    assert link.is_symlink() and target.read_bytes() == '新收据\n'.encode()
++    assert target.stat().st_mode & 0o777 == 0o640
++
++
++def test_candidate_history_failure_retry_and_bound(tmp_path):
++    class App:
++        def _video_json(self, root, name):
++            path = root / name
++            return json.loads(path.read_text()) if path.exists() else {}
++
++    workflow = VideoWorkflow(App())
++    workflow.editors = lambda: [{'id': 'openfilm', 'display_name': 'OpenFilm'}]
++    identity = {'photoProjectId': 'p'}
++    ctx = {'run': tmp_path, 'identity': identity, 'data': {'suggestions': []}}
++    history = tmp_path / 'studio-candidates.json'
++    rows = [{'identity': identity, 'editingMethod': 'other', 'editor': {'toolId': str(i)}} for i in range(13)]
++    old = json.dumps({'candidates': rows})
++    history.write_text(old)
++    def payload():
++        return {'candidate': {'identity': identity, 'status': 'candidate', 'publicCandidateId': 'new'}, 'progress': {}, 'preview_ref': '预览'}
++    with patch('media.os.replace', side_effect=OSError('replace failed')):
++        with pytest.raises(OSError, match='replace failed'):
++            workflow._record_candidate(ctx, {'public': {}}, payload(), editing_method='software_workflow', editor_id='openfilm')
++    assert history.read_text() == old
++    session = {'public': {}}
++    workflow._record_candidate(ctx, session, payload(), editing_method='software_workflow', editor_id='openfilm')
++    result = json.loads(history.read_text())
++    assert len(result['candidates']) == 12
++    assert result['candidates'][-1]['publicCandidateId'] == 'new'
++    assert result['previews']['new'] == '预览'
++    assert json.loads((tmp_path / 'studio-candidate.json').read_text())['candidate']['status'] == 'candidate'
++    assert session['public']['state'] == 'returned'
++
++
++def test_subtitle_sidecar_failure_then_retry(tmp_path):
++    descriptor = json.loads((Path(__file__).parent / 'fixtures/direct-narration-r131.json').read_text())
++    srt = tmp_path / 'subtitles.srt'
++    sidecar = srt.with_suffix('.frames.json')
++    sidecar.write_text('old sidecar')
++    with patch('media.os.replace', side_effect=OSError('replace failed')):
++        with pytest.raises(OSError, match='replace failed'):
++            video_subtitles.write_direct_subtitles(descriptor, srt, fps=30, total_frames=4276)
++    assert sidecar.read_text() == 'old sidecar'
++    cues = video_subtitles.write_direct_subtitles(descriptor, srt, fps=30, total_frames=4276)
++    raw = sidecar.read_text(encoding='utf-8')
++    assert raw.endswith('\n') and len(json.loads(raw)['cues']) == len(cues) == 45

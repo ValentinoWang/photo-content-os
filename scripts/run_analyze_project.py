@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from atomic_write import atomic_write_text
 import json
 import os
 import shlex
@@ -17,7 +18,6 @@ from runtime_paths import repository_root as _repository_root
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SYSTEM_ROOT = SCRIPT_DIR.parent
-REPOSITORY_ROOT = _repository_root(Path(__file__))
 if __package__:
     from .constants import (
         PROMPT_VERSION,
@@ -36,7 +36,7 @@ def run(command: list[str]) -> None:
     print("+ " + shlex.join(command))
     completed = subprocess.run(
         command,
-        cwd=REPOSITORY_ROOT,
+        cwd=_repository_root(Path(__file__)),
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -71,7 +71,7 @@ def apply_requested_tier(plan_path: Path, requested_tier: str) -> None:
             plan["audio_seconds_budget"] = 0 if requested_tier == "metadata" else plan.get("audio_seconds_budget", 0)
             plan.setdefault("reason_codes", []).append("requested_tier_ceiling")
     data["requested_tier"] = requested_tier
-    plan_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(plan_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def main() -> int:
@@ -94,7 +94,7 @@ def main() -> int:
     project = project_path(args.project_dir)
     outline = SYSTEM_ROOT / "docs" / "media-workflow.md"
     if outline.is_file():
-        run([sys.executable, script("check_outline_contract.py"), str(REPOSITORY_ROOT)])
+        run([sys.executable, script("check_outline_contract.py"), str(_repository_root(Path(__file__)))])
     if not is_inbox(project):
         run([sys.executable, script("intake/ensure_project_structure.py"), str(project)])
     run([sys.executable, script("media_ops/scan_media_manifest.py"), str(project)])

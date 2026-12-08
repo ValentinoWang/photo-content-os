@@ -8,6 +8,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import argparse
 import json
 import shutil
@@ -76,7 +77,7 @@ def append_merge_log(target_project: Path, moved: list[dict[str, object]]) -> No
                 reason=item.get("classification_reason", ""),
             )
         )
-    log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(log_path, "\n".join(lines) + "\n", encoding="utf-8")
 
 
 def apply_plan(

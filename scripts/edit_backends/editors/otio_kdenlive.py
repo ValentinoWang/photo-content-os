@@ -26,6 +26,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parents[2]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from atomic_write import atomic_write_text
 from edl_contract import EDLContractError  # noqa: E402
 from edl_contract import normalise_edl  # noqa: E402
 from creative.audio_plan import audio_operations, compile_audio_plan, gain_at, probe_audio_source  # noqa: E402
@@ -117,7 +118,7 @@ def read_json(path: Path) -> dict[str, Any]:
 
 def write_json(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def revision_basis_descriptor(
@@ -173,23 +174,6 @@ def parse_time_range(value: str) -> tuple[float, float]:
         raise ContractError(f"invalid clip time_range: {value!r}: {exc}") from exc
 
 
-def is_raw360(value: str) -> bool:
-    """Delegates to the shared media.is_raw360_path (see L-02 dedup).
-
-    This backend only ever has a candidate path string here (no full
-    manifest item), so it calls is_raw360_path rather than is_raw360_item.
-    Note this is a deliberate narrowing versus the previous implementation:
-    the old RAW360_TOKENS matched ".osv"/".lrf" and "不可直用"/"360原始" as
-    bare substrings anywhere in the string, which could misjudge an
-    unrelated file whose name or directory happened to contain those
-    characters. is_raw360_path matches extensions by exact suffix and path
-    tokens as whole, specific phrases instead. Since this is the one backend
-    that hard-fails the whole timeline generation on a raw-360 match (see
-    load_edl below), reducing false positives here is the safer default.
-    """
-    return is_raw360_path(value)
-
-
 def candidate_resource(candidate: str) -> str:
     """Return a Kdenlive/OTIO-friendly resource URL without losing Unicode."""
     source = Path(candidate).expanduser()
@@ -234,7 +218,7 @@ def load_edl(edl_path: Path, project_id: str, project_revision: int) -> tuple[di
         candidate = candidates[0].strip()
         if not candidate:
             raise ContractError(f"EDL clip #{index} has an empty candidate")
-        if is_raw360(candidate):
+        if is_raw360_path(candidate):
             raise ContractError(
                 f"EDL clip #{index} selects raw 360 media; export a reframed editable video before timeline generation"
             )
@@ -469,7 +453,7 @@ def prepare_edl_audio(edl: dict[str, Any], media_root: Path | None = None):
         def resolve(value):
             source = Path(value).expanduser()
             source = source.resolve() if source.is_absolute() else (root / source).resolve()
-            if is_raw360(str(source)) or not source.is_file():
+            if is_raw360_path(str(source)) or not source.is_file():
                 raise ContractError("audio_source_missing_or_raw360; select readable editable media")
             return str(source)
         for clip in normalized["clips"]:
@@ -576,7 +560,7 @@ def write_handoff_readme(path: Path, manifest: dict[str, Any]) -> None:
         lines.append(
             f"| {clip['slot']} | {clip['timeline_start_sec']:.3f} | {clip['duration_sec']:.3f} | {clip['candidate_file']} | {clip['caption']} |"
         )
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(path, "\n".join(lines) + "\n", encoding="utf-8")
 
 
 def generate_otio(args: argparse.Namespace) -> int:
@@ -932,7 +916,7 @@ def write_kdenlive_project(path: Path, otio_data: Any, project_id: str, project_
             ET.SubElement(transition, "property", {"name": name}).text = value
     wrap_kdenlive_document(root, tractor, playlist_ids, project_id, project_revision,
                            int(otio_data.duration().to_frames()))
-    path.write_text(ET.tostring(root, encoding="unicode") + "\n", encoding="utf-8")
+    atomic_write_text(path, ET.tostring(root, encoding="unicode") + "\n", encoding="utf-8")
     return count
 
 

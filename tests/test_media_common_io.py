@@ -4,6 +4,9 @@ import sys
 import json
 import os
 import pytest
+import time
+import builtins
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
@@ -22,8 +25,89 @@ def test_time_entry_points_preserve_local_and_utc_types(monkeypatch):
             return datetime(2026, 11, 28, 1, 2, 3, 456789, tzinfo=tz)
 
     monkeypatch.setattr(media, 'datetime', FixedDatetime)
-    assert jianying_roughcut.now_compact() == '20261128_010203'
+    assert jianying_roughcut.now_compact() == '20261128_090203'
     assert media_project_selection._now() == datetime(2026, 11, 28, 1, 2, 3, 456789, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize('host_tz', ['UTC', 'America/New_York', 'Asia/Shanghai'])
+@pytest.mark.parametrize('instant,expected', [
+    (datetime(2026, 1, 1, 15, 59, 59, tzinfo=timezone.utc), '20260101_235959'),
+    (datetime(2026, 1, 1, 16, 0, 0, tzinfo=timezone.utc), '20260102_000000'),
+    (datetime(2026, 1, 2, 0, 0, 0, tzinfo=timezone.utc), '20260102_080000'),
+])
+def test_compact_time_uses_shanghai_independent_of_host(monkeypatch, host_tz, instant, expected):
+    class FixedDatetime:
+        @staticmethod
+        def now(tz):
+            assert tz is timezone.utc
+            return instant
+    monkeypatch.setattr(media, 'datetime', FixedDatetime)
+    previous_tz = os.environ.get('TZ')
+    monkeypatch.setenv('TZ', host_tz)
+    time.tzset()
+    try:
+        assert media.local_now_compact() == expected
+    finally:
+        if previous_tz is None:
+            monkeypatch.delenv('TZ', raising=False)
+        else:
+            monkeypatch.setenv('TZ', previous_tz)
+        time.tzset()
+
+
+def test_still_preview_success_and_sips_fallback(tmp_path, monkeypatch):
+    from PIL import Image
+    source = tmp_path / 'input.png'
+    Image.new('RGB', (4, 4), 'red').save(source)
+    monkeypatch.setattr(media.shutil, 'which', lambda name: '/sips')
+    monkeypatch.setattr(media.subprocess, 'run', lambda *a, **kw: SimpleNamespace(returncode=1))
+    output = media.extract_still_frame_preview(source, tmp_path)[0]
+    with Image.open(output) as image:
+        assert image.format == 'JPEG'
+    def sips_success(cmd, **kwargs):
+        Path(cmd[-1]).write_bytes(b'new preview')
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(media.subprocess, 'run', sips_success)
+    assert media.extract_still_frame_preview(source, tmp_path) == [output]
+    assert output.read_bytes() == b'new preview'
+
+
+def test_still_preview_failures_do_not_return_stale_output(tmp_path, monkeypatch):
+    source = tmp_path / 'broken.png'
+    source.write_bytes(b'not an image')
+    old = tmp_path / 'frame_0001_image.jpg'
+    old.write_bytes(b'old')
+    monkeypatch.setattr(media.shutil, 'which', lambda name: None)
+    with pytest.raises(media.StillPreviewError, match='read or decode'):
+        media.extract_still_frame_preview(source, tmp_path)
+    assert old.read_bytes() == b'old'
+    original_import = builtins.__import__
+    def missing_pillow(name, *args, **kwargs):
+        if name == 'PIL':
+            raise ImportError('unavailable')
+        return original_import(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, '__import__', missing_pillow)
+    with pytest.raises(media.StillPreviewError, match='Pillow unavailable'):
+        media.extract_still_frame_preview(source, tmp_path)
+
+
+def test_still_preview_write_failure_and_callers_propagate(tmp_path, monkeypatch):
+    from PIL import Image
+    from media_ops import rename_media_file
+    from intake import plan_additions_merge
+    source = tmp_path / 'input.png'
+    Image.new('RGB', (4, 4)).save(source)
+    monkeypatch.setattr(media.shutil, 'which', lambda name: None)
+    def fail_save(*args, **kwargs):
+        raise PermissionError('denied')
+    monkeypatch.setattr(Image.Image, 'save', fail_save)
+    with pytest.raises(media.StillPreviewError, match='write failed'):
+        media.extract_still_frame_preview(source, tmp_path)
+    with pytest.raises(media.StillPreviewError):
+        rename_media_file.extract_content_frames(tmp_path, source)
+    with pytest.raises(media.StillPreviewError):
+        plan_additions_merge.visual_media_classification(source, tmp_path, {'media_type': 'image', 'media_id': 'sample'})
+    assert plan_additions_merge.visual_media_classification(source, tmp_path, {'media_type': 'other'})['frames'] == []
 
 
 def test_shared_writers_support_format_random_name_fsync_and_mode(tmp_path, monkeypatch):

@@ -8,6 +8,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import argparse
 import json
 import re
@@ -354,8 +355,8 @@ def write_plan(plan: dict[str, object], additions_dir: Path) -> tuple[Path, Path
     json_path = output_dir / "additions-merge-plan.json"
     md_path = output_dir / "additions-merge-plan.md"
     prompt_path = output_dir / "additions-llm-review-prompt.md"
-    json_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
-    prompt_path.write_text(llm_review_prompt(plan), encoding="utf-8")
+    atomic_write_text(json_path, json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(prompt_path, llm_review_prompt(plan), encoding="utf-8")
 
     lines = [
         "# additions素材合并计划",
@@ -394,7 +395,7 @@ def write_plan(plan: dict[str, object], additions_dir: Path) -> tuple[Path, Path
             )
     else:
         lines.extend(["## 合并明细", "", "没有发现可合并的媒体文件。"])
-    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(md_path, "\n".join(lines) + "\n", encoding="utf-8")
     return json_path, md_path, prompt_path
 
 

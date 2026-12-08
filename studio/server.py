@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import importlib.util
+import logging
 import mimetypes
 import os
 import math
@@ -60,6 +61,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from media_ops.media_project_selection import SelectionError, StudioConfirmationStore
+from scripts.atomic_write import atomic_write_text
 from scripts.media import write_json_atomic
 from studio.direct.handoff_contract import selection_root
 from studio.media_review import MediaReview
@@ -67,6 +69,7 @@ from studio.review_jobs import ReviewJobs
 from music_library.errors import MusicError
 
 from studio.ai_patch import AIPatchError, generate_patch  # type: ignore  # noqa: E402
+from studio.logging_setup import ensure_logging_configured  # type: ignore  # noqa: E402
 from studio.settings.analysis_budget import AnalysisBudgetError, AnalysisBudgetStore  # type: ignore  # noqa: E402
 from studio.api_contract import is_registered_route, is_roughcut_route, route_inventory  # type: ignore  # noqa: E402
 from studio.settings.archive_location_config import (  # type: ignore  # noqa: E402
@@ -108,6 +111,9 @@ from intake.asset_library_index import (  # type: ignore  # noqa: E402
     query_assets,
 )
 
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _inbox_batch_planner() -> object:
@@ -1144,7 +1150,7 @@ class StudioApplication:
                         },
                     }
                     receipt_path = target.parent / "concat-return-receipt.json"
-                    receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    atomic_write_text(receipt_path, json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                     self._json(HTTPStatus.OK, {"ok": True, "receipt": receipt, "receiptPath": str(receipt_path)})
                 except (ProjectStoreError, ValueError, OSError, json.JSONDecodeError) as exc:
                     self._handle_error(exc)
@@ -1778,6 +1784,7 @@ def serve(
 ) -> ThreadingHTTPServer:
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("Photo Content OS Studio only supports loopback hosts")
+    ensure_logging_configured()
     application = StudioApplication(
         ProjectStore(state_dir),
         model_provider_store=model_provider_store,
@@ -1796,6 +1803,7 @@ def serve(
     actual_host, actual_port = server.server_address[:2]
     url_host = "127.0.0.1" if actual_host in {"0.0.0.0", "::"} else actual_host
     url = f"http://{url_host}:{actual_port}/"
+    LOGGER.info("Studio listening on %s (state_dir=%s)", url, state_dir)
     application.video_workflow.origin = url.rstrip('/')
     original_close = server.server_close
     def close_owned_sessions():

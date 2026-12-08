@@ -1,0 +1,18 @@
+{
+  "odw": "full",
+  "mode": "full",
+  "created_at": 1796630613,
+  "orchestrator_session_id": "c3e71002-1207-4e55-9a02-7f4b2d8e0202",
+  "triage": null,
+  "skip_analysis": "探针已给出全部问题的 file:line（probe-findings-by-wave.md）与循环成员，每条规则的修法由用户 2026-12-07 给定；第 4 步 sol 拆单时逐条读代码确认，无需四问梳理",
+  "analysis": null,
+  "converged": true,
+  "gate": "pass",
+  "review_rounds": 1,
+  "threads": {
+    "plan": "01a24f8b-1c7a-7fd0-b890-b7563a149c96",
+    "review": [
+      "01a250b1-9ea0-7d22-8bac-72acaf2a7dbc"
+    ]
+  }
+}

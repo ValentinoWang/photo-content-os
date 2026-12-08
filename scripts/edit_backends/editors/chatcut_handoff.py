@@ -13,11 +13,18 @@ SYSTEM = Path(__file__).resolve().parents[3]
 for directory in (SYSTEM, SYSTEM / "scripts"):
     if str(directory) not in sys.path:
         sys.path.insert(0, str(directory))
+from atomic_write import atomic_write_text
 from studio.settings.chatcut_mcp import LocalMcpSession
-from media import file_sha256
+from media import file_sha256, write_text_atomic
 from creative.audio_plan import audio_operations, UNVERIFIED_AUDIO
 from edit_backends.editors.kdenlive_render import plan_ranges, probe_media
 from edit_backends.precut import executable_cuts
+
+
+def _write_receipt(path: Path, text: str) -> None:
+    target = path.resolve()
+    write_text_atomic(target, text, create_parent=False, fsync=True, cleanup="error",
+                      mode=target.stat().st_mode if target.exists() else None)
 
 
 def schema_digest(schema: dict) -> str:
@@ -46,7 +53,7 @@ def prepare_package(*, source: Path, subtitles: Path, animations: list[Path], su
     executable = executable_cuts(raw)
     precut = {**raw, "suggestions": executable}
     precut_path = output_dir / "precut_suggestions.json"
-    precut_path.write_text(json.dumps(precut, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(precut_path, json.dumps(precut, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     entries = []
     for role, original in sources:
         digest = file_sha256(original)
@@ -63,7 +70,7 @@ def prepare_package(*, source: Path, subtitles: Path, animations: list[Path], su
     operations = audio_operations(raw)
     if operations:
         manifest.update(audio_operations=operations, status="audio_unverified", message=UNVERIFIED_AUDIO)
-    (output_dir / "handoff.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_receipt(output_dir / "handoff.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
     return manifest
 
 
@@ -120,7 +127,7 @@ def execute_handoff(package: Path, *, adapter: dict | None = None, live: bool = 
             with session_factory() as session:
                 tools = session.list_tools()
                 result["connection_verified"] = True
-                (package / "tools.json").write_text(json.dumps(tools, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                _write_receipt(package / "tools.json", json.dumps(tools, ensure_ascii=False, indent=2) + "\n")
                 by_name = {tool["name"]: tool for tool in tools}
                 if not adapter:
                     result.update(status="schema_adapter_required", reason="no_verified_tool_bindings")
@@ -146,7 +153,7 @@ def execute_handoff(package: Path, *, adapter: dict | None = None, live: bool = 
                         validate_arguments(by_name[binding["name"]]["inputSchema"], arguments)
                         results[phase] = session.call_tool(binding["name"], arguments)
                     # Editor outputs remain local candidates; no cloud or adoption here.
-                    (package / "mcp-results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    _write_receipt(package / "mcp-results.json", json.dumps(results, ensure_ascii=False, indent=2) + "\n")
                     result.update(status="candidate", message=None)
         except Exception as exc:
             result.update(status="failed" if result["connection_verified"] else "awaiting_chatcut_login",
@@ -154,7 +161,7 @@ def execute_handoff(package: Path, *, adapter: dict | None = None, live: bool = 
     for item in manifest["files"]:
         if file_sha256(package / item["path"]) != item["sha256"]:
             result.update(status="failed", reason="handoff_input_changed")
-    (package / "handoff-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_receipt(package / "handoff-result.json", json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     return result
 
 

@@ -1,5 +1,7 @@
 """Style selection, persisted draft and low-resolution shot clip contracts."""
 
+from studio.direct.job_schema import _direct_job_schema
+
 if __package__:
     from ..constants import (
         COLUMN_FIELDS,
@@ -82,7 +84,6 @@ def operation_contract(operation, spec):
             operation['requestBody']['content']['application/json']['schema'] = schema
             operation['description'] = 'Loopback, same-origin and CSRF protected. Trimmed text must be nonblank. Busy drafts return 409 draft_busy.'
     if name == 'getDirectStyles':
-        from studio.api_contract import _direct_job_schema
         properties = {'projectId': {'type': 'string'}, 'jobId': {'type': 'string'}, 'title': {'type': 'string'},
                       'createdAt': {'type': 'string'}, 'posterUrl': {'type': ['string', 'null']},
                       'design': {'type': 'object', 'required': ['palette', 'typeScale', 'motionRules', 'banned', 'motionSummary', 'bannedShort'],

@@ -9,6 +9,7 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text, atomic_write_stream
 import json
 import math
 import re
@@ -16,12 +17,50 @@ import shutil
 import subprocess
 import wave
 import sys
+from collections.abc import Mapping
 from fractions import Fraction
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 import yaml
+
+from creative.schemas import (
+    AlignedEventMatch,
+    AudioEventMeta,
+    AudioMetrics,
+    BgmStructure,
+    BriefFitResult,
+    CompactVersionContext,
+    CreativeReview,
+    DependencyStatus,
+    Ebur128Stats,
+    FFprobeResult,
+    FrameStats,
+    ImageMetrics,
+    JsonObject,
+    OutputCheckReport,
+    OutputReviewMetrics,
+    OutputReviewResult,
+    RecommendationResult,
+    RhythmDiagnostics,
+    RhythmEditSuggestion,
+    RhythmReviewPoint,
+    RhythmScores,
+    RhythmSyncComparisonReport,
+    RhythmSyncVersionReport,
+    ScoreDimensionDetail,
+    SilenceSpan,
+    TimelineEvent,
+    TimingEditNode,
+    VersionReview,
+    VisualEventMeta,
+    VlmSemanticReview,
+    VolumeDetectStats,
+)
+if TYPE_CHECKING:
+    from PIL import Image as PILImage
+    from PIL.PyAccess import PyAccess
 
 from llm import LLMError, creator_context_block, load_creator_context, parse_json_response, public_llm_error, generate_text
 from media import directory_slug, OUTPUT_REVIEW_SAMPLING, now_iso, timestamp_label, file_sha256
@@ -99,7 +138,7 @@ class ProjectContext:
     target_platforms: list[str]
     project_goal: str
     notes: list[str]
-    creator_context: dict[str, Any] = field(default_factory=dict)
+    creator_context: JsonObject = field(default_factory=dict)
 
 
 
@@ -139,7 +178,7 @@ def run_process(args: list[str], *, check: bool = False) -> subprocess.Completed
     return result
 
 
-def check_dependencies() -> dict[str, Any]:
+def check_dependencies() -> DependencyStatus:
     ffmpeg = shutil.which("ffmpeg")
     ffprobe = shutil.which("ffprobe")
     errors = []
@@ -155,7 +194,7 @@ def check_dependencies() -> dict[str, Any]:
     }
 
 
-def parse_rate(value: Any) -> float | None:
+def parse_rate(value: object) -> float | None:
     if not isinstance(value, str) or not value:
         return None
     if "/" in value:
@@ -171,7 +210,7 @@ def parse_rate(value: Any) -> float | None:
         return None
 
 
-def int_or_none(value: Any) -> int | None:
+def int_or_none(value: object) -> int | None:
     try:
         if value is None or value == "":
             return None
@@ -180,7 +219,7 @@ def int_or_none(value: Any) -> int | None:
         return None
 
 
-def float_or_none(value: Any) -> float | None:
+def float_or_none(value: object) -> float | None:
     try:
         if value is None or value == "":
             return None
@@ -189,7 +228,7 @@ def float_or_none(value: Any) -> float | None:
         return None
 
 
-def run_ffprobe(path: Path) -> dict[str, Any]:
+def run_ffprobe(path: Path) -> FFprobeResult:
     result = run_process(
         [
             "ffprobe",
@@ -261,15 +300,15 @@ def read_srt_cues(path: Path) -> list[tuple[float, float, str]]:
 
 
 def check_output_video(
-    path: Path, *, original_hashes: dict[Path, str] | None = None,
+    path: Path, *, original_hashes: Mapping[Path, str] | None = None,
     subtitles: Path | None = None, expected_duration: float | None = None,
     expected_frames: int | None = None, expected_fps: float | None = None,
     expected_dimensions: tuple[int, int] | None = None, expected_tracks: tuple[int, int] | None = None,
-) -> dict[str, Any]:
+) -> OutputCheckReport:
     """Read-only deterministic checks. Missing input evidence remains unknown."""
     checks = []
 
-    def record(name: str, errors: list[str], *, unknown: bool = False, **details: Any) -> None:
+    def record(name: str, errors: list[str], *, unknown: bool = False, **details: object) -> None:
         checks.append({"check": name, "status": "unknown" if unknown else ("failed" if errors else "passed"),
                        "error_codes": errors, "details": details})
 
@@ -366,7 +405,7 @@ def check_output_video(
     return finish()
 
 
-def check_pipeline_manifest(path: Path, *, expected_output: Path | None = None) -> dict[str, Any]:
+def check_pipeline_manifest(path: Path, *, expected_output: Path | None = None) -> OutputCheckReport:
     """Validate producer hashes and expected timing before checking a candidate."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -492,7 +531,7 @@ def extract_scene_change_frames(video_path: Path, output_dir: Path, max_frames: 
     return sorted(output_dir.glob("scene_*.jpg"))
 
 
-def load_image(path: Path) -> Any:
+def load_image(path: Path) -> PILImage.Image:
     try:
         from PIL import Image
     except Exception as exc:
@@ -531,7 +570,7 @@ def build_contact_sheet(frames: list[Path], output: Path, *, label_prefix: str) 
     return output
 
 
-def edge_border_sizes(pixels: Any, width: int, height: int) -> tuple[int, int, int, int, float]:
+def edge_border_sizes(pixels: PyAccess, width: int, height: int) -> tuple[int, int, int, int, float]:
     black = [
         [all(channel < BLACK_THRESHOLD for channel in pixels[x, y]) for x in range(width)]
         for y in range(height)
@@ -556,7 +595,7 @@ def edge_border_sizes(pixels: Any, width: int, height: int) -> tuple[int, int, i
     return top, bottom, left, right, content_ratio
 
 
-def frame_stats(frame: Path) -> dict[str, Any]:
+def frame_stats(frame: Path) -> FrameStats:
     image = load_image(frame)
     width, height = image.size
     pixels = image.load()
@@ -599,7 +638,7 @@ def median(values: list[float]) -> float:
     return (ordered[middle - 1] + ordered[middle]) / 2
 
 
-def compute_image_metrics(frames: list[Path], probe: dict[str, Any]) -> dict[str, Any]:
+def compute_image_metrics(frames: list[Path], probe: FFprobeResult) -> ImageMetrics:
     stats = [frame_stats(frame) for frame in frames]
     if not stats:
         return {
@@ -661,7 +700,7 @@ def compute_image_metrics(frames: list[Path], probe: dict[str, Any]) -> dict[str
     }
 
 
-def parse_volumedetect(stderr: str) -> dict[str, Any]:
+def parse_volumedetect(stderr: str) -> VolumeDetectStats:
     mean = re.search(r"mean_volume:\s*([-0-9.]+)\s*dB", stderr)
     max_volume = re.search(r"max_volume:\s*([-0-9.]+)\s*dB", stderr)
     return {
@@ -670,7 +709,7 @@ def parse_volumedetect(stderr: str) -> dict[str, Any]:
     }
 
 
-def parse_ebur128(stderr: str) -> dict[str, Any]:
+def parse_ebur128(stderr: str) -> Ebur128Stats:
     integrated_matches = re.findall(r"I:\s*([-0-9.]+)\s*LUFS", stderr)
     lra_matches = re.findall(r"LRA:\s*([-0-9.]+)\s*LU", stderr)
     peak_matches = re.findall(r"Peak:\s*([-0-9.]+)\s*dBFS", stderr)
@@ -681,7 +720,7 @@ def parse_ebur128(stderr: str) -> dict[str, Any]:
     }
 
 
-def parse_silencedetect(stderr: str) -> list[dict[str, float]]:
+def parse_silencedetect(stderr: str) -> list[SilenceSpan]:
     starts = [float(value) for value in re.findall(r"silence_start:\s*([-0-9.]+)", stderr)]
     ends = [
         (float(end), float(duration))
@@ -719,7 +758,7 @@ def extract_audio_wav(video_path: Path, wav_path: Path) -> bool:
     return result.returncode == 0 and wav_path.exists() and wav_path.stat().st_size > 0
 
 
-def compute_bgm_structure(wav_path: Path) -> dict[str, Any]:
+def compute_bgm_structure(wav_path: Path) -> BgmStructure:
     if not wav_path.exists():
         return {"estimated_bpm": None, "bpm_confidence": "low", "energy_curve": [], "high_energy_segments": []}
     with wave.open(str(wav_path), "rb") as handle:
@@ -777,7 +816,7 @@ def compute_bgm_structure(wav_path: Path) -> dict[str, Any]:
     }
 
 
-def compute_audio_metrics(video_path: Path, probe: dict[str, Any], output_dir: Path) -> dict[str, Any]:
+def compute_audio_metrics(video_path: Path, probe: FFprobeResult, output_dir: Path) -> AudioMetrics:
     if not probe.get("has_audio"):
         return {
             "has_audio": False,
@@ -886,7 +925,7 @@ def estimate_bpm_from_times(times: list[float]) -> tuple[float | None, str]:
     return round(bpm, 3), confidence
 
 
-def detect_audio_events(wav_path: Path, duration: float) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def detect_audio_events(wav_path: Path, duration: float) -> tuple[list[TimelineEvent], AudioEventMeta]:
     frame_rate, samples = read_wav_samples(wav_path)
     if not frame_rate or not samples:
         return [], {"estimated_bpm": None, "bpm_confidence": "low", "method": "wav_missing"}
@@ -1011,7 +1050,7 @@ def extract_motion_frames(video_path: Path, output_dir: Path, *, fps: float = MO
     return sorted(output_dir.glob("motion_*.jpg"))
 
 
-def mean_abs_gray_diff(prev: Any, curr: Any, *, roi: tuple[float, float, float, float] | None = None) -> float:
+def mean_abs_gray_diff(prev: PILImage.Image, curr: PILImage.Image, *, roi: tuple[float, float, float, float] | None = None) -> float:
     from PIL import ImageChops, ImageStat
 
     prev_gray = prev.convert("L")
@@ -1028,7 +1067,7 @@ def mean_abs_gray_diff(prev: Any, curr: Any, *, roi: tuple[float, float, float, 
     return float(ImageStat.Stat(diff).mean[0]) / 255.0
 
 
-def detect_scene_cut_events(video_path: Path, max_events: int = 120) -> list[dict[str, Any]]:
+def detect_scene_cut_events(video_path: Path, max_events: int = 120) -> list[TimelineEvent]:
     result = run_process(
         [
             "ffmpeg",
@@ -1074,9 +1113,9 @@ def detect_scene_cut_events(video_path: Path, max_events: int = 120) -> list[dic
 def detect_visual_events(
     video_path: Path,
     version_dir: Path,
-    probe: dict[str, Any],
-    video_metrics: dict[str, Any],
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    probe: FFprobeResult,
+    video_metrics: ImageMetrics,
+) -> tuple[list[TimelineEvent], VisualEventMeta]:
     events = detect_scene_cut_events(video_path)
     next_id = len(events) + 1
     motion_frames = extract_motion_frames(video_path, version_dir / "rhythm_motion_frames")
@@ -1217,7 +1256,7 @@ def alignment_score(delta: float, tolerance: float) -> float:
     return math.exp(-((delta**2) / (2 * sigma**2)))
 
 
-def align_audio_visual_events(audio_events: list[dict[str, Any]], visual_events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def align_audio_visual_events(audio_events: list[TimelineEvent], visual_events: list[TimelineEvent]) -> list[AlignedEventMatch]:
     candidates: list[tuple[float, float, dict[str, Any], dict[str, Any], float, float]] = []
     for visual in visual_events:
         visual_time = float(visual["time"])
@@ -1268,7 +1307,7 @@ def ratio_score(numerator: int, denominator: int) -> float:
     return round(numerator / denominator, 4) if denominator else 0.0
 
 
-def periodicity_score(step_events: list[dict[str, Any]], bpm: float | None) -> float:
+def periodicity_score(step_events: list[TimelineEvent], bpm: float | None) -> float:
     if len(step_events) < 3:
         return 0.0
     times = [float(event["time"]) for event in step_events]
@@ -1292,8 +1331,8 @@ def periodicity_score(step_events: list[dict[str, Any]], bpm: float | None) -> f
 
 def compute_dimension_score(
     visual_type: str,
-    matches: list[dict[str, Any]],
-    visual_events: list[dict[str, Any]],
+    matches: list[AlignedEventMatch],
+    visual_events: list[TimelineEvent],
 ) -> float:
     typed_visuals = [event for event in visual_events if event.get("type") == visual_type]
     if not typed_visuals:
@@ -1311,7 +1350,7 @@ def compute_dimension_score(
     return round(clamp01(score), 4)
 
 
-def compute_fixability_score(matches: list[dict[str, Any]]) -> tuple[float, str]:
+def compute_fixability_score(matches: list[AlignedEventMatch]) -> tuple[float, str]:
     deltas = [float(match["delta_sec"]) for match in matches]
     if len(deltas) < 2:
         return 0.0, "unknown"
@@ -1324,7 +1363,7 @@ def compute_fixability_score(matches: list[dict[str, Any]]) -> tuple[float, str]
     return 0.28, "low"
 
 
-def profile_dimension_value(key: str, dimensions: dict[str, float]) -> float:
+def profile_dimension_value(key: str, dimensions: Mapping[str, float]) -> float:
     aliases = {
         "global_motion_rhythm": "motion_sync",
         "structural_match": "motion_sync",
@@ -1344,13 +1383,13 @@ def profile_dimension_value(key: str, dimensions: dict[str, float]) -> float:
 def score_rhythm_sync(
     *,
     profile: str,
-    audio_events: list[dict[str, Any]],
-    visual_events: list[dict[str, Any]],
-    matches: list[dict[str, Any]],
-    probe: dict[str, Any],
+    audio_events: list[TimelineEvent],
+    visual_events: list[TimelineEvent],
+    matches: list[AlignedEventMatch],
+    probe: FFprobeResult,
     risk_flags: list[str],
-    audio_meta: dict[str, Any],
-) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    audio_meta: AudioEventMeta,
+) -> tuple[RhythmScores, RhythmDiagnostics, list[RhythmReviewPoint], list[RhythmEditSuggestion]]:
     step_events = [event for event in visual_events if event.get("type") == "step_motion_peak_proxy"]
     scene_events = [event for event in visual_events if event.get("type") == "scene_cut"]
     motion_events = [event for event in visual_events if event.get("type") == "global_motion_peak"]
@@ -1449,9 +1488,9 @@ def score_rhythm_sync(
 
 
 def nearest_audio_event(
-    visual_event: dict[str, Any],
-    audio_events: list[dict[str, Any]],
-) -> tuple[dict[str, Any] | None, float | None]:
+    visual_event: TimelineEvent,
+    audio_events: list[TimelineEvent],
+) -> tuple[TimelineEvent | None, float | None]:
     allowed = allowed_audio_event_types(str(visual_event.get("type")))
     candidates = [event for event in audio_events if event.get("type") in allowed]
     if not candidates:
@@ -1462,13 +1501,13 @@ def nearest_audio_event(
 
 
 def build_edit_suggestions(
-    visual_events: list[dict[str, Any]],
-    audio_events: list[dict[str, Any]],
-    matches: list[dict[str, Any]],
-    diagnostics: dict[str, Any],
-    scores: dict[str, Any],
+    visual_events: list[TimelineEvent],
+    audio_events: list[TimelineEvent],
+    matches: list[AlignedEventMatch],
+    diagnostics: RhythmDiagnostics,
+    scores: RhythmScores,
     risk_flags: list[str],
-) -> list[dict[str, Any]]:
+) -> list[RhythmEditSuggestion]:
     suggestions: list[dict[str, Any]] = []
     median_delta = diagnostics.get("median_delta_sec")
     mad_delta = diagnostics.get("mad_delta_sec")
@@ -1542,10 +1581,10 @@ def build_edit_suggestions(
 
 
 def build_timing_edit_path(
-    visual_events: list[dict[str, Any]],
-    audio_events: list[dict[str, Any]],
-    matches: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+    visual_events: list[TimelineEvent],
+    audio_events: list[TimelineEvent],
+    matches: list[AlignedEventMatch],
+) -> list[TimingEditNode]:
     match_by_visual = {str(match["visual_event_id"]): match for match in matches}
     candidates: list[dict[str, Any]] = []
     for event in visual_events:
@@ -1603,11 +1642,11 @@ def build_timing_edit_path(
 
 
 def build_rhythm_review_points(
-    visual_events: list[dict[str, Any]],
-    matches: list[dict[str, Any]],
-    scores: dict[str, Any],
-    diagnostics: dict[str, Any],
-) -> list[dict[str, Any]]:
+    visual_events: list[TimelineEvent],
+    matches: list[AlignedEventMatch],
+    scores: RhythmScores,
+    diagnostics: RhythmDiagnostics,
+) -> list[RhythmReviewPoint]:
     points: list[dict[str, Any]] = []
     strongest_matches = sorted(matches, key=lambda item: (float(item.get("alignment_score") or 0.0), -float(item.get("abs_delta_sec") or 0.0)), reverse=True)[:5]
     for match in strongest_matches:
@@ -1664,7 +1703,7 @@ def build_rhythm_review_points(
     return deduped[:12]
 
 
-def extract_rhythm_review_frames(video_path: Path, review_points: list[dict[str, Any]], output_dir: Path) -> list[str]:
+def extract_rhythm_review_frames(video_path: Path, review_points: list[RhythmReviewPoint], output_dir: Path) -> list[str]:
     output_dir.mkdir(parents=True, exist_ok=True)
     for old in output_dir.glob("review_*.jpg"):
         old.unlink()
@@ -1697,7 +1736,7 @@ def extract_rhythm_review_frames(video_path: Path, review_points: list[dict[str,
     return paths
 
 
-def evaluate_brief_fit(brief: Path | None, script: Path | None, publish_pack: Path | None) -> dict[str, Any]:
+def evaluate_brief_fit(brief: Path | None, script: Path | None, publish_pack: Path | None) -> BriefFitResult:
     available = [path for path in [brief, script, publish_pack] if path and path.exists() and path.stat().st_size > 0]
     if not available:
         return {
@@ -1779,7 +1818,7 @@ def load_project_context(project_root: Path | None) -> ProjectContext:
     return ProjectContext(project_root=project_root, target_platforms=platforms, project_goal=goal, notes=notes, creator_context=profile)
 
 
-def load_bgm_review(video_path: Path, bgm_review_dir: Path | None) -> dict[str, Any] | None:
+def load_bgm_review(video_path: Path, bgm_review_dir: Path | None) -> JsonObject | None:
     if not bgm_review_dir:
         return None
     candidates = [
@@ -1798,7 +1837,7 @@ def load_bgm_review(video_path: Path, bgm_review_dir: Path | None) -> dict[str, 
     return None
 
 
-def score_from_ratio(value: Any) -> int | None:
+def score_from_ratio(value: object) -> int | None:
     if not isinstance(value, (int, float)):
         return None
     return max(0, min(100, int(round(float(value) * 100))))
@@ -1824,7 +1863,7 @@ def infer_narrative_tags(name: str) -> list[str]:
     return tags
 
 
-def platform_format_score(probe: dict[str, Any], context: ProjectContext, tags: list[str]) -> dict[str, Any]:
+def platform_format_score(probe: FFprobeResult, context: ProjectContext, tags: list[str]) -> ScoreDimensionDetail:
     width = int(probe.get("width") or 0)
     height = int(probe.get("height") or 0)
     if not width or not height:
@@ -1865,7 +1904,7 @@ def platform_format_score(probe: dict[str, Any], context: ProjectContext, tags: 
     }
 
 
-def composition_score(video_metrics: dict[str, Any]) -> dict[str, Any]:
+def composition_score(video_metrics: ImageMetrics) -> ScoreDimensionDetail:
     score = 80
     notes: list[str] = []
     short_side = video_metrics.get("short_side")
@@ -1889,7 +1928,7 @@ def composition_score(video_metrics: dict[str, Any]) -> dict[str, Any]:
     return {"score": max(0, min(100, score)), "notes": notes}
 
 
-def hook_score(bgm_review: dict[str, Any] | None) -> dict[str, Any]:
+def hook_score(bgm_review: JsonObject | None) -> ScoreDimensionDetail:
     if not bgm_review:
         return {"score": None, "notes": ["未提供 BGM/时间轴审阅报告，无法判断开头钩子信号。"]}
     visual = bgm_review.get("visual", {})
@@ -1915,7 +1954,7 @@ def hook_score(bgm_review: dict[str, Any] | None) -> dict[str, Any]:
     return {"score": max(0, min(100, score)), "early_event_count": len(early_events), "notes": notes}
 
 
-def rhythm_score(bgm_review: dict[str, Any] | None) -> dict[str, Any]:
+def rhythm_score(bgm_review: JsonObject | None) -> ScoreDimensionDetail:
     if not bgm_review:
         return {"score": None, "notes": ["未提供 BGM/卡点审阅报告。"]}
     step_alignment = bgm_review.get("step_alignment", {})
@@ -1949,7 +1988,7 @@ def rhythm_score(bgm_review: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def topic_strategy_score(version_name: str, context: ProjectContext, tags: list[str]) -> dict[str, Any]:
+def topic_strategy_score(version_name: str, context: ProjectContext, tags: list[str]) -> ScoreDimensionDetail:
     score = 50
     notes: list[str] = []
     if "trend_remake" in tags:
@@ -1967,7 +2006,7 @@ def topic_strategy_score(version_name: str, context: ProjectContext, tags: list[
     return {"score": max(0, min(100, score)), "tags": tags, "notes": notes, "confidence": "low"}
 
 
-def person_state_review(tags: list[str]) -> dict[str, Any]:
+def person_state_review(tags: list[str]) -> ScoreDimensionDetail:
     expected: list[str] = []
     if "single_subject" in tags:
         expected.append("确认单一主体是否清楚、状态是否自然、有无可持续观看的动作线。")
@@ -1985,11 +2024,11 @@ def person_state_review(tags: list[str]) -> dict[str, Any]:
 def creative_review_for_version(
     *,
     version_name: str,
-    probe: dict[str, Any],
-    video_metrics: dict[str, Any],
-    bgm_review: dict[str, Any] | None,
+    probe: FFprobeResult,
+    video_metrics: ImageMetrics,
+    bgm_review: JsonObject | None,
     context: ProjectContext,
-) -> dict[str, Any]:
+) -> CreativeReview:
     tags = infer_narrative_tags(version_name)
     dimensions = {
         "topic_strategy": topic_strategy_score(version_name, context, tags),
@@ -2033,7 +2072,7 @@ def creative_review_for_version(
     }
 
 
-def compact_version_context(versions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def compact_version_context(versions: list[VersionReview]) -> list[CompactVersionContext]:
     rows: list[dict[str, Any]] = []
     for index, version in enumerate(versions, start=1):
         creative = version.get("creative_review", {})
@@ -2074,7 +2113,7 @@ def review_creator_context_block(context: ProjectContext) -> str:
     return "项目未提供账号人设资料；不得自行猜测。"
 
 
-def vlm_review_user_prompt(context: ProjectContext, versions: list[dict[str, Any]]) -> str:
+def vlm_review_user_prompt(context: ProjectContext, versions: list[VersionReview]) -> str:
     payload = {
         "schema_version": VLM_SCHEMA_VERSION,
         "project_goal": context.project_goal,
@@ -2117,13 +2156,13 @@ def vlm_review_user_prompt(context: ProjectContext, versions: list[dict[str, Any
 
 def run_vlm_semantic_review(
     *,
-    versions: list[dict[str, Any]],
+    versions: list[VersionReview],
     context: ProjectContext,
     output_dir: Path,
     model: str | None,
     reasoning_effort: str | None,
     provider: str | None,
-) -> dict[str, Any]:
+) -> VlmSemanticReview:
     image_paths = [
         Path(version.get("artifacts", {}).get("contact_sheet", ""))
         for version in versions
@@ -2138,7 +2177,8 @@ def run_vlm_semantic_review(
         }
     output_dir.mkdir(parents=True, exist_ok=True)
     prompt_path = output_dir / "vlm-semantic-prompt.json"
-    prompt_path.write_text(
+    atomic_write_text(
+        prompt_path,
         json.dumps(
             {
                 "system_prompt": vlm_review_system_prompt(),
@@ -2161,7 +2201,7 @@ def run_vlm_semantic_review(
             provider=provider,
         )
         raw_path = output_dir / "vlm-semantic-raw.md"
-        raw_path.write_text(text + "\n", encoding="utf-8")
+        atomic_write_text(raw_path, text + "\n", encoding="utf-8")
         data = parse_json_response(text, salvage=True, require=dict)
     except (LLMError, json.JSONDecodeError, ValueError) as exc:
         return {
@@ -2175,12 +2215,12 @@ def run_vlm_semantic_review(
     data["status"] = "success"
     data["prompt_path"] = str(prompt_path)
     json_path = output_dir / "vlm-semantic-review.json"
-    json_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(json_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     write_vlm_semantic_markdown(output_dir / "vlm-semantic-review.md", data)
     return data
 
 
-def numeric_score(value: Any) -> float | None:
+def numeric_score(value: object) -> float | None:
     if isinstance(value, (int, float)):
         return max(0.0, min(100.0, float(value)))
     try:
@@ -2189,7 +2229,7 @@ def numeric_score(value: Any) -> float | None:
         return None
 
 
-def apply_vlm_semantic_review(versions: list[dict[str, Any]], vlm_review: dict[str, Any] | None) -> None:
+def apply_vlm_semantic_review(versions: list[VersionReview], vlm_review: VlmSemanticReview | None) -> None:
     if not vlm_review:
         return
     review_status = str(vlm_review.get("status") or "unavailable")
@@ -2252,7 +2292,7 @@ def apply_vlm_semantic_review(versions: list[dict[str, Any]], vlm_review: dict[s
             }
 
 
-def write_vlm_semantic_markdown(path: Path, review: dict[str, Any]) -> None:
+def write_vlm_semantic_markdown(path: Path, review: VlmSemanticReview) -> None:
     lines = [
         "# VLM 语义审阅",
         "",
@@ -2278,10 +2318,10 @@ def write_vlm_semantic_markdown(path: Path, review: dict[str, Any]) -> None:
     lines.extend(["", "## 备注", ""])
     for note in review.get("global_notes", []):
         lines.append(f"- {note}")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(path, "\n".join(lines) + "\n", encoding="utf-8")
 
 
-def risk_flags_for(probe: dict[str, Any], video_metrics: dict[str, Any], audio_metrics: dict[str, Any]) -> list[str]:
+def risk_flags_for(probe: FFprobeResult, video_metrics: ImageMetrics, audio_metrics: AudioMetrics) -> list[str]:
     flags: list[str] = []
     short_side = video_metrics.get("short_side")
     if isinstance(short_side, int) and short_side < 1080:
@@ -2324,7 +2364,7 @@ def risk_flags_for(probe: dict[str, Any], video_metrics: dict[str, Any], audio_m
     return flags
 
 
-def technical_status_for(probe: dict[str, Any], video_metrics: dict[str, Any], audio_metrics: dict[str, Any], flags: list[str]) -> str:
+def technical_status_for(probe: FFprobeResult, video_metrics: ImageMetrics, audio_metrics: AudioMetrics, flags: list[str]) -> str:
     if not probe.get("has_video"):
         return "fail"
     if "duration_too_short" in flags or "resolution_below_360_short_side" in flags or "mostly_black_frames" in flags:
@@ -2341,7 +2381,7 @@ def map_recommendation(
     technical_status: str,
     current_brief_fit: str,
     human_decision_required: bool,
-) -> dict[str, Any]:
+) -> RecommendationResult:
     if task_status != "success":
         return {"recommendation": "reject", "publish_as_final": False, "human_decision_required": True}
     if technical_status == "fail":
@@ -2357,7 +2397,7 @@ def map_recommendation(
     return {"recommendation": "small_fix", "publish_as_final": False, "human_decision_required": True}
 
 
-def review_one(input_video: ReviewInput, output_root: Path, *, bgm_review_dir: Path | None, context: ProjectContext) -> dict[str, Any]:
+def review_one(input_video: ReviewInput, output_root: Path, *, bgm_review_dir: Path | None, context: ProjectContext) -> VersionReview:
     version_dir = output_root / directory_slug(input_video.version_name, "version")
     probe = run_ffprobe(input_video.path)
     frames = extract_uniform_frames(input_video.path, version_dir / "frames", float(probe.get("duration_sec") or 0))
@@ -2400,7 +2440,7 @@ def review_one(input_video: ReviewInput, output_root: Path, *, bgm_review_dir: P
     }
 
 
-def version_rank(version: dict[str, Any], current_brief_fit: str) -> tuple[int, int, int, int]:
+def version_rank(version: VersionReview, current_brief_fit: str) -> tuple[int, int, int, int]:
     status_score = {"pass": 0, "warning": 1, "fail": 2, "unknown": 3}.get(version.get("technical_status"), 3)
     brief_score = {"high": 0, "medium": 1, "unknown": 2, "low": 3}.get(current_brief_fit, 2)
     risk_count = len(version.get("risk_flags") or [])
@@ -2408,17 +2448,17 @@ def version_rank(version: dict[str, Any], current_brief_fit: str) -> tuple[int, 
     return status_score, brief_score, risk_count, -int(short_side)
 
 
-def write_metrics_json(path: Path, metrics: dict[str, Any]) -> None:
+def write_metrics_json(path: Path, metrics: OutputReviewMetrics) -> None:
     write_json_atomic(path, metrics, atomic=False)
 
 
-def write_result_yaml(path: Path, result: dict[str, Any]) -> None:
+def write_result_yaml(path: Path, result: OutputReviewResult) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as handle:
+    with atomic_write_stream(path, encoding="utf-8") as handle:
         yaml.safe_dump(result, handle, allow_unicode=True, sort_keys=False)
 
 
-def write_markdown_report(path: Path, metrics: dict[str, Any], result: dict[str, Any]) -> None:
+def write_markdown_report(path: Path, metrics: OutputReviewMetrics, result: OutputReviewResult) -> None:
     versions = metrics["versions"]
     rows = "\n".join(
         "| {name} | `{path}` | {duration} 秒 | {width}x{height} | {fps} | {status} | {flags} |".format(
@@ -2589,7 +2629,7 @@ reviewed_at: {metrics["task"]["created_at"]}
 ```
 """
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    atomic_write_text(path, text, encoding="utf-8")
 
 
 def artifact_relative(path: Path, base: Path | None) -> str:
@@ -2605,18 +2645,18 @@ def safe_artifact_name(value: str) -> str:
     return directory_slug(value, "version")
 
 
-def write_json_artifact(path: Path, data: Any) -> None:
+def write_json_artifact(path: Path, data: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def analyze_rhythm_sync_version(
-    version: dict[str, Any],
+    version: VersionReview,
     *,
     profile: str,
     rhythm_root: Path,
     artifact_base: Path | None,
-) -> dict[str, Any]:
+) -> RhythmSyncVersionReport:
     version_name = str(version["version_name"])
     video_path = Path(version["path"])
     version_dir = rhythm_root / safe_artifact_name(version_name)
@@ -2669,12 +2709,12 @@ def analyze_rhythm_sync_version(
 
 
 def compare_rhythm_sync_versions(
-    versions: list[dict[str, Any]],
+    versions: list[VersionReview],
     *,
     profile: str,
     rhythm_root: Path,
     artifact_base: Path | None,
-) -> dict[str, Any]:
+) -> RhythmSyncComparisonReport:
     rhythm_root.mkdir(parents=True, exist_ok=True)
     analyzed = [
         analyze_rhythm_sync_version(version, profile=profile, rhythm_root=rhythm_root, artifact_base=artifact_base)
@@ -2726,7 +2766,7 @@ def compare_rhythm_sync_versions(
     }
 
 
-def write_rhythm_sync_report(path: Path, report: dict[str, Any]) -> None:
+def write_rhythm_sync_report(path: Path, report: RhythmSyncComparisonReport) -> None:
     rows = "\n".join(
         "| {rank} | {name} | {final} | {structural} | {action_node} | {step} | {pose} | {cut} | {motion} | {text} | {phase} | {intro} | {fix_score} | {fix} |".format(
             rank=item["rank"],
@@ -2847,7 +2887,7 @@ def write_rhythm_sync_report(path: Path, report: dict[str, Any]) -> None:
 {chr(10).join(f"- {item}" for item in report.get("limitations", []))}
 """
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    atomic_write_text(path, text, encoding="utf-8")
 
 
 def review_output_video(
@@ -2875,7 +2915,7 @@ def review_output_video(
     vlm_model: str | None = None,
     vlm_reasoning_effort: str | None = None,
     vlm_provider: str | None = None,
-) -> dict[str, Any]:
+) -> OutputReviewResult:
     if not videos:
         raise OutputReviewError("at least one output video is required")
     dependency_status = check_dependencies()

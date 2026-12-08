@@ -11,6 +11,17 @@ import hashlib
 import json
 from pathlib import Path
 
+from media import write_text_atomic
+
+
+def _write_report(path: Path, text: str) -> None:
+    path = path.resolve()
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        mode = None
+    write_text_atomic(path, text, mode=mode, encoding=None, create_parent=False, cleanup='always')
+
 
 def mapped_path(path: Path, moves: dict[Path, Path]) -> Path:
     seen = set()
@@ -51,7 +62,7 @@ def apply_plan(plan: dict, *, execute: bool, evidence: Path) -> dict:
             raise FileExistsError(target)
         print(f'{source} -> {target}')
     evidence.mkdir(parents=True, exist_ok=True)
-    (evidence / 'before-files.json').write_text(json.dumps(before, ensure_ascii=False, indent=2))
+    _write_report(evidence / 'before-files.json', json.dumps(before, ensure_ascii=False, indent=2))
     totals = {'files': len(before), 'bytes': sum(x['bytes'] for x in before.values())}
     if not execute:
         result = {'dry_run': True, 'moves': len(moves), 'before': totals}
@@ -76,8 +87,8 @@ def apply_plan(plan: dict, *, execute: bool, evidence: Path) -> dict:
             raise RuntimeError('file identities, byte counts or hashes changed during rename; retain evidence and stop')
         result = {'dry_run': False, 'moves': len(moves), 'before': totals,
                   'after': {'files': len(after), 'bytes': sum(x['bytes'] for x in after.values())}, 'hashes_equal': True}
-        (evidence / 'after-files.json').write_text(json.dumps(after, ensure_ascii=False, indent=2))
-    (evidence / ('dry-run.json' if not execute else 'migration.json')).write_text(json.dumps(result, indent=2))
+        _write_report(evidence / 'after-files.json', json.dumps(after, ensure_ascii=False, indent=2))
+    _write_report(evidence / ('dry-run.json' if not execute else 'migration.json'), json.dumps(result, indent=2))
     print(json.dumps(result))
     return result
 

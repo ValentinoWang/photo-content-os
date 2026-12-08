@@ -1,6 +1,9 @@
 """Local openfilm 0.1.5 adapter; owns only its generated project and processes."""
 from __future__ import annotations
 
+from atomic_write import atomic_write_text, atomic_write_log_stream
+
+from contextlib import ExitStack, nullcontext
 import copy
 import json
 import math
@@ -101,6 +104,7 @@ class Backend:
         self._session_project = None
         self._readback = None
         self._started = set()
+        self._log_stack = ExitStack()
 
     def describe(self) -> Description:
         return {'id': 'openfilm', 'display_name': 'openfilm', 'license': 'MIT',
@@ -154,28 +158,26 @@ class Backend:
         return proc, home
 
     def _once(self, request, *, timeout=30, browser=False, log_path=None):
-        log = log_path.open('w') if log_path else None
-        proc = home = None
-        try:
-            proc, home = self._start(browser=browser, log=log)
-            stdout, _ = proc.communicate(json.dumps(request) + '\n', timeout=timeout)
-            if proc.returncode:
-                raise BackendError('openfilm_bridge_failed')
-            response = json.loads(stdout.strip().splitlines()[-1])
-            if not response['ok']:
-                raise BackendError(response['error'])
-            return response['value']
-        except subprocess.TimeoutExpired as exc:
-            if proc:
-                _stop(proc)
-            raise BackendError('openfilm_render_timeout') from exc
-        finally:
-            if proc and proc.poll() is None:
-                _stop(proc)
-            if home:
-                home.cleanup()
-            if log:
-                log.close()
+        with atomic_write_log_stream(log_path) if log_path else nullcontext() as log:
+            proc = home = None
+            try:
+                proc, home = self._start(browser=browser, log=log)
+                stdout, _ = proc.communicate(json.dumps(request) + '\n', timeout=timeout)
+                if proc.returncode:
+                    raise BackendError('openfilm_bridge_failed')
+                response = json.loads(stdout.strip().splitlines()[-1])
+                if not response['ok']:
+                    raise BackendError(response['error'])
+                return response['value']
+            except subprocess.TimeoutExpired as exc:
+                if proc:
+                    _stop(proc)
+                raise BackendError('openfilm_render_timeout') from exc
+            finally:
+                if proc and proc.poll() is None:
+                    _stop(proc)
+                if home:
+                    home.cleanup()
 
     def _rpc(self, request, timeout=45):
         proc = self._session
@@ -190,6 +192,10 @@ class Backend:
                 self._home.cleanup()
                 self._home = None
             self._session_project = None
+            try:
+                self._log_stack.close()
+            except OSError:
+                pass
             raise BackendError('openfilm_render_timeout')
         line = proc.stdout.readline()
         if not line:
@@ -297,7 +303,7 @@ class Backend:
             if not cues or any(a < 0 or b <= a or b > duration + 1e-6 for a, b, _ in cues) or any(cues[i][0] < cues[i-1][1] for i in range(1, len(cues))):
                 raise BackendError('subtitle_source_timeline_invalid')
             stamp = lambda v: f'{int(v)//3600:02}:{int(v)//60%60:02}:{v%60:06.3f}'
-            (assets / 'source.vtt').write_text('WEBVTT\n\nNOTE Each cue is one subtitle, as cut by hand in OpenFilm Studio.\n\n' + '\n\n'.join(f'{stamp(a)} --> {stamp(b)}\n{text}' for a, b, text in cues) + '\n')
+            atomic_write_text(assets / 'source.vtt', 'WEBVTT\n\nNOTE Each cue is one subtitle, as cut by hand in OpenFilm Studio.\n\n' + '\n\n'.join(f'{stamp(a)} --> {stamp(b)}\n{text}' for a, b, text in cues) + '\n', encoding=None)
             inputs.append({'path': str(subtitles), 'sha256': sha256_file(subtitles), 'role': 'source_subtitles'})
         if subtitles:
             (project / '.film').mkdir(exist_ok=True)
@@ -305,7 +311,7 @@ class Backend:
                 'on': True, 'look': 'bar', 'pos': {'x': 0.5, 'y': 0.94},
                 'font': {'family': 'PingFang SC', 'sizePct': 5, 'weight': 500},
             })
-        (project / 'film.html').write_text(f'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width={width},height={height}"></head><body>\n<section id="overlay">' + '\n'.join(overlay) + '</section>\n<section id="talk">' + '\n'.join(talk) + '</section></body></html>')
+        atomic_write_text(project / 'film.html', f'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width={width},height={height}"></head><body>\n<section id="overlay">' + '\n'.join(overlay) + '</section>\n<section id="talk">' + '\n'.join(talk) + '</section></body></html>', encoding=None)
         config = {'kwargs': {**kwargs, 'source': str(source), 'suggestions_path': str(suggestions_path), 'subtitles': str(subtitles) if subtitles else None},
                   'inputs': inputs, 'source_duration': duration, 'conversions': conversions,
                   'animation_assets': animation_assets, 'ignored_review_only': ignored,
@@ -501,7 +507,7 @@ class Backend:
             if root != self._session_project:
                 raise BackendError('openfilm_refine_other_project_active')
             return self._session_descriptor
-        log = (root.parent / 'openfilm-refine.log').open('w')
+        log = self._log_stack.enter_context(atomic_write_log_stream(root.parent / 'openfilm-refine.log'))
         try:
             self._start(browser=True, persistent=True, log=log)
             self._session_project = root
@@ -509,10 +515,11 @@ class Backend:
             self._started.update(_descendants(self._session.pid))
             return self._session_descriptor
         except BaseException:
-            self.close()
+            try:
+                self.close()
+            except OSError:
+                pass
             raise
-        finally:
-            log.close()
 
     def read_back(self, *, project_dir: Path) -> dict:
         root = project_dir.expanduser().resolve() / 'openfilm-project'
@@ -524,13 +531,14 @@ class Backend:
 
     def close(self) -> CloseResult:
         if self._session:
-            self._started.update(_descendants(self._session.pid))
+            original_proc = self._session
+            self._started.update(_descendants(original_proc.pid))
             try:
                 self._rpc({'action': 'close'}, timeout=10)
             except (OSError, ValueError):
                 pass
             finally:
-                proc, self._session = self._session, None
+                proc, self._session = self._session or original_proc, None
                 if proc:
                     if proc.stdin:
                         proc.stdin.close()
@@ -545,6 +553,7 @@ class Backend:
                 for stream in (proc.stdout, proc.stderr):
                     if stream:
                         stream.close()
+        self._log_stack.close()
         table = _process_table()
         return {'id': 'openfilm', 'started_pids': sorted(self._started),
                 'remaining_pids': sorted(self._started.intersection(table))}

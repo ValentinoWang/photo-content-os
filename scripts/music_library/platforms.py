@@ -1,7 +1,12 @@
 from contextlib import contextmanager
+import os
+import stat
 import subprocess
+from uuid import uuid4
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
+
+from atomic_write import atomic_write_bytes, atomic_write_stream
 
 from .cache import CachedHTTP, read_json, request_cache_key
 from .errors import MusicError, NetworkFailure
@@ -161,7 +166,7 @@ class PlatformAdapter:
         if '.m3u8' in urlsplit(url).path or 'mpegurl' in content_type or body.startswith(b'#EXTM3U'):
             self.download_hls(url, body, target)
             return
-        target.write_bytes(body)
+        atomic_write_bytes(target, body)
 
     def download_hls(self, url, body, target):
         for _ in range(3):
@@ -177,12 +182,21 @@ class PlatformAdapter:
                 raise MusicError('音频分段列表为空，未入库')
             joined = target.with_suffix('.segments')
             try:
-                with joined.open('wb') as handle:
+                with atomic_write_stream(joined, binary=True) as handle:
                     for segment in segments:
                         _, _, chunk = self.http.fetch(urljoin(url, segment))
                         handle.write(chunk)
-                subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', str(joined), '-map', '0:a:0',
-                                '-c:a', 'copy', '-f', 'mp4', str(target)], capture_output=True, check=True, timeout=300)
+                destination = target.resolve()
+                temporary = destination.with_name(f'.{destination.name}.{uuid4().hex}.tmp')
+                try:
+                    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', str(joined), '-map', '0:a:0',
+                                    '-c:a', 'copy', '-f', 'mp4', str(temporary)],
+                                   capture_output=True, check=True, timeout=300)
+                    if destination.exists():
+                        temporary.chmod(stat.S_IMODE(destination.stat().st_mode))
+                    os.replace(temporary, destination)
+                finally:
+                    temporary.unlink(missing_ok=True)
                 return
             except (OSError, subprocess.SubprocessError) as exc:
                 raise MusicError('分段音频无法合并，未入库') from exc

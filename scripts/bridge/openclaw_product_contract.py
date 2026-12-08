@@ -187,7 +187,7 @@ def require_p1a_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     ):
         raise ProductContractError("snapshot_invalid", "missing or invalid P1a examples")
 
-    def check_refs(value: Any) -> None:
+    def check_refs(value: object) -> None:
         if isinstance(value, dict):
             for key, child in value.items():
                 if key != "$ref" and not key.endswith("_schema_ref"):
@@ -277,7 +277,7 @@ def validate_video_handoff(payload: dict[str, Any], current_identity: dict[str, 
     if payload["tts_ref"] is not None:
         safe_workspace_ref(payload["tts_ref"])
     # The wire descriptor contains text and controlled refs only, no local paths.
-    def check_text(value: Any) -> None:
+    def check_text(value: object) -> None:
         if isinstance(value, str):
             if re.search(r"(?:^|[\s\"'=(:：])(?:/(?:[\w.-]+/)+[^\s\"']*|[A-Za-z]:[\\/][^\s\"']*)", value) or "\x00" in value:
                 raise ProductContractError("video_privacy_rejected")

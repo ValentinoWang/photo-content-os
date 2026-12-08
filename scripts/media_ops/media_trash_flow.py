@@ -10,6 +10,7 @@ if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -28,6 +29,8 @@ from media_ops.media_delete_recommendations import (
     candidate_number_for_evidence,
 )
 
+
+_LOGGER = logging.getLogger(__name__)
 
 _MEDIA_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -628,6 +631,7 @@ class MediaTrashFlow:
             try:
                 verified = self.backend.verify_in_trash(location_id, evidence["sha256"])
             except Exception:
+                _LOGGER.exception("Trash backend verification raised for location %s", location_id)
                 verified = False
             if verified is not True:
                 pending.append(
@@ -754,6 +758,7 @@ class MediaTrashFlow:
         try:
             backend_verified = self.backend.verify_restored(destination, expected_sha256)
         except Exception:
+            _LOGGER.exception("Restore backend verification raised for location %s", location_id)
             backend_verified = False
         if backend_verified is not True:
             return self._restore_pending(
@@ -766,6 +771,7 @@ class MediaTrashFlow:
         try:
             actual_sha256 = self.content_hasher(destination)
         except Exception:
+            _LOGGER.exception("Restored content hash read failed for location %s", location_id)
             actual_sha256 = None
         if actual_sha256 != expected_sha256:
             return self._restore_pending(

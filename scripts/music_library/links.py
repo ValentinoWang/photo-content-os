@@ -1,6 +1,7 @@
 import html
 import re
 from dataclasses import dataclass
+from typing import Literal, cast
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .errors import MusicError
@@ -9,7 +10,7 @@ from .errors import MusicError
 @dataclass(frozen=True)
 class Link:
     platform: str
-    kind: str
+    kind: Literal['song', 'share', 'music', 'video', 'note']
     platform_id: str | None
     url: str
 
@@ -45,7 +46,8 @@ def parse_link(text: str) -> Link:
     if host in ('douyin.com', 'www.douyin.com', 'iesdouyin.com', 'www.iesdouyin.com'):
         match = re.fullmatch(r'/(?:share/)?(music|video|note)/(\d+)', path)
         if match:
-            kind, identity = match.groups()
+            matched_kind, identity = match.groups()
+            kind = cast(Literal['music', 'video', 'note'], matched_kind)
             return Link('douyin', kind, identity, f'https://www.douyin.com/{kind}/{identity}')
     if host == 'v.douyin.com' and re.fullmatch(r'/[\w-]+', path):
         return Link('douyin', 'share', None, f'https://v.douyin.com{path}/')

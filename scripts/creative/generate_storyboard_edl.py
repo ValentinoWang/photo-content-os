@@ -9,10 +9,18 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 import json
 from pathlib import Path
-from typing import Any
 
+from creative.schemas import (
+    ContextEvidenceItem,
+    EDLDocument,
+    ManifestDocument,
+    ManifestItem,
+    StoryboardLlmOutput,
+    TranscriptSegment,
+)
 from edl_contract import EDLContractError, normalise_edl, write_edl
 from llm import (
     DEFAULT_CREATIVE_MODEL,
@@ -56,25 +64,24 @@ MAX_SUMMARY_CHARS = MAX_PROMPT_SUMMARY_CHARS
 
 
 
-def parse_frontmatter(text: str) -> dict[str, Any]:
-    return parse_markdown_frontmatter_or_empty(text)
+parse_frontmatter = parse_markdown_frontmatter_or_empty
 
 
-def summary_text(project: Path, item: dict[str, Any]) -> str:
+def summary_text(project: Path, item: ManifestItem) -> str:
     return _shared_summary_text(project, item, max_chars=MAX_SUMMARY_CHARS)
 
 
-def transcript_segments(project: Path, item: dict[str, Any]) -> list[dict[str, Any]]:
+def transcript_segments(project: Path, item: ManifestItem) -> list[TranscriptSegment]:
     return _shared_transcript_segments(project, item, max_segments=60, max_chars=MAX_TRANSCRIPT_CHARS)
 
 
-def context_items(project: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
+def context_items(project: Path, manifest: ManifestDocument) -> list[ContextEvidenceItem]:
     items = [
         item
         for item in manifest.get("items", [])
         if isinstance(item, dict) and (eligible_item(item) or is_raw360_item(item))
     ]
-    result: list[dict[str, Any]] = []
+    result: list[ContextEvidenceItem] = []
     for item in items[:MAX_ITEMS]:
         result.append(
             {
@@ -148,7 +155,7 @@ def build_user_prompt(
     )
 
 
-def parse_llm_json(text: str) -> dict[str, Any]:
+def parse_llm_json(text: str) -> StoryboardLlmOutput:
     try:
         data = parse_json_response(text)
     except (ValueError, json.JSONDecodeError) as exc:
@@ -189,7 +196,7 @@ def canonicalize_storyboard(storyboard: str, *, model: str, reasoning: str) -> s
     return render_markdown_frontmatter(canonical, body)
 
 
-def validate_outputs(data: dict[str, Any], *, model: str, reasoning: str) -> tuple[str, dict[str, Any]]:
+def validate_outputs(data: StoryboardLlmOutput, *, model: str, reasoning: str) -> tuple[str, EDLDocument]:
     storyboard = data.get("storyboard_markdown")
     edl = data.get("edl_json")
     if not isinstance(storyboard, str) or not storyboard.strip():
@@ -229,11 +236,11 @@ def generate(
     )
     if prompt_output:
         prompt_output.parent.mkdir(parents=True, exist_ok=True)
-        prompt_output.write_text(f"{SYSTEM_PROMPT}\n\n--- USER CONTEXT ---\n\n{user_prompt}\n", encoding="utf-8")
+        atomic_write_text(prompt_output, f"{SYSTEM_PROMPT}\n\n--- USER CONTEXT ---\n\n{user_prompt}\n", encoding="utf-8")
     raw = generate_text(system_prompt=SYSTEM_PROMPT, user_prompt=user_prompt, model=model, reasoning_effort=reasoning)
     storyboard, edl = validate_outputs(parse_llm_json(raw), model=model, reasoning=reasoning)
     storyboard_path.parent.mkdir(parents=True, exist_ok=True)
-    storyboard_path.write_text(storyboard.rstrip() + "\n", encoding="utf-8")
+    atomic_write_text(storyboard_path, storyboard.rstrip() + "\n", encoding="utf-8")
     write_edl(edl_path, edl)
 
 

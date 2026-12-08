@@ -189,6 +189,72 @@ class PromoteInboxBatchTests(unittest.TestCase):
         self.assertEqual(result["moved_count"], 2)
         self.assertEqual(list(self.project.rglob(f"*{PROMOTE.PROMOTION_JOURNAL_SUFFIX}")), [])
 
+    def test_journal_write_failures_keep_rollback_retryable(self) -> None:
+        for stage in ("rolling_back", "rollback_failed", "rolled_back"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory:
+                self.workspace = Path(directory)
+                self.project = self.workspace / "projects" / "demo"
+                self.project.mkdir(parents=True)
+                batch = self.make_batch("a.mp4", "b.mp4")
+                real_move = PROMOTE.move_path
+                real_persist = PROMOTE.persist_journal
+                real_unlink = PROMOTE.unlink_file
+                real_shutil_move = PROMOTE.shutil.move
+                moves = 0
+
+                def fail_second_move(source, target):
+                    nonlocal moves
+                    moves += 1
+                    if moves == 2:
+                        raise OSError("injected promotion failure")
+                    return real_move(source, target)
+
+                def fail_stage(journal):
+                    if journal["status"] == stage:
+                        raise PROMOTE.PromoteError("injected journal write failure")
+                    return real_persist(journal)
+
+                def retain_journal(path, errors, label):
+                    if stage == "rolled_back" and label == "promotion journal":
+                        errors.append("injected journal removal failure")
+                    else:
+                        real_unlink(path, errors, label)
+
+                def fail_rollback_move(source, target):
+                    if Path(source).resolve().is_relative_to(self.project.resolve()):
+                        raise OSError("injected rollback failure")
+                    return real_shutil_move(source, target)
+
+                with self.resolved_project(), patch.object(PROMOTE, "move_path", side_effect=fail_second_move), \
+                     patch.object(PROMOTE, "persist_journal", side_effect=fail_stage), \
+                     patch.object(PROMOTE, "unlink_file", side_effect=retain_journal), \
+                     self.assertLogs(PROMOTE.__name__, level="WARNING") as logs:
+                    if stage == "rollback_failed":
+                        with patch.object(PROMOTE.shutil, "move", side_effect=fail_rollback_move):
+                            with self.assertRaisesRegex(PROMOTE.PromoteError, "rollback incomplete.*injected rollback failure"):
+                                PROMOTE.promote_batch(batch, self.workspace)
+                    else:
+                        expected = "rollback incomplete.*journal removal" if stage == "rolled_back" else "was rolled back"
+                        with self.assertRaisesRegex(PROMOTE.PromoteError, expected):
+                            PROMOTE.promote_batch(batch, self.workspace)
+
+                self.assertIn(f"cannot persist {stage} journal", "\n".join(logs.output))
+                self.assertIn("injected journal write failure", "\n".join(logs.output))
+                journals = list(self.project.rglob(f"*{PROMOTE.PROMOTION_JOURNAL_SUFFIX}"))
+                self.assertEqual(len(journals), 0 if stage == "rolling_back" else 1)
+                self.assertEqual((batch / "b.mp4").read_bytes(), b"fixture-b.mp4")
+                if stage == "rollback_failed":
+                    self.assertFalse((batch / "a.mp4").exists())
+                    self.assertEqual((self.project / "unclassified" / "a.mp4").read_bytes(), b"fixture-a.mp4")
+                else:
+                    self.assertEqual((batch / "a.mp4").read_bytes(), b"fixture-a.mp4")
+                    self.assertFalse((self.project / "unclassified" / "a.mp4").exists())
+
+                with self.resolved_project():
+                    result = PROMOTE.promote_batch(batch, self.workspace)
+                self.assertEqual(result["moved_count"], 2)
+                self.assertEqual(list(self.project.rglob(f"*{PROMOTE.PROMOTION_JOURNAL_SUFFIX}")), [])
+
     def test_retry_after_success_returns_existing_result_without_duplication(self) -> None:
         batch = self.make_batch("clip.mp4")
         with self.resolved_project():

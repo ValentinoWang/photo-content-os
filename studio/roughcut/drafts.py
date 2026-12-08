@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from scripts.atomic_write import atomic_write_text
 import subprocess
 import sys
 import uuid
@@ -383,7 +384,7 @@ def generate_draft(*, workspace, plan, planner_inputs, sources_by_media, music_s
         edl=json.loads(edl_path.read_text())
         if method=='guide':
             storyboard=directory/'05_storyboard.md'
-            storyboard.write_text('\n'.join(f"- 第 {clip['slot']} 镜：{clip['time_range']}" for clip in edl['clips'])+'\n')
+            atomic_write_text(storyboard, '\n'.join(f"- 第 {clip['slot']} 镜：{clip['time_range']}" for clip in edl['clips'])+'\n')
             handoff_pack.generate(project_id=project_id,project_revision=project_revision,edl_path=edl_path,
                 storyboard_path=storyboard,output_root=directory/'edit-handoff',materials_path=None,revision_basis_path=None)
             handoff_pack.validate(directory/'edit-handoff'/str(project_revision)/'manifest.json')

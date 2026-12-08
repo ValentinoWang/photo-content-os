@@ -18,6 +18,7 @@ for _path in (str(REPO_ROOT), str(SCRIPT_DIR)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+from atomic_write import write_json_atomic  # noqa: E402
 from qa.capture_nfd_gallery import (  # noqa: E402
     _resolve_browser_executable,
     _resolve_node_and_playwright,
@@ -317,8 +318,7 @@ def run_studio_hierarchy_check(
         }
         if out_path is not None:
             resolved = out_path.expanduser().resolve()
-            resolved.parent.mkdir(parents=True, exist_ok=True)
-            resolved.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            write_json_atomic(resolved, report, ensure_ascii=False, indent=2)
         return report
     finally:
         stop_process(server_proc)

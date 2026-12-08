@@ -8,6 +8,7 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+from atomic_write import atomic_write_text
 import argparse
 import json
 from pathlib import Path
@@ -73,7 +74,7 @@ def ensure_structure(project: Path) -> tuple[list[Path], list[Path], list[Path],
         path = project / relative
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
+            atomic_write_text(path, content, encoding="utf-8")
             created_files.append(path)
         elif not path.is_file():
             raise IsADirectoryError(f"expected file but found directory: {path}")
@@ -138,7 +139,7 @@ def append_l3_structure_log(project: Path, moved: list[dict[str, object]], plan:
     )
     for move in moved:
         lines.append(f"| {move['from']} | {move['to']} | {move.get('reason', '')} |")
-    log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(log_path, "\n".join(lines) + "\n", encoding="utf-8")
 
 
 def apply_l3_plan(project: Path, plan: dict[str, object]) -> list[dict[str, object]]:

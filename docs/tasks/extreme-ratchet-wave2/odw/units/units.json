@@ -1,0 +1,380 @@
+{
+  "schema": 1,
+  "source": "split",
+  "session": "c3e72002-1207-4e55-9a02-7f4b2d8e2202",
+  "odw": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw",
+  "units": [
+    {
+      "id": "U01",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/TASK-U01.md",
+      "mode": "write",
+      "files": [
+        "studio/api_contract.py",
+        "studio/direct/job_schema.py",
+        "studio/direct/style_contract.py",
+        "tests/test_direct_job_schema_imports.py"
+      ],
+      "depends_on": [],
+      "verify": "/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh \"$unit_root\" photo \"$unit_root/tests/\"{test_direct_job_schema_imports.py,test_desktop_openapi_route_sync.py,test_full_checklist_acceptance.py,test_r276_direct_api.py,test_r278_style_base.py,test_r282_handoff.py,test_r283_style_library.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh \"$unit_root\" /tmp/photo-extreme-ratchet-wave2-U01.json studio/api_contract.py studio/direct/job_schema.py studio/direct/style_contract.py tests/test_direct_job_schema_imports.py) && printf \"%s\\n\" \"$probe\" && /usr/bin/grep -Fxq \"范围内命中 0\" <<< \"$probe\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U02",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/TASK-U02.md",
+      "mode": "write",
+      "files": [
+        "scripts/atomic_write.py",
+        "tests/test_atomic_write_leaf.py"
+      ],
+      "depends_on": [],
+      "verify": "/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh \"$unit_root\" photo \"$unit_root/tests/\"{test_atomic_write_leaf.py,test_atomic_report_writers.py,test_media_common_io.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh \"$unit_root\" /tmp/photo-extreme-ratchet-wave2-U02.json scripts/atomic_write.py tests/test_atomic_write_leaf.py) && printf \"%s\\n\" \"$probe\" && /usr/bin/grep -Fxq \"范围内命中 0\" <<< \"$probe\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U03",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/TASK-U03.md",
+      "mode": "write",
+      "files": [
+        "scripts/bridge/schemas.py",
+        "scripts/creative/schemas.py",
+        "scripts/creative/generate_ai_edit_log.py",
+        "scripts/creative/generate_storyboard_edl.py",
+        "scripts/creative/generate_ai_prompt.py",
+        "scripts/creative/match_materials_to_brief.py",
+        "scripts/creative/render_preview.py",
+        "tests/test_creative_state_literals.py",
+        "tests/test_wave2_creative_read_errors.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U02",
+          "needs": "共享原子文本、字节与流写入口及其链接/权限/失败语义"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh \"$unit_root\" photo \"$unit_root/tests/\"{test_creative_state_literals.py,test_wave2_creative_read_errors.py,test_upstream_identity.py,test_upstream_session.py,test_media_manifest_contract.py,test_ai_edit_log.py,test_llm_creative_scripts.py,test_p5_local_prompts.py,test_material_match_report_contract.py,test_p0_storyboard_contract.py,test_p3_tiering_preview.py,test_r227_preview.py,test_output_video_review.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh \"$unit_root\" /tmp/photo-extreme-ratchet-wave2-U03.json scripts/bridge/schemas.py scripts/creative/schemas.py scripts/creative/generate_ai_edit_log.py scripts/creative/generate_storyboard_edl.py scripts/creative/generate_ai_prompt.py scripts/creative/match_materials_to_brief.py scripts/creative/render_preview.py tests/test_creative_state_literals.py tests/test_wave2_creative_read_errors.py) && printf \"%s\\n\" \"$probe\" && /usr/bin/grep -Fxq \"范围内命中 0\" <<< \"$probe\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U04",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/TASK-U04.md",
+      "mode": "write",
+      "files": [
+        "scripts/creative/review_output_video.py",
+        "scripts/pipeline/analysis_tiering.py",
+        "scripts/pipeline/select_shots.py",
+        "scripts/pipeline/write_content_summary.py",
+        "scripts/run_analyze_project.py",
+        "tests/test_wave2_analysis_atomic_writes.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U02",
+          "needs": "共享原子文本、字节与流写入口及其链接/权限/失败语义"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh \"$unit_root\" photo \"$unit_root/tests/\"{test_wave2_analysis_atomic_writes.py,test_output_video_review.py,test_pipeline_manifest_roundoff.py,test_p5c2_local_review_runner.py,test_p5_local_prompts.py,test_p0_llm_and_evidence.py,test_p3_tiering_preview.py,test_select_shots_r208.py,test_shot_selection_a2.py,test_p2_photo_remaining.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh \"$unit_root\" /tmp/photo-extreme-ratchet-wave2-U04.json scripts/creative/review_output_video.py scripts/pipeline/analysis_tiering.py scripts/pipeline/select_shots.py scripts/pipeline/write_content_summary.py scripts/run_analyze_project.py tests/test_wave2_analysis_atomic_writes.py) && printf \"%s\\n\" \"$probe\" && /usr/bin/grep -Fxq \"范围内命中 0\" <<< \"$probe\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U05",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/TASK-U05.md",
+      "mode": "write",
+      "files": [
+        "scripts/bridge/mac_openclaw_runner.py",
+        "scripts/bridge/migrate_content_os.py",
+        "scripts/bridge/openclaw_video_execution.py",
+        "scripts/bridge/process_openclaw_queue.py",
+        "scripts/intake/apply_additions_merge.py",
+        "scripts/intake/archive_project.py",
+        "scripts/intake/ensure_project_structure.py",
+        "scripts/intake/link_batch_to_content_project.py",
+        "scripts/intake/plan_additions_merge.py",
+        "scripts/intake/plan_inbox_batches.py",
+        "scripts/intake/project_bootstrap.py",
+        "scripts/intake/select_repeat_photo_groups.py",
+        "tests/test_wave2_bridge_intake_atomic.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U02",
+          "needs": "共享原子文本、字节与流写入口及其链接/权限/失败语义"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh \"$unit_root\" photo \"$unit_root/tests/\"{test_wave2_bridge_intake_atomic.py,test_mac_openclaw_runner.py,test_migrate_content_os_v2.py,test_openclaw_video_execution.py,test_openclaw_queue.py,test_queue_identity.py,test_archive_project.py,test_project_structure_v2.py,test_batch_content_link.py,test_plan_inbox_batches.py,test_media_common_io.py,test_asset_library_foundation.py,test_p2_photo_remaining.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh \"$unit_root\" /tmp/photo-extreme-ratchet-wave2-U05.json scripts/bridge/mac_openclaw_runner.py scripts/bridge/migrate_content_os.py scripts/bridge/openclaw_video_execution.py scripts/bridge/process_openclaw_queue.py scripts/intake/apply_additions_merge.py scripts/intake/archive_project.py scripts/intake/ensure_project_structure.py scripts/intake/link_batch_to_content_project.py scripts/intake/plan_additions_merge.py scripts/intake/plan_inbox_batches.py scripts/intake/project_bootstrap.py scripts/intake/select_repeat_photo_groups.py tests/test_wave2_bridge_intake_atomic.py) && printf \"%s\\n\" \"$probe\" && /usr/bin/grep -Fxq \"范围内命中 0\" <<< \"$probe\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U06",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/TASK-U06.md",
+      "mode": "write",
+      "files": [
+        "studio/settings/model_provider_config.py",
+        "scripts/direct_video/generate.py",
+        "scripts/direct_video/film_templates.py",
+        "scripts/direct_video/openmotion_import.py",
+        "scripts/direct_video/promo_plan.py",
+        "scripts/direct_video/shot_recipes/upstream/shot-polish/build-compare.py",
+        "scripts/direct_video/shot_recipes/upstream/shot-polish/build-final.py",
+        "scripts/direct_video/shot_recipes/upstream/shot-polish/serve.py",
+        "studio/returned_candidate.py",
+        "studio/roughcut/drafts.py",
+        "studio/server.py",
+        "studio/video_workflow.py",
+        "tests/test_wave2_direct_studio_atomic.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U02",
+          "needs": "共享原子文本、字节与流写入口及其链接/权限/失败语义"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh \"$unit_root\" photo \"$unit_root/tests/\"{test_wave2_direct_studio_atomic.py,test_r276_direct_video.py,test_r276_direct_api.py,test_r276_direct_media.py,test_r226_funasr_words.py,test_film_templates.py,test_openmotion_import.py,test_pho_r05_promo_plan.py,test_model_provider_config.py,test_ps4_returned_candidate.py,test_p1a_installed_concat_return.py,test_concat_return.py,test_r226_drafts.py,test_r275_work_delete.py,test_video_workflow_atomic_receipts.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh \"$unit_root\" /tmp/photo-extreme-ratchet-wave2-U06.json studio/settings/model_provider_config.py scripts/direct_video/generate.py scripts/direct_video/film_templates.py scripts/direct_video/openmotion_import.py scripts/direct_video/promo_plan.py scripts/direct_video/shot_recipes/upstream/shot-polish/build-compare.py scripts/direct_video/shot_recipes/upstream/shot-polish/build-final.py scripts/direct_video/shot_recipes/upstream/shot-polish/serve.py studio/returned_candidate.py studio/roughcut/drafts.py studio/server.py studio/video_workflow.py tests/test_wave2_direct_studio_atomic.py) && printf \"%s\\n\" \"$probe\" && /usr/bin/grep -Fxq \"范围内命中 0\" <<< \"$probe\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U07",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/TASK-U07.md",
+      "mode": "write",
+      "files": [
+        "scripts/edit_backends/editors/otio_kdenlive.py",
+        "scripts/edit_backends/editors/chatcut_handoff.py",
+        "scripts/edit_backends/editors/concat_adapter.py",
+        "scripts/edit_backends/editors/kdenlive_readback.py",
+        "scripts/edit_backends/editors/kdenlive_render.py",
+        "scripts/edit_backends/editors/openchatcut_adapter.py",
+        "scripts/edit_backends/editors/openfilm_adapter.py",
+        "scripts/edit_backends/handoff_pack.py",
+        "tests/test_wave2_editor_atomic_logs.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U02",
+          "needs": "共享原子文本、字节与流写入口及其链接/权限/失败语义"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh \"$unit_root\" photo \"$unit_root/tests/\"{test_wave2_editor_atomic_logs.py,test_edit_handoff_pack.py,test_otio_kdenlive_backend.py,test_r227_kdenlive.py,test_ps4_kdenlive_readback.py,test_concat_backend.py,test_pipeline_backends.py,test_openfilm_adapter.py,test_edit_tools_runtime.py,test_edit_backend_interface.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh \"$unit_root\" /tmp/photo-extreme-ratchet-wave2-U07.json scripts/edit_backends/editors/otio_kdenlive.py scripts/edit_backends/editors/chatcut_handoff.py scripts/edit_backends/editors/concat_adapter.py scripts/edit_backends/editors/kdenlive_readback.py scripts/edit_backends/editors/kdenlive_render.py scripts/edit_backends/editors/openchatcut_adapter.py scripts/edit_backends/editors/openfilm_adapter.py scripts/edit_backends/handoff_pack.py tests/test_wave2_editor_atomic_logs.py) && printf \"%s\\n\" \"$probe\" && /usr/bin/grep -Fxq \"范围内命中 0\" <<< \"$probe\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U08",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/TASK-U08.md",
+      "mode": "write",
+      "files": [
+        "scripts/legacy_jianying/jianying_roughcut.py",
+        "scripts/media_ops/media_trash_flow.py",
+        "scripts/legacy_jianying/create_jianying_roughcut_draft.py",
+        "scripts/legacy_jianying/create_native_import_pack.py",
+        "scripts/legacy_jianying/generate_jianying_import_readme.py",
+        "scripts/legacy_jianying/probe_jianying_environment.py",
+        "scripts/legacy_jianying/validate_jianying_draft.py",
+        "scripts/legacy_jianying/validate_native_import_pack.py",
+        "scripts/media_ops/distribute_group_photos_by_name.py",
+        "scripts/media_ops/rename_media_file.py",
+        "scripts/media_ops/validate_media_decisions.py",
+        "tests/test_wave2_media_trash_read_errors.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U02",
+          "needs": "共享原子文本、字节与流写入口及其链接/权限/失败语义"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh \"$unit_root\" photo \"$unit_root/tests/\"{test_wave2_media_trash_read_errors.py,test_media_trash_flow.py,test_media_common_io.py,test_asset_library_foundation.py,test_jianying_draft_plan.py,test_jianying_native_import_package.py,test_jianying_probe_paths.py,test_p5b_storyboard_contracts.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh \"$unit_root\" /tmp/photo-extreme-ratchet-wave2-U08.json scripts/legacy_jianying/jianying_roughcut.py scripts/media_ops/media_trash_flow.py scripts/legacy_jianying/create_jianying_roughcut_draft.py scripts/legacy_jianying/create_native_import_pack.py scripts/legacy_jianying/generate_jianying_import_readme.py scripts/legacy_jianying/probe_jianying_environment.py scripts/legacy_jianying/validate_jianying_draft.py scripts/legacy_jianying/validate_native_import_pack.py scripts/media_ops/distribute_group_photos_by_name.py scripts/media_ops/rename_media_file.py scripts/media_ops/validate_media_decisions.py tests/test_wave2_media_trash_read_errors.py) && printf \"%s\\n\" \"$probe\" && /usr/bin/grep -Fxq \"范围内命中 0\" <<< \"$probe\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U09",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/TASK-U09.md",
+      "mode": "write",
+      "files": [
+        "scripts/avatar/videoretalk.py",
+        "scripts/music_analysis/approved_frontend_copy.py",
+        "scripts/music_analysis/build_frontend_fixtures.py",
+        "scripts/music_analysis/verify_runtime.py",
+        "scripts/music_library/platforms.py",
+        "scripts/music_library/sources/client_files.py",
+        "scripts/qa/capture_nfd_gallery.py",
+        "scripts/qa/compare_r220_screenshots.py",
+        "scripts/qa/measure_r227_real_audio.py",
+        "scripts/qa/r275_browser_fixture.py",
+        "scripts/qa/r275_screenshot_bundle.py",
+        "scripts/qa/verify_r227_real_audio.py",
+        "scripts/tooling/create_demo_project.py",
+        "scripts/tooling/export_studio_openapi.py",
+        "scripts/tooling/setup_edit_tools.py",
+        "scripts/tooling/sync_obsidian_docs.py",
+        "scripts/tooling/validate_review_capability_registry.py",
+        "scripts/video_render/compose.py",
+        "scripts/video_tools/video_black_frames.py",
+        "scripts/video_tools/video_derivatives.py",
+        "scripts/video_tools/video_subtitles.py",
+        "tests/test_wave2_tool_atomic_writes.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U02",
+          "needs": "共享原子文本、字节与流写入口及其链接/权限/失败语义"
+        }
+      ],
+      "verify": "/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh \"$unit_root\" photo \"$unit_root/tests/\"{test_wave2_tool_atomic_writes.py,test_atomic_report_writers.py,test_capture_nfd_gallery.py,test_demo_trial.py,test_edit_tools_runtime.py,test_review_capability_registry.py,test_douyin_music_api.py,test_music_library.py,test_music_egress.py,test_avatar_videoretalk.py,test_avatar_http_oss.py,test_video_render.py,test_video_black_frames.py,test_pf2_derivatives.py,test_direct_video_subtitles.py,test_r223_music_analysis_runtime.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh \"$unit_root\" /tmp/photo-extreme-ratchet-wave2-U09.json scripts/avatar/videoretalk.py scripts/music_analysis/approved_frontend_copy.py scripts/music_analysis/build_frontend_fixtures.py scripts/music_analysis/verify_runtime.py scripts/music_library/platforms.py scripts/music_library/sources/client_files.py scripts/qa/capture_nfd_gallery.py scripts/qa/compare_r220_screenshots.py scripts/qa/measure_r227_real_audio.py scripts/qa/r275_browser_fixture.py scripts/qa/r275_screenshot_bundle.py scripts/qa/verify_r227_real_audio.py scripts/tooling/create_demo_project.py scripts/tooling/export_studio_openapi.py scripts/tooling/setup_edit_tools.py scripts/tooling/sync_obsidian_docs.py scripts/tooling/validate_review_capability_registry.py scripts/video_render/compose.py scripts/video_tools/video_black_frames.py scripts/video_tools/video_derivatives.py scripts/video_tools/video_subtitles.py tests/test_wave2_tool_atomic_writes.py) && printf \"%s\\n\" \"$probe\" && /usr/bin/grep -Fxq \"范围内命中 0\" <<< \"$probe\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": null,
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null,
+      "model_reason": "用户 2026-12-07 指定：worker 只用 cdx n 进行实现和落地"
+    },
+    {
+      "id": "U10",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/TASK-U10.md",
+      "mode": "write",
+      "intent": "diagnostic",
+      "files": [
+        "scripts/atomic_write.py",
+        "scripts/edit_backends/editors/openchatcut_adapter.py",
+        "scripts/edit_backends/editors/openfilm_adapter.py",
+        "scripts/edit_backends/editors/kdenlive_render.py",
+        "scripts/edit_backends/editors/kdenlive_readback.py",
+        "scripts/edit_backends/handoff_pack.py",
+        "studio/video_workflow.py",
+        "scripts/video_tools/video_candidate.py",
+        "scripts/video_tools/video_subtitles.py",
+        "scripts/direct_video/recipe_library.py",
+        "tests/test_wave2_log_publish_links_modes.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "U02",
+          "needs": "已合入任务分支的同文件改动"
+        },
+        {
+          "unit": "U06",
+          "needs": "已合入任务分支的同文件改动"
+        },
+        {
+          "unit": "U07",
+          "needs": "已合入任务分支的同文件改动"
+        },
+        {
+          "unit": "U08",
+          "needs": "已合入任务分支的同文件改动"
+        },
+        {
+          "unit": "U09",
+          "needs": "已合入任务分支的同文件改动"
+        }
+      ],
+      "verify": "/bin/bash -c 'set -euo pipefail; r=$(/usr/bin/git rev-parse --show-toplevel); /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh \"$r\" photo \"$r/tests/test_wave2_log_publish_links_modes.py\" \"$r/tests/test_wave2_editor_atomic_logs.py\" \"$r/tests/test_atomic_write_leaf.py\" \"$r/tests/test_wave2_atomic_write_stream.py\" \"$r/tests/test_openfilm_adapter.py\" \"$r/tests/test_ps3_openfilm_session.py\" \"$r/tests/test_otio_kdenlive_backend.py\" \"$r/tests/test_ps4_kdenlive_readback.py\" \"$r/tests/test_r227_kdenlive.py\" \"$r/tests/test_r227_captions.py\" \"$r/tests/test_edit_handoff_pack.py\" \"$r/tests/test_r282_handoff.py\" \"$r/tests/test_ps_studio_handoff.py\" \"$r/tests/test_ps3_video_workflow.py\" \"$r/tests/test_video_workflow_atomic_receipts.py\" \"$r/tests/test_direct_video_subtitles.py\" \"$r/tests/test_pho_r05_recipe_library.py\" \"$r/tests/test_wave2_tool_atomic_writes.py\" -q; /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh \"$r\" /tmp/xr24-w2t2-u10.json scripts/atomic_write.py scripts/edit_backends/editors/openchatcut_adapter.py scripts/edit_backends/editors/openfilm_adapter.py scripts/edit_backends/editors/kdenlive_render.py scripts/edit_backends/editors/kdenlive_readback.py scripts/edit_backends/handoff_pack.py studio/video_workflow.py scripts/video_tools/video_candidate.py scripts/video_tools/video_subtitles.py scripts/direct_video/recipe_library.py'"
+    },
+    {
+      "id": "U11",
+      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/TASK-U11.md",
+      "mode": "write",
+      "intent": "mechanical",
+      "files": [
+        "quality/extreme-debt-baseline.json"
+      ],
+      "depends_on": [
+        {
+          "unit": "U10",
+          "needs": "全部清理单元已合入，全仓探针 0"
+        }
+      ],
+      "verify": "/bin/bash -c 'r=$(/usr/bin/git rev-parse --show-toplevel) && bash /Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/seal.sh \"$r\" photo-content-os f0209ef check'"
+    }
+  ]
+}

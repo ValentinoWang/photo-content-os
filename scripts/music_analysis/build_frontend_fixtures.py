@@ -11,6 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
+from atomic_write import atomic_write_bytes
 from music_library.cache import write_json
 from studio.media_review import MediaReview
 from studio.music_analysis import failure, validate_analysis
@@ -42,10 +43,10 @@ def main():
         tracks.append(track)
         analyses[track['file_sha256']] = data
         target = folder / track['file_sha256']; target.mkdir(parents=True)
-        (target / track['audio_file']).write_bytes(b'synthetic fixture placeholder')
+        atomic_write_bytes(target / track['audio_file'], b'synthetic fixture placeholder')
         write_json(target / 'peaks.json', row['peaks'])
     extra = copy.deepcopy(tracks[1]); extra.update(original_url='fixture:new-summer',file_sha256=hashlib.sha256(b'r223-new-summer').hexdigest(),title='夏日漱石',artist='橘子海',platform='qishui',duration_seconds=252,imported_at='2026-10-21T01:12:00+08:00')
-    directory=folder/extra['file_sha256'];directory.mkdir();(directory/extra['audio_file']).write_bytes(b'synthetic fixture placeholder');write_json(directory/'peaks.json',inputs[2]['peaks'])
+    directory=folder/extra['file_sha256'];directory.mkdir();atomic_write_bytes(directory/extra['audio_file'], b'synthetic fixture placeholder');write_json(directory/'peaks.json',inputs[2]['peaks'])
     states=['music','music-beats-queued','music-beats-analyzing','music-beats-failed','music-beats-failed-unreadable','music-beats-failed-unknown','music-tags-failed','music-filter-empty']
     args.out.mkdir(parents=True, exist_ok=True)
     for state in states:

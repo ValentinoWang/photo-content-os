@@ -5,6 +5,11 @@ import hashlib
 from collections import Counter
 import json
 from pathlib import Path
+import sys
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from scripts.atomic_write import atomic_write_text, atomic_write_stream
 import re
 from urllib.parse import urlparse
 
@@ -141,7 +146,7 @@ def fetch_open(destination=OPEN_DEST):
     try:
         with requests.get(OPEN_URL, stream=True, timeout=(15, 120)) as response:
             response.raise_for_status()
-            with part.open("wb") as stream:
+            with atomic_write_stream(part, binary=True) as stream:
                 for chunk in response.iter_content(chunk_size=1024 * 1024):
                     if chunk:
                         stream.write(chunk)
@@ -181,7 +186,7 @@ def main():
             parser.error("--build requires --upstream")
         catalog = build_catalog(args.upstream)
         check_catalog(catalog)
-        path.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        atomic_write_text(path, json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     else:
         catalog = read_json(str(path))
         if args.check:

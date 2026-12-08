@@ -10,6 +10,7 @@ if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
 import json
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -18,13 +19,12 @@ from typing import Any
 from media import ANALYSIS_DIR, MEDIA_EXTS, now_iso, safe_slug, write_json_atomic
 from media import write_text_atomic as _shared_write_text_atomic
 from intake.project_bootstrap import ensure_formal_project_for_batch
-from runtime_paths import workspace_root as _shared_workspace_root
 
-
-WORKSPACE_ROOT = _shared_workspace_root(Path(__file__))
+_LOGGER = logging.getLogger(__name__)
 
 if __package__ and "." in __package__:
     from ..constants import (
+        WORKSPACE_ROOT,
         BATCH_NOTE_NAME,
         LOCAL_LINK_DIR,
         PROJECT_INBOX_DIR,
@@ -46,6 +46,7 @@ else:
     if _sdir not in _sys.path:
         _sys.path.insert(0, _sdir)
     from constants import (
+        WORKSPACE_ROOT,
         BATCH_NOTE_NAME,
         LOCAL_LINK_DIR,
         PROJECT_INBOX_DIR,
@@ -81,12 +82,6 @@ def assert_inbox_batch(batch_dir: Path, workspace_root: Path) -> None:
         raise PromoteError(f"batch_dir must stay under inbox: {batch_dir}") from exc
 
 
-def path_exists(path: Path) -> bool:
-    """Return true for regular paths and broken symlinks."""
-
-    return os.path.lexists(path)
-
-
 def json_temp_path(path: Path) -> Path:
     return path.with_suffix(f"{path.suffix}.tmp")
 
@@ -99,7 +94,7 @@ def write_json_cleanly(path: Path, data: Any) -> None:
         write_json_atomic(path, data)
     except Exception as exc:
         try:
-            if path_exists(temporary) and not temporary.is_dir():
+            if os.path.lexists(temporary) and not temporary.is_dir():
                 temporary.unlink()
         except OSError as cleanup_exc:
             raise PromoteError(
@@ -115,7 +110,7 @@ def write_text_atomic(path: Path, text: str) -> None:
         _shared_write_text_atomic(path, text, create_parent=False)
     except Exception as exc:
         try:
-            if path_exists(temporary) and not temporary.is_dir():
+            if os.path.lexists(temporary) and not temporary.is_dir():
                 temporary.unlink()
         except OSError as cleanup_exc:
             raise PromoteError(
@@ -152,13 +147,13 @@ def assert_target_inside_project(target: Path, project_dir: Path) -> None:
 
 
 def move_path(source: Path, target: Path) -> Path:
-    if not path_exists(source):
+    if not os.path.lexists(source):
         raise PromoteError(f"promotion source disappeared before move: {source}")
-    if path_exists(target):
+    if os.path.lexists(target):
         raise PromoteError(f"promotion target already exists: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(source), str(target))
-    if path_exists(source) or not path_exists(target):
+    if os.path.lexists(source) or not os.path.lexists(target):
         raise PromoteError(f"move did not reach its exact target: {source} -> {target}")
     return target
 
@@ -240,13 +235,13 @@ def validate_move_plan(
     for operation in plan:
         source = Path(operation["source"])
         target = Path(operation["target"])
-        if not path_exists(source):
+        if not os.path.lexists(source):
             collisions.append(f"source is missing: {source}")
         try:
             assert_target_inside_project(target, project_dir)
         except PromoteError as exc:
             collisions.append(str(exc))
-        if path_exists(target):
+        if os.path.lexists(target):
             collisions.append(f"target already exists: {target}")
         target_key = target.absolute()
         if target_key in seen_targets:
@@ -256,7 +251,7 @@ def validate_move_plan(
 
         ancestor = target.parent
         while ancestor != project_dir and ancestor != ancestor.parent:
-            if path_exists(ancestor) and not ancestor.is_dir():
+            if os.path.lexists(ancestor) and not ancestor.is_dir():
                 collisions.append(f"target ancestor is not a directory: {ancestor}")
                 break
             ancestor = ancestor.parent
@@ -278,14 +273,14 @@ def validate_move_plan(
                 collisions.append(f"planned parent target cannot contain another target: {parent_target}")
                 continue
             nested_source_path = parent_source / child_relative
-            if path_exists(nested_source_path):
+            if os.path.lexists(nested_source_path):
                 collisions.append(
                     f"planned nested target collides with content already in {parent_source}: {child_target}"
                 )
                 continue
             nested_parent = nested_source_path.parent
             while nested_parent != parent_source:
-                if path_exists(nested_parent) and not nested_parent.is_dir():
+                if os.path.lexists(nested_parent) and not nested_parent.is_dir():
                     collisions.append(f"planned nested target has a non-directory ancestor: {nested_parent}")
                     break
                 nested_parent = nested_parent.parent
@@ -295,7 +290,7 @@ def validate_move_plan(
             assert_target_inside_project(output, project_dir)
         except PromoteError as exc:
             collisions.append(str(exc))
-        if path_exists(output):
+        if os.path.lexists(output):
             collisions.append(f"transaction output already exists: {output}")
 
     if collisions:
@@ -308,7 +303,7 @@ def missing_parent_dirs(paths: list[Path], project_dir: Path) -> list[str]:
     for path in paths:
         parent = path.parent
         while parent != project_dir and parent != parent.parent:
-            if not path_exists(parent):
+            if not os.path.lexists(parent):
                 missing.add(parent)
             parent = parent.parent
     return [str(path) for path in sorted(missing, key=lambda item: (len(item.parts), str(item)))]
@@ -344,7 +339,7 @@ def write_promotion_record(
         "bootstrap": bootstrap,
     }
     output, _journal_path = promotion_paths(project_dir, safe_slug(batch_dir.name, 80))
-    if path_exists(output):
+    if os.path.lexists(output):
         raise PromoteError(f"promotion record already exists: {output}")
     write_json_cleanly(output, record)
     return output
@@ -382,7 +377,7 @@ def persist_journal(journal: dict[str, Any]) -> None:
 
 def unlink_file(path: Path, errors: list[str], label: str) -> None:
     try:
-        if not path_exists(path):
+        if not os.path.lexists(path):
             return
         if path.is_dir() and not path.is_symlink():
             errors.append(f"{label} is unexpectedly a directory: {path}")
@@ -400,11 +395,10 @@ def rollback_transaction(journal: dict[str, Any]) -> list[str]:
 
     journal["status"] = "rolling_back"
     try:
-        if path_exists(journal_path):
+        if os.path.lexists(journal_path):
             persist_journal(journal)
-    except Exception:
-        # The on-disk journal remains useful even if this progress update fails.
-        pass
+    except (OSError, PromoteError, TypeError, ValueError) as exc:
+        _LOGGER.warning("cannot persist rolling_back journal %s: %s", journal_path, exc)
 
     log_before = journal.get("project_log_before")
     if log_before is None:
@@ -436,8 +430,8 @@ def rollback_transaction(journal: dict[str, Any]) -> list[str]:
             continue
         source = Path(source_value)
         target = Path(target_value)
-        source_exists = path_exists(source)
-        target_exists = path_exists(target)
+        source_exists = os.path.lexists(source)
+        target_exists = os.path.lexists(target)
         if source_exists and not target_exists:
             operation["status"] = "rolled_back"
             continue
@@ -450,7 +444,7 @@ def rollback_transaction(journal: dict[str, Any]) -> list[str]:
         try:
             source.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(target), str(source))
-            if not path_exists(source) or path_exists(target):
+            if not os.path.lexists(source) or os.path.lexists(target):
                 raise PromoteError(f"rollback move did not restore exact source: {target} -> {source}")
             operation["status"] = "rolled_back"
         except Exception as exc:
@@ -461,15 +455,15 @@ def rollback_transaction(journal: dict[str, Any]) -> list[str]:
         journal["rollback_errors"] = errors
         try:
             persist_journal(journal)
-        except Exception:
-            pass
+        except (OSError, PromoteError, TypeError, ValueError) as exc:
+            _LOGGER.warning("cannot persist rollback_failed journal %s: %s", journal_path, exc)
         return errors
 
     journal["status"] = "rolled_back"
     try:
         persist_journal(journal)
-    except Exception:
-        pass
+    except (OSError, PromoteError, TypeError, ValueError) as exc:
+        _LOGGER.warning("cannot persist rolled_back journal %s: %s", journal_path, exc)
     unlink_file(journal_path, errors, "promotion journal")
     unlink_file(json_temp_path(journal_path), errors, "promotion journal temp file")
 
@@ -479,7 +473,7 @@ def rollback_transaction(journal: dict[str, Any]) -> list[str]:
         reverse=True,
     ):
         directory = Path(str(raw_path))
-        if not path_exists(directory):
+        if not os.path.lexists(directory):
             continue
         if not directory.is_dir() or directory.is_symlink():
             errors.append(f"created parent is no longer an ordinary directory: {directory}")
@@ -520,11 +514,11 @@ def discover_artifact(
 
 def finalize_source_batch(batch_dir: Path) -> bool:
     if not batch_dir.is_dir():
-        return not path_exists(batch_dir)
+        return not os.path.lexists(batch_dir)
     for name in sorted(IGNORED_NAMES):
         path = batch_dir / name
         try:
-            if path_exists(path) and (not path.is_dir() or path.is_symlink()):
+            if os.path.lexists(path) and (not path.is_dir() or path.is_symlink()):
                 path.unlink()
         except OSError:
             return False
@@ -573,7 +567,7 @@ def result_from_completed_record(
         if source.parent != batch_dir:
             raise PromoteError(f"promotion record source is outside the batch: {source}")
         assert_target_inside_project(target, project_dir)
-        if path_exists(source) or not path_exists(target):
+        if os.path.lexists(source) or not os.path.lexists(target):
             raise PromoteError(f"completed promotion move does not match disk state: {source} -> {target}")
         if str(target) in targets:
             raise PromoteError(f"promotion record repeats a target: {target}")
@@ -589,13 +583,13 @@ def result_from_completed_record(
         if target.name not in GENERATED_PROJECT_DIRS | GENERATED_PROJECT_FILES:
             raise PromoteError(f"promotion record has an unknown scaffold archive: {target}")
         source = batch_dir / target.name
-        if path_exists(source) or not path_exists(target):
+        if os.path.lexists(source) or not os.path.lexists(target):
             raise PromoteError(f"completed scaffold archive does not match disk state: {source} -> {target}")
         if str(target) in targets:
             raise PromoteError(f"promotion record repeats a target: {target}")
         targets.add(str(target))
 
-    if path_exists(batch_dir) and not batch_dir.is_dir():
+    if os.path.lexists(batch_dir) and not batch_dir.is_dir():
         raise PromoteError(f"completed promotion source path is no longer a directory: {batch_dir}")
     if batch_dir.is_dir():
         leftovers = [path for path in batch_dir.iterdir() if path.name not in IGNORED_NAMES]
@@ -797,7 +791,7 @@ def promote_batch(batch_dir: Path, workspace_root: Path) -> dict[str, Any]:
         raise PromoteError(f"project log cannot be a symlink during promotion: {log_path}")
 
     try:
-        log_before: str | None = log_path.read_text(encoding="utf-8") if path_exists(log_path) else None
+        log_before: str | None = log_path.read_text(encoding="utf-8") if os.path.lexists(log_path) else None
     except OSError as exc:
         raise PromoteError(f"cannot capture project log before promotion: {log_path}: {exc}") from exc
     created_parent_dirs = missing_parent_dirs(

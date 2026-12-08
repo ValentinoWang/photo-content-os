@@ -7,6 +7,7 @@
 #   rbox init                       开发机上建和本机同样的绝对路径（主目录、两个任务 worktree 根各一个软链）
 #   rbox setup                      新机器装环境（国内镜像）：Python 3.13 .venv（包和本机一样）、.tools（Node、剪辑工具、浏览器）、
 #                                   ffmpeg 9.0（本机下载后限速上传，和装 Python 包同时进行）、melt、字体和 macOS 替身
+#   rbox mirror-probe [选项]        在开发机测速并写入镜像选择
 #   rbox harness                    推 Harness Core（门禁读 ui-copy-quality 的脚本）到同一绝对路径
 #   rbox sync [DIR]                 只推 DIR 里将来会提交的文件（git 跟踪 + 未忽略的新文件）；证据、私密文件、本机数据不推
 #   rbox fresh DIR                  删掉开发机上这个 worktree 的副本再重推（清掉本机已删的旧文件）
@@ -59,6 +60,10 @@ BIG_SSH="ssh ${PORT:+-p $PORT} -o ControlPath=none -o Compression=no -o ServerAl
 die() { echo "rbox: $*" >&2; exit 1; }
 q() { local s=${1//\'/\'\\\'\'}; printf "'%s'" "$s"; }   # 单引号包住，中文路径原样保留
 rs() { ssh "${SSH_OPTS[@]}" "$HOST" "$@"; }
+mirror_probe_script() {
+  local p="${RBOX_MIRROR_PROBE_SCRIPT:-$HOME/Desktop/Opensource_Tool/Harness_Engineering/Core/skills/remote-dev-box/scripts/mirror_probe.sh}"
+  [ -r "$p" ] && printf '%s\n' "$p"
+}
 abs() { local p="${1:-$LOCAL_ROOT}" r; [[ $p == /* ]] || p="$PWD/$p"; p="$(cd "$p" 2>/dev/null && pwd -P || echo "$p")"
   [[ $p == "$LOCAL_ROOT" || $p == "$LOCAL_ROOT"/* ]] && { echo "$p"; return; }
   # 仓库 2026-11 改名为 production-desk，task_worktree.py 按目录名建 production-desk-<名>；旧名 photo-content-os-* 的工作区照旧放行
@@ -191,15 +196,25 @@ case "${1:-}" in
     rs "mkdir -p $(q "$(dirname "$LOCAL_ROOT")") $RBOX_ROOT $RBOX_WT $LOGDIR/tmp $LOGDIR/bin && chmod 700 $LOGDIR \
       && { [ -e $(q "$LOCAL_ROOT") ] || [ -L $(q "$LOCAL_ROOT") ] || ln -s $RBOX_ROOT $(q "$LOCAL_ROOT"); } && $links \
       ls -ld $(q "$LOCAL_ROOT") $(for r in "${WT_ROOTS[@]}"; do q "$r"; printf ' '; done); nproc; free -h | sed -n 2p; df -h / | tail -1" ;;
+  mirror-probe)
+    shift
+    mp=$(mirror_probe_script) || die "找不到镜像探针 mirror_probe.sh（可设 RBOX_MIRROR_PROBE_SCRIPT）"
+    rs "mkdir -p $LOGDIR && bash -s -- --out $LOGDIR/mirrors.env $(remote_cmd "$@")" < "$mp" ;;
   setup)
     t0=$SECONDS; freeze="$(mktemp)"
     rs "test -f $(q "$LOCAL_ROOT")/scripts/setup_edit_tools.py" || die "开发机主目录还没打底：先 rbox sync <任意 worktree>，再在开发机上 rsync -a <那个 worktree>/ $RBOX_ROOT/（见 SKILL.md「换机器」）"
+    rs "mkdir -p $LOGDIR && rm -f $LOGDIR/mirrors.env"
+    if mp=$(mirror_probe_script); then
+      rs "bash -s -- --all --out $LOGDIR/mirrors.env" < "$mp" || { rs "rm -f $LOGDIR/mirrors.env"; echo "rbox: 镜像探针失败，改用内置国内源默认值继续" >&2; }
+    else
+      echo "rbox: 镜像探针不可读，改用内置国内源默认值继续" >&2
+    fi
     # ffmpeg 和开发机装 Python 包同时进行：本机后台下载、限速上传（开发机直连 GitHub 发布文件只有 100–200 KB/s，10-27 白等了 19 分钟）
     ffmpeg_upload > "$freeze.ffmpeg.log" 2>&1 & fpid=$!
     "$LOCAL_ROOT/.venv/bin/python" -m pip freeze --exclude-editable > "$freeze"
     pyv="$("$LOCAL_ROOT/.venv/bin/python" -c 'import platform; print(platform.python_version())')"
     rs "cat > $LOGDIR/freeze.txt" < "$freeze"
-    rs "bash -s -- $(q "$LOCAL_ROOT") $pyv $LOGDIR" < "$HERE/setup_remote.sh" || { wait $fpid; cat "$freeze.ffmpeg.log"; rm -f "$freeze" "$freeze.ffmpeg.log"; die "开发机安装失败，见上面的输出"; }
+    rs "RBOX_MIRRORS_ENV=$LOGDIR/mirrors.env bash -s -- $(q "$LOCAL_ROOT") $pyv $LOGDIR" < "$HERE/setup_remote.sh" || { wait $fpid; cat "$freeze.ffmpeg.log"; rm -f "$freeze" "$freeze.ffmpeg.log"; die "开发机安装失败，见上面的输出"; }
     wait $fpid || true; cat "$freeze.ffmpeg.log"; rm -f "$freeze" "$freeze.ffmpeg.log"
     echo "[rbox] setup 用了 $((SECONDS - t0)) 秒（照 Harness 格式记进 ${DEPLOY_LOG}，失败的那次也记）" ;;
   sync) shift; push "${1:-}" ;;

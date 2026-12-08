@@ -15,17 +15,16 @@
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-CARDS = ROOT / 'workbench' / 'src' / 'cards'
+sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
+from scripts.atomic_write import atomic_write_text
 
-CAT_ORDER = ['opening', 'camera', 'transition', 'typography', 'ui-entrance',
-             'interaction', 'data', 'effects', 'rhythm', 'outro']
-CAT_EN = {'opening': 'Opening', 'camera': 'Camera & Space', 'transition': 'Transition',
-          'typography': 'Typography', 'ui-entrance': 'UI Entrance', 'interaction': 'Interaction',
-          'data': 'Data', 'effects': 'Effects', 'rhythm': 'Rhythm', 'outro': 'Outro'}
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from constants import CARDS, CAT_EN, CAT_ORDER, ROOT  # noqa: E402
 
 
 def load_meta():
@@ -84,7 +83,7 @@ def main():
     data = {'items': items, 'cats': [{'key': c, 'en': CAT_EN[c]} for c in CAT_ORDER]}
     html = (HERE / 'compare.template.html').read_text(encoding='utf-8')
     html = html.replace('/*__DATA__*/null', json.dumps(data, ensure_ascii=False))
-    (HERE / 'index.html').write_text(html, encoding='utf-8')
+    atomic_write_text(HERE / 'index.html', html, encoding='utf-8')
     done = sum(1 for i in items if i['after'] and i['before'])
     print(f'index.html: {len(items)} demos, {done} with before+after, '
           f"{sum(1 for i in items if i['changes'])} with notes")

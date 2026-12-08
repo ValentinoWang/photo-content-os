@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import shutil
 
+import llm
 from direct_video.media import atomic_bytes
 from direct_video.revision_library import read_json
 
@@ -163,6 +165,7 @@ class RevisionMixin:
         self.draft_rules()
 
     def draft_rules(self):
+        from direct_video.generate import DirectVideoError, failure_code
         with self.lock:
             candidates = self.library.draft_candidates()
         for proposal, texts in candidates:
@@ -172,9 +175,13 @@ class RevisionMixin:
                                   {'category': proposal['category'], 'requests': texts})
                 if isinstance(value.get('rule'), str) and 0 < len(value['rule'].strip()) <= 1000:
                     text = value['rule'].strip()
-            except Exception:
-                # A failed draft stays visible and never enters active rules.
-                pass
+                else:
+                    logging.getLogger(__name__).warning('Rule draft failed: model_json_invalid')
+            except (DirectVideoError, llm.LLMError) as exc:
+                code = failure_code(exc)
+                if code not in {'model_json_invalid', 'model_timeout', 'claude_cli_unavailable', 'model_failed'}:
+                    code = 'generation_failed'
+                logging.getLogger(__name__).warning('Rule draft failed: %s', code)
             with self.lock:
                 self.library.finish_draft(proposal['proposalId'], text)
 

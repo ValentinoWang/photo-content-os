@@ -9,6 +9,7 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 import json
 import re
 from dataclasses import dataclass, replace
@@ -273,11 +274,6 @@ def safe_stem_for_group(group: list[Path], base_stem: str) -> str:
     return f"{base_stem}{suffix}_{media_id(base_stem)}"
 
 
-def live_safe_stem(group: list[Path], base_stem: str) -> str:
-    # Backward-compatible wrapper for older callers.
-    return safe_stem_for_group(group, base_stem)
-
-
 def unique_single_stem(source: Path, base_stem: str) -> str:
     if source.stem == base_stem:
         return base_stem
@@ -321,7 +317,7 @@ def append_rename_log(project: Path, operations: list[tuple[Path, Path]], decisi
     scope = group_scope_label([source for source, _ in operations]) if group_mode else "单文件"
     for source, target in operations:
         lines.append(f"| {relative_posix(source, project)} | {relative_posix(target, project)} | {scope} | {decision.reason} |")
-    log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(log_path, "\n".join(lines) + "\n", encoding="utf-8")
 
 
 def write_rename_plan(project: Path, source: Path, group: list[Path], decision: ContentDecision, operations: list[tuple[Path, Path]]) -> Path:
@@ -344,7 +340,7 @@ def write_rename_plan(project: Path, source: Path, group: list[Path], decision: 
             for source_path, target_path in operations
         ],
     }
-    plan_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(plan_path, json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return plan_path
 
 

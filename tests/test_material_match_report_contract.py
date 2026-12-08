@@ -70,8 +70,7 @@ class MaterialMatchReportContractTests(unittest.TestCase):
         the report used to pass validate_report despite its frontmatter fence
         never actually being closed per the strict_contract format.
 
-        After the fix (parse_frontmatter now delegates to llm's
-        line-exact "---" closing detection), "---foo" is no longer treated as
+        With llm's line-exact "---" closing detection, "---foo" is not treated as
         a closing fence, this document has no usable frontmatter at all, and
         validate_report must reject it as missing every required field
         instead of silently accepting the malformed markdown.
@@ -100,9 +99,8 @@ class MaterialMatchReportContractTests(unittest.TestCase):
             body.extend([f"## {section}", "内容"])
         text = "\n".join([*lines, *body])
 
-        # The malformed fence yields no real frontmatter, so parse_frontmatter
-        # must fall back to {} rather than the old lenient (and wrong) parse.
-        self.assertEqual(MODULE.parse_frontmatter(text), {})
+        # The malformed fence yields no real frontmatter.
+        self.assertEqual(MODULE.parse_markdown_frontmatter_or_empty(text), {})
         with tempfile.TemporaryDirectory() as temp_dir:
             with self.assertRaisesRegex(RuntimeError, "frontmatter missing"):
                 MODULE.validate_report(text, Path(temp_dir) / "report.md")

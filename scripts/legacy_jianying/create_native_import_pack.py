@@ -14,6 +14,7 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
+from atomic_write import atomic_write_text
 import json
 import re
 import shutil
@@ -230,7 +231,7 @@ def write_srt(path: Path, text_clips: list[dict[str, Any]]) -> int:
         index += 1
     if index == 1:
         raise ContractError("text_caption track must contain at least one non-empty subtitle")
-    path.write_text("\n".join(lines), encoding="utf-8")
+    atomic_write_text(path, "\n".join(lines), encoding="utf-8")
     return index - 1
 
 
@@ -255,13 +256,13 @@ def write_caption_readme(captions_dir: Path, srt_path: Path) -> Path:
 
 不要在“媒体/导入”里导入 `captions.srt`，剪映会提示需要到 `文本 -> 本地字幕` 使用。
 """
-    readme.write_text(text, encoding="utf-8")
+    atomic_write_text(readme, text, encoding="utf-8")
     return readme
 
 
 def concat_preview(package_dir: Path, preview_dir: Path, clips: list[Path]) -> Path:
     list_path = package_dir / "concat-list.txt"
-    list_path.write_text("\n".join(f"file '{clip}'" for clip in clips) + "\n", encoding="utf-8")
+    atomic_write_text(list_path, "\n".join(f"file '{clip}'" for clip in clips) + "\n", encoding="utf-8")
     preview = preview_dir / "preview_roughcut.mp4"
     run_ffmpeg(
         [
@@ -337,7 +338,7 @@ def write_readme(
 - 所有片段均按 H.264 / yuv420p / {width}x{height} / {fps}fps 生成。
 - Mac OpenClaw 不自动插入 BGM。
 """
-    path.write_text(text, encoding="utf-8")
+    atomic_write_text(path, text, encoding="utf-8")
 
 
 def copy_optional_bgm(plan: dict[str, Any], audio_dir: Path) -> str:

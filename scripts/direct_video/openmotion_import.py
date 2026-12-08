@@ -6,6 +6,11 @@ import html
 import json
 import math
 from pathlib import Path
+import sys
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from scripts.atomic_write import atomic_write_text
 import re
 import subprocess
 
@@ -387,7 +392,7 @@ def import_catalog(catalog, editorial, root, report, license_text):
     for relative, value in output.items():
         dest = root / relative
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(value, encoding="utf-8", newline="\n")
+        atomic_write_text(dest, value, encoding="utf-8", newline="\n")
 
     lines = ["# OpenMotion 单镜导入清单", "",
              f"固定提交 `{COMMIT}`。单镜共 {len(seen)} 个，收录 {len(clips)} 个，排除 {len(excluded)} 个。",
@@ -398,7 +403,7 @@ def import_catalog(catalog, editorial, root, report, license_text):
     lines.extend(["", "| 模板 ID | 单镜 | 排除原因 |", "| --- | --- | --- |"])
     lines.extend(f"| `{template}` | `{clip}` | {reason} |" for template, clip, reason in excluded)
     report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(report, "\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main():

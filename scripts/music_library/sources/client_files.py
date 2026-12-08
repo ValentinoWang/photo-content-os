@@ -8,6 +8,8 @@ import struct
 import subprocess
 from pathlib import Path
 
+from atomic_write import atomic_write_stream
+
 from ..errors import MusicError
 
 if __package__:
@@ -90,7 +92,7 @@ def decode_ncm(path: Path, output_dir: Path):
             else:
                 raise ValueError('unknown audio')
             output = output_dir / ('decoded' + extension)
-            with output.open('wb') as target:
+            with atomic_write_stream(output, binary=True) as target:
                 target.write(first)
                 while block := handle.read(32768):
                     target.write(bytes(c ^ mask[i % 256] for i, c in enumerate(block)))

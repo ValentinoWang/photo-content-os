@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 import yaml
 
@@ -35,6 +36,9 @@ if __package__:
         RAW360_SUFFIXES,
         RAW360_PATH_TOKENS,
         RAW360_SOURCE_TYPES,
+        SamplingPreset,
+        RENAME_PREVIEW_SAMPLING,
+        OUTPUT_REVIEW_SAMPLING,
     )
 else:
     from constants import (
@@ -52,6 +56,9 @@ else:
         RAW360_SUFFIXES,
         RAW360_PATH_TOKENS,
         RAW360_SOURCE_TYPES,
+        SamplingPreset,
+        RENAME_PREVIEW_SAMPLING,
+        OUTPUT_REVIEW_SAMPLING,
     )
 
 
@@ -133,7 +140,7 @@ def utc_now_datetime() -> datetime:
 
 
 def local_now_compact() -> str:
-    return datetime.now().strftime("%Y%m%d_%H%M%S")
+    return datetime.now(timezone.utc).astimezone(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d_%H%M%S")
 
 
 def utc_now_z() -> str:
@@ -408,10 +415,6 @@ def live_status_for(
 
 
 def media_dimensions_for_image(path: Path) -> tuple[int | None, int | None]:
-    return _sips_dimensions(path)
-
-
-def _sips_dimensions(path: Path) -> tuple[int | None, int | None]:
     if not shutil.which("sips"):
         return None, None
     try:
@@ -562,7 +565,7 @@ def image_info_for_image(path: Path) -> dict[str, Any]:
     try:
         from PIL import Image, UnidentifiedImageError
     except ImportError:
-        width, height = _sips_dimensions(path)
+        width, height = media_dimensions_for_image(path)
         if width is not None and height is not None:
             return _image_probe_result("healthy", "sips_probe", width=width, height=height)
         return _image_probe_result("probe_unavailable", "probe_unavailable")
@@ -585,7 +588,7 @@ def image_info_for_image(path: Path) -> dict[str, Any]:
     except (PermissionError, FileNotFoundError):
         return _image_probe_result("unreadable", "read_error")
     except UnidentifiedImageError:
-        width, height = _sips_dimensions(path)
+        width, height = media_dimensions_for_image(path)
         if width is not None and height is not None:
             return _image_probe_result("healthy", "sips_probe", width=width, height=height)
         return _image_probe_result("malformed", "malformed_image")
@@ -787,112 +790,12 @@ def read_json_object(
 # which is explicitly out of scope for this pass.
 
 
-def _atomic_temp_path(path: Path, *, hidden_temp: bool) -> Path:
-    if hidden_temp:
-        return path.with_name(f".{path.name}.tmp")
-    return path.with_suffix(f"{path.suffix}.tmp")
-
-
-def write_json_atomic(
-    path: Path,
-    data: Any,
-    *,
-    sort_keys: bool = False,
-    hidden_temp: bool = False,
-    trailing_newline: bool = True,
-    ensure_ascii: bool = False,
-    indent: int | None = 2,
-    allow_nan: bool = True,
-    atomic: bool = True,
-    random_temp: bool = False,
-    temp_prefix: str | None = None,
-    temp_suffix: str = '',
-    temp_path: Path | None = None,
-    fsync: bool = False,
-    cleanup: str = 'never',
-    ignore_cleanup_errors: bool = False,
-    create_parent: bool = True,
-    mode: int | None = None,
-    encoding: str | None = 'utf-8',
-    newline: str | None = None,
-    data_factory: bool = False,
-) -> None:
-    """Write JSON atomically: mkdir + temp file + os.replace.
-
-    Skeleton taken from edit_backends/handoff_pack.py's write_json(). That
-    function always passes sort_keys=True; this shared version defaults to
-    False (most JSON writers in this codebase do not sort keys) and leaves
-    it to each caller to pass what its own current output already does.
-    """
-    def write(handle):
-        json.dump(data() if data_factory else data, handle, ensure_ascii=ensure_ascii, indent=indent, sort_keys=sort_keys, allow_nan=allow_nan)
-        if trailing_newline:
-            handle.write("\n")
-    _write_content(path, write, binary=False, atomic=atomic, hidden_temp=hidden_temp,
-                   random_temp=random_temp, temp_prefix=temp_prefix, temp_suffix=temp_suffix,
-                   temp_path=temp_path, fsync=fsync, cleanup=cleanup,
-                   ignore_cleanup_errors=ignore_cleanup_errors, create_parent=create_parent,
-                   mode=mode, encoding=encoding, newline=newline)
-
-
-def _write_content(path, writer, *, binary, atomic=True, hidden_temp=False,
-                   random_temp=False, temp_prefix=None, temp_suffix='', temp_path=None,
-                   fsync=False, cleanup='never', ignore_cleanup_errors=False,
-                   create_parent=True, mode=None, encoding='utf-8', newline=None):
-    if cleanup not in {'never', 'always', 'error', 'write_error', 'replace_error'}:
-        raise ValueError('invalid cleanup policy')
-    if create_parent:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = None
-    phase = 'write'
-    try:
-        if atomic and random_temp:
-            fd, name = tempfile.mkstemp(dir=path.parent, prefix=temp_prefix, suffix=temp_suffix)
-            temporary = Path(name)
-            try:
-                if mode is not None:
-                    os.fchmod(fd, mode)
-                handle = os.fdopen(fd, 'wb' if binary else 'w', **({} if binary else {'encoding': encoding, 'newline': newline}))
-            except BaseException:
-                os.close(fd)
-                raise
-        else:
-            temporary = (temp_path or _atomic_temp_path(path, hidden_temp=hidden_temp)) if atomic else path
-            handle = temporary.open('wb' if binary else 'w', **({} if binary else {'encoding': encoding, 'newline': newline}))
-            if mode is not None:
-                try:
-                    os.fchmod(handle.fileno(), mode)
-                except BaseException:
-                    handle.close()
-                    raise
-        with handle:
-            writer(handle)
-            if fsync:
-                handle.flush()
-                os.fsync(handle.fileno())
-        phase = 'replace'
-        if atomic:
-            os.replace(temporary, path)
-        phase = 'done'
-    finally:
-        should_clean = atomic and temporary is not None and (cleanup == 'always' or
-                       (cleanup == 'error' and phase != 'done') or
-                       (cleanup == 'write_error' and phase == 'write') or
-                       (cleanup == 'replace_error' and phase == 'replace'))
-        if should_clean:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                if not ignore_cleanup_errors:
-                    raise
-
-
-def write_text_atomic(path: Path, text: str | Callable[[], str], **options) -> None:
-    _write_content(path, lambda handle: handle.write(text() if callable(text) else text), binary=False, **options)
-
-
-def write_bytes_atomic(path: Path, data: bytes, **options) -> None:
-    _write_content(path, lambda handle: handle.write(data), binary=True, **options)
+try:
+    from scripts.atomic_write import _write_content, write_bytes_atomic, write_json_atomic, write_text_atomic
+except ModuleNotFoundError as exc:
+    if exc.name != 'scripts':
+        raise
+    from atomic_write import _write_content, write_bytes_atomic, write_json_atomic, write_text_atomic
 
 
 def write_yaml_atomic(
@@ -907,11 +810,9 @@ def write_yaml_atomic(
     Added alongside write_json_atomic because this round's two named
     migration targets are both YAML writers, not JSON.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = _atomic_temp_path(path, hidden_temp=hidden_temp)
-    with temporary.open("w", encoding="utf-8") as handle:
-        yaml.safe_dump(data, handle, allow_unicode=True, sort_keys=sort_keys)
-    os.replace(temporary, path)
+    _write_content(path, lambda handle: yaml.safe_dump(
+        data, handle, allow_unicode=True, sort_keys=sort_keys
+    ), binary=False, hidden_temp=hidden_temp)
 
 
 def save_manifest(project: Path, data: dict[str, Any]) -> None:
@@ -956,45 +857,6 @@ def timestamp_label(seconds: float) -> str:
     if hours:
         return f"{hours:02d}-{minutes:02d}-{sec:02d}-{ms:03d}"
     return f"{minutes:02d}-{sec:02d}-{ms:03d}"
-
-
-@dataclass(frozen=True)
-class SamplingPreset:
-    """Numeric knobs for sample_times(). Each caller's preset is independent --
-    do not fold RENAME_PREVIEW_SAMPLING and OUTPUT_REVIEW_SAMPLING into one
-    shared value; they intentionally disagree (frame budget, the duration<=0
-    fallback timestamp, the seconds-per-sampled-frame step, and how close to
-    the clip's edges the first/last sample may land)."""
-
-    max_frames: int
-    zero_duration_fallback: float
-    step_seconds: float
-    edge_margin_seconds: float
-    edge_margin_ratio: float
-    single_frame_floor: float | None
-
-
-# plan_additions_merge.py and rename_media_file.py: sparse preview frames
-# (up to 5, one per ~3s), used only to help a human/LLM recognize the clip.
-RENAME_PREVIEW_SAMPLING = SamplingPreset(
-    max_frames=5,
-    zero_duration_fallback=0.5,
-    step_seconds=3.0,
-    edge_margin_seconds=0.5,
-    edge_margin_ratio=0.15,
-    single_frame_floor=0.2,
-)
-
-# review_output_video.py: dense uniform frames (up to 48, one per 0.75s) for
-# frame-level output review; duration<=0 falls back to 0.0, not 0.5.
-OUTPUT_REVIEW_SAMPLING = SamplingPreset(
-    max_frames=48,
-    zero_duration_fallback=0.0,
-    step_seconds=0.75,
-    edge_margin_seconds=0.25,
-    edge_margin_ratio=0.1,
-    single_frame_floor=None,
-)
 
 
 def sample_times(duration: float, preset: SamplingPreset) -> list[float]:
@@ -1053,32 +915,48 @@ def extract_video_keyframes(
     return frames
 
 
+class StillPreviewError(RuntimeError):
+    """A still image could not be converted into a usable preview."""
+
+
 def extract_still_frame_preview(source: Path, output_dir: Path) -> list[Path]:
     """sips (macOS) or Pillow fallback: a single still-image preview into output_dir."""
     output = output_dir / "frame_0001_image.jpg"
-    if shutil.which("sips"):
-        result = subprocess.run(
-            ["sips", "-s", "format", "jpeg", str(source), "--out", str(output)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        if result.returncode == 0 and output.exists() and output.stat().st_size > 0:
-            return [output]
+    try:
+        with tempfile.TemporaryDirectory(prefix=".preview-", dir=output_dir) as temp_dir:
+            candidate = Path(temp_dir) / output.name
+            if shutil.which("sips"):
+                try:
+                    result = subprocess.run(
+                        ["sips", "-s", "format", "jpeg", str(source), "--out", str(candidate)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                    )
+                except OSError:
+                    result = None
+                if result is not None and result.returncode == 0 and candidate.is_file() and candidate.stat().st_size > 0:
+                    candidate.replace(output)
+                    return [output]
 
-    try:
-        from PIL import Image
-    except ImportError:
-        return []
-    try:
-        image = Image.open(source).convert("RGB")
-        image.thumbnail((960, 960))
-        image.save(output, quality=90)
-    except Exception:
-        return []
-    if output.exists() and output.stat().st_size > 0:
-        return [output]
-    return []
+            try:
+                from PIL import Image
+            except ImportError as exc:
+                raise StillPreviewError("still preview unavailable: sips failed or missing and Pillow unavailable") from exc
+            try:
+                with Image.open(source) as original:
+                    image = original.convert("RGB")
+                image.thumbnail((960, 960))
+            except (OSError, ValueError, SyntaxError) as exc:
+                raise StillPreviewError("still preview input read or decode failed") from exc
+            try:
+                image.save(candidate, quality=90)
+                if not candidate.is_file() or candidate.stat().st_size == 0:
+                    raise OSError("empty preview output")
+                candidate.replace(output)
+            except (OSError, ValueError) as exc:
+                raise StillPreviewError("still preview write failed") from exc
+            return [output]
+    except OSError as exc:
+        raise StillPreviewError("still preview output unavailable") from exc
 
 
 def build_frame_contact_sheet(frames: list[Path], output_path: Path) -> Path | None:

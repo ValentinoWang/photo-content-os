@@ -60,14 +60,6 @@ class UpstreamIdentityDiagnosis:
         }
 
 
-def _diagnosis(
-    state: UpstreamIdentityDiagnosisState,
-    platform: str,
-    reason_code: str | None,
-) -> UpstreamIdentityDiagnosis:
-    return UpstreamIdentityDiagnosis(state=state, platform=platform, reason_code=reason_code)
-
-
 def _field(value: object, name: str) -> object:
     if isinstance(value, Mapping):
         return value.get(name)
@@ -81,22 +73,22 @@ def diagnose_upstream_identity(
     """Diagnose pairing without transport, persistence, or login side effects."""
 
     if not isinstance(platform, str) or not platform.strip():
-        return _diagnosis(UpstreamIdentityDiagnosisState.ERROR, "unknown", "platform_invalid")
+        return UpstreamIdentityDiagnosis(UpstreamIdentityDiagnosisState.ERROR, "unknown", "platform_invalid")
     normalized_platform = platform.strip().lower()
     if normalized_platform not in LOCAL_DEVICE_PLATFORMS:
-        return _diagnosis(
+        return UpstreamIdentityDiagnosis(
             UpstreamIdentityDiagnosisState.ERROR,
             "unknown",
             "local_platform_unknown",
         )
     if normalized_platform not in UPSTREAM_DEVICE_PLATFORMS:
-        return _diagnosis(
+        return UpstreamIdentityDiagnosis(
             UpstreamIdentityDiagnosisState.UNSUPPORTED,
             normalized_platform,
             "upstream_platform_unsupported",
         )
     if compatibility_checker is None:
-        return _diagnosis(
+        return UpstreamIdentityDiagnosis(
             UpstreamIdentityDiagnosisState.UNAVAILABLE,
             normalized_platform,
             "upstream_probe_unavailable",
@@ -105,7 +97,7 @@ def diagnose_upstream_identity(
     try:
         compatibility = compatibility_checker(require_cloud_platform=True)
     except Exception:
-        return _diagnosis(
+        return UpstreamIdentityDiagnosis(
             UpstreamIdentityDiagnosisState.ERROR,
             normalized_platform,
             "upstream_probe_error",
@@ -116,36 +108,36 @@ def diagnose_upstream_identity(
     diagnosed_platform = _field(compatibility, "platform")
     reason = _field(compatibility, "reason")
     if type(available) is not bool or type(compatible) is not bool or not isinstance(diagnosed_platform, str):
-        return _diagnosis(
+        return UpstreamIdentityDiagnosis(
             UpstreamIdentityDiagnosisState.ERROR,
             normalized_platform,
             "upstream_probe_invalid",
         )
     if diagnosed_platform.strip().lower() != normalized_platform:
-        return _diagnosis(
+        return UpstreamIdentityDiagnosis(
             UpstreamIdentityDiagnosisState.ERROR,
             normalized_platform,
             "upstream_platform_mismatch",
         )
     if reason == "upstream_platform_unsupported":
-        return _diagnosis(
+        return UpstreamIdentityDiagnosis(
             UpstreamIdentityDiagnosisState.UNSUPPORTED,
             normalized_platform,
             "upstream_platform_unsupported",
         )
     if not available:
-        return _diagnosis(
+        return UpstreamIdentityDiagnosis(
             UpstreamIdentityDiagnosisState.UNAVAILABLE,
             normalized_platform,
             "upstream_dependency_unavailable",
         )
     if not compatible or reason is not None:
-        return _diagnosis(
+        return UpstreamIdentityDiagnosis(
             UpstreamIdentityDiagnosisState.ERROR,
             normalized_platform,
             "upstream_contract_incompatible",
         )
-    return _diagnosis(UpstreamIdentityDiagnosisState.READY, normalized_platform, None)
+    return UpstreamIdentityDiagnosis(UpstreamIdentityDiagnosisState.READY, normalized_platform, None)
 
 
 __all__ = [

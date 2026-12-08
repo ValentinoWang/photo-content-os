@@ -1,0 +1,1331 @@
+{
+ "all": [
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "docs/tasks/R223-music-beat-map/mock/make_registry_js.py",
+   "line": 8,
+   "message": "直接调用 here.parents[3] / 'docs/design-drafts/page-music-library--beat-map--Pho_R223/registry.js'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "PERF-03-blocking-in-async",
+   "path": "docs/tasks/R276-direct-video-opus/design/export_states.py",
+   "line": 37,
+   "message": "async 协程中直接调用同步阻塞操作 subprocess.run()，会卡死事件循环并发（#03）",
+   "fix": "改用异步客户端/asyncio.sleep/asyncio.to_thread 并设显式超时"
+  },
+  {
+   "rule": "PERF-03-blocking-in-async",
+   "path": "docs/tasks/R277-shot-visual-revision/design/export_states.py",
+   "line": 37,
+   "message": "async 协程中直接调用同步阻塞操作 subprocess.run()，会卡死事件循环并发（#03）",
+   "fix": "改用异步客户端/asyncio.sleep/asyncio.to_thread 并设显式超时"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "evidence/2026-10-12/OA/timeout-in-flight.py",
+   "line": 39,
+   "message": "直接调用 evidence / 'timeout-in-flight.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "evidence/2026-10-20/r210-music-link-import/phase2e/compare-request-structure.py",
+   "line": 60,
+   "message": "直接调用 Path(__file__).with_name('request-structure-comparison.json').write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "evidence/2026-10-26/R277-shot-visual-revision/capture_api.py",
+   "line": 41,
+   "message": "直接调用 output / 'api-examples.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "evidence/2026-10-26/R277-shot-visual-revision/probe_opus.py",
+   "line": 24,
+   "message": "直接调用 Path(__file__).with_name('opus-image-probe.json').write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "evidence/2026-10-26/R278-direct-rescript/live_sample.py",
+   "line": 32,
+   "message": "直接调用 EVIDENCE / 'live-result.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/bridge/migrate_content_os.py",
+   "line": 169,
+   "message": "直接调用 registry_path.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/constants.py",
+   "line": 1503,
+   "message": "PageSpec.kind 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 14,
+   "message": "CapabilityCell.mode 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 46,
+   "message": "GainFactor.kind 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 70,
+   "message": "AudioSegment.kind 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 133,
+   "message": "PreviewRenderPlan.mode 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 150,
+   "message": "ManifestItem.lifecycle 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 193,
+   "message": "ContextEvidenceItem.lifecycle 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 316,
+   "message": "AlignmentSentenceRow.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 327,
+   "message": "ScriptAlignmentReceipt.mode 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 358,
+   "message": "EditSuggestionsPayload.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 399,
+   "message": "CheckEntry.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 405,
+   "message": "OutputCheckReport.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 633,
+   "message": "ScoreDimensionDetail.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 648,
+   "message": "CreativeReview.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 685,
+   "message": "VlmSemanticReview.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/recipe_library.py",
+   "line": 283,
+   "message": "直接调用 CLIPS_MANIFEST.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/recipe_library.py",
+   "line": 285,
+   "message": "直接调用 ROOT / 'index.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/recipe_library.py",
+   "line": 197,
+   "message": "直接调用 manifest_path.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/recipe_library.py",
+   "line": 538,
+   "message": "直接调用 ROOT / 'index.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-21-silent-except-pass",
+   "path": "scripts/direct_video/revisions.py",
+   "line": 175,
+   "message": "宽泛捕获异常后直接 pass 静默吞错，掩盖外部依赖故障（违反 BE-11 / #21）",
+   "fix": "记录具体失败原因并返回显式 unreadable/降级状态，或只捕获预期窄异常"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/chatcut_handoff.py",
+   "line": 66,
+   "message": "直接调用 output_dir / 'handoff.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/chatcut_handoff.py",
+   "line": 157,
+   "message": "直接调用 package / 'handoff-result.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/chatcut_handoff.py",
+   "line": 123,
+   "message": "直接调用 package / 'tools.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/chatcut_handoff.py",
+   "line": 149,
+   "message": "直接调用 package / 'mcp-results.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/execution.py",
+   "line": 22,
+   "message": "直接调用 output / 'editor-failure.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/archive_project.py",
+   "line": 180,
+   "message": "直接调用 archive_dir / 'archive_manifest.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/project_bootstrap.py",
+   "line": 401,
+   "message": "直接调用 manifest.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-21-silent-except-pass",
+   "path": "scripts/intake/promote_inbox_batch_to_project.py",
+   "line": 403,
+   "message": "宽泛捕获异常后直接 pass 静默吞错，掩盖外部依赖故障（违反 BE-11 / #21）",
+   "fix": "记录具体失败原因并返回显式 unreadable/降级状态，或只捕获预期窄异常"
+  },
+  {
+   "rule": "REL-21-silent-except-pass",
+   "path": "scripts/intake/promote_inbox_batch_to_project.py",
+   "line": 469,
+   "message": "宽泛捕获异常后直接 pass 静默吞错，掩盖外部依赖故障（违反 BE-11 / #21）",
+   "fix": "记录具体失败原因并返回显式 unreadable/降级状态，或只捕获预期窄异常"
+  },
+  {
+   "rule": "REL-21-silent-except-pass",
+   "path": "scripts/intake/promote_inbox_batch_to_project.py",
+   "line": 462,
+   "message": "宽泛捕获异常后直接 pass 静默吞错，掩盖外部依赖故障（违反 BE-11 / #21）",
+   "fix": "记录具体失败原因并返回显式 unreadable/降级状态，或只捕获预期窄异常"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/rewrite_media_references.py",
+   "line": 166,
+   "message": "直接调用 evidence / 'draft-rewrite-plan.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/rewrite_media_references.py",
+   "line": 184,
+   "message": "直接调用 backup_root / 'manifest.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/rewrite_media_references.py",
+   "line": 191,
+   "message": "直接调用 evidence / 'draft-rewrite.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-21-unreadable-masquerading-empty",
+   "path": "scripts/media.py",
+   "line": 1044,
+   "message": "异常分支直接返回空集合 []/{}，把「读不到/依赖挂掉」伪装成「正常无数据」（违反 BE-11 / #21）",
+   "fix": "区分 degraded/unreadable 与真实空集合，禁止吞错返回空容器"
+  },
+  {
+   "rule": "REL-22-naive-datetime-now",
+   "path": "scripts/media.py",
+   "line": 142,
+   "message": "调用无时区 datetime.now() 在跨时区/夏令时切换下会产生时间漂移或比较崩溃（BE-27 / #22）",
+   "fix": "统一使用 datetime.now(timezone.utc) 或单调时钟 time.monotonic()"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/media_ops/migrate_media_layout.py",
+   "line": 54,
+   "message": "直接调用 evidence / 'before-files.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/media_ops/migrate_media_layout.py",
+   "line": 80,
+   "message": "直接调用 evidence / ('dry-run.json' if not execute else 'migration.json').write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/media_ops/migrate_media_layout.py",
+   "line": 79,
+   "message": "直接调用 evidence / 'after-files.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-22-jsonl-splitlines",
+   "path": "scripts/media_ops/rollback_media_migration.py",
+   "line": 33,
+   "message": "对 JSONL/账本流使用 .splitlines() 会在合法字符串内的 U+2028/\\x85 处断行（BE-19 / #22）",
+   "fix": "改为 .split('\\n') 逐行解析并报告坏行行号"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/music_analysis/verify_runtime.py",
+   "line": 98,
+   "message": "直接调用 evidence / 'runtime.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/music_analysis/verify_runtime.py",
+   "line": 99,
+   "message": "直接调用 evidence / 'api-final.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/music_library/links.py",
+   "line": 12,
+   "message": "Link.kind 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/capture_nfd_gallery.py",
+   "line": 874,
+   "message": "直接调用 out_dir / 'manifest.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/capture_nfd_gallery.py",
+   "line": 878,
+   "message": "直接调用 out_dir / 'steps.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/check_r223_design.py",
+   "line": 50,
+   "message": "直接调用 evidence / 'design-checks.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/compare_r220_screenshots.py",
+   "line": 51,
+   "message": "直接调用 root / 'screenshot-manifest.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/compare_r220_screenshots.py",
+   "line": 52,
+   "message": "直接调用 root / 'comparison-manifest.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/compare_r220_screenshots.py",
+   "line": 78,
+   "message": "直接调用 root / 'artifact-verification.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/measure_r227_real_audio.py",
+   "line": 266,
+   "message": "直接调用 directory / 'measurements.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/r275_screenshot_bundle.py",
+   "line": 74,
+   "message": "直接调用 evidence / 'screenshot-manifest.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-22-naive-datetime-now",
+   "path": "scripts/tooling/create_demo_project.py",
+   "line": 90,
+   "message": "调用无时区 datetime.now() 在跨时区/夏令时切换下会产生时间漂移或比较崩溃（BE-27 / #22）",
+   "fix": "统一使用 datetime.now(timezone.utc) 或单调时钟 time.monotonic()"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/tooling/sync_obsidian_docs.py",
+   "line": 32,
+   "message": "直接调用 evidence / 'updated-documents.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/video_tools/video_candidate.py",
+   "line": 323,
+   "message": "直接调用 output_dir / 'candidate.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/video_tools/video_subtitles.py",
+   "line": 212,
+   "message": "直接调用 path.with_suffix('.frames.json').write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/video_tools/video_subtitles.py",
+   "line": 289,
+   "message": "直接调用 output.with_suffix('.subtitle-style.json').write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 298,
+   "message": "直接调用 assets / 'session.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 565,
+   "message": "直接调用 ctx['run'] / 'studio-candidates.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 566,
+   "message": "直接调用 ctx['run'] / 'studio-candidate.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 656,
+   "message": "直接调用 ctx['run'] / 'studio-check.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 499,
+   "message": "直接调用 ctx['run'] / 'native-editor.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 519,
+   "message": "直接调用 ctx['run'] / 'studio-failure.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 524,
+   "message": "直接调用 ctx['run'] / 'studio-candidates.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "ARCH-10-single-impl-abstraction",
+   "path": "studio/settings/model_provider_config.py",
+   "line": 530,
+   "message": "抽象基类/协议 CapabilityProbe 在仓内仅有 0 个具体实现（违反 #10 消灭不必要抽象）",
+   "fix": "直接内联为具体类/函数；等真正出现 >=3 种异构实现时再提取接口"
+  },
+  {
+   "rule": "ARCH-10-single-impl-abstraction",
+   "path": "scripts/edit_backends/interface.py",
+   "line": 45,
+   "message": "抽象基类/协议 EditBackend 在仓内仅有 0 个具体实现（违反 #10 消灭不必要抽象）",
+   "fix": "直接内联为具体类/函数；等真正出现 >=3 种异构实现时再提取接口"
+  },
+  {
+   "rule": "ARCH-10-single-impl-abstraction",
+   "path": "scripts/pipeline/transcribe_audio.py",
+   "line": 63,
+   "message": "抽象基类/协议 Provider 在仓内仅有 0 个具体实现（违反 #10 消灭不必要抽象）",
+   "fix": "直接内联为具体类/函数；等真正出现 >=3 种异构实现时再提取接口"
+  },
+  {
+   "rule": "ARCH-10-single-impl-abstraction",
+   "path": "scripts/media_ops/media_trash_flow.py",
+   "line": 73,
+   "message": "抽象基类/协议 TrashBackend 在仓内仅有 0 个具体实现（违反 #10 消灭不必要抽象）",
+   "fix": "直接内联为具体类/函数；等真正出现 >=3 种异构实现时再提取接口"
+  },
+  {
+   "rule": "ARCH-10-single-impl-abstraction",
+   "path": "scripts/bridge/upstream_identity.py",
+   "line": 36,
+   "message": "抽象基类/协议 UpstreamIdentityClient 在仓内仅有 0 个具体实现（违反 #10 消灭不必要抽象）",
+   "fix": "直接内联为具体类/函数；等真正出现 >=3 种异构实现时再提取接口"
+  },
+  {
+   "rule": "ARCH-10-single-impl-abstraction",
+   "path": "studio/settings/upstream_session.py",
+   "line": 62,
+   "message": "抽象基类/协议 UpstreamReadback 在仓内仅有 0 个具体实现（违反 #10 消灭不必要抽象）",
+   "fix": "直接内联为具体类/函数；等真正出现 >=3 种异构实现时再提取接口"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/upstream_identity.py",
+   "line": 63,
+   "hops": 1,
+   "message": "纯透传中间层 _diagnosis -> UpstreamIdentityDiagnosis 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/archive_location_config.py",
+   "line": 567,
+   "hops": 1,
+   "message": "纯透传中间层 create -> initialize 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/model_provider_config.py",
+   "line": 506,
+   "hops": 1,
+   "message": "纯透传中间层 deserialize_config -> from_dict 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/logging_setup.py",
+   "line": 73,
+   "hops": 1,
+   "message": "纯透传中间层 get_logger -> getLogger 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/edit_backends/handoff_pack.py",
+   "line": 122,
+   "hops": 1,
+   "message": "纯透传中间层 is_raw360 -> is_raw360_path 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/legacy_jianying/jianying_roughcut.py",
+   "line": 165,
+   "hops": 1,
+   "message": "纯透传中间层 is_raw360_media -> is_raw360_path 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/media_ops/rename_media_file.py",
+   "line": 276,
+   "hops": 1,
+   "message": "纯透传中间层 live_safe_stem -> safe_stem_for_group 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/media.py",
+   "line": 416,
+   "hops": 1,
+   "message": "纯透传中间层 media_dimensions_for_image -> _sips_dimensions 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/creative/match_materials_to_brief.py",
+   "line": 67,
+   "hops": 1,
+   "message": "纯透传中间层 parse_frontmatter -> parse_markdown_frontmatter_or_empty 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/intake/promote_inbox_batch_to_project.py",
+   "line": 82,
+   "hops": 1,
+   "message": "纯透传中间层 path_exists -> lexists 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/archive_location_config.py",
+   "line": 597,
+   "hops": 2,
+   "message": "纯透传中间层 readback -> readback_location -> with_readback 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/archive_location_config.py",
+   "line": 489,
+   "hops": 1,
+   "message": "纯透传中间层 readback_location -> with_readback 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/archive_location_config.py",
+   "line": 575,
+   "hops": 1,
+   "message": "纯透传中间层 register_location -> add_location 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/archive_location_config.py",
+   "line": 583,
+   "hops": 2,
+   "message": "纯透传中间层 set_lifecycle -> update_lifecycle -> with_lifecycle 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/archive_location_config.py",
+   "line": 457,
+   "hops": 1,
+   "message": "纯透传中间层 update_lifecycle -> with_lifecycle 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  }
+ ],
+ "online": [
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "evidence/2026-10-12/OA/timeout-in-flight.py",
+   "line": 39,
+   "message": "直接调用 evidence / 'timeout-in-flight.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "evidence/2026-10-20/r210-music-link-import/phase2e/compare-request-structure.py",
+   "line": 60,
+   "message": "直接调用 Path(__file__).with_name('request-structure-comparison.json').write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "evidence/2026-10-26/R277-shot-visual-revision/capture_api.py",
+   "line": 41,
+   "message": "直接调用 output / 'api-examples.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "evidence/2026-10-26/R277-shot-visual-revision/probe_opus.py",
+   "line": 24,
+   "message": "直接调用 Path(__file__).with_name('opus-image-probe.json').write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "evidence/2026-10-26/R278-direct-rescript/live_sample.py",
+   "line": 32,
+   "message": "直接调用 EVIDENCE / 'live-result.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/bridge/migrate_content_os.py",
+   "line": 169,
+   "message": "直接调用 registry_path.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/constants.py",
+   "line": 1503,
+   "message": "PageSpec.kind 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 14,
+   "message": "CapabilityCell.mode 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 46,
+   "message": "GainFactor.kind 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 70,
+   "message": "AudioSegment.kind 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 133,
+   "message": "PreviewRenderPlan.mode 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 150,
+   "message": "ManifestItem.lifecycle 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 193,
+   "message": "ContextEvidenceItem.lifecycle 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 316,
+   "message": "AlignmentSentenceRow.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 327,
+   "message": "ScriptAlignmentReceipt.mode 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 358,
+   "message": "EditSuggestionsPayload.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 399,
+   "message": "CheckEntry.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 405,
+   "message": "OutputCheckReport.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 633,
+   "message": "ScoreDimensionDetail.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 648,
+   "message": "CreativeReview.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/creative/schemas.py",
+   "line": 685,
+   "message": "VlmSemanticReview.status 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/recipe_library.py",
+   "line": 283,
+   "message": "直接调用 CLIPS_MANIFEST.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/recipe_library.py",
+   "line": 285,
+   "message": "直接调用 ROOT / 'index.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/recipe_library.py",
+   "line": 197,
+   "message": "直接调用 manifest_path.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/direct_video/recipe_library.py",
+   "line": 538,
+   "message": "直接调用 ROOT / 'index.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-21-silent-except-pass",
+   "path": "scripts/direct_video/revisions.py",
+   "line": 175,
+   "message": "宽泛捕获异常后直接 pass 静默吞错，掩盖外部依赖故障（违反 BE-11 / #21）",
+   "fix": "记录具体失败原因并返回显式 unreadable/降级状态，或只捕获预期窄异常"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/chatcut_handoff.py",
+   "line": 66,
+   "message": "直接调用 output_dir / 'handoff.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/chatcut_handoff.py",
+   "line": 157,
+   "message": "直接调用 package / 'handoff-result.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/chatcut_handoff.py",
+   "line": 123,
+   "message": "直接调用 package / 'tools.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/editors/chatcut_handoff.py",
+   "line": 149,
+   "message": "直接调用 package / 'mcp-results.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/edit_backends/execution.py",
+   "line": 22,
+   "message": "直接调用 output / 'editor-failure.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/archive_project.py",
+   "line": 180,
+   "message": "直接调用 archive_dir / 'archive_manifest.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/intake/project_bootstrap.py",
+   "line": 401,
+   "message": "直接调用 manifest.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-21-silent-except-pass",
+   "path": "scripts/intake/promote_inbox_batch_to_project.py",
+   "line": 403,
+   "message": "宽泛捕获异常后直接 pass 静默吞错，掩盖外部依赖故障（违反 BE-11 / #21）",
+   "fix": "记录具体失败原因并返回显式 unreadable/降级状态，或只捕获预期窄异常"
+  },
+  {
+   "rule": "REL-21-silent-except-pass",
+   "path": "scripts/intake/promote_inbox_batch_to_project.py",
+   "line": 469,
+   "message": "宽泛捕获异常后直接 pass 静默吞错，掩盖外部依赖故障（违反 BE-11 / #21）",
+   "fix": "记录具体失败原因并返回显式 unreadable/降级状态，或只捕获预期窄异常"
+  },
+  {
+   "rule": "REL-21-silent-except-pass",
+   "path": "scripts/intake/promote_inbox_batch_to_project.py",
+   "line": 462,
+   "message": "宽泛捕获异常后直接 pass 静默吞错，掩盖外部依赖故障（违反 BE-11 / #21）",
+   "fix": "记录具体失败原因并返回显式 unreadable/降级状态，或只捕获预期窄异常"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/rewrite_media_references.py",
+   "line": 166,
+   "message": "直接调用 evidence / 'draft-rewrite-plan.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/rewrite_media_references.py",
+   "line": 184,
+   "message": "直接调用 backup_root / 'manifest.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/legacy_jianying/rewrite_media_references.py",
+   "line": 191,
+   "message": "直接调用 evidence / 'draft-rewrite.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-21-unreadable-masquerading-empty",
+   "path": "scripts/media.py",
+   "line": 1044,
+   "message": "异常分支直接返回空集合 []/{}，把「读不到/依赖挂掉」伪装成「正常无数据」（违反 BE-11 / #21）",
+   "fix": "区分 degraded/unreadable 与真实空集合，禁止吞错返回空容器"
+  },
+  {
+   "rule": "REL-22-naive-datetime-now",
+   "path": "scripts/media.py",
+   "line": 142,
+   "message": "调用无时区 datetime.now() 在跨时区/夏令时切换下会产生时间漂移或比较崩溃（BE-27 / #22）",
+   "fix": "统一使用 datetime.now(timezone.utc) 或单调时钟 time.monotonic()"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/media_ops/migrate_media_layout.py",
+   "line": 54,
+   "message": "直接调用 evidence / 'before-files.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/media_ops/migrate_media_layout.py",
+   "line": 80,
+   "message": "直接调用 evidence / ('dry-run.json' if not execute else 'migration.json').write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/media_ops/migrate_media_layout.py",
+   "line": 79,
+   "message": "直接调用 evidence / 'after-files.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-22-jsonl-splitlines",
+   "path": "scripts/media_ops/rollback_media_migration.py",
+   "line": 33,
+   "message": "对 JSONL/账本流使用 .splitlines() 会在合法字符串内的 U+2028/\\x85 处断行（BE-19 / #22）",
+   "fix": "改为 .split('\\n') 逐行解析并报告坏行行号"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/music_analysis/verify_runtime.py",
+   "line": 98,
+   "message": "直接调用 evidence / 'runtime.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/music_analysis/verify_runtime.py",
+   "line": 99,
+   "message": "直接调用 evidence / 'api-final.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "ARCH-13-stringly-typed-state",
+   "path": "scripts/music_library/links.py",
+   "line": 12,
+   "message": "Link.kind 使用裸 str 表达状态，允许拼写错误与未定义状态流入运行时",
+   "fix": "使用 Enum 或 typing.Literal[...] 枚举全部合法状态"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/capture_nfd_gallery.py",
+   "line": 874,
+   "message": "直接调用 out_dir / 'manifest.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/capture_nfd_gallery.py",
+   "line": 878,
+   "message": "直接调用 out_dir / 'steps.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/check_r223_design.py",
+   "line": 50,
+   "message": "直接调用 evidence / 'design-checks.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/compare_r220_screenshots.py",
+   "line": 51,
+   "message": "直接调用 root / 'screenshot-manifest.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/compare_r220_screenshots.py",
+   "line": 52,
+   "message": "直接调用 root / 'comparison-manifest.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/compare_r220_screenshots.py",
+   "line": 78,
+   "message": "直接调用 root / 'artifact-verification.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/measure_r227_real_audio.py",
+   "line": 266,
+   "message": "直接调用 directory / 'measurements.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/qa/r275_screenshot_bundle.py",
+   "line": 74,
+   "message": "直接调用 evidence / 'screenshot-manifest.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-22-naive-datetime-now",
+   "path": "scripts/tooling/create_demo_project.py",
+   "line": 90,
+   "message": "调用无时区 datetime.now() 在跨时区/夏令时切换下会产生时间漂移或比较崩溃（BE-27 / #22）",
+   "fix": "统一使用 datetime.now(timezone.utc) 或单调时钟 time.monotonic()"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/tooling/sync_obsidian_docs.py",
+   "line": 32,
+   "message": "直接调用 evidence / 'updated-documents.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/video_tools/video_candidate.py",
+   "line": 323,
+   "message": "直接调用 output_dir / 'candidate.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/video_tools/video_subtitles.py",
+   "line": 212,
+   "message": "直接调用 path.with_suffix('.frames.json').write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "scripts/video_tools/video_subtitles.py",
+   "line": 289,
+   "message": "直接调用 output.with_suffix('.subtitle-style.json').write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 298,
+   "message": "直接调用 assets / 'session.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 565,
+   "message": "直接调用 ctx['run'] / 'studio-candidates.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 566,
+   "message": "直接调用 ctx['run'] / 'studio-candidate.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 656,
+   "message": "直接调用 ctx['run'] / 'studio-check.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 499,
+   "message": "直接调用 ctx['run'] / 'native-editor.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 519,
+   "message": "直接调用 ctx['run'] / 'studio-failure.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "REL-23-non-atomic-state-write",
+   "path": "studio/video_workflow.py",
+   "line": 524,
+   "message": "直接调用 ctx['run'] / 'studio-candidates.json'.write_text() 覆写状态文件，断电/ENOSPC/SIGKILL 时会截断为半截坏文件（#22/#23）",
+   "fix": "使用同目录 NamedTemporaryFile 写入后 os.replace() 原子替换（见 atomic_io）"
+  },
+  {
+   "rule": "ARCH-10-single-impl-abstraction",
+   "path": "studio/settings/model_provider_config.py",
+   "line": 530,
+   "message": "抽象基类/协议 CapabilityProbe 在仓内仅有 0 个具体实现（违反 #10 消灭不必要抽象）",
+   "fix": "直接内联为具体类/函数；等真正出现 >=3 种异构实现时再提取接口"
+  },
+  {
+   "rule": "ARCH-10-single-impl-abstraction",
+   "path": "scripts/edit_backends/interface.py",
+   "line": 45,
+   "message": "抽象基类/协议 EditBackend 在仓内仅有 0 个具体实现（违反 #10 消灭不必要抽象）",
+   "fix": "直接内联为具体类/函数；等真正出现 >=3 种异构实现时再提取接口"
+  },
+  {
+   "rule": "ARCH-10-single-impl-abstraction",
+   "path": "scripts/pipeline/transcribe_audio.py",
+   "line": 63,
+   "message": "抽象基类/协议 Provider 在仓内仅有 0 个具体实现（违反 #10 消灭不必要抽象）",
+   "fix": "直接内联为具体类/函数；等真正出现 >=3 种异构实现时再提取接口"
+  },
+  {
+   "rule": "ARCH-10-single-impl-abstraction",
+   "path": "scripts/media_ops/media_trash_flow.py",
+   "line": 73,
+   "message": "抽象基类/协议 TrashBackend 在仓内仅有 0 个具体实现（违反 #10 消灭不必要抽象）",
+   "fix": "直接内联为具体类/函数；等真正出现 >=3 种异构实现时再提取接口"
+  },
+  {
+   "rule": "ARCH-10-single-impl-abstraction",
+   "path": "scripts/bridge/upstream_identity.py",
+   "line": 36,
+   "message": "抽象基类/协议 UpstreamIdentityClient 在仓内仅有 0 个具体实现（违反 #10 消灭不必要抽象）",
+   "fix": "直接内联为具体类/函数；等真正出现 >=3 种异构实现时再提取接口"
+  },
+  {
+   "rule": "ARCH-10-single-impl-abstraction",
+   "path": "studio/settings/upstream_session.py",
+   "line": 62,
+   "message": "抽象基类/协议 UpstreamReadback 在仓内仅有 0 个具体实现（违反 #10 消灭不必要抽象）",
+   "fix": "直接内联为具体类/函数；等真正出现 >=3 种异构实现时再提取接口"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/upstream_identity.py",
+   "line": 63,
+   "hops": 1,
+   "message": "纯透传中间层 _diagnosis -> UpstreamIdentityDiagnosis 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/archive_location_config.py",
+   "line": 567,
+   "hops": 1,
+   "message": "纯透传中间层 create -> initialize 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/model_provider_config.py",
+   "line": 506,
+   "hops": 1,
+   "message": "纯透传中间层 deserialize_config -> from_dict 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/logging_setup.py",
+   "line": 73,
+   "hops": 1,
+   "message": "纯透传中间层 get_logger -> getLogger 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/edit_backends/handoff_pack.py",
+   "line": 122,
+   "hops": 1,
+   "message": "纯透传中间层 is_raw360 -> is_raw360_path 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/legacy_jianying/jianying_roughcut.py",
+   "line": 165,
+   "hops": 1,
+   "message": "纯透传中间层 is_raw360_media -> is_raw360_path 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/media_ops/rename_media_file.py",
+   "line": 276,
+   "hops": 1,
+   "message": "纯透传中间层 live_safe_stem -> safe_stem_for_group 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/media.py",
+   "line": 416,
+   "hops": 1,
+   "message": "纯透传中间层 media_dimensions_for_image -> _sips_dimensions 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/creative/match_materials_to_brief.py",
+   "line": 67,
+   "hops": 1,
+   "message": "纯透传中间层 parse_frontmatter -> parse_markdown_frontmatter_or_empty 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "scripts/intake/promote_inbox_batch_to_project.py",
+   "line": 82,
+   "hops": 1,
+   "message": "纯透传中间层 path_exists -> lexists 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/archive_location_config.py",
+   "line": 597,
+   "hops": 2,
+   "message": "纯透传中间层 readback -> readback_location -> with_readback 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/archive_location_config.py",
+   "line": 489,
+   "hops": 1,
+   "message": "纯透传中间层 readback_location -> with_readback 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/archive_location_config.py",
+   "line": 575,
+   "hops": 1,
+   "message": "纯透传中间层 register_location -> add_location 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/archive_location_config.py",
+   "line": 583,
+   "hops": 2,
+   "message": "纯透传中间层 set_lifecycle -> update_lifecycle -> with_lifecycle 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  },
+  {
+   "rule": "ARCH-15-passthrough-layer",
+   "path": "studio/settings/archive_location_config.py",
+   "line": 457,
+   "hops": 1,
+   "message": "纯透传中间层 update_lifecycle -> with_lifecycle 未增加校验/鉴权/事务语义（#15 意图到行为冗余层）",
+   "fix": "让调用方直连真实行为实现，删除透传胶水函数"
+  }
+ ],
+ "cycles": [
+  [
+   "studio/media_review.py",
+   "studio/project_store.py",
+   "studio/work_trash.py"
+  ]
+ ],
+ "byRule": {
+  "REL-23-non-atomic-state-write": 44,
+  "ARCH-13-stringly-typed-state": 16,
+  "REL-21-silent-except-pass": 4,
+  "REL-21-unreadable-masquerading-empty": 1,
+  "REL-22-naive-datetime-now": 2,
+  "REL-22-jsonl-splitlines": 1,
+  "ARCH-10-single-impl-abstraction": 6,
+  "ARCH-15-passthrough-layer": 15
+ },
+ "debtCounts": {
+  "ARCH-10": 6,
+  "ARCH-12": 1,
+  "ARCH-13": 16,
+  "ARCH-15": 15,
+  "REL-21": 5,
+  "REL-22": 3,
+  "REL-23": 44
+ },
+ "total": 90,
+ "allTotal": 92
+}

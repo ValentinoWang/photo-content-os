@@ -28,6 +28,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from atomic_write import atomic_write_text, atomic_write_stream
 from edl_contract import AUDIO_CLIP_FIELDS, EDLContractError, normalise_edl  # noqa: E402
 from creative.audio_plan import audio_operations, compile_audio_plan, probe_audio_source  # noqa: E402
 from edl_contract import parse_seconds as _canonical_parse_seconds  # noqa: E402
@@ -117,11 +118,6 @@ def read_json_object(path: Path, *, label: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise HandoffError("invalid_json_root", f"{label}的根节点必须是对象：{path}")
     return data
-
-
-def is_raw360(path: Path) -> bool:
-    """Delegates to the shared media.is_raw360_path (see L-02 dedup)."""
-    return is_raw360_path(path)
 
 
 def parse_seconds(value: Any, *, field: str) -> float:
@@ -276,7 +272,7 @@ def choose_source(
         if not isinstance(candidate, str) or not candidate.strip():
             continue
         source = resolve_path(candidate, bases)
-        if is_raw360(source):
+        if is_raw360_path(source):
             raw_sources.append(str(source))
             continue
         if source.is_file():
@@ -493,7 +489,7 @@ def revision_basis_descriptor(
 
 
 def write_clips_csv(path: Path, timeline: list[dict[str, Any]]) -> None:
-    with path.open("w", encoding="utf-8", newline="") as handle:
+    with atomic_write_stream(path, encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS)
         writer.writeheader()
         for clip in timeline:
@@ -584,7 +580,7 @@ def write_srt(path: Path, timeline: list[dict[str, Any]]) -> None:
                 "",
             ]
         )
-    path.write_text("\n".join(lines), encoding="utf-8")
+    atomic_write_text(path, "\n".join(lines), encoding="utf-8")
 
 
 def handoff_provenance(edl: dict[str, Any]) -> dict[str, Any] | None:
@@ -608,7 +604,7 @@ def write_handoff_note(path: Path, *, project_id: str, revision: int, timeline: 
         f"{clip['purpose'] or '未说明'} | {clip['caption']} |"
         for clip in timeline
     )
-    path.write_text(
+    atomic_write_text(path,
         f"""# 剪辑交接说明
 
 项目：`{project_id}`  
@@ -638,7 +634,7 @@ def write_preview_note(path: Path, *, timeline: list[dict[str, Any]]) -> None:
     duration = float(timeline[-1]["timeline_end_sec"])
     caption_instruction = ("字幕预览：打开 `captions.srt`，时间必须与 `clips.csv` 一致。" if any(clip["caption"] for clip in timeline)
                            else "这份粗剪没有字幕。")
-    path.write_text(
+    atomic_write_text(path,
         f"""# 预览说明
 
 本交接包没有把原始材料重新渲染成预览视频。这样可以避免把“预览文件”误当成可继续编辑的唯一来源。
@@ -1004,7 +1000,7 @@ def validate(manifest_path: Path) -> dict[str, Any]:
                     "timeline_gap_or_overlap", "clips.csv 主轴时间线必须连续且无重叠"
                 )
             previous_end = end
-        if is_raw360(Path(row["source_file"])):
+        if is_raw360_path(Path(row["source_file"])):
             raise HandoffError("raw360_reframe_required", "交接包不得直接使用 360 原始材料")
         source = Path(row["source_file"])
         if not source.is_file():
