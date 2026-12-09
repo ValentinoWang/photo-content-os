@@ -1,0 +1,16 @@
+{
+  "source_commit": "0629ef97a843e196ebcfd7ba1ad03388166794ad",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-09/c3-pdesk-rbox/acceptance/unit/result.md",
+      "result_sha256": "93cc68d57495f45f7f7597b2d881565d6dfb2926c555f569cda832a4fc2d49b9",
+      "source_identity": "0629ef97a843e196ebcfd7ba1ad03388166794ad",
+      "layer": "machine/unit",
+      "run_id": "rbox"
+    }
+  ],
+  "patch_id": "99d5e27135ff1d4030ae26e3cfe99afdc5e19830",
+  "preimage": {
+    ".agents/skills/photo-remote-dev-box/scripts/rbox": "65a56ee143bee35a9270369becdf588c03103a1a"
+  }
+}
