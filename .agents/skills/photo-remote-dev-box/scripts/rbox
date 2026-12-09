@@ -170,6 +170,7 @@ ffmpeg_upload() {   # 本机下载 BtbN 的 ffmpeg 9.0（10-27：本机 54–64 
 # 发重活之前问 Harness 控制台的在线判定（Core scripts/devbox/devbox_status.py，用户 10-27 定：开发机在线就在开发机上开发，不在线就在本机）：
 # 退出码 0（devbox）照常发；10（local）停下，改在本机跑并守本机预算；其他（读不到状态）也停下，不许当成 local（Core「读不到不是没有」）
 where_check() {
+  if [ -n "${RBOX_STANDALONE_LEASE_ID:-}" ]; then echo "[rbox] 已溢出到弹性开发机，跳过固定机在线判定" >&2; return 0; fi
   local s="${RBOX_DEVBOX_STATUS:-$HARNESS_ROOT/Core/scripts/devbox/devbox_status.py}" rc=0 out
   # 检查器还没发布（10-27 它还在 Harness 的任务 worktree 里）：不是「判定为在线」，改用直连开发机来判断——
   # 10 秒内连得上才发；连不上就停下，报开发机连不上，不当成「在本机跑」（R310 交付准备时 Codex 指出原先这里直接放行）
