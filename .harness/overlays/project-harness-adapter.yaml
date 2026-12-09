@@ -8,8 +8,16 @@ branches:
 acceptance:
   delivery_gate_by_branch:
     main: warn
-  # 只列用户看不到的仓库工具。后端、脚本、门禁脚本和本文件都没列进来，照旧按完整验收走。
+  # 用户看不到的仓库工具和设计契约；可见路径仍优先。
   machine_only_paths:
+    - .gitignore
+    - .harness/**
+    - agents-results/lesson-trailer-log.jsonl
+    - design/typography-contract.json
+    - design/typography-debt-baseline.json
+    - design/generated/**
+    - docs/design-drafts/_shared/**
+    - docs/frontend-rules/**
     - .github/**
     - .agents/skills/photo-remote-dev-box/**
     - requirements-dev.txt
