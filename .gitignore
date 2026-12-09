@@ -103,3 +103,10 @@ scripts/quality/test_pruning.py
 # 验收卡证据档案室（本机保留，不进 git；HE_R337）
 acceptance/human/*/*/evidence/
 acceptance/requests/*/*/evidence/
+
+# Local delivery checks and production runtime state
+/acceptance/.delivery-check.json
+/agents-results/.prune/
+/docs/tasks/*/runs/*.jsonl.*
+/runs/
+/video-inputs/
