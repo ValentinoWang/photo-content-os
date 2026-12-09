@@ -108,5 +108,7 @@ acceptance/requests/*/*/evidence/
 /acceptance/.delivery-check.json
 /agents-results/.prune/
 /docs/tasks/*/runs/*.jsonl.*
-/runs/
-/video-inputs/
+/runs/*/video-result-*.json
+/video-inputs/job_*/handoff.json
+/video-inputs/job_*/video.json
+/video-inputs/job_*/narration.wav
