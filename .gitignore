@@ -112,3 +112,17 @@ acceptance/requests/*/*/evidence/
 /video-inputs/job_*/handoff.json
 /video-inputs/job_*/video.json
 /video-inputs/job_*/narration.wav
+
+# 用户原件（视频、音频、文档、压缩包）一律不进 git；业务样片走下面的例外
+*.mp4
+*.mov
+*.m4a
+*.mp3
+*.wav
+*.docx
+*.doc
+*.zip
+!scripts/direct_video/recipe_samples/**/*.mp4
+!scripts/direct_video/style_library/**/*.mp4
+# 派活运行日志（drive_start 写的线程事件流）
+/docs/tasks/*/runs/*.jsonl
