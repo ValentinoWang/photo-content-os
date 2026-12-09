@@ -1,0 +1,16 @@
+{
+  "source_commit": "473aebd83262a679461d6d7524d3959800c6b757",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-09/c3-pdesk-adapter/acceptance/unit/result.md",
+      "result_sha256": "57faed75ee76df5f9817c79f4892d56f4a806d62dea06725f5f06ec2a07fc293",
+      "source_identity": "473aebd83262a679461d6d7524d3959800c6b757",
+      "layer": "machine/unit",
+      "run_id": "adapter"
+    }
+  ],
+  "patch_id": "e6f6411f238d66952bba5be31edf6bb56d29d8b5",
+  "preimage": {
+    ".harness/overlays/project-harness-adapter.yaml": "65e6ba146c6b378d68769d04d073787ce1f2a45e"
+  }
+}
