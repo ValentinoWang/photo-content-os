@@ -85,7 +85,7 @@ file_list() {
   local p="$1"
   RBOX_WITH="$TEST_EVIDENCE ${RBOX_WITH:-}"
   { git -C "$p" ls-files -z -co --exclude-standard -t . | perl -0ne 'print substr($_,2) unless /^S /'
-    if [ -n "${RBOX_WITH:-}" ]; then local w; for w in $RBOX_WITH; do [ -e "$p/$w" ] && (cd "$p" && git ls-files -z -co --exclude-standard -- "$w"); done; fi
+    if [ -n "${RBOX_WITH:-}" ]; then local w; for w in $RBOX_WITH; do if [ -e "$p/$w" ]; then (cd "$p" && git ls-files -z -co --exclude-standard -- "$w"); fi; done; fi
   } | drop_private
 }
 # 逐个列出的文件 rsync 的目录排除规则管不到，所以在清单上过滤（路径任一段命中就不推）；RBOX_WITH 点名的证据目录放行
@@ -103,7 +103,11 @@ push() {
   local p; p="$(abs "${1:-}")"; local list; list="$(mktemp)"; local t0=$SECONDS
   git -C "$p" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "不是 git 检出：$p"
   # 全量、门禁在跑（或排着队）的目录不再推：推进去的改动会换掉正在测的文件（寸木 R281 10-26 因此多出一项假红）
-  local busy; busy="$(rs "for f in $LOGDIR/*.dir; do [ -f \"\$f\" ] || continue; n=\$(basename \"\$f\" .dir); [ -f $LOGDIR/\$n.rc ] && continue; tmux has-session -t =\$n 2>/dev/null || continue; [ \"\$(cat \"\$f\")\" = $(q "$p") ] && echo \$n; done; true")"
+  local busy check rc
+  check="exec 2>&1; [ -e $LOGDIR ] || exit 0; [ -d $LOGDIR ] && [ -r $LOGDIR ] && [ -x $LOGDIR ] || { echo '无法读取任务目录 $LOGDIR'; exit 1; }; for f in $LOGDIR/*.dir; do [ -f \"\$f\" ] || continue; n=\$(basename \"\$f\" .dir); [ -f $LOGDIR/\$n.rc ] && continue; tmux has-session -t =\$n 2>/dev/null; rc=\$?; [ \"\$rc\" -eq 1 ] && continue; [ \"\$rc\" -eq 0 ] || { echo \"tmux 状态读取失败：\$rc\"; exit \"\$rc\"; }; dir=\$(cat \"\$f\") || { echo \"无法读取任务文件：\$f\"; exit 1; }; [ \"\$dir\" = $(q "$p") ] && echo \"\$n\"; done; true"
+  if busy="$(rs "bash -c $(q "$check")")"; then :; else
+    rc=$?; rm -f "$list"; printf 'rbox: 开发机任务占用检查失败（退出码 %s）：%s\n' "$rc" "${busy:-SSH 未返回错误详情}" >&2; return "$rc"
+  fi
   if [ -n "$busy" ] && [ "${RBOX_PUSH_WHILE_RUNNING:-}" != 1 ]; then
     die "开发机上这个目录有任务在跑或在排队（$(echo $busy)），现在推会换掉它正在测的文件。等它结束（rbox wait），或换一个 worktree；确认不影响就 RBOX_PUSH_WHILE_RUNNING=1"
   fi
@@ -117,7 +121,7 @@ push() {
   fi
   rs "mkdir -p $(q "$p")"
   rsync -az ${seeded:+-c} --partial --from0 --files-from="$list" --ignore-missing-args -e "ssh ${SSH_OPTS[*]}" "$p/" "$HOST:$p/" \
-    --info=stats0 2>&1 | grep -v '^$' || true
+    --info=stats0 2>&1 | sed '/^$/d'
   rm -f "$list"
   # worktree 用主目录装好的 .venv：开发机上链到主目录那份（两边绝对路径相同）。.tools 不链：本机 worktree 里也没有，
   # tests/test_edit_tools_runtime.py 要求默认路径落在 worktree 自己下面；门禁和渲染经 VIDEO_RENDER_* 变量找主目录的 .tools
@@ -276,7 +280,7 @@ print("\n".join(sorted(p[len(root):] for p in paths if p.startswith(root))))' "$
     # 门禁要读 Harness Core 的检查脚本（HARNESS_CORE）。只推 Core 里 git 跟踪的文件，同一绝对路径
     t0=$SECONDS; list="$(mktemp)"; git -C "$HARNESS_ROOT" ls-files -z -- Core | drop_private > "$list"
     rs "mkdir -p $(q "$HARNESS_ROOT")"
-    rsync -az --partial --from0 --files-from="$list" -e "ssh ${SSH_OPTS[*]}" "$HARNESS_ROOT/" "$HOST:$HARNESS_ROOT/" --info=stats0 2>&1 | grep -v '^$' || true
+    rsync -az --partial --from0 --files-from="$list" -e "ssh ${SSH_OPTS[*]}" "$HARNESS_ROOT/" "$HOST:$HARNESS_ROOT/" --info=stats0 2>&1 | sed '/^$/d'
     echo "[rbox] 推 Harness Core $(tr -cd '\0' < "$list" | wc -c | tr -d ' ') 个文件，$((SECONDS - t0)) 秒"; rm -f "$list" ;;
   fresh)
     shift; dir="$(abs "${1:?DIR}")"; [ "$dir" != "$LOCAL_ROOT" ] || die "主目录副本里有装好的 .venv、.tools，不整份删；只对 worktree 用"
