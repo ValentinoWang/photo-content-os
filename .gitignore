@@ -103,3 +103,18 @@ scripts/quality/test_pruning.py
 # 验收卡证据档案室（本机保留，不进 git；HE_R337）
 acceptance/human/*/*/evidence/
 acceptance/requests/*/*/evidence/
+
+# BEGIN HARNESS MANAGED GITIGNORE
+# 证据清单（commit-evidence.json、result.md）由 task_worktree.py evidence 用 git add -f 入库。
+/agents-results/
+docs/tasks/**/*.jsonl
+docs/tasks/**/*.jsonl.*
+acceptance/requests/**/.request.lock
+*.m4a
+*.mp4
+*.mov
+*.mp3
+*.wav
+*.docx
+*.zip
+# END HARNESS MANAGED GITIGNORE
