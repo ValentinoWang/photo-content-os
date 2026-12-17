@@ -1,0 +1,52 @@
+# Project settings and setup hooks for Core rbox.
+RBOX_PROJECT_ROOT=/Users/vsiyo/Desktop/创业项目/内容创作/production-desk
+HOST="${RBOX_HOST:-auto}"
+RBOX_PROJECT_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+RBOX_REMOTE_ROOT=/root/pco
+RBOX_LOGDIR=/root/.prbox
+RBOX_DEPLOY_LOG="${RBOX_DEPLOY_LOG:-$HOME/.local/share/photo-rbox/devbox-deploy-times.tsv}"
+RBOX_EXCLUDES=('.git' node_modules '.venv*' .tools __pycache__ .pytest_cache private
+  '.claude*' '.codex*' '.env*' '*.local.json' '*.local.env' '*.local.txt' '*.pyc'
+  .DS_Store auth.json .credentials.json '*.pem' '*.key' evidence agents-results)
+WT_ROOTS=(/private/tmp/task-worktrees /Users/vsiyo/.local/share/task-worktrees)
+RBOX_WT=/root/pco-wt
+TOOLS="${RBOX_LOCAL_ROOT:-$RBOX_PROJECT_ROOT}/.tools"; CJK=/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc
+RBOX_REMOTE_ENV="export PATH=$RBOX_LOGDIR/bin:$TOOLS/node/bin:/root/.local/bin:\$PATH CI=true LOCAL_MEDIA_ROOT=$(printf %q "$HOME/Desktop/照片筛选") PHOTO_CONTENT_OS_DEVBOX=1 \
+HARNESS_CORE=$(printf %q "$HARNESS_ROOT/Core") UI_COPY_QUALITY_CHECKER=$(printf %q "$HARNESS_ROOT/Core/skills/ui-copy-quality/scripts/check_ui_copy_quality.py") \
+VIDEO_RENDER_PLAYWRIGHT_MODULE=$(printf %q "$TOOLS/browser-runtime/node_modules/playwright/index.js") PLAYWRIGHT_MODULE=$(printf %q "$TOOLS/browser-runtime/node_modules/playwright/index.mjs") \
+VIDEO_RENDER_BROWSER=$(printf %q "$TOOLS/browsers/chromium_headless_shell-1228/chrome-headless-shell-linux64/chrome-headless-shell") \
+DIRECT_VIDEO_FONT=$CJK VIDEO_RENDER_TEST_FONT=$CJK; mkdir -p $RBOX_LOGDIR/tmp /root/media-root"
+task_tmp_dir() { if [ "$(printf %s "$1" | wc -c)" -le 40 ]; then echo "$LOGDIR/tmp/$1"; else echo "$LOGDIR/tmp/$(printf %s "$1" | LC_ALL=C cut -c1-24)-$(printf %s "$1" | cksum | cut -d' ' -f1)"; fi; }
+task_tmp() { local t; t="$(task_tmp_dir "$1")"; if [ "${RBOX_KEEP_TMP:-}" = 1 ]; then echo "export TMPDIR=$t; mkdir -p $t"; else echo "export TMPDIR=$t; rm -rf $t; mkdir -p $t; trap 'rm -rf $t' EXIT"; fi; }
+
+rbox_validate_path() {
+  local root
+  for root in "$LOCAL_ROOT" "${WT_ROOTS[@]}" "$HOME/.photo-content-os/evidence"; do
+    [[ "$1" == "$root" || "$1" == "$root/"* ]] && return 0
+  done
+  return 1
+}
+
+rbox_init() {
+  local links r
+  rs "mkdir -p $(q "$(dirname "$LOCAL_ROOT")") $RBOX_REMOTE_ROOT $RBOX_WT $LOGDIR/tmp $LOGDIR/bin $(q "$HOME/Desktop") &&
+      chmod 700 $LOGDIR && { [ -e $(q "$LOCAL_ROOT") ] || [ -L $(q "$LOCAL_ROOT") ] || ln -s $RBOX_REMOTE_ROOT $(q "$LOCAL_ROOT"); }"
+    links=""; for r in "${WT_ROOTS[@]}"; do links+="mkdir -p $(q "$(dirname "$r")") && { [ -e $(q "$r") ] || [ -L $(q "$r") ] || ln -s $RBOX_WT $(q "$r"); } && "; done
+    # 门禁、渲染默认把截图和帧写到 ~/.photo-content-os/evidence（开发机上是 /root 下）；本机同名路径软链过去，rbox pull 用本机路径就能拉回来
+    links+="mkdir -p /root/media-root && { [ -e $(q "$HOME/Desktop/照片筛选") ] || [ -L $(q "$HOME/Desktop/照片筛选") ] || ln -s /root/media-root $(q "$HOME/Desktop/照片筛选"); } && "
+    links+="mkdir -p /root/.photo-content-os/evidence && { [ -e $(q "$HOME/.photo-content-os") ] || [ -L $(q "$HOME/.photo-content-os") ] || ln -s /root/.photo-content-os $(q "$HOME/.photo-content-os"); } && "
+  rs "$links true"
+}
+
+rbox_setup() {
+  local pyv
+  rbox_init
+  push "$LOCAL_ROOT"
+  pyv=$("$LOCAL_ROOT/.venv/bin/python" -c 'import platform; print(platform.python_version())')
+  "$LOCAL_ROOT/.venv/bin/python" -m pip freeze --exclude-editable | rs "cat > $LOGDIR/freeze.txt"
+  # setup_remote.sh can download ffmpeg directly when no verified upload is available.
+  rs "touch $LOGDIR/ffmpeg-upload.none && RBOX_MIRRORS_ENV=$(q "$RBOX_MIRRORS_ENV") bash -s -- $(q "$LOCAL_ROOT") $(q "$pyv") $(q "$LOGDIR")" < "$RBOX_PROJECT_SCRIPTS/setup_remote.sh"
+}
+
+source "$CORE_SCRIPTS/elastic_adapter.sh"
+rbox_enable_elastic_spill "photo-content-os"
