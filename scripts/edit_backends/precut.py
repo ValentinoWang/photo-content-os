@@ -5,6 +5,9 @@ def executable_cuts(raw: dict) -> list[dict]:
     if (not isinstance(raw, dict) or not isinstance(raw.get("suggestions"), list)
             or not all(isinstance(item, dict) for item in raw["suggestions"])):
         raise ValueError("suggestions_list_required")
+    # Off-script speech may be deliberate, including repetitions. Keep it for review.
+    if (raw.get("script_alignment") or {}).get("reason") == "low_alignment":
+        return []
     cuts = [item for item in raw["suggestions"] if item.get("type") in {"silence", "repetition"}
             and item.get("auto_cut_allowed") is True and raw.get("auto_cut_allowed") is not False]
     for item in cuts:

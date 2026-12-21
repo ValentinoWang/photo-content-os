@@ -146,6 +146,48 @@ def candidate(kind: str, start: float, end: float, text: str, confidence: float,
             "cut": {"start": start, "end": end} if auto_cut_allowed else None, **extra}
 
 
+DEFAULT_FILLERS = ("就是说", "那么", "一个", "其实")
+
+
+def detect_filler_candidates(document: TranscriptDocument,
+                             filler_words: list[str] | None = None) -> list[EditCandidate]:
+    """Match whole acoustic tokens within a sentence. A lexical hit never authorizes a cut."""
+    phrases = DEFAULT_FILLERS if filler_words is None else filler_words
+    if not isinstance(phrases, (list, tuple)) or any(
+            not isinstance(value, str) or not text_key(value) for value in phrases):
+        raise SuggestionError("filler_words must contain nonempty phrases")
+    keys = {text_key(value) for value in phrases}
+    if not keys:
+        return []
+    longest = max(map(len, keys))
+    hits = []
+    for segment in document["segments"]:
+        if segment["precision"] != "word":
+            continue
+        words = segment["words"]
+        i = 0
+        while i < len(words):
+            key, stop = "", i
+            for j in range(i, len(words)):
+                if j > i and (words[j]["start"] - words[j - 1]["end"] > 0.4
+                              or re.search(r"[，,。.!！?？;；]\s*$", words[j - 1]["text"])):
+                    break
+                token = text_key(words[j]["text"])
+                if not token:
+                    break
+                key += token
+                if key in keys:
+                    stop = j + 1
+                if len(key) >= longest:
+                    break
+            if stop > i:
+                hits.append(candidate("filler", words[i]["start"], words[stop - 1]["end"],
+                    "".join(w["text"] for w in words[i:stop]), 1.0,
+                    reason="filler_word_match", basis="filler", precision="word"))
+            i = max(stop, i + 1)
+    return hits
+
+
 def repetition_suggestions(document: TranscriptDocument, *, max_gap: float = 8,
                            min_chars: int = 4) -> list[EditCandidate]:
     """Exact lexical alignment creates candidates, never claims speaker intent."""
@@ -277,8 +319,7 @@ def animation_suggestions(document: TranscriptDocument, animations: list[Animati
     return suggestions, unmatched
 
 
-def script_alignment(document: TranscriptDocument, handoff: SpokenHandoff | None, *,
-                     threshold: float, min_chars: int) -> tuple[ScriptAlignmentReceipt, list[EditCandidate], list[tuple[float, float]]]:
+def _align_script(document: TranscriptDocument, handoff: SpokenHandoff | None, *, threshold: float):
     """Align ordered script sentences without inventing ASR words or speaker intent.
 
     Exact normalized sentence coverage is deliberately conservative. Among equally
@@ -287,14 +328,12 @@ def script_alignment(document: TranscriptDocument, handoff: SpokenHandoff | None
     """
     if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold) or not 0 < threshold <= 1:
         raise SuggestionError("script alignment threshold must be in (0, 1]")
-    if type(min_chars) is not int or min_chars < 1:
-        raise SuggestionError("minimum repeat characters must be a positive integer")
     receipt = {"mode": "transcript_only", "notice": "没有按稿对齐", "reason": "missing_script",
                "threshold": threshold, "alignment_rate": 0.0, "work_id": None,
                "work_revision": None, "script_version": None, "version_basis": None,
                "script_sha256": None, "sentences": [], "missing_sentences": []}
     if handoff is None:
-        return receipt, [], []
+        return receipt, [], [], "", []
     if not isinstance(handoff, dict):
         raise SuggestionError("handoff must be an object")
     mx = handoff.get("mxHandoff", handoff)
@@ -318,7 +357,7 @@ def script_alignment(document: TranscriptDocument, handoff: SpokenHandoff | None
                    script_sha256=hashlib.sha256(script.encode()).hexdigest())
     sentences = [part.strip() for part in re.split(r"(?<=[。！？.!?])|\n+", script) if text_key(part)]
     if not sentences:
-        return receipt, [], []
+        return receipt, [], [], "", []
     units, owners, tape = [], [], ""
     for segment in document["segments"]:
         for word in segment["words"] if segment["precision"] == "word" else [
@@ -328,7 +367,7 @@ def script_alignment(document: TranscriptDocument, handoff: SpokenHandoff | None
                 continue
             owners.extend([len(units)] * len(key))
             units.append({**word, "speaker": segment["speaker"], "left": len(tape), "right": len(tape) + len(key),
-                          "exact": segment["precision"] == "word"})
+                          "exact": segment["precision"] == "word", "source_file": segment.get("source_file")})
             tape += key
     # State is the end of the last retained sentence. Skips record missing speech;
     # maximizing covered characters before recency prevents a late phrase from
@@ -338,8 +377,14 @@ def script_alignment(document: TranscriptDocument, handoff: SpokenHandoff | None
         key = text_key(sentence)
         matches, offset = [], 0
         while (start := tape.find(key, offset)) >= 0:
-            matches.append((start, start + len(key)))
             offset = start + 1
+            stop = start + len(key)
+            first, last = units[owners[start]], units[owners[stop - 1]]
+            # A batch reading must be playable from one file on whole word boundaries.
+            if first["source_file"] is not None and (first["source_file"] != last["source_file"]
+                    or first["left"] != start or last["right"] != stop):
+                continue
+            matches.append((start, stop))
         updated = {}
         for end, (covered, ranks, chosen) in states.items():
             for match in [None] + [m for m in matches if m[0] >= end]:
@@ -354,13 +399,26 @@ def script_alignment(document: TranscriptDocument, handoff: SpokenHandoff | None
         row = {"sentence_index": index, "text": sentence, "status": "matched" if match else "missing"}
         if match:
             row.update(start=units[owners[match[0]]]["start"], end=units[owners[match[1] - 1]]["end"])
+            if units[owners[match[0]]]["source_file"] is not None:
+                row["source_file"] = units[owners[match[0]]]["source_file"]
         else:
             receipt["missing_sentences"].append({"sentence_index": index, "text": sentence})
         receipt["sentences"].append(row)
     if receipt["alignment_rate"] < threshold:
         receipt["reason"] = "low_alignment"
+    else:
+        receipt.update(mode="script", notice="已按稿对齐", reason="exact_ordered_sentences")
+    return receipt, units, owners, tape, chosen
+
+
+def script_alignment(document: TranscriptDocument, handoff: SpokenHandoff | None, *,
+                     threshold: float, min_chars: int) -> tuple[ScriptAlignmentReceipt, list[EditCandidate], list[tuple[float, float]]]:
+    if type(min_chars) is not int or min_chars < 1:
+        raise SuggestionError("minimum repeat characters must be a positive integer")
+    receipt, units, owners, tape, chosen = _align_script(document, handoff, threshold=threshold)
+    if receipt["mode"] != "script":
         return receipt, [], []
-    receipt.update(mode="script", notice="已按稿对齐", reason="exact_ordered_sentences")
+    sentences = [row["text"] for row in receipt["sentences"]]
     protected, occupied, suggestions = [], [], []
 
     def bounds(start, end):
@@ -412,6 +470,7 @@ def script_alignment(document: TranscriptDocument, handoff: SpokenHandoff | None
 
 
 def generate_suggestions(audio: Path, transcript: TranscriptDocument, *, animations: list[AnimationSpec] | None = None,
+                         filler_words: list[str] | None = None,
                          threshold_db: float = -35, min_silence: float = 0.4,
                          max_repeat_gap: float = 8, min_repeat_chars: int = 4,
                          handoff: SpokenHandoff | None = None, min_script_alignment: float = 0.8) -> EditSuggestionsPayload:
@@ -422,7 +481,7 @@ def generate_suggestions(audio: Path, transcript: TranscriptDocument, *, animati
     alignment, script_suggestions, protected = script_alignment(document, handoff,
         threshold=min_script_alignment, min_chars=min_repeat_chars)
     silences = detect_silences(audio, threshold_db=threshold_db, min_duration=min_silence, duration=duration)
-    suggestions = []
+    suggestions = detect_filler_candidates(document, filler_words)
     for start, end in silences:
         overlaps = [word for word in document["words"] if word["start"] < end and word["end"] > start]
         safe_ranges = []
@@ -477,6 +536,7 @@ def main() -> int:
     parser.add_argument("--silence-threshold-db", type=float, default=-35)
     parser.add_argument("--min-silence-duration", type=float, default=0.4)
     parser.add_argument("--max-repeat-gap", type=float, default=8)
+    parser.add_argument("--filler-word", action="append", help="Repeat to replace the default filler list")
     parser.add_argument("--min-repeat-chars", type=int, default=4)
     args = parser.parse_args()
     inputs = {path.resolve() for path in (args.audio, args.transcript, args.animations, args.handoff) if path is not None}
@@ -488,7 +548,7 @@ def main() -> int:
         threshold_db=args.silence_threshold_db, min_silence=args.min_silence_duration,
         max_repeat_gap=args.max_repeat_gap, min_repeat_chars=args.min_repeat_chars,
         handoff=json.loads(args.handoff.read_text(encoding="utf-8")) if args.handoff else None,
-        min_script_alignment=args.min_script_alignment)
+        min_script_alignment=args.min_script_alignment, filler_words=args.filler_word)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, suffix=".tmp", delete=False) as stream:
         temporary = Path(stream.name)
