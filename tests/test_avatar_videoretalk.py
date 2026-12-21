@@ -222,6 +222,40 @@ def cli(monkeypatch, *args):
     return avatar_cli.main()
 
 
+def test_cli_dry_run_is_offline(media, tmp_path, monkeypatch, capsys):
+    def unexpected_network():
+        pytest.fail('干跑不应创建网络会话')
+
+    monkeypatch.setattr(videoretalk.requests, 'Session', unexpected_network)
+    monkeypatch.delenv('DASHSCOPE_API_KEY', raising=False)
+    video, audio = media
+    out = tmp_path / 'out'
+    args = ('--out-dir', out, '--material', 'public-sample', '--env-file', tmp_path / 'missing.env')
+    assert cli(monkeypatch, *args, '--video', video, '--audio', audio, '--max-seconds', 0.75) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ''
+    assert json.loads(captured.out) == {
+        'segments': [
+            {'start': 0, 'end': 0.75, 'cut': 'hard'},
+            {'start': 0.75, 'end': 1.5, 'cut': 'hard'},
+            {'start': 1.5, 'end': 2, 'cut': 'end'},
+        ],
+        'total_seconds': 2,
+        'estimated_yuan': 0.16,
+    }
+    assert not out.exists()
+
+    for source in (video, audio):
+        assert cli(monkeypatch, *args, '--video', source, '--audio', source) == 1
+        captured = capsys.readouterr()
+        assert captured.out == '' and captured.err.strip() == 'avatar_input_invalid'
+    with pytest.raises(SystemExit) as error:
+        cli(monkeypatch, *args, '--video', video)
+    assert error.value.code == 2
+    assert '--audio' in capsys.readouterr().err
+    assert not out.exists()
+
+
 def test_arrears_rejected_then_retries(media, tmp_path, monkeypatch, capsys):
     fake = SubmitOnce(media[0], http_error(400, 'Arrearage'))
     monkeypatch.setattr(videoretalk.requests, 'Session', lambda: fake)

@@ -43,9 +43,9 @@ def main():
     missing = [flag for flag in ('video', 'audio', 'material') if getattr(args, flag) is None]
     if missing:
         parser.error('生成片段需要 ' + ', '.join('--' + flag for flag in missing))
-    key = os.environ.get('DASHSCOPE_API_KEY', '')
+    key = os.environ.get('DASHSCOPE_API_KEY', '') if args.live else ''
     try:
-        if not key and args.env_file:
+        if args.live and not key and args.env_file:
             for line in args.env_file.read_text(encoding='utf-8').splitlines():
                 name, sep, value = line.strip().partition('=')
                 if sep and name in ('DASHSCOPE_API_KEY', 'SPEECH_TO_TEXT_API_KEY'):

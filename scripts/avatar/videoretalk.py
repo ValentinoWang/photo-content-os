@@ -18,7 +18,7 @@ _SCRIPTS = Path(__file__).resolve().parents[1]
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 from atomic_write import atomic_write_text
-from media import write_json_atomic
+from media import ffprobe_json, write_json_atomic
 
 if __package__:
     from .constants import (
@@ -107,18 +107,23 @@ def command(args):
         fail('avatar_input_invalid')
 
 
-def duration(path):
+def duration(path, stream_type):
     try:
-        value = float(command(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', str(path)]).stdout.strip())
+        info = ffprobe_json(path)
+        if not any(stream.get('codec_type') == stream_type
+                   and not stream.get('disposition', {}).get('attached_pic')
+                   for stream in info['streams']):
+            fail('avatar_input_invalid')
+        value = float(info['format']['duration'])
         if not 0 < value < float('inf'):
             raise ValueError()
         return value
-    except ValueError:
+    except (KeyError, OSError, TypeError, ValueError):
         fail('avatar_input_invalid')
 
 
 def plan_audio(audio, maximum):
-    total = duration(audio)
+    total = duration(audio, 'audio')
     if total <= maximum:
         return total, [{'start': 0.0, 'end': total, 'cut': 'end'}]
     output = command(['ffmpeg', '-nostdin', '-hide_banner', '-i', str(audio), '-af', 'silencedetect=noise=-35dB:d=0.25', '-f', 'null', '-']).stderr
@@ -241,7 +246,7 @@ def generate_avatar_clip(video: Path, audio: Path, out_dir: Path, *, material: s
     video, audio, out_dir = Path(video), Path(audio), Path(out_dir)
     if not video.is_file() or not audio.is_file() or material not in ('self', 'public-sample') or (material == 'self' and not (owner_consent or '').strip()) or not 0 < max_seconds < 120 or not 0 < wait_seconds:
         fail('avatar_input_invalid')
-    duration(video)
+    duration(video, 'video')
     total, segments = plan_audio(audio, max_seconds)
     result = {'segments': segments, 'total_seconds': total, 'estimated_yuan': round(total * 0.08, 2)}
     if not live:
