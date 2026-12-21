@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from atomic_write import atomic_write_text
-
+from fractions import Fraction
 import json
 import math
 import os
@@ -17,31 +17,53 @@ from creative.review_output_video import read_srt_cues
 from edl_contract import parse_time_range
 from .concat_mcp import ConcatMCP
 from ..interface import BackendError, CloseResult, Description, Probe
-from .kdenlive_render import FPS, frames, plan_ranges, probe_media, remap_span, seconds, srt_timestamp
+from .kdenlive_render import plan_ranges, probe_media, remap_span, seconds, srt_timestamp
 from .otio_kdenlive import sha256_file, write_json
 from ..precut import executable_cuts
+from ..constants import FPS, FPS_TOLERANCE, HDR_TRANSFERS, MIN_CAPTION_SECONDS, MIN_RETAINED_SECONDS
 
 
 _PROJECT = "concat-project"
 _RECEIPT = "render-result.json"
 _LOG = "concat-mcp.jsonl"
 _RETURN_MANIFEST = ".studio-return.json"
-if __package__:
-    from ..constants import (
-        MIN_RETAINED_SECONDS,
-        MIN_CAPTION_SECONDS,
-    )
-else:
-    try:
-        from scripts.edit_backends.constants import (
-            MIN_RETAINED_SECONDS,
-            MIN_CAPTION_SECONDS,
-        )
-    except ImportError:
-        from constants import (
-            MIN_RETAINED_SECONDS,
-            MIN_CAPTION_SECONDS,
-        )
+
+
+def _video_stream(path: Path) -> dict:
+    video = next((row for row in probe_media(path)["streams"] if row.get("codec_type") == "video"), None)
+    if not video:
+        raise BackendError("source_video_missing")
+    return video
+
+
+def _video_rate(video: dict) -> Fraction | None:
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        try:
+            rate = Fraction(str(video.get(key)))
+        except (ValueError, ZeroDivisionError):
+            continue
+        if rate > 0:
+            return rate
+    return None
+
+
+def _create_project(mcp, project: Path, video: dict, rate: Fraction) -> dict:
+    width, height = _display_dimensions(video)
+    return mcp.call("project_create", {
+        "location": str(project.parent), "name": project.name,
+        "video": {"width": width, "height": height,
+                  "rateNum": rate.numerator, "rateDen": rate.denominator},
+    })
+
+
+def _check_project_rate(state: dict, expected: float | None = None) -> float:
+    project = state.get("project")
+    fps = project.get("fps") if isinstance(project, dict) else None
+    if type(fps) not in (float, int) or not math.isfinite(fps) or fps <= 0:
+        raise BackendError("concat_readback_fps_unreadable")
+    if expected is not None and abs(fps - expected) > FPS_TOLERANCE:
+        raise BackendError(f"concat_readback_fps_mismatch:{fps} != {expected}")
+    return fps
 
 
 def _app() -> Path:
@@ -76,14 +98,15 @@ def _display_dimensions(video: dict) -> tuple[int, int]:
     return (height, width) if angle in (90, 270) else (width, height)
 
 
-def _timeline(state: dict, source: Path) -> dict:
+def _timeline(state: dict, source: Path, annotation_track: str | None = None) -> dict:
     timeline = state["timeline"]
     media = {row["id"]: Path(row["path"]) for row in state["media"]}
     clips = sorted(timeline["clips"], key=lambda clip: clip["start"])
-    ranges, captions, overlays = [], [], []
+    ranges, captions, overlays, annotations = [], [], [], []
     for clip in clips:
         if clip["kind"] == "text":
-            captions.append({key: clip[key] for key in ("start", "end", "text")})
+            target = annotations if annotation_track and clip.get("track") == annotation_track else captions
+            target.append({key: clip[key] for key in ("start", "end", "text")})
         elif clip["kind"] == "video":
             path = media[clip["media"]]
             start = clip["sourceStart"]
@@ -93,11 +116,11 @@ def _timeline(state: dict, source: Path) -> dict:
             else:
                 overlays.append({"path": str(path), "start": clip["start"], "end": clip["end"],
                                  "source_start": start})
-    return {"time_map": ranges, "captions": captions, "animations": overlays,
+    return {"time_map": ranges, "captions": captions, "annotations": annotations, "animations": overlays,
             "duration": timeline["duration"], "fps": state["project"]["fps"]}
 
 
-def _map_captions(cues: list[tuple[float, float, str]], ranges: list[dict]) -> list[dict]:
+def _map_captions(cues: list[tuple[float, float, str]], ranges: list[dict], fps: float = FPS) -> list[dict]:
     mapped = sorted(
         (
             {"start": a, "end": b, "text": text}
@@ -108,7 +131,7 @@ def _map_captions(cues: list[tuple[float, float, str]], ranges: list[dict]) -> l
         key=lambda cue: (cue["start"], cue["end"]),
     )
     merged: list[dict] = []
-    max_gap = 1 / FPS + 1e-9
+    max_gap = 1 / fps + 1e-9
     for cue in mapped:
         if (merged
                 and merged[-1]["text"] == cue["text"]
@@ -128,26 +151,43 @@ def _write_captions(path: Path, captions: list[dict]) -> Path | None:
     return path
 
 
-def _retained_ranges(ranges: list[dict], min_seconds: float = MIN_RETAINED_SECONDS) -> list[dict]:
-    min_frames = math.ceil(min_seconds * FPS - 1e-9)
+def _source_ranges(suggestions: dict, executable: list[dict], length: float, fps: float) -> list[dict]:
+    # Validate cut coordinates before scaling into the shared planner's fixed clock.
+    # One planner frame then represents exactly one source frame.
+    scale = fps / FPS
+    cuts = []
+    for item in executable:
+        start, end = seconds(item["start"]), seconds(item["end"])
+        if "cut" in item and item["cut"] != {"start": start, "end": end}:
+            raise BackendError("suggestion_cut_range_mismatch")
+        cut = dict(item, start=start * scale, end=end * scale)
+        cut.pop("cut", None)
+        cuts.append(cut)
+    ranges, _ = plan_ranges({**suggestions, "suggestions": cuts}, length * scale)
+    return _retained_ranges([{k: v / scale for k, v in row.items()} for row in ranges], fps=fps)
+
+
+def _retained_ranges(ranges: list[dict], min_seconds: float = MIN_RETAINED_SECONDS, *,
+                     fps: float = FPS) -> list[dict]:
+    min_frames = math.ceil(min_seconds * fps - 1e-9)
     kept, output = [], 0
     for span in sorted(ranges, key=lambda row: row["source_start"]):
-        start, end = frames(span["source_start"]), frames(span["source_end"])
+        start, end = round(span["source_start"] * fps), round(span["source_end"] * fps)
         if end - start < min_frames:
             continue
-        kept.append({"source_start": start / FPS, "source_end": end / FPS, "output_start": output / FPS})
+        kept.append({"source_start": start / fps, "source_end": end / fps, "output_start": output / fps})
         output += end - start
     if not kept:
         raise BackendError("all_source_removed")
     return kept
 
 
-def _removed_ranges(ranges: list[dict], duration: float) -> list[tuple[int, int]]:
+def _removed_ranges(ranges: list[dict], duration: float, fps: float = FPS) -> list[tuple[int, int]]:
     cuts = []
     cursor = 0
-    total = frames(duration)
+    total = round(duration * fps)
     for span in sorted(ranges, key=lambda row: row["source_start"]):
-        start, end = frames(span["source_start"]), frames(span["source_end"])
+        start, end = round(span["source_start"] * fps), round(span["source_end"] * fps)
         if start > cursor:
             cuts.append((cursor, start))
         cursor = max(cursor, end)
@@ -156,11 +196,11 @@ def _removed_ranges(ranges: list[dict], duration: float) -> list[tuple[int, int]
     return cuts
 
 
-def _cut_source(call, state: dict, cuts: list[tuple[int, int]], duration: float):
-    total = frames(duration)
+def _cut_source(call, state: dict, cuts: list[tuple[int, int]], duration: float, fps: float = FPS):
+    total = round(duration * fps)
     for frame in sorted({frame for cut in cuts for frame in cut} - {0, total}):
         clips = state["timeline"]["clips"]
-        at = frame / FPS
+        at = frame / fps
         clip_ids = [clip["id"] for clip in clips if clip["start"] < at < clip["end"]]
         if len(clip_ids) != 1:
             raise BackendError(f"concat_split_target_invalid:{at}")
@@ -168,7 +208,7 @@ def _cut_source(call, state: dict, cuts: list[tuple[int, int]], duration: float)
     if cuts:
         clip_ids = []
         for clip in state["timeline"]["clips"]:
-            start, end = frames(clip["sourceStart"]), frames(clip["sourceStart"] + clip["duration"])
+            start, end = round(clip["sourceStart"] * fps), round((clip["sourceStart"] + clip["duration"]) * fps)
             if any(a <= start and end <= b for a, b in cuts):
                 clip_ids.append(clip["id"])
         if len(clip_ids) != len(cuts):
@@ -177,7 +217,7 @@ def _cut_source(call, state: dict, cuts: list[tuple[int, int]], duration: float)
 
 
 def _add_overlays(call, animations: list[dict], suggestions: dict, ranges: list[dict],
-                  source_length: float, width: int, height: int, track: str | None):
+                  source_length: float, width: int, height: int, track: str | None, fps: float = FPS):
     for animation in animations:
         path = Path(animation["path"]).expanduser().resolve()
         if path.suffix.lower() != ".mov":
@@ -199,7 +239,7 @@ def _add_overlays(call, animations: list[dict], suggestions: dict, ranges: list[
         if end <= start or end > source_length + 1e-6 or end - start > length + 1e-6:
             raise BackendError("animation_range_invalid")
         for left, right, offset in remap_span(start, end, ranges):
-            if frames(left) == frames(right):
+            if round(left * fps) == round(right * fps):
                 continue
             if track is None:
                 track = call("track_add")["createdId"]
@@ -222,21 +262,114 @@ def _add_overlays(call, animations: list[dict], suggestions: dict, ranges: list[
             track = None
 
 
-def _export(mcp: ConcatMCP, project: Path, output: Path, state: dict, timeout: float) -> dict:
-    width, height = state["project"]["width"], state["project"]["height"]
+def _delivery_spec(requested: dict | None, video: dict, fps: float) -> dict | None:
+    if requested is None:
+        from video_tools.video_subtitles import _requires_hdr
+        if not _requires_hdr(video):
+            return None
+        transfer = video.get("color_transfer")
+        return {"fps": fps, "hdr": True, "bit_depth": 10,
+                "color_transfer": transfer if transfer in HDR_TRANSFERS else "arib-std-b67"}
+    _export_options(requested, fps)
+    return requested
+
+
+def _export_options(spec: dict, fps: float) -> dict:
+    if not isinstance(spec, dict):
+        raise BackendError("concat_delivery_spec_invalid")
+    rate, hdr = spec.get("fps"), spec.get("hdr")
+    transfer, depth = spec.get("color_transfer"), spec.get("bit_depth")
+    if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
+        raise BackendError("concat_delivery_fps_invalid")
+    if abs(rate - fps) > FPS_TOLERANCE:
+        raise BackendError("concat_delivery_fps_mismatch")
+    if (type(hdr) is not bool or type(depth) is not int or not isinstance(transfer, str)
+            or (hdr and (transfer not in HDR_TRANSFERS or depth != 10))
+            or (not hdr and (transfer not in {"bt709", "smpte170m", "iec61966-2-1"} or depth not in (8, 10)))):
+        raise BackendError("concat_delivery_color_unsupported")
+    return {"fps": rate, "hdr": hdr, "colorTransfer": transfer, "bitDepth": depth}
+
+
+def _verify_export(output: Path, fps: float, spec: dict | None) -> None:
+    from video_tools.video_subtitles import _bit_depth
+    try:
+        stream = _video_stream(output)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise BackendError("concat_export_probe_failed") from exc
+    actual = _video_rate(stream)
+    if actual is None:
+        raise BackendError("concat_export_fps_unreadable")
+    if abs(float(actual) - fps) > FPS_TOLERANCE:
+        raise BackendError("concat_export_fps_mismatch")
+    if spec is not None:
+        depth = _bit_depth(stream)
+        transfer = stream.get("color_transfer")
+        if depth is None or transfer in (None, "", "unknown", "unspecified"):
+            raise BackendError("concat_export_color_unreadable")
+        if transfer != spec["color_transfer"] or depth != spec["bit_depth"]:
+            raise BackendError("concat_export_color_mismatch")
+
+
+def _export(mcp: ConcatMCP, project: Path, output: Path, state: dict, timeout: float,
+            delivery_spec: dict | None = None) -> dict:
+    fps = _check_project_rate(state)
+    args = {"path": str(project), "output": str(output), "width": state["project"]["width"],
+            "height": state["project"]["height"]}
+    if delivery_spec is not None:
+        args.update(_export_options(delivery_spec, fps))
     deadline = time.monotonic() + timeout
-    started = mcp.call("export_start", {"path": str(project), "output": str(output),
-                                       "width": width, "height": height}, timeout=min(15, timeout))
+    started = mcp.call("export_start", args, timeout=min(15, timeout))
     while (remaining := deadline - time.monotonic()) > 0:
         result = mcp.call("export_wait", {"job": started["job"], "timeoutSeconds": min(60, remaining)},
                           timeout=remaining)
         if result["state"] == "done":
             if not output.is_file() or output.stat().st_size == 0:
                 raise BackendError("concat_export_output_missing")
+            if delivery_spec is not None or fps != FPS:
+                _verify_export(output, fps, delivery_spec)
             return result
         if result["state"] not in {"queued", "running", "started"}:
             raise BackendError(f"concat_export_failed:{result}")
     raise BackendError("concat_timeout:export_wait")
+
+
+def _edl_cues(edl: dict, key: str, duration: float) -> list[dict]:
+    cues = edl.get(key, [])
+    if not isinstance(cues, list):
+        raise BackendError(f"concat_{key}_invalid")
+    for cue in cues:
+        if (not isinstance(cue, dict) or not isinstance(cue.get("text"), str) or not cue["text"].strip()
+                or any(type(cue.get(k)) not in (float, int) for k in ("start", "end"))
+                or not 0 <= cue["start"] < cue["end"] <= duration + 1e-6):
+            raise BackendError(f"concat_{key}_invalid")
+    return sorted(cues, key=lambda cue: cue["start"])
+
+
+def _add_annotations(mcp, call, output_dir: Path, cues: list[dict]) -> dict:
+    # Only use title_add when the server declares both styling and track placement.
+    style = {"color": "#FFFF00", "offsetY": -0.35, "fontSize": 0.05}
+    if hasattr(mcp, "_request"):
+        tools = mcp._request("tools/list", {}, deadline=time.monotonic() + 15, label="tools/list")
+        title = next((t for t in tools["tools"] if t["name"] == "title_add"), {})
+        fields = title.get("inputSchema", {}).get("properties", {})
+        if {"trackId", "start", "duration", "text", *style} <= fields.keys():
+            track = call("track_add")["createdId"]
+            for cue in cues:
+                call("title_add", trackId=track, start=cue["start"], duration=cue["end"] - cue["start"],
+                     text=cue["text"], **style)
+            return {"mode": "project", "track": track, "count": len(cues)}
+    path = output_dir / "annotations.json"
+    write_json(path, {"position": "top", "style": style, "annotations": cues})
+    return {"mode": "sidecar", "path": str(path), "count": len(cues),
+            "reason": "concat_top_yellow_title_track_unsupported"}
+
+
+def _check_text_track(actual: list[dict], expected: list[dict], fps: float, key: str) -> None:
+    if len(actual) != len(expected) or any(
+            row.get("text") != cue["text"] or any(
+                not abs(row[k] - cue[k]) <= 1 / fps + 1e-4 for k in ("start", "end"))
+            for row, cue in zip(sorted(actual, key=lambda c: c["start"]), expected)):
+        raise BackendError(f"concat_{key}_readback_mismatch")
 
 
 def _owned_project(directory: Path) -> tuple[Path, dict]:
@@ -257,13 +390,23 @@ def _owned_project(directory: Path) -> tuple[Path, dict]:
 def _read_timeline(mcp: ConcatMCP, project: Path, *, readonly: bool = False) -> dict:
     if readonly:
         try:
-            return mcp.call("timeline_read", {"path": str(project), "readonly": True})
+            state = mcp.call("timeline_read", {"path": str(project), "readonly": True})
+            # A backend that ignores readonly may return its empty session
+            # before project_open. Never treat that as a saved rough cut.
+            timeline = state["timeline"]
+            if timeline["clips"] or timeline["duration"] != 0:
+                return state
         except BackendError as exc:
             msg = str(exc)
             if "unknown field" not in msg and "notOpen" not in msg and "invalid arguments" not in msg:
                 raise
+    if readonly and (project / "concat.lock").exists():
+        raise BackendError("concat_project_in_use")
     mcp.call("project_open", {"path": str(project)})
-    return mcp.call("timeline_read", {"path": str(project)})
+    state = mcp.call("timeline_read", {"path": str(project)})
+    if readonly and not state["timeline"]["clips"]:
+        raise BackendError("concat_source_clips_missing")
+    return state
 
 
 def _place_trimmed_clip(call, *, media_id: str, media_duration: float, track_id: str,
@@ -374,7 +517,10 @@ class Backend:
             suggestions = json.loads(suggestions_path.read_text(encoding="utf-8"))
             readback = self._readbacks.get(suggestions_path)
             if readback:
-                original, digest, saved_source, identity, revision = readback
+                original, digest, saved_source, identity, revision, previous = readback
+                spec = previous.get("delivery_spec")
+                if "annotations" in previous:
+                    receipt["annotations"] = previous["annotations"]
                 if (source, project_id, project_revision) != (saved_source, identity, revision):
                     raise BackendError("concat_readback_identity_mismatch")
                 shutil.copytree(original, project, symlinks=True,
@@ -389,19 +535,28 @@ class Backend:
                 paths.append((subtitles, "source_subtitles"))
             paths.extend((Path(row["path"]).expanduser().resolve(), "teaching_animation") for row in animations or [])
             inputs = [{"path": str(path), "sha256": sha256_file(path), "role": role} for path, role in paths]
+            video = _video_stream(source)
+            rate = _video_rate(video) or Fraction(FPS)
+            fps = float(rate)
+            if not readback:
+                spec = suggestions.get("delivery_spec") if isinstance(suggestions, dict) else None
+            spec = _delivery_spec(spec, video, fps)
+            receipt.update(fps=fps, delivery_spec=spec)
             output = output_dir / "candidate.mp4"
             with ConcatMCP(app, output_dir, output_dir / _LOG) as mcp:
                 if readback:
                     state = _read_timeline(mcp, project)
+                    _check_project_rate(state, fps)
                     source_info = next(row for row in state["media"] if Path(row["path"]).resolve() == source)
-                    cuts = _removed_ranges(_timeline(state, source)["time_map"], source_info["duration"])
+                    cuts = _removed_ranges(_timeline(state, source)["time_map"], source_info["duration"], fps)
                     executed = None
                 else:
-                    state, cuts, executed = self._build(mcp, project, source, suggestions, subtitles, animations or [])
-                actual = _timeline(state, source)
+                    state, cuts, executed = self._build(
+                        mcp, project, source, suggestions, subtitles, animations or [], video, rate)
+                actual = _timeline(state, source, receipt.get("annotations", {}).get("track"))
                 if not actual["time_map"]:
                     raise BackendError("concat_source_clips_missing")
-                render = _export(mcp, project, output, state, timeout_seconds)
+                render = _export(mcp, project, output, state, timeout_seconds, spec)
                 mcp.call("project_close", {"path": str(project), "save": False})
 
             caption_path = _write_captions(output_dir / "subtitles.srt", actual["captions"])
@@ -416,7 +571,7 @@ class Backend:
             })
             receipt.update(status="candidate", manifest=str(manifest), output=str(output), time_map=actual["time_map"],
                            duration=actual["duration"], frames=render.get("frame"),
-                           removed_seconds=sum(end - start for start, end in cuts) / FPS)
+                           removed_seconds=sum(end - start for start, end in cuts) / fps)
         except (OSError, ValueError, TypeError, KeyError, StopIteration) as exc:
             receipt["reason"] = str(exc) or f"concat_invalid_state:{type(exc).__name__}"
             write_json(output_dir / _RECEIPT, receipt)
@@ -427,16 +582,14 @@ class Backend:
         return receipt
 
     @staticmethod
-    def _build(mcp, project: Path, source: Path, suggestions: dict, subtitles: Path | None, animations: list[dict]):
+    def _build(mcp, project: Path, source: Path, suggestions: dict, subtitles: Path | None,
+               animations: list[dict], video: dict | None = None, rate: Fraction | None = None):
         executable = executable_cuts(suggestions)
-        video = next((row for row in probe_media(source)["streams"] if row.get("codec_type") == "video"), None)
-        if video is None:
-            raise BackendError("source_video_missing")
+        video = video or _video_stream(source)
+        rate = rate or _video_rate(video) or Fraction(FPS)
+        fps = float(rate)
         width, height = _display_dimensions(video)
-        state = mcp.call("project_create", {
-            "location": str(project.parent), "name": project.name,
-            "video": {"width": width, "height": height, "rateNum": FPS, "rateDen": 1},
-        })
+        state = _create_project(mcp, project, video, rate)
 
         def call(tool, **args):
             return mcp.call(tool, {"path": str(project), **args})
@@ -445,27 +598,27 @@ class Backend:
         imported = call("media_import", file=str(source))
         media_id = imported["createdId"]
         length = next(row["duration"] for row in imported["media"] if row["id"] == media_id)
-        ranges, _ = plan_ranges({**suggestions, "suggestions": executable}, length)
-        ranges = _retained_ranges(ranges)
-        cuts = _removed_ranges(ranges, length)
+        ranges = _source_ranges(suggestions, executable, length, fps)
+        cuts = _removed_ranges(ranges, length, fps)
         state = call("clip_add", mediaId=media_id, trackId=tracks[0]["id"], start=0)
-        _cut_source(call, state, cuts, length)
+        _cut_source(call, state, cuts, length, fps)
         _add_overlays(call, animations, suggestions, ranges, length, width, height,
-                      tracks[1]["id"] if len(tracks) > 1 else None)
+                      tracks[1]["id"] if len(tracks) > 1 else None, fps)
         if subtitles:
-            captions = _map_captions(read_srt_cues(subtitles), ranges)
+            captions = _map_captions(read_srt_cues(subtitles), ranges, fps)
             if captions:
                 call("captions_add", captions=captions)
         call("project_save")
         actual = call("timeline_read")
+        _check_project_rate(actual, fps)
         got = _timeline(actual, source)["time_map"]
         fields = ("source_start", "source_end", "output_start")
         if len(got) != len(ranges) or any(
-                frames(a[key]) != frames(b[key]) for a, b in zip(got, ranges) for key in fields):
+                round(a[key] * fps) != round(b[key] * fps) for a, b in zip(got, ranges) for key in fields):
             raise BackendError("concat_first_cut_readback_mismatch")
         executed = [{"kind": "retake" if any(item["type"] == "repetition"
-                     and frames(item["start"]) < end and frames(item["end"]) > start for item in executable)
-                     else "silence", "startSeconds": start / FPS, "endSeconds": end / FPS}
+                     and round(item["start"] * fps) < end and round(item["end"] * fps) > start for item in executable)
+                     else "silence", "startSeconds": start / fps, "endSeconds": end / fps}
                     for start, end in cuts]
         return actual, cuts, executed
 
@@ -492,10 +645,6 @@ class Backend:
         _require_app(app)
 
         first_source = Path(clips[0]["source_file"]).expanduser().resolve()
-        video = next((row for row in probe_media(first_source)["streams"]
-                      if row.get("codec_type") == "video"), None)
-        width, height = _display_dimensions(video) if video else (1920, 1080)
-
         receipt = {
             "editor_backend": "concat", "status": "failed", "mode": "multi_source_edl",
             "project_id": project_id, "project_revision": project_revision,
@@ -504,6 +653,14 @@ class Backend:
             "call_log": str(output_dir / _LOG), "readback": None,
         }
         try:
+            video = _video_stream(first_source)
+            rate = _video_rate(video) or Fraction(FPS)
+            fps = float(rate)
+            spec = _delivery_spec(edl.get("delivery_spec"), video, fps)
+            receipt.update(fps=fps, delivery_spec=spec)
+            duration = max(parse_time_range(row["time_range"])[1] for row in clips)
+            captions = _edl_cues(edl, "captions", duration)
+            annotations = _edl_cues(edl, "annotations", duration)
             roots = [output_dir, media_root]
             for row in clips:
                 roots.append(Path(row["source_file"]).expanduser().resolve().parent)
@@ -513,10 +670,7 @@ class Backend:
                 roots.append(Path(row["source"]).expanduser().resolve().parent)
 
             with ConcatMCP(app, roots, output_dir / _LOG, timeout=max(15.0, min(60.0, timeout_seconds))) as mcp:
-                state = mcp.call("project_create", {
-                    "location": str(project.parent), "name": project.name,
-                    "video": {"width": width, "height": height, "rateNum": FPS, "rateDen": 1},
-                })
+                state = _create_project(mcp, project, video, rate)
 
                 def call(tool, **args):
                     return mcp.call(tool, {"path": str(project), **args})
@@ -547,9 +701,9 @@ class Backend:
                     if clip.get("audio_mute"):
                         call("clip_update", clipId=cid, patch={"muted": True})
                     lead = float(clip.get("audio_lead_sec") or 0.0)
-                    if lead > 1 / FPS and src_start > 1 / FPS and not clip.get("audio_mute"):
+                    if lead > 1 / fps and src_start > 1 / fps and not clip.get("audio_mute"):
                         actual_lead = min(lead, src_start, start)
-                        if actual_lead > 1 / FPS:
+                        if actual_lead > 1 / fps:
                             if jcut_track is None:
                                 jcut_track = call("track_add", bottom=True)["createdId"]
                             lead_cid = _place_trimmed_clip(
@@ -567,7 +721,7 @@ class Backend:
                         b_start = float(bed["timeline_start_sec"])
                         b_end = float(bed["timeline_end_sec"])
                         b_dur = b_end - b_start
-                        if b_dur <= 1 / FPS:
+                        if b_dur <= 1 / fps:
                             continue
                         mid, mdur = ensure_media(bed["source"])
                         bid = _place_trimmed_clip(
@@ -589,7 +743,7 @@ class Backend:
                         m_start = float(song["timeline_start_sec"])
                         m_end = float(song["timeline_end_sec"])
                         m_dur = m_end - m_start
-                        if m_dur <= 1 / FPS:
+                        if m_dur <= 1 / fps:
                             continue
                         mid, mdur = ensure_media(song["source"])
                         mcid = _place_trimmed_clip(
@@ -609,18 +763,27 @@ class Backend:
                             base_volume=base_vol, duck_regions=song.get("duck_regions") or [],
                         )
 
+                if captions:
+                    call("captions_add", captions=captions)
+                if annotations:
+                    receipt["annotations"] = _add_annotations(mcp, call, output_dir, annotations)
                 call("project_save")
                 actual = call("timeline_read")
                 mcp.call("project_close", {"path": str(project), "save": False})
 
-            _write_studio_return_manifest(
-                project, project_id=project_id, project_revision=project_revision,
-                studio_origin=studio_origin, return_nonce=return_nonce,
-            )
-
+            actual_fps = _check_project_rate(actual, fps)
+            text_rows = [c for c in actual["timeline"]["clips"] if c.get("kind") == "text"]
+            annotation_track = receipt.get("annotations", {}).get("track")
+            if annotation_track is not None:
+                titles = [c for c in text_rows if c.get("track") == annotation_track]
+                _check_text_track(titles, annotations, fps, "annotations")
+                text_rows = [c for c in text_rows if c.get("track") != annotation_track]
+            if any(c.get("track") == video_track for c in text_rows):
+                raise BackendError("concat_captions_track_mismatch")
+            _check_text_track(text_rows, captions, fps, "captions")
             media_map = {row["id"]: str(Path(row["path"]).resolve()) for row in actual["media"]}
             video_rows = sorted(
-                (c for c in actual["timeline"]["clips"] if c.get("track") == video_track),
+                (c for c in actual["timeline"]["clips"] if c.get("track") == video_track and c.get("kind") != "text"),
                 key=lambda c: c["start"],
             )
             if len(video_rows) != len(clips):
@@ -631,23 +794,29 @@ class Backend:
                 exp_src = str(Path(clip["source_file"]).expanduser().resolve())
                 got_src = media_map.get(row["media"])
                 if (got_src != exp_src
-                        or abs(float(row["start"]) - exp_start) > 1 / FPS + 1e-4
-                        or abs(float(row["end"]) - exp_end) > 1 / FPS + 1e-4):
+                        or abs(float(row["sourceStart"]) - clip["source_start_sec"]) > 1 / fps + 1e-4
+                        or abs(float(row["start"]) - exp_start) > 1 / fps + 1e-4
+                        or abs(float(row["end"]) - exp_end) > 1 / fps + 1e-4):
                     raise BackendError("concat_edl_readback_mismatch")
                 pictures.append({
                     "slot": clip["slot"], "source": got_src,
                     "start": float(row["start"]), "end": float(row["end"]),
                     "source_start": float(row["sourceStart"]),
                 })
+            _write_studio_return_manifest(
+                project, project_id=project_id, project_revision=project_revision,
+                studio_origin=studio_origin, return_nonce=return_nonce,
+            )
             receipt.update(
                 status="candidate",
                 duration=float(actual["timeline"]["duration"]),
                 readback={
+                    "fps": actual_fps, "captions": text_rows,
                     "pictures": pictures,
                     "clip_count": len(actual["timeline"]["clips"]),
                     "track_count": len(actual["timeline"]["tracks"]),
                     "duration": float(actual["timeline"]["duration"]),
-                    "frame_tolerance_sec": 1 / FPS,
+                    "frame_tolerance_sec": 1 / fps,
                 },
             )
         except (OSError, ValueError, TypeError, KeyError, StopIteration) as exc:
@@ -707,13 +876,14 @@ class Backend:
             if sha256_file(native) != digest:
                 raise BackendError("concat_project_changed_during_readback")
             source = Path(receipt["source"])
-            actual = _timeline(state, source)
+            _check_project_rate(state, receipt.get("fps"))
+            actual = _timeline(state, source, receipt.get("annotations", {}).get("track"))
             stem = project.parent / f"readback-{digest}"
             subtitles = _write_captions(stem.with_suffix(".srt"), actual["captions"])
             suggestions = stem.with_suffix(".json")
             write_json(suggestions, {"concat_readback": digest, "time_map": actual["time_map"]})
             identity, revision = receipt["project_id"], receipt["project_revision"]
-            self._readbacks[suggestions] = (project, digest, source, identity, revision)
+            self._readbacks[suggestions] = (project, digest, source, identity, revision, receipt)
             kwargs = {"source": source, "project_id": identity, "project_revision": revision,
                       "suggestions_path": suggestions, "subtitles": subtitles, "animations": actual["animations"]}
             return {**actual, "engine_revision": digest, "render_kwargs": kwargs}

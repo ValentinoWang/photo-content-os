@@ -20,6 +20,7 @@ import unicodedata
 import uuid
 
 from atomic_write import atomic_write_text
+from edit_backends.constants import HDR_TRANSFERS
 from edit_backends.editors.kdenlive_render import probe_media, review_module
 from media import write_text_atomic
 from bridge.openclaw_product_contract import ProductContractError
@@ -272,13 +273,79 @@ def _caption_font():
     _reject()
 
 
-def burn_subtitles(video: Path, subtitles: Path, output: Path) -> float:
-    stream = next(s for s in probe_media(video)['streams'] if s['codec_type']=='video')
+def _bit_depth(stream: dict) -> int | None:
+    fmt = stream.get('pix_fmt') or ''
+    match = re.search(r'(?:p|p0|p2|p4|gray)(9|10|12|14|16)(?:le|be)?$', fmt)
+    if match:
+        return int(match.group(1))
+    if re.fullmatch(r'(?:yuva?j?\d+p|nv12|nv21|gbrp|gray|rgb24|bgr24|rgba|bgra)', fmt):
+        return 8
+    raw = str(stream.get('bits_per_raw_sample', ''))
+    return int(raw) if raw.isdecimal() and int(raw) > 0 else None
+
+
+def _requires_hdr(stream: dict) -> bool:
+    return (stream.get('color_transfer') in HDR_TRANSFERS
+            or stream.get('color_primaries') == 'bt2020'
+            or stream.get('color_space') in ('bt2020nc', 'bt2020c')
+            or (_bit_depth(stream) or 0) >= 10)
+
+
+def _caption_encoding(stream: dict, sdr: bool) -> tuple[list[str], list[str], str | None]:
+    if not _requires_hdr(stream):
+        if _bit_depth(stream) is None:
+            raise ProductContractError('photo_subtitle_bit_depth_unreadable')
+        return [], ['-c:v', 'libx264', '-pix_fmt', 'yuv420p'], None
+
+    # Convert before drawing. PQ and SDR have different transfer functions,
+    # so changing only the output metadata would misrepresent the pixels.
+    filters = []
+    transfer = 'bt709' if sdr else 'arib-std-b67'
+    primaries, matrix = ('bt709', 'bt709') if sdr else ('bt2020', 'bt2020nc')
+    source = stream.get('color_transfer')
+    inputs = []
+    for field, option, default in [('color_transfer', 'tin', 'arib-std-b67'),
+                                   ('color_space', 'min', 'bt2020nc'),
+                                   ('color_primaries', 'pin', 'bt2020')]:
+        if stream.get(field) in (None, 'unknown', 'unspecified'):
+            inputs.append(f'{option}={default}')
+    if sdr or source != transfer or stream.get('color_primaries') != primaries or stream.get('color_space') != matrix:
+        if sdr and source not in ('bt709', 'smpte170m', 'iec61966-2-1'):
+            filters.extend(['zscale=' + ':'.join([*inputs, 't=linear', 'npl=100']),
+                            'format=gbrpf32le', 'tonemap=tonemap=mobius:desat=0'])
+            inputs = []
+        filters.append('zscale=' + ':'.join([*inputs, f'p={primaries}', f't={transfer}', f'm={matrix}', 'r=limited']))
+    fmt = 'yuv420p' if sdr else 'yuv420p10le'
+    filters.append('format=' + fmt)
+    codec = ['-c:v', 'libx264'] if sdr else [
+        '-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params',
+        'pools=1:frame-threads=1:log-level=error:colorprim=9:transfer=18:colormatrix=9']
+    return filters, [*codec, '-pix_fmt', fmt, '-color_primaries', primaries,
+                     '-color_trc', transfer, '-colorspace', matrix], transfer
+
+
+def burn_subtitles(video: Path, subtitles: Path, output: Path, *,
+                   validate_only: bool = False, sdr: bool = False) -> float:
+    """Validate cues without encoding when requested. Only sdr=True permits HDR to SDR."""
+    if type(sdr) is not bool or type(validate_only) is not bool:
+        _reject()
+    stream = next((s for s in probe_media(video)['streams'] if s['codec_type']=='video'), None)
+    if stream is None:
+        raise ProductContractError('photo_subtitle_video_missing')
+    filters, codec, transfer = _caption_encoding(stream, sdr)
     width, height = stream['width'], stream['height']; rate = _rate(stream['avg_frame_rate'])
     total_frames = int(stream.get('nb_frames') or round(Fraction(stream['duration']) * rate))
     cues = _render_cues(subtitles, rate, total_frames); style = subtitle_style(width,height)
-    with tempfile.TemporaryDirectory(prefix='photo-subtitles-') as directory:
-        root = Path(directory); filters = []
+    if validate_only:
+        for cue in cues:
+            if cue.get('englishText'):
+                bilingual_layout(cue['lines'], cue['englishText'], width, height)
+        return style['bottomRatio']
+    if output.resolve() in (video.resolve(), subtitles.resolve()):
+        _reject()
+    with tempfile.TemporaryDirectory(prefix='photo-subtitles-', dir=output.parent) as directory:
+        root = Path(directory).resolve()
+        rendered = root / ('rendered' + output.suffix)
         (root/'caption-font.ttc').symlink_to(_caption_font())
         for index,cue in enumerate(cues):
             textfile = f'cue-{index:04}.txt'
@@ -296,9 +363,26 @@ def burn_subtitles(video: Path, subtitles: Path, output: Path) -> float:
                            f"text_align=M+C:box=1:boxcolor=black@{style['boxOpacity']}:boxborderw={style['padding']}:line_spacing={style['lineSpacing']}:"
                            f"x=(w-text_w)/2:y=h*0.9-text_h/2:enable='gte(n,{cue['startFrame']})*lt(n,{cue['endFrame']})'")
         (root/'captions.filters').write_text('[0:v]'+','.join(filters)+'[captioned]', encoding='utf-8')
-        subprocess.run(['ffmpeg','-nostdin','-hide_banner','-v','error','-xerror','-y','-i',str(video),
-                        '-/filter_complex','captions.filters','-map','[captioned]','-map','0:a:0',
-                        '-c:v','libx264','-threads','1','-crf','18','-pix_fmt','yuv420p','-c:a','copy',
-                        '-map_metadata','-1','-movflags','+faststart',str(output)],cwd=root,capture_output=True,timeout=1800,check=True)
+        flags = '+faststart+write_colr' if transfer else '+faststart'
+        command = [
+            'ffmpeg', '-nostdin', '-hide_banner', '-v', 'error', '-xerror', '-y', '-i', str(video.resolve()),
+            '-/filter_complex', 'captions.filters', '-map', '[captioned]', '-map', '0:a:0?',
+            *codec, '-threads', '1', '-crf', '18', '-c:a', 'copy',
+            '-map_metadata', '-1', '-movflags', flags, str(rendered),
+        ]
+        try:
+            subprocess.run(command, cwd=root, capture_output=True, timeout=1800, check=True)
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or b'').decode(errors='replace').strip()[:500]
+            raise ProductContractError('photo_subtitle_encode_failed', detail) from exc
+        if transfer:
+            actual = next((s for s in probe_media(rendered)['streams'] if s['codec_type']=='video'), None)
+            if (not actual or actual.get('color_transfer') != transfer
+                    or actual.get('color_primaries') != ('bt709' if sdr else 'bt2020')
+                    or actual.get('color_space') != ('bt709' if sdr else 'bt2020nc')
+                    or _bit_depth(actual) != (8 if sdr else 10)
+                    or _rate(actual.get('avg_frame_rate')) != rate):
+                raise ProductContractError('photo_subtitle_delivery_mismatch')
+        rendered.replace(output)
     _write_receipt(output.with_suffix('.subtitle-style.json'), json.dumps(style,indent=2)+'\n')
     return .8

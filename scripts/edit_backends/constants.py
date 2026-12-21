@@ -12,6 +12,8 @@ from edl_contract import AUDIO_CLIP_FIELDS
 # --- concat_adapter.py ---
 MIN_RETAINED_SECONDS = 0.2
 MIN_CAPTION_SECONDS = 0.3
+HDR_TRANSFERS = frozenset({"arib-std-b67", "smpte2084"})
+FPS_TOLERANCE = 0.001  # Allow decimal 59.94 for 60000/1001, never 60 for 59.94.
 
 # --- handoff_pack.py ---
 SPEC_VERSION = "content_os_v0.2"
