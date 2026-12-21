@@ -98,7 +98,8 @@ def _display_dimensions(video: dict) -> tuple[int, int]:
     return (height, width) if angle in (90, 270) else (width, height)
 
 
-def _timeline(state: dict, source: Path, annotation_track: str | None = None) -> dict:
+def _timeline(state: dict, source: Path, annotation_track: str | None = None,
+              video_track: str | None = None) -> dict:
     timeline = state["timeline"]
     media = {row["id"]: Path(row["path"]) for row in state["media"]}
     clips = sorted(timeline["clips"], key=lambda clip: clip["start"])
@@ -111,8 +112,12 @@ def _timeline(state: dict, source: Path, annotation_track: str | None = None) ->
             path = media[clip["media"]]
             start = clip["sourceStart"]
             end = start + clip["duration"] * clip.get("speed", 1)
-            if path.resolve() == source:
-                ranges.append({"source_start": start, "source_end": end, "output_start": clip["start"]})
+            primary = clip.get("track") == video_track if video_track is not None else path.resolve() == source
+            if primary:
+                span = {"source_start": start, "source_end": end, "output_start": clip["start"]}
+                if video_track is not None:
+                    span["source_file"] = str(path.resolve())
+                ranges.append(span)
             else:
                 overlays.append({"path": str(path), "start": clip["start"], "end": clip["end"],
                                  "source_start": start})
@@ -521,6 +526,10 @@ class Backend:
                 spec = previous.get("delivery_spec")
                 if "annotations" in previous:
                     receipt["annotations"] = previous["annotations"]
+                    if previous["annotations"]["mode"] == "sidecar":
+                        raise BackendError("concat_annotation_sidecar_requires_manual_import")
+                if "video_track" in previous:
+                    receipt["video_track"] = previous["video_track"]
                 if (source, project_id, project_revision) != (saved_source, identity, revision):
                     raise BackendError("concat_readback_identity_mismatch")
                 shutil.copytree(original, project, symlinks=True,
@@ -547,15 +556,25 @@ class Backend:
                 if readback:
                     state = _read_timeline(mcp, project)
                     _check_project_rate(state, fps)
-                    source_info = next(row for row in state["media"] if Path(row["path"]).resolve() == source)
-                    cuts = _removed_ranges(_timeline(state, source)["time_map"], source_info["duration"], fps)
                     executed = None
                 else:
                     state, cuts, executed = self._build(
                         mcp, project, source, suggestions, subtitles, animations or [], video, rate)
-                actual = _timeline(state, source, receipt.get("annotations", {}).get("track"))
+                actual = _timeline(state, source, receipt.get("annotations", {}).get("track"),
+                                   receipt.get("video_track"))
                 if not actual["time_map"]:
                     raise BackendError("concat_source_clips_missing")
+                if readback:
+                    # Source clocks restart for each take. Never merge cut ranges across files.
+                    durations = {Path(row["path"]).resolve(): row["duration"] for row in state["media"]}
+                    takes = {}
+                    for span in actual["time_map"]:
+                        takes.setdefault(Path(span.get("source_file", source)), []).append(span)
+                    cuts = []
+                    for path, spans in takes.items():
+                        cuts.extend(_removed_ranges(spans, durations[path], fps))
+                        if path != source:
+                            inputs.append({"path": str(path), "sha256": sha256_file(path), "role": "original_video"})
                 render = _export(mcp, project, output, state, timeout_seconds, spec)
                 mcp.call("project_close", {"path": str(project), "save": False})
 
@@ -677,6 +696,7 @@ class Backend:
 
                 tracks = sorted(state["timeline"]["tracks"], key=lambda row: row["index"])
                 video_track = tracks[0]["id"]
+                receipt["video_track"] = video_track
                 imported_cache: dict[str, tuple[str, float]] = {}
 
                 def ensure_media(path_str: str) -> tuple[str, float]:
@@ -877,7 +897,10 @@ class Backend:
                 raise BackendError("concat_project_changed_during_readback")
             source = Path(receipt["source"])
             _check_project_rate(state, receipt.get("fps"))
-            actual = _timeline(state, source, receipt.get("annotations", {}).get("track"))
+            actual = _timeline(state, source, receipt.get("annotations", {}).get("track"),
+                               receipt.get("video_track"))
+            if not actual["time_map"]:
+                raise BackendError("concat_source_clips_missing")
             stem = project.parent / f"readback-{digest}"
             subtitles = _write_captions(stem.with_suffix(".srt"), actual["captions"])
             suggestions = stem.with_suffix(".json")

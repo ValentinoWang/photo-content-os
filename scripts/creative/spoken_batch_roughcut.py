@@ -262,5 +262,8 @@ if __name__ == "__main__":
         result = spoken_batch_roughcut(**json.loads(args.request.read_text(encoding="utf-8")))
     except (ValueError, OSError, TypeError) as exc:
         parser.error(str(exc))
-    print(json.dumps({"status": result["status"], "edl_path": result["edl_path"]}, ensure_ascii=False))
+    summary = {"status": result["status"], "edl_path": result["edl_path"]}
+    if "annotations" in result["receipt"]:
+        summary["annotations"] = result["receipt"]["annotations"]
+    print(json.dumps(summary, ensure_ascii=False))
     raise SystemExit(0 if result["status"] == "candidate" else 1)

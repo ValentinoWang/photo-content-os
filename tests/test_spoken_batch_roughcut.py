@@ -57,7 +57,7 @@ class _MemoryMCP:
     def __exit__(self, *args):
         pass
 
-    def call(self, tool, args):
+    def call(self, tool, args, **kwargs):
         if tool == "project_create":
             video = args["video"]
             self.fps = video["rateNum"] / video["rateDen"]
@@ -84,11 +84,31 @@ class _MemoryMCP:
         elif tool == "captions_add":
             self.tracks.append({"id": "text", "index": 1})
             self.clips.extend(dict(c, kind="text", track="text") for c in args["captions"])
-        elif tool == "timeline_read":
-            return {"project": {"fps": self.fps}, "media": self.media,
-                    "timeline": {"tracks": self.tracks, "clips": self.clips,
-                                 "duration": max(c["end"] for c in self.clips)}}
-        elif tool not in {"project_close", "project_save"}:
+        elif tool == "project_save":
+            for clip in self.clips:
+                if clip["kind"] == "video":
+                    clip["duration"] = clip["end"] - clip["start"]
+            state = {"project": {"fps": self.fps, "width": 96, "height": 64}, "media": self.media,
+                     "timeline": {"tracks": self.tracks, "clips": self.clips,
+                                  "duration": max(c["end"] for c in self.clips)}}
+            (Path(args["path"]) / "concat.json").write_text(json.dumps(state))
+        elif tool in ("timeline_read", "project_open"):
+            return json.loads((Path(args["path"]) / "concat.json").read_text())
+        elif tool == "export_start":
+            # This case uses two uncut, two-second takes and no text layers.
+            state = json.loads((Path(args["path"]) / "concat.json").read_text())
+            first, second = state["media"]
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-nostdin", "-i", first["path"], "-i", second["path"],
+                "-filter_complex", "[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[v][a]",
+                "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast",
+                "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+                "-r", str(args["fps"]), "-c:a", "aac", args["output"],
+            ], check=True, timeout=30)
+            return {"job": "synthetic"}
+        elif tool == "export_wait":
+            return {"state": "done", "frame": 240}
+        elif tool != "project_close":
             raise AssertionError(tool)
         return {}
 
@@ -122,6 +142,29 @@ def test_batch_retains_fillers_and_remaps_independent_tracks(request_data, sourc
     assert result["status"] == "candidate"
     assert [r["source"] for r in result["receipt"]["readback"]["pictures"]] == list(map(str, sources))
     assert [spoken.source_sha256(p) for p in sources] == before
+
+    backend = batch.concat_adapter.Backend()
+    saved = backend.read_back(project_dir=request_data["output_dir"])
+    assert saved["animations"] == []
+    assert [span["source_file"] for span in saved["time_map"]] == list(map(str, sources))
+    assert [span["output_start"] for span in saved["time_map"]] == [0, 1.1]
+    assert result["receipt"]["annotations"]["mode"] == "sidecar"
+    with pytest.raises(batch.concat_adapter.BackendError, match="annotation_sidecar_requires_manual_import"):
+        backend.render(**saved["render_kwargs"], output_dir=request_data["output_dir"].parent / "export")
+
+
+def test_multi_source_export_preserves_both_source_clocks(request_data, sources):
+    request_data.update(script="完全脱稿。", annotations=[],
+                        delivery_spec={**SPEC, "subtitle_mode": "off"})
+    batch.spoken_batch_roughcut(**request_data)
+    backend = batch.concat_adapter.Backend()
+    saved = backend.read_back(project_dir=request_data["output_dir"])
+    receipt = backend.render(**saved["render_kwargs"], output_dir=request_data["output_dir"].parent / "export")
+    manifest = json.loads(Path(receipt["manifest"]).read_text())
+    assert [item["path"] for item in manifest["inputs"] if item["role"] == "original_video"] == list(map(str, sources))
+    assert manifest["animation_placements"] == [] and receipt["removed_seconds"] == 0
+    assert [(s["source_file"], s["source_start"], s["output_start"]) for s in manifest["time_map"]] == [
+        (str(sources[0]), 0, 0), (str(sources[1]), 0, 2)]
 
 
 def test_interrupted_take_and_same_prefix_with_divergent_tail(request_data):
