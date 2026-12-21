@@ -117,7 +117,7 @@ def source_violations(root: Path, relative: Path) -> list[str]:
 
 
 def privacy_scope(path: str) -> bool:
-    return path.startswith(('evidence/', 'acceptance/', 'docs/tasks/'))
+    return path.startswith(('evidence/', 'acceptance/', 'docs/tasks/', 'schemas/', 'benchmarks/', 'docs/benchmarks/'))
 
 
 def privacy_input(path: str) -> bool:

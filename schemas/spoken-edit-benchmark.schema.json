@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "口播剪辑脱敏回归案例",
+  "description": "每个案例独立编号。仅保留剪辑时序、交付规格和预期问题，不收录路径、媒体、原文或人员信息。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "case_index", "delivery_spec", "clips", "expected_issues"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "case_index": {"type": "integer", "minimum": 0},
+    "delivery_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fps", "hdr", "color_transfer", "bit_depth"],
+      "properties": {
+        "fps": {"$ref": "#/$defs/positive"},
+        "hdr": {"type": "boolean"},
+        "color_transfer": {"enum": ["bt709", "bt2020-10", "bt2020-12", "smpte170m", "iec61966-2-1", "smpte2084", "arib-std-b67"]},
+        "bit_depth": {"type": "integer", "minimum": 1},
+        "target_duration_sec": {"$ref": "#/$defs/positive"},
+        "subtitle_mode": {"enum": ["editable", "track", "sidecar", "off", "none"]},
+        "max_speed": {"$ref": "#/$defs/positive"},
+        "min_clip_sec": {"$ref": "#/$defs/seconds"},
+        "cut_window_sec": {"$ref": "#/$defs/positive"},
+        "max_cuts_per_window": {"type": "integer", "minimum": 1},
+        "max_sync_offset_ms": {"$ref": "#/$defs/seconds"},
+        "min_sync_correlation": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "word_tail_sec": {"$ref": "#/$defs/seconds"},
+        "fps_tolerance": {"$ref": "#/$defs/seconds"}
+      }
+    },
+    "clips": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source_index", "source_start_sec", "source_end_sec", "timeline_start_sec", "timeline_end_sec"],
+        "properties": {
+          "source_index": {"type": "integer", "minimum": 0},
+          "source_start_sec": {"$ref": "#/$defs/seconds"},
+          "source_end_sec": {"$ref": "#/$defs/positive"},
+          "timeline_start_sec": {"$ref": "#/$defs/seconds"},
+          "timeline_end_sec": {"$ref": "#/$defs/positive"},
+          "words": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["start", "end"],
+              "properties": {
+                "start": {"$ref": "#/$defs/seconds"},
+                "end": {"$ref": "#/$defs/positive"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "expected_issues": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": ["speed_exceeded", "short_clip", "dense_cuts", "word_tail_cut", "audio_sync_offset",
+                 "color_transfer_mismatch", "hdr_mismatch", "bit_depth_mismatch", "fps_mismatch"]
+      }
+    }
+  },
+  "$defs": {
+    "seconds": {"type": "number", "minimum": 0},
+    "positive": {"type": "number", "exclusiveMinimum": 0}
+  }
+}

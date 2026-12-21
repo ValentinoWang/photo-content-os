@@ -66,6 +66,8 @@ from llm import LLMError, creator_context_block, load_creator_context, parse_jso
 from media import directory_slug, OUTPUT_REVIEW_SAMPLING, now_iso, timestamp_label, file_sha256
 from media import sample_times as _shared_sample_times
 from media import write_json_atomic
+from edl_contract import parse_time_range
+from runtime_paths import local_media_root
 
 if __package__ and "." in __package__:
     from ..constants import (
@@ -402,6 +404,229 @@ def check_output_video(
             record("subtitles", sorted(set(errors)), cues=len(cues))
         except (OSError, UnicodeError, ValueError):
             record("subtitles", ["subtitle_invalid"])
+    return finish()
+
+
+def _spoken_number(value: object, *, positive: bool = False) -> float:
+    if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
+        raise ValueError("invalid number")
+    if value < 0 or (positive and value == 0):
+        raise ValueError("invalid range")
+    return float(value)
+
+
+def _spoken_limits(spec: Mapping) -> dict:
+    limits = {
+        "max_speed": 1.25, "cut_window_sec": 1.0, "max_cuts_per_window": 2,
+        "min_clip_sec": 0.25, "word_tail_sec": 0.04, "max_sync_offset_ms": 8,
+        "min_sync_correlation": 0.5, "fps_tolerance": 0.001,
+    }
+    for key, default in limits.items():
+        limits[key] = _spoken_number(spec.get(key, default), positive=key in {
+            "max_speed", "cut_window_sec", "max_cuts_per_window", "min_sync_correlation",
+        })
+    if not limits["max_cuts_per_window"].is_integer() or limits["min_sync_correlation"] > 1:
+        raise ValueError("invalid limits")
+    if not isinstance(spec["hdr"], bool) or type(spec["bit_depth"]) is not int or spec["bit_depth"] <= 0:
+        raise ValueError("invalid video spec")
+    if not isinstance(spec["color_transfer"], str) or not spec["color_transfer"].strip():
+        raise ValueError("invalid transfer")
+    _spoken_number(spec["fps"], positive=True)
+    return limits
+
+
+def _spoken_format(path: Path) -> dict:
+    # Read the component depth for the decoded pixel format (codec tags may omit it).
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-select_streams", "v:0",
+         "-show_streams", "-show_pixel_formats", "-of", "json", str(path)],
+        capture_output=True, timeout=30, check=True,
+    )
+    data = json.loads(result.stdout)
+    video = data["streams"][0]
+    transfer = video.get("color_transfer")
+    if transfer in (None, "unknown", "unspecified", "reserved"):
+        transfer = None
+    depth = next((fmt["components"][0]["bit_depth"] for fmt in data["pixel_formats"]
+                  if fmt["name"] == video.get("pix_fmt")), None)
+    return {
+        "fps": parse_rate(video.get("avg_frame_rate")) or parse_rate(video.get("r_frame_rate")),
+        "color_transfer": transfer, "bit_depth": depth,
+        "hdr": transfer in ("smpte2084", "arib-std-b67") if transfer else None,
+    }
+
+
+def _spoken_sync(source: Path, output: Path, source_start: float, timeline_start: float,
+                 window: float, speed: float) -> tuple[float | None, float]:
+    """Compare one bounded window. Positive lag means output audio is late."""
+    import numpy as np
+
+    rate = 16000
+
+    def samples(path: Path, start: float, tempo: float):
+        filters = f"aresample={rate}:first_pts=0"
+        if not math.isclose(tempo, 1):
+            filters += f",atempo={tempo}"
+        result = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
+             "-ss", str(start), "-t", str(window * tempo), "-i", str(path), "-map", "0:a:0",
+             "-af", filters, "-ac", "1", "-ar", str(rate), "-t", str(window), "-f", "f32le", "-"],
+            capture_output=True, timeout=30, check=True,
+        )
+        return np.frombuffer(result.stdout, dtype="<f4").astype(float)
+
+    ref = samples(source, source_start, speed)
+    actual = samples(output, timeline_start, 1)
+    count = min(len(ref), len(actual))
+    if count == 0:
+        raise ValueError("missing audio samples")
+    if count < window * rate * 0.95:
+        return None, 0.0
+    ref = ref[:count] - ref[:count].mean()
+    actual = actual[:count] - actual[:count].mean()
+    norm = np.linalg.norm(ref) * np.linalg.norm(actual)
+    if not norm or not math.isfinite(norm):
+        return None, 0.0
+    # Zero padding prevents the tail of one clip wrapping around to its head.
+    size = 1 << (2 * count - 1).bit_length()
+    cross = np.fft.rfft(actual, size) * np.fft.rfft(ref, size).conj()
+    correlation = np.fft.irfft(cross, size) / norm
+    lag = int(np.argmax(correlation))
+    score = float(correlation[lag])
+    if lag > size // 2:
+        lag -= size
+    return lag * 1000 / rate, score
+
+
+def _spoken_clip(clip: Mapping) -> tuple[float, float, float, float]:
+    start, end, left, right = (_spoken_number(clip[key]) for key in (
+        "source_start_sec", "source_end_sec", "timeline_start_sec", "timeline_end_sec"))
+    if end <= start or right <= left:
+        raise ValueError("empty clip")
+    if "time_range" in clip and parse_time_range(clip["time_range"]) != (round(left, 3), round(right, 3)):
+        raise ValueError("conflicting timeline")
+    return start, end, left, right
+
+
+def _spoken_tail(words: list, source: str, end: float, margin: float) -> bool:
+    if not isinstance(words, list):
+        raise ValueError("invalid words")
+    risk = False
+    for word in words:
+        if not isinstance(word, Mapping):
+            raise ValueError("invalid word")
+        if word.get("source_file", source) != source:
+            continue
+        left, right = _spoken_number(word["start"]), _spoken_number(word["end"])
+        if right <= left:
+            raise ValueError("invalid word times")
+        if left < end < right + margin:
+            risk = True
+    return risk
+
+
+def check_spoken_output(video_path: Path, edl: Mapping, delivery_spec: Mapping) -> dict:
+    """Offline QA. Limits are optional delivery_spec fields, in seconds except sync (ms).
+
+    Source bounds must refer to the original recording. Words may be attached to
+    individual clips or supplied in source seconds on the EDL. No transcript or
+    filesystem path is copied to the report.
+    """
+    checks = []
+
+    def record(name, errors=(), warnings=(), *, unknown=False, **details):
+        status = "failed" if errors else "unknown" if unknown else "warning" if warnings else "passed"
+        checks.append({"check": name, "status": status, "error_codes": list(errors),
+                       "warning_codes": list(warnings), "details": details})
+
+    def finish():
+        status = next((s for s in ("failed", "unknown", "warning")
+                       if any(c["status"] == s for c in checks)), "passed")
+        return {"status": status, "checks": checks,
+                "error_codes": sorted({e for c in checks for e in c["error_codes"]}),
+                "warning_codes": sorted({w for c in checks for w in c["warning_codes"]})}
+
+    if not isinstance(edl, Mapping) or not isinstance(edl.get("clips"), list) or not edl["clips"]:
+        record("edl", ["clips_missing"])
+        return finish()
+    try:
+        if not isinstance(delivery_spec, Mapping):
+            raise ValueError()
+        limits = _spoken_limits(delivery_spec)
+    except (ValueError, KeyError, OverflowError):
+        record("delivery_spec", ["delivery_spec_invalid"])
+        return finish()
+    media_root = local_media_root()
+    try:
+        output = media_root / Path(video_path).expanduser()
+        if not output.is_file():
+            record("delivery", ["output_missing"])
+            return finish()
+        actual = _spoken_format(output)
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, TypeError, IndexError, KeyError):
+        record("delivery", ["output_probe_failed"])
+        return finish()
+    errors = []
+    for key, value in actual.items():
+        if value is None:
+            errors.append(f"{key}_unknown")
+        elif key == "fps":
+            if abs(value - delivery_spec[key]) > limits["fps_tolerance"]:
+                errors.append("fps_mismatch")
+        elif value != delivery_spec[key]:
+            errors.append(f"{key}_mismatch")
+    record("delivery", errors, **actual)
+
+    cuts = []
+    first_cut = 0
+    previous_end = 0
+    for index, clip in enumerate(edl["clips"]):
+        try:
+            start, end, left, right = _spoken_clip(clip)
+            if left < previous_end or not isinstance(clip["source_file"], str) or not clip["source_file"].strip():
+                raise ValueError()
+            previous_end = right
+            source = media_root / Path(clip["source_file"]).expanduser()
+        except (TypeError, ValueError, KeyError, OverflowError, RuntimeError):
+            record("edl", ["clip_invalid"], clip_index=index)
+            continue
+        duration = right - left
+        speed = (end - start) / duration
+        errors = ["speed_exceeded"] if speed > limits["max_speed"] + 1e-9 else []
+        warnings = ["short_clip"] if duration + 1e-9 < limits["min_clip_sec"] else []
+        if index:
+            cuts.append(left)
+            while left - cuts[first_cut] >= limits["cut_window_sec"]:
+                first_cut += 1
+            if len(cuts) - first_cut > limits["max_cuts_per_window"]:
+                warnings.append("dense_cuts")
+        record("timing", errors, warnings, clip_index=index, speed=speed, duration_sec=duration,
+               cuts_in_window=len(cuts) - first_cut)
+        words = clip.get("words", edl.get("words", []))
+        try:
+            risk = _spoken_tail(words, clip["source_file"], end, limits["word_tail_sec"])
+            if words:
+                record("word_tail", warnings=["word_tail_cut"] if risk else [], clip_index=index)
+        except (TypeError, ValueError, KeyError, OverflowError):
+            record("word_tail", ["words_invalid"], clip_index=index)
+        try:
+            if not source.is_file():
+                record("audio_sync", ["source_missing"], clip_index=index)
+                continue
+            # Equal windows cover the whole clip without a tiny, unreliable last slice.
+            windows = math.ceil(duration / 4)
+            window = duration / windows
+            for part in range(windows):
+                elapsed = part * window
+                offset, score = _spoken_sync(source, output, start + elapsed * speed, left + elapsed, window, speed)
+                details = {"clip_index": index, "timeline_start_sec": left + elapsed, "correlation": score}
+                if offset is None or score < limits["min_sync_correlation"]:
+                    record("audio_sync", unknown=True, reason="audio_match_unreliable", **details)
+                else:
+                    errors = ["audio_sync_offset"] if abs(offset) > limits["max_sync_offset_ms"] else []
+                    record("audio_sync", errors, offset_ms=offset, **details)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            record("audio_sync", ["audio_decode_failed"], clip_index=index)
     return finish()
 
 
