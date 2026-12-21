@@ -498,6 +498,49 @@ def _spoken_sync(source: Path, output: Path, source_start: float, timeline_start
     return lag * 1000 / rate, score
 
 
+def _spoken_picture_lag(source: Path, output: Path, source_start: float, timeline_start: float,
+                        window: float, speed: float, fps: float) -> tuple[float | None, float]:
+    """Match frame-to-frame changes, ignoring stationary captions and brightness offsets."""
+    import numpy as np
+
+    rate = min(fps, 240)
+    if rate <= 0:
+        return None, 0.0
+
+    def changes(path, start, tempo):
+        result = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
+             "-ss", str(start), "-t", str(window * tempo), "-i", str(path), "-map", "0:v:0",
+             "-vf", f"setpts=(PTS-STARTPTS)/{tempo},fps={rate},scale=32:24:flags=area,format=gray",
+             "-frames:v", str(math.ceil(window * rate)), "-f", "rawvideo", "-"],
+            capture_output=True, timeout=30, check=True,
+        )
+        frames = np.frombuffer(result.stdout, dtype=np.uint8).reshape(-1, 32 * 24)
+        return np.diff(frames.astype(np.float32), axis=0)
+
+    ref = changes(source, source_start, speed)
+    actual = changes(output, timeline_start, 1)
+    count = min(len(ref), len(actual))
+    if count < 3:
+        return None, 0.0
+    # Compare the same interior frames at each candidate lag, away from edit boundaries.
+    margin = count // 4
+    center = ref[margin:count - margin]
+    norm = np.linalg.norm(center)
+    if not norm:
+        return None, 0.0
+    best_lag, best_score = None, 0.0
+    for lag in range(-margin, margin + 1):
+        shifted = actual[margin + lag:count - margin + lag]
+        scale = norm * np.linalg.norm(shifted)
+        score = float(np.sum(center * shifted) / scale) if scale else 0.0
+        if score > best_score:
+            best_lag, best_score = lag, score
+        elif score == best_score:
+            best_lag = None
+    return (None if best_lag is None else best_lag * 1000 / rate), best_score
+
+
 def _spoken_clip(clip: Mapping) -> tuple[float, float, float, float]:
     start, end, left, right = (_spoken_number(clip[key]) for key in (
         "source_start_sec", "source_end_sec", "timeline_start_sec", "timeline_end_sec"))
@@ -622,9 +665,22 @@ def check_spoken_output(video_path: Path, edl: Mapping, delivery_spec: Mapping) 
                 details = {"clip_index": index, "timeline_start_sec": left + elapsed, "correlation": score}
                 if offset is None or score < limits["min_sync_correlation"]:
                     record("audio_sync", unknown=True, reason="audio_match_unreliable", **details)
-                else:
+                    continue
+                try:
+                    picture, confidence = _spoken_picture_lag(
+                        source, output, start + elapsed * speed, left + elapsed, window, speed, actual["fps"] or 0)
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    record("audio_sync", ["video_decode_failed"], **details)
+                    continue
+                details.update(audio_offset_ms=offset, picture_correlation=confidence)
+                if picture is None or confidence < limits["min_sync_correlation"]:
+                    # Keep a proven source-audio discrepancy even if the shot has no motion.
                     errors = ["audio_sync_offset"] if abs(offset) > limits["max_sync_offset_ms"] else []
-                    record("audio_sync", errors, offset_ms=offset, **details)
+                    record("audio_sync", errors, unknown=True, reason="picture_match_unreliable", **details)
+                    continue
+                relative = offset - picture
+                errors = ["audio_sync_offset"] if abs(relative) > limits["max_sync_offset_ms"] else []
+                record("audio_sync", errors, offset_ms=relative, picture_offset_ms=picture, **details)
         except (OSError, subprocess.SubprocessError, ValueError):
             record("audio_sync", ["audio_decode_failed"], clip_index=index)
     return finish()

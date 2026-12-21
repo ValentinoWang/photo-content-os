@@ -39,14 +39,15 @@ def source(tmp_path_factory):
                    "-f", "lavfi", "-i", "anoisesrc=sample_rate=16000:duration=6:seed=191")
 
 
-def _edit(source, tmp_path, spans, *, middle_delay=0, double_speed=False, spec=HDR):
-    """Render actual cuts. Only the middle audio trim moves in the sync cases."""
+def _edit(source, tmp_path, spans, *, middle_delay=0, picture_delay=0, double_speed=False, spec=HDR):
+    """Render cuts with independent shifts of the middle picture or audio."""
     filters, clips = [], []
     cursor = 0
     for i, (start, end) in enumerate(spans):
         speed = 1.2 * 1.2 if double_speed else 1
         delay = middle_delay if i == 1 else 0
-        filters.append(f"[0:v]trim=start={start}:end={end},setpts=(PTS-STARTPTS)/{speed}[v{i}]")
+        shift = picture_delay if i == 1 else 0
+        filters.append(f"[0:v]trim=start={start-shift}:end={end-shift},setpts=(PTS-STARTPTS)/{speed}[v{i}]")
         tempo = ",atempo=1.2,atempo=1.2" if double_speed else ""
         filters.append(f"[0:a]atrim=start={start-delay}:end={end-delay},asetpts=PTS-STARTPTS{tempo}[a{i}]")
         right = round(cursor + (end - start) / speed, 3)
@@ -54,10 +55,12 @@ def _edit(source, tmp_path, spans, *, middle_delay=0, double_speed=False, spec=H
                       "timeline_start_sec": cursor, "timeline_end_sec": right, "time_range": f"{cursor}-{right}"})
         cursor = right
     inputs = "".join(f"[v{i}][a{i}]" for i in range(len(spans)))
-    # Override inherited PQ frame properties in the simulated SDR downgrade.
+    # Explicit decimation keeps the SDR control on the source clock. Output -r
+    # alone can retain the first consecutive frames and delay the rest.
     filters.append(f"{inputs}concat=n={len(spans)}:v=1:a=1[cut][a]")
-    filters.append("[cut]null[v]" if spec["hdr"] else
-                   "[cut]setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]")
+    cadence = f'[cut]fps={spec["fps"]}'
+    filters.append(cadence + ("[v]" if spec["hdr"] else
+                              ",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]"))
     path = _encode(tmp_path / "output.mov", "-i", str(source), "-filter_complex", ";".join(filters),
                    "-map", "[v]", "-map", "[a]", spec=spec)
     return path, {"clips": clips, "delivery_spec": HDR}
@@ -103,6 +106,20 @@ def test_only_middle_audio_is_shifted(source, tmp_path, delay_ms):
     assert report["error_codes"] == ["audio_sync_offset"], report
     assert [d["offset_ms"] for d in _details(report, "audio_sync")] == pytest.approx([0, delay_ms, 0], abs=0.2)
     assert check_spoken_output(output, edl, dict(HDR, max_sync_offset_ms=17))["status"] == "passed"
+
+
+def test_only_middle_picture_is_two_frames_late(tmp_path):
+    spec = dict(HDR, fps=125)
+    source = _encode(tmp_path / "fast.mov", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=125:duration=3",
+                     "-f", "lavfi", "-i", "anoisesrc=sample_rate=16000:duration=3:seed=193", spec=spec)
+    output, edl = _edit(source, tmp_path, [(0, 1), (1, 2), (2, 3)], picture_delay=0.016, spec=spec)
+    report = check_spoken_output(output, edl, spec)
+    assert report["error_codes"] == ["audio_sync_offset"], report
+    windows = _details(report, "audio_sync")
+    assert [w["audio_offset_ms"] for w in windows] == pytest.approx([0, 0, 0], abs=0.2)
+    assert [w["picture_offset_ms"] for w in windows] == pytest.approx([0, 16, 0])
+    assert [w["offset_ms"] for w in windows] == pytest.approx([0, -16, 0], abs=0.2)
+    assert check_spoken_output(output, edl, dict(spec, max_sync_offset_ms=17))["status"] == "passed"
 
 
 def test_sync_drift_late_in_one_continuous_clip(source, tmp_path):
