@@ -256,6 +256,20 @@ def test_cli_dry_run_is_offline(media, tmp_path, monkeypatch, capsys):
     assert not out.exists()
 
 
+def test_dry_run_prices_selected_audio_not_longer_video(media, tmp_path, monkeypatch, capsys):
+    video, audio = media
+    mixed = tmp_path / 'mixed.mov'
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                    'color=size=32x32:rate=10:duration=10', '-i', str(audio), '-c:v', 'libx264',
+                    '-c:a', 'pcm_s16le', str(mixed)], check=True, timeout=30)
+    monkeypatch.setattr(videoretalk.requests, 'Session', lambda: pytest.fail('unexpected network'))
+    assert cli(monkeypatch, '--video', video, '--audio', mixed, '--out-dir', tmp_path / 'out',
+               '--material', 'public-sample') == 0
+    assert json.loads(capsys.readouterr().out) == {
+        'segments': [{'start': 0, 'end': 2, 'cut': 'end'}], 'total_seconds': 2, 'estimated_yuan': 0.16,
+    }
+
+
 def test_arrears_rejected_then_retries(media, tmp_path, monkeypatch, capsys):
     fake = SubmitOnce(media[0], http_error(400, 'Arrearage'))
     monkeypatch.setattr(videoretalk.requests, 'Session', lambda: fake)

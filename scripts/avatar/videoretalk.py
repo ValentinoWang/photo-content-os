@@ -110,11 +110,15 @@ def command(args):
 def duration(path, stream_type):
     try:
         info = ffprobe_json(path)
-        if not any(stream.get('codec_type') == stream_type
-                   and not stream.get('disposition', {}).get('attached_pic')
-                   for stream in info['streams']):
+        streams = [s for s in info['streams'] if not s.get('disposition', {}).get('attached_pic')]
+        selected = next((s for s in streams if s.get('codec_type') == stream_type), None)
+        if selected is None:
             fail('avatar_input_invalid')
-        value = float(info['format']['duration'])
+        # In mixed containers the longest track sets the container duration.
+        raw = selected.get('duration')
+        if raw in (None, 'N/A') and (len(streams) == 1 or stream_type == 'video'):
+            raw = info['format']['duration']
+        value = float(raw)
         if not 0 < value < float('inf'):
             raise ValueError()
         return value
@@ -126,7 +130,8 @@ def plan_audio(audio, maximum):
     total = duration(audio, 'audio')
     if total <= maximum:
         return total, [{'start': 0.0, 'end': total, 'cut': 'end'}]
-    output = command(['ffmpeg', '-nostdin', '-hide_banner', '-i', str(audio), '-af', 'silencedetect=noise=-35dB:d=0.25', '-f', 'null', '-']).stderr
+    output = command(['ffmpeg', '-nostdin', '-hide_banner', '-i', str(audio), '-map', '0:a:0',
+                      '-af', 'silencedetect=noise=-35dB:d=0.25', '-f', 'null', '-']).stderr
     starts = [float(x) for x in re.findall(r'silence_start: ([\d.]+)', output)]
     ends = [float(x) for x in re.findall(r'silence_end: ([\d.]+)', output)]
     intervals = list(zip(starts, ends))
@@ -264,7 +269,8 @@ def generate_avatar_clip(video: Path, audio: Path, out_dir: Path, *, material: s
     with tempfile.TemporaryDirectory(prefix='avatar-audio-') as tmp:
         for index, seg in enumerate(segments):
             part = Path(tmp) / f'audio-{index:04d}.wav'
-            command(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-ss', str(seg['start']), '-i', str(audio), '-t', str(seg['end'] - seg['start']), '-c:a', 'pcm_s16le', str(part)])
+            command(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-ss', str(seg['start']), '-i', str(audio),
+                     '-map', '0:a:0', '-t', str(seg['end'] - seg['start']), '-c:a', 'pcm_s16le', str(part)])
             identity = {'audio_sha256': digest(part), 'video_sha256': video_hash, 'parameters_sha256': params_hash}
             previous = old[index] if index < len(old) else {}
             row = dict(previous) if all(previous.get(k) == v for k, v in identity.items()) else {}
