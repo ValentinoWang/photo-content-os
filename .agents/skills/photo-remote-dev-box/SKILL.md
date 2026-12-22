@@ -95,12 +95,20 @@ R277（以及 R276 `--real`）复制 Studio 状态时写死了 macOS 的 `/bin/c
 - **机器到期前**删掉开发机上的 `/root/.photo-content-os` 和 `/root/media-root`。
 - **开发机上不许有 Claude、Codex 和 AI 凭据**：`rbox run`、`bg` 发命令之前先用 `ai_guard.py` 检查（执行 claude/codex、装 AI 包 → 拒绝，`RBOX_ALLOW_AI_WORDS=1` 放行会记进开发机 `ai-allow.log`；碰到凭据 → 永远拒绝）；`rbox ai-check` 查现场，`--selftest` 用假目录测该红的红、该绿的绿。`ai_guard.py`、`ai_check_remote.sh`、`exposure_check_remote.sh` 和 Cadenvo 是同一份，改了通知对方。
 
+## 临时机自动准备（2026-12-22 起）
+
+租到临时机时，`rbox run` 同步完代码会先跑 `scripts/prep_remote.sh`，不用手工装：
+
+- `.venv` 按 `requirements-dev.txt` 用 uv 建，同一台机上没变就跳过（显示 `[photo] .venv HIT`）。默认不装 torch、torchvision、open_clip_torch、musicdl；要用就在命令前加 `PHOTO_FULL_DEPS=1`。
+- ffmpeg 9.1 从本机缓存 `~/.local/share/photo-rbox/ffmpeg-n9.1-linux64.xz` 上传，两头都核对 SHA256。缓存缺失或校验不符时直接失败，不会退回系统自带的 6.1（6.1 不支持 `-/filter_complex`）。缓存丢了：从 BtbN 的 9.1 Linux64 GPL 包取出 `ffmpeg` 单独压成 xz，新文件的 SHA256 写进 `scripts/adapter.sh`。
+- 一次要跑几条命令，用 `rbox hold -- bash <脚本>` 包起来，几条共用一台机，只准备一次。
+
 ## 换机器（到期、换线路）
 
 1. 改本机 `~/.ssh/config` 里 `media-dev` 那一段的地址和端口；装上本机公钥（密码登录一次，用 `expect` 喂密码，密码不写进任何文件）。
 2. `rbox init`：开发机上建和本机同名的路径。
 3. `rbox sync <任意基于 origin/main 的 worktree>`，再在开发机上 `rsync -a --exclude=.venv --exclude=.tools --exclude=.git <那个 worktree>/ /root/pco/` 给主目录打底：setup 要用里面的 `scripts/setup_edit_tools.py`、锁文件和本技能的替身脚本。没打底 `rbox setup` 会直接拒绝。
-4. `rbox setup`：系统包（tmux、Noto CJK、Liberation、Chromium 要的库、melt、mediainfo）、uv、Python 包（按本机 `pip freeze`，torch 系 CPU 版）、Node（按锁文件、sha256 校验）、剪辑工具和浏览器 1228、ffmpeg 9.0、macOS 替身。ffmpeg 由本机后台下载、限速上传，和开发机装 Python 包同时进行。
+4. `rbox setup`：系统包（tmux、Noto CJK、Liberation、Chromium 要的库、melt、mediainfo）、uv、Python 包（按本机 `pip freeze`，torch 系 CPU 版）、Node（按锁文件、sha256 校验）、剪辑工具和浏览器 1228、ffmpeg 9.1、macOS 替身。ffmpeg 由本机后台下载、限速上传，和开发机装 Python 包同时进行。
 5. `rbox harness`；要跑 R278 门禁再 `rbox studio-data`。
 6. 跑一遍 `RBOX_QUEUE=heavy $R bg full …` 全量和 R276、R278 门禁，结果和下面「已知的红」对一遍。
 7. 装机记录写一行（失败的那次也写），通知 Harness 控制台的登记会话和 Cadenvo、寸木的巡检会话（全局说明里的跨账号通信办法）。
@@ -116,7 +124,7 @@ R277（以及 R276 `--real`）复制 Studio 状态时写死了 macOS 的 `/bin/c
 | PyPI 上 Linux 的 torch 默认带 CUDA | 多拉约 2.5 GB nvidia 包 | torch、torchvision、torchaudio 用阿里云 pytorch-wheels 的 `+cpu` 版 |
 | OpenChatCut 的 onnxruntime-node | Linux x64 上去 NuGet 下 CUDA 附加文件，下载被 302 重定向，脚本不跟，`npm ci` 整个失败 | `ONNXRUNTIME_NODE_INSTALL=skip`（CPU 版本来就在 npm 包里） |
 | 开发机直连 GitHub 发布文件 100–200 KB/s | ffmpeg 157 MB 下了 10 分钟才到 89 MB | 本机下载（约 2 MB/s，54–64 秒）+ 单独连接限速上传（约 58 秒） |
-| BtbN 的 master 版 ffmpeg | 删了 `-filter_complex_script`，开发机上烧字幕的测试全挂 | 钉 `ffmpeg-n9.0-latest`，和本机 Homebrew 9.0.2 同版 |
+| BtbN 的 master 版 ffmpeg | 删了 `-filter_complex_script`，开发机上烧字幕的测试全挂 | 钉 `ffmpeg-n9.1-latest`，和本机 Homebrew 9.1 同版（9.0 的下载地址 2026-12-22 已是 404） |
 | 测试写死 macOS 字体路径 | `tests/test_r277_boxes.py` 报 `lstat '/System'`；`test_pf_video_pipeline.py` 找不到 Arial | 同一路径放链接：STHeiti Medium → Noto Sans CJK Bold，Arial → Liberation Sans。字形不同，只保证能跑 |
 | 没有 melt | `melt_unavailable` | apt 装 melt 7.4.0（本机 Kdenlive 是 7.39.0，有两项像素测试因此红） |
 | 副本没有 `.git` | `git ls-files` 退出码 128 | 裸仓库 + 推送后 `reset --mixed`；`--no-checkout` 建出来的索引是空的，新建时一定要 reset（10-27 第一次漏了，3563 个文件全显示成已删除） |
@@ -142,7 +150,7 @@ R277（以及 R276 `--real`）复制 Studio 状态时写死了 macOS 的 `/bin/c
 |---|---|---|
 | Python | 3.13.16（Homebrew） | 3.13.9（uv 下的独立版），第三方包同版 |
 | PyTorch | 2.8.0 | 2.8.0+cpu |
-| ffmpeg | 9.0.2（Homebrew） | 9.0.2（BtbN 静态版） |
+| ffmpeg | 9.1（Homebrew） | 9.1（BtbN 静态版） |
 | melt | 7.39.0（Kdenlive 自带） | 7.4.0（Ubuntu 22.04） |
 | 中文字体 | STHeiti Medium、苹方 | Noto Sans CJK（STHeiti 路径链到 Noto Bold） |
 | Arial | 系统自带 | 同一路径链到 Liberation Sans |

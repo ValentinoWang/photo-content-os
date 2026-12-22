@@ -18,3 +18,4 @@ qrcode==8.2
 musicdl==2.14.2
 PySocks==1.7.1
 gmssl==3.2.2
+requests==2.34.2

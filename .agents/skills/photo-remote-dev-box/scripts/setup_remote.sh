@@ -76,18 +76,18 @@ export ONNXRUNTIME_NODE_INSTALL=skip
 .venv/bin/python scripts/setup_edit_tools.py
 ls .tools/browsers
 
-step "ffmpeg 9.0（BtbN 静态版，和本机 Homebrew 同一大版本）"
+step "ffmpeg 9.1（BtbN 静态版，和本机 Homebrew 同一大版本）"
 # 开发机直连 GitHub 的发布文件只有 100–200 KB/s，150 MB 的包要 15 分钟以上；rbox setup 同时在本机下载、限速传到 $L/ffmpeg-upload.tar.xz
 # （10-27：本机下载 54–64 秒、上传约 58 秒）。这里等它传到（rsync 先写临时名、传完才改名，文件出现就是传完了），
 # 本机放弃中转（热点、空间不够、下载失败）会留下 ffmpeg-upload.none，才自己去 GitHub 下，限时 20 分钟。
-# 钉 9.0：master 版删了 -filter_complex_script，烧字幕全挂（10-27 实测）
+# 钉 9.1：master 版删了 -filter_complex_script，烧字幕全挂（10-27 实测）
 mkdir -p "$L/bin"
-if ! "$L/bin/ffmpeg" -version 2>/dev/null | head -1 | grep -q 'version n9\.0'; then
+if ! "$L/bin/ffmpeg" -version 2>/dev/null | head -1 | grep -q 'version n9\.1'; then
   src="$L/ffmpeg-upload.tar.xz"
   for _ in $(seq 1 180); do { [ -s "$src" ] || [ -f "$L/ffmpeg-upload.none" ]; } && break; sleep 5; done
   if [ ! -s "$src" ]; then
     src=/tmp/ffmpeg.tar.xz
-    timeout -k 10 1200 wget -q -O "$src" https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz
+    timeout -k 10 1200 wget -O "$src" https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-gpl-9.1.tar.xz || { rc=$?; echo "ffmpeg 9.1 下载失败" >&2; exit "$rc"; }
   fi
   rm -rf /tmp/ffmpeg-x && mkdir /tmp/ffmpeg-x && tar xJf "$src" -C /tmp/ffmpeg-x --strip-components=1
   cp /tmp/ffmpeg-x/bin/ffmpeg /tmp/ffmpeg-x/bin/ffprobe "$L/bin/" && rm -rf /tmp/ffmpeg-x /tmp/ffmpeg.tar.xz "$L/ffmpeg-upload.none"
