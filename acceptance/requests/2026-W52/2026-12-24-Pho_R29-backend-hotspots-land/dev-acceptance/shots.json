@@ -1,0 +1,17 @@
+{
+  "schema": "dev-shots/v1",
+  "items": {
+    "H-01": {
+      "fingerprint": "ccd298319be674499c987b51a0b6d0544821b70190ccbd80e1db3bfa9446fa48",
+      "screenshots": [
+        {
+          "path": "evidence/H-01-f0af3a6fefc3.png",
+          "sha256": "f0af3a6fefc3618cfc4e2445f7a4667d25121458354261ff8158c4c6f13cab45",
+          "caption": "挑镜头页：第 3 格缺图，只显示编号和时长；其他格有图 · 合成素材，无头浏览器截取这一块",
+          "captured_at": "2026-12-23T23:37:18.836922+00:00",
+          "captured_commit": "831c33d120a1a7c1ecc56037dce5c35e5fb7c6a6"
+        }
+      ]
+    }
+  }
+}
