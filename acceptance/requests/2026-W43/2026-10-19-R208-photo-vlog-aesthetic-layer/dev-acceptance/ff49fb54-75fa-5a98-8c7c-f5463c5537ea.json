@@ -1,0 +1,27 @@
+{
+  "schema": "request-acceptance/v1",
+  "id": "ff49fb54-75fa-5a98-8c7c-f5463c5537ea",
+  "request_id": "2026-10-19-R208-photo-vlog-aesthetic-layer",
+  "project": "photo-content-os",
+  "item": "H-03",
+  "verdict": "pass",
+  "reason": "",
+  "criteria_sha256": "1a1de4b367b2ac096a9647f456bbb72bf70fd79a015d434a6820565d4ae8d840",
+  "fingerprint": "910ea6e72685ceb91a17fddfb0ea24e299d7a70d4d145f9177cd8e9eef7be6b8",
+  "dev_tip": "856a683efe17487ebfe47500dbc977c3a7151b28",
+  "actor": "phone-passkey",
+  "proof": {
+    "fingerprint": "8281bbd97a19bbfb",
+    "payload": "{\"card\":\"2026-10-19-R208-photo-vlog-aesthetic-layer\",\"credential\":\"AqpbnM8HRfFAY7ciKUvz1gR9kDk\",\"criteria_sha256\":\"1a1de4b367b2ac096a9647f456bbb72bf70fd79a015d434a6820565d4ae8d840\",\"dev_tip\":\"856a683efe17487ebfe47500dbc977c3a7151b28\",\"expires_at\":1797075467262,\"fingerprints\":{\"H-01\":\"31f7eda27fb9ad6114ebaf0451230bb6b27f6f335b1ac5fc206b6f9889818df1\",\"H-02\":\"dd164f93e68bf31163aab4f370523d103eff2f66502a4af46879fc08529af3bb\",\"H-03\":\"910ea6e72685ceb91a17fddfb0ea24e299d7a70d4d145f9177cd8e9eef7be6b8\"},\"issued_at\":1797075167262,\"items\":[{\"key\":\"H-01\",\"verdict\":\"pass\"},{\"key\":\"H-02\",\"verdict\":\"pass\"},{\"key\":\"H-03\",\"verdict\":\"pass\"}],\"kind\":\"request\",\"nonce\":\"f81068b72977e1a38af5641d1f220c37\",\"project\":\"photo-content-os\",\"rp\":\"mediapilot.cloud\",\"v\":2}",
+    "assertion": {
+      "id": "AqpbnM8HRfFAY7ciKUvz1gR9kDk",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiOGlVdThhQVdnQVFPZGdqMGQzVUxOUkphSEYyZERKd01xTzdWT2lPTkV0QSIsIm9yaWdpbiI6Imh0dHBzOi8vbWVkaWFwaWxvdC5jbG91ZCIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+      "authenticatorData": "k3CLGqgAm7LO2dc3AetKpcPK5WwiFgvOMjli5vRd2KodAAAAAA",
+      "signature": "MEUCIFMTjgSg-pEIxCCJMdNXib2cEqL0IOmIaOqWRWqWOtxAAiEAzMECrAyLc8KCBiY_z0v5tjyoCmx1kHHuQL1ndH8WuSQ",
+      "userHandle": "rdilDPQLUdUWCb6E3gaTzw"
+    },
+    "verified_at": 1797075171828
+  },
+  "created_at": "2026-12-12T11:32:51.894939+00:00",
+  "created_ns": 1797075171894942000
+}
