@@ -7,11 +7,53 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import subprocess
+import functools
+import json
+import logging
+import os
+import time
 from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image, ImageOps
+
+
+_cost_log = logging.getLogger('pipeline.shot_cost')
+
+
+if os.environ.get('SHOT_COST_PROFILE') == '1':
+    class _CostFormatter(logging.Formatter):
+        def format(self, record):
+            fields = ('shot_stage', 'seconds', 'success', 'processes', 'output_bytes',
+                      'input_bytes', 'frames', 'frames_reused')
+            return json.dumps({'event': record.msg, **{name: getattr(record, name)
+                              for name in fields if hasattr(record, name)}}, ensure_ascii=True)
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(_CostFormatter())
+    _cost_log.addHandler(_handler)
+    _cost_log.setLevel(logging.INFO)
+
+
+def _timed_stage(function):
+    """Emit one structured, path-free observation, including failed calls."""
+    @functools.wraps(function)
+    def measured(*args, **kwargs):
+        started = time.perf_counter()
+        success = False
+        try:
+            result = function(*args, **kwargs)
+            success = True
+            return result
+        finally:
+            _cost_log.info('shot_stage', extra={'shot_stage': function.__name__,
+                           'seconds': time.perf_counter() - started, 'success': success})
+    return measured
+
+
+def _run_measured(*args, **kwargs):
+    _cost_log.info('shot_process', extra={'processes': 1})
+    return subprocess.run(*args, **kwargs)
 
 
 def read_photo(path: Path):
@@ -25,15 +67,18 @@ def read_photo(path: Path):
         return None
 
 
+@_timed_stage
 def read_frame(path: Path, timestamp: float, config: dict):
-    result = subprocess.run([
+    result = _run_measured([
         'ffmpeg', '-v', 'error', '-threads', '1', '-ss', str(timestamp), '-i', str(path),
         '-frames:v', '1', '-vf',
         f"scale={config['measurement_max_edge']}:{config['measurement_max_edge']}:force_original_aspect_ratio=decrease",
         '-threads', '1', '-f', 'image2pipe', '-vcodec', 'png', '-'], capture_output=True, timeout=90)
-    if result.returncode or not result.stdout:
-        return None
-    return cv2.imdecode(np.frombuffer(result.stdout, dtype=np.uint8), cv2.IMREAD_COLOR)
+    frame = None if result.returncode or not result.stdout else cv2.imdecode(
+        np.frombuffer(result.stdout, dtype=np.uint8), cv2.IMREAD_COLOR)
+    _cost_log.info('shot_decode', extra={'output_bytes': len(result.stdout),
+                   'frames': int(frame is not None)})
+    return frame
 
 
 def frame_metrics(frame, config: dict) -> dict:
@@ -53,17 +98,21 @@ def frame_metrics(frame, config: dict) -> dict:
     }
 
 
+@_timed_stage
 def motion_series(proxy: Path, config: dict) -> dict:
     cap = cv2.VideoCapture(str(proxy))
     frames = []
+    decoded_bytes = 0
     try:
         while True:
             ok, frame = cap.read()
             if not ok:
                 break
+            decoded_bytes += frame.nbytes
             frames.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
     finally:
         cap.release()
+        _cost_log.info('shot_motion_decode', extra={'frames': len(frames), 'output_bytes': decoded_bytes})
     return motion_metrics(frames, config['motion_fps'], config)
 
 

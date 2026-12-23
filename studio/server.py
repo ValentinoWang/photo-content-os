@@ -12,6 +12,7 @@ import os
 import math
 import re
 import threading
+import time
 from datetime import datetime, timezone
 import secrets
 import sys
@@ -32,7 +33,6 @@ if __package__:
         SETTINGS_DIRNAME,
         ASSET_LIBRARY_DIRNAME,
         TRASH_RECEIPT_SCHEMA_VERSION,
-        INBOX_MANIFEST_RELATIVE_PATH,
     )
 else:
     try:
@@ -43,7 +43,6 @@ else:
             SETTINGS_DIRNAME,
             ASSET_LIBRARY_DIRNAME,
             TRASH_RECEIPT_SCHEMA_VERSION,
-            INBOX_MANIFEST_RELATIVE_PATH,
         )
     except ImportError:
         from constants import (
@@ -53,7 +52,6 @@ else:
             SETTINGS_DIRNAME,
             ASSET_LIBRARY_DIRNAME,
             TRASH_RECEIPT_SCHEMA_VERSION,
-            INBOX_MANIFEST_RELATIVE_PATH,
         )
 if str(SYSTEM_ROOT) not in sys.path:
     sys.path.insert(0, str(SYSTEM_ROOT))
@@ -65,6 +63,7 @@ from scripts.atomic_write import atomic_write_text
 from scripts.media import write_json_atomic
 from studio.direct.handoff_contract import selection_root
 from studio.media_review import MediaReview
+from studio.inbox_manifest import InboxManifestError, read_inbox_manifest
 from studio.review_jobs import ReviewJobs
 from music_library.errors import MusicError
 
@@ -114,6 +113,10 @@ from intake.asset_library_index import (  # type: ignore  # noqa: E402
 
 
 LOGGER = logging.getLogger(__name__)
+
+
+class _ResponseAborted(Exception):
+    """A response cannot be completed; the connection must close."""
 
 
 def _inbox_batch_planner() -> object:
@@ -479,44 +482,43 @@ class StudioApplication:
             # Index diagnostics may include the configured filesystem location.
             raise ProjectStoreError("asset_library_unavailable", "素材库索引不可用") from exc
 
-    def media_manifest(self, project_id: str) -> dict[str, Any]:
-        """Read the connected project's manifest without exposing its path."""
+    def _manifest_diagnostic(self, project_id: str, request_id: str | None, reason: str, started: float) -> None:
+        project = self.store.get_project(project_id)
+        LOGGER.warning("inbox_manifest request=%s project=%s revision=%s reason=%s elapsed_ms=%.1f",
+                       request_id or "internal", hashlib.sha256(project_id.encode()).hexdigest()[:12],
+                       project.get("revision"), reason, (time.monotonic() - started) * 1000)
 
+    def _read_inbox_manifest(self, project_id: str, request_id: str | None = None, *, planning: bool = False) -> tuple[dict, str]:
+        started = time.monotonic()
         workspace = self.store.local_workspace_path(project_id)
-        manifest_path = (workspace / INBOX_MANIFEST_RELATIVE_PATH).resolve()
         try:
-            manifest_path.relative_to(workspace.resolve())
-        except ValueError as exc:
-            raise ProjectStoreError("inbox_manifest_invalid", "媒体清单位置无效") from exc
-        if not manifest_path.is_file():
-            raise ProjectStoreError("inbox_manifest_missing", "项目尚未生成媒体清单")
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise ProjectStoreError("inbox_manifest_invalid", "媒体清单无法读取") from exc
-        if not isinstance(manifest, dict):
-            raise ProjectStoreError("inbox_manifest_invalid", "媒体清单格式无效")
-        return manifest
+            return read_inbox_manifest(workspace)
+        except InboxManifestError as exc:
+            self._manifest_diagnostic(project_id, request_id, exc.reason, started)
+            code = "inbox_manifest_missing" if exc.reason == "missing" else "inbox_manifest_invalid"
+            if exc.reason == "missing":
+                message = "项目尚未生成可用于分批的媒体清单" if planning else "项目尚未生成媒体清单"
+            elif exc.reason == "path_invalid":
+                message = "媒体清单位置无效"
+            elif planning:
+                message = "媒体清单无法用于生成分批计划"
+            elif exc.reason == "malformed_root":
+                message = "媒体清单格式无效"
+            else:
+                message = "媒体清单无法读取"
+            raise ProjectStoreError(code, message) from exc
 
-    def inbox_batch_plan(self, project_id: str) -> dict[str, Any]:
-        """Build a preview from a connected project's current manifest only."""
+    def media_manifest(self, project_id: str, request_id: str | None = None) -> dict[str, Any]:
+        return self._read_inbox_manifest(project_id, request_id)[0]
 
-        workspace = self.store.local_workspace_path(project_id)
-        manifest_path = (workspace / INBOX_MANIFEST_RELATIVE_PATH).resolve()
+    def inbox_batch_plan(self, project_id: str, request_id: str | None = None) -> dict[str, Any]:
+        started = time.monotonic()
+        manifest, digest = self._read_inbox_manifest(project_id, request_id, planning=True)
         try:
-            manifest_path.relative_to(workspace.resolve())
-        except ValueError as exc:
-            raise ProjectStoreError("inbox_manifest_invalid", "媒体清单位置无效") from exc
-        if not manifest_path.is_file():
-            raise ProjectStoreError("inbox_manifest_missing", "项目尚未生成可用于分批的媒体清单")
-        try:
-            planner = _inbox_batch_planner()
-            manifest, digest = planner.read_manifest(manifest_path)
-            return planner.plan_batches(manifest, manifest_sha256=digest)
+            return _inbox_batch_planner().plan_batches(manifest, manifest_sha256=digest)
         except Exception as exc:
-            # The browser must receive a stable, path-free error even if a
-            # malformed local manifest contains implementation detail.
             if exc.__class__.__name__ == "BatchPlanError":
+                self._manifest_diagnostic(project_id, request_id, "validation_failed", started)
                 raise ProjectStoreError("inbox_manifest_invalid", "媒体清单无法用于生成分批计划") from exc
             raise
 
@@ -690,12 +692,85 @@ class StudioApplication:
         class Handler(BaseHTTPRequestHandler):
             server_version = "PhotoContentOSStudio/1.0"
 
+            def handle_one_request(self) -> None:
+                self._response_started = False
+                self._response_bytes = 0
+                self._request_id = secrets.token_hex(8)
+                self._validated_response_origin = None
+                try:
+                    super().handle_one_request()
+                except _ResponseAborted:
+                    self.close_connection = True
+
+            def _abort_response(self, reason: str, stage: str) -> None:
+                self.close_connection = True
+                LOGGER.warning("response request=%s reason=%s stage=%s bytes=%d",
+                               getattr(self, "_request_id", "internal"), reason, stage,
+                               getattr(self, "_response_bytes", 0))
+                raise _ResponseAborted()
+
+            def _write_response(self, data: bytes, stage: str) -> None:
+                try:
+                    written = self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    self._abort_response("client_disconnect", stage)
+                if written is not None and written != len(data):
+                    if stage != "headers":
+                        self._response_bytes += written
+                    self._abort_response("socket_short_write", stage)
+                if stage != "headers":
+                    self._response_bytes += len(data)
+
+            def flush_headers(self):
+                if hasattr(self, "_headers_buffer"):
+                    self._write_response(b"".join(self._headers_buffer), "headers")
+                    self._headers_buffer = []
+
+            def _open_source(self, path, start):
+                try:
+                    source = path.open('rb')
+                except OSError:
+                    LOGGER.warning("response request=%s reason=source_open_failed stage=open bytes=0",
+                                   getattr(self, "_request_id", "internal"))
+                    raise
+                try:
+                    source.seek(start)
+                except OSError:
+                    source.close()
+                    LOGGER.warning("response request=%s reason=source_seek_failed stage=seek bytes=0",
+                                   getattr(self, "_request_id", "internal"))
+                    raise
+                return source
+
+            def _stream_response(self, source, status, length, content_type, headers=None):
+                self._send_headers(status, length, content_type, headers)
+                remaining = length
+                while remaining:
+                    try:
+                        data = source.read(min(remaining, 256 * 1024))
+                    except OSError:
+                        self._abort_response("source_read_failed", "read")
+                    if not data:
+                        self._abort_response("source_short_read", "read")
+                    if len(data) > remaining:
+                        self._abort_response("source_overread", "read")
+                    self._write_response(data, "body")
+                    remaining -= len(data)
+
             def log_message(self, fmt: str, *args: Any) -> None:
                 sys.stderr.write("studio: " + fmt % args + "\n")
 
             def _send(self, status: int, body: bytes, content_type: str, headers: dict[str, str] | None = None) -> None:
                 self._send_headers(status, len(body), content_type, headers)
-                self.wfile.write(body)
+                if body:
+                    self._write_response(body, "body")
+
+            def send_response(self, code, message=None):
+                if code >= 200:
+                    if getattr(self, "_response_started", False):
+                        self._abort_response("duplicate_response", "headers")
+                    self._response_started = True
+                super().send_response(code, message)
 
             def _send_headers(self, status, length, content_type, headers=None):
                 self.send_response(status)
@@ -712,13 +787,21 @@ class StudioApplication:
                 if app.video_workflow.allowed_origin(origin) or (origin and getattr(self, '_validated_response_origin', None) == origin):
                     self.send_header('Access-Control-Allow-Origin', origin)
                     self.send_header('Vary', 'Origin')
-                self.end_headers()
+                try:
+                    self.end_headers()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    self._abort_response("client_disconnect", "headers")
 
             def _media(self, path):
                 if path is None:
                     self._json(404, _error('media_not_found', '预览不存在'))
                     return
-                size = path.stat().st_size
+                try:
+                    size = path.stat().st_size
+                except OSError:
+                    LOGGER.warning("response request=%s reason=source_stat_failed stage=stat bytes=0",
+                                   getattr(self, "_request_id", "internal"))
+                    raise
                 start, end = 0, size - 1
                 requested = self.headers.get('Range')
                 headers = {'Accept-Ranges': 'bytes'}
@@ -740,15 +823,8 @@ class StudioApplication:
                         return
                     headers['Content-Range'] = f'bytes {start}-{end}/{size}'
                 length = end - start + 1
-                self._send_headers(206 if requested else 200, length, content_type, headers)
-                with path.open('rb') as source:
-                    source.seek(start)
-                    while length:
-                        data = source.read(min(length, 256 * 1024))
-                        if not data:
-                            break
-                        self.wfile.write(data)
-                        length -= len(data)
+                with self._open_source(path, start) as source:
+                    self._stream_response(source, 206 if requested else 200, length, content_type, headers)
 
             def _json(self, status: int, value: Any) -> None:
                 self._send(status, _json_bytes(value), "application/json; charset=utf-8")
@@ -1386,7 +1462,7 @@ class StudioApplication:
                     ):
                         if expected_revision is None:
                             raise ProjectStoreError("revision_invalid", "expectedRevision 必须是整数")
-                        plan = app.inbox_batch_plan(segments[2])
+                        plan = app.inbox_batch_plan(segments[2], self._request_id)
                         supplied_digest = body.get("planDigest")
                         if supplied_digest != plan.get("plan_digest"):
                             raise ProjectStoreError("plan_digest_conflict", "分批计划已变化，请重新预览")
@@ -1413,7 +1489,7 @@ class StudioApplication:
                         and segments[:2] == ["api", "projects"]
                         and segments[3] == "inbox-plan"
                     ):
-                        self._json(HTTPStatus.OK, {"ok": True, "plan": app.inbox_batch_plan(segments[2])})
+                        self._json(HTTPStatus.OK, {"ok": True, "plan": app.inbox_batch_plan(segments[2], self._request_id)})
                         return
                     if (
                         method == "POST"
@@ -1443,7 +1519,7 @@ class StudioApplication:
                         and segments[:2] == ["api", "projects"]
                         and segments[3:] == ["media-delete", "recommendations"]
                     ):
-                        candidates = generate_delete_recommendations(app.media_manifest(segments[2]))
+                        candidates = generate_delete_recommendations(app.media_manifest(segments[2], self._request_id))
                         self._json(HTTPStatus.OK, {"ok": True, "candidates": candidates})
                         return
                     if (
@@ -1694,16 +1770,8 @@ class StudioApplication:
                     value = None if method == 'GET' else self._body()
                     result = dispatch(app, method, self._segments(parsed.path), value, self.headers.get('Range'))
                     if isinstance(result, MediaSlice):
-                        with result.path.open('rb') as source:
-                            source.seek(result.start)
-                            self._send_headers(result.status, result.length, result.content_type, result.headers)
-                            remaining = result.length
-                            while remaining:
-                                chunk = source.read(min(remaining, 256 * 1024))
-                                if not chunk:
-                                    break
-                                self.wfile.write(chunk)
-                                remaining -= len(chunk)
+                        with self._open_source(result.path, result.start) as source:
+                            self._stream_response(source, result.status, result.length, result.content_type, result.headers)
                     else:
                         self._json(*result)
                 except (RoughcutError, ProjectStoreError, OSError, ValueError, TypeError) as exc:
@@ -1717,6 +1785,8 @@ class StudioApplication:
                 return True
 
             def _handle_error(self, exc: Exception) -> None:
+                if getattr(self, "_response_started", False):
+                    self._abort_response("error_after_response", "error_handler")
                 if isinstance(exc, SelectionError):
                     status, message = {
                         "video_selection_missing": (404, "这条选项目请求已找不到"),

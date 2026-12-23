@@ -458,22 +458,38 @@ class StudioSelectionPort:
     def refine_status(self, job_identity: Mapping[str, Any]) -> Mapping[str, Any] | None:
         try:
             run = self._refine_run(job_identity)
-            state = run.read() if run else None
+            if run is None:
+                return None
+            if not run.path.exists() and not run.path.is_symlink() and not run._has_open_intent():
+                return None
+            with run.locked():
+                if self._refine_run(job_identity) is None:
+                    raise SelectionError("video_identity_stale")
+                state = run.read()
+                if state is None:
+                    raise SelectionError("video_refine_evidence_rejected")
+                evidence = {key: state[key] for key in ("identity", "handoff_digest", "opened")}
+                return {"identity": run.identity, **_OPENED, "evidence_digest": video_digest(evidence)}
         except (SelectionError, OSError) as exc:
             from openclaw_media.remote_client import RemoteError
             raise RemoteError(getattr(exc, "code", "video_refine_evidence_rejected")) from exc
-        if state is None:
-            return None
-        evidence = {key: state[key] for key in ("identity", "handoff_digest", "opened")}
-        return {"identity": run.identity, **_OPENED, "evidence_digest": video_digest(evidence)}
 
     def read_refined_candidate(self, job_identity: Mapping[str, Any]) -> Mapping[str, Any] | None:
         try:
             run = self._refine_run(job_identity)
-            state = run.read() if run else None
-            if state is None or "candidate" not in state:
+            if run is None:
                 return None
-            return {"identity": run.identity, **run.candidate_receipt(state)}
+            if not run.path.exists() and not run.path.is_symlink() and not run._has_open_intent():
+                return None
+            with run.locked():
+                if self._refine_run(job_identity) is None:
+                    raise SelectionError("video_identity_stale")
+                state = run.read()
+                if state is None:
+                    raise SelectionError("video_refine_evidence_rejected")
+                if "candidate" not in state:
+                    return None
+                return {"identity": run.identity, **run.candidate_receipt(state)}
         except (SelectionError, OSError) as exc:
             from openclaw_media.remote_client import RemoteError
             raise RemoteError(getattr(exc, "code", "video_refine_candidate_changed")) from exc
@@ -512,7 +528,18 @@ class RefineRun:
         if self.directory != self.workspace / "runs" / key:
             raise SelectionError("video_identity_stale")
         self.path = self.directory / "studio-refine.json"
+        self.opening_path = self.directory / "studio-refine-opening.json"
         self.handoff_digest = record["handoff_digest"]
+
+    def _has_open_intent(self):
+        paths = (self.opening_path, self.directory / "video-refine.json")
+        return any(path.exists() or path.is_symlink() for path in paths)
+
+    def _begin_open(self):
+        _write_json(self.opening_path, {"identity": self.identity, "handoff_digest": self.handoff_digest})
+
+    def _clear_open_intent(self):
+        self.opening_path.unlink(missing_ok=True)
 
     def read(self):
         state = _read_json(self.path)

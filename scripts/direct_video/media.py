@@ -1,15 +1,20 @@
 """Reuse Photo frame rendering, composition and candidate checks for direct jobs."""
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
 import tempfile
 import wave
+from contextlib import contextmanager
 
 from video_render.compose import compose, concat_schedule, run_ffmpeg
-from video_render.multi_shot import RenderError, load_manifest, owned_workspace, render_shots, write_json
+from video_render.multi_shot import RenderError, load_manifest, owned_workspace, render_shots, sha256, write_json
 from direct_video.layout import inspect_layout
 
 if __package__:
@@ -68,16 +73,113 @@ def manifest(root: Path, shots: list[dict]) -> dict:
     return value
 
 
+@contextmanager
+def _shot_lock(root: Path, sid: str):
+    lock = root / 'manifests' / (sid + '.direct-render.lock')
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open('a') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RenderError('render_busy', 'Shot already has an active render') from error
+        yield
+
+
+def _cache_evidence(cache: Path, sid: str, shot: dict, loaded: dict, state: dict) -> dict:
+    """Supplement the renderer's byte checks with file identity and exact timing."""
+    entry = state['shots'][0]
+    if state['status'] != 'completed' or entry['id'] != sid or entry['status'] != 'completed':
+        raise ValueError('incomplete render')
+    frame_root = cache / sid / 'frames'
+    count = loaded['shots'][0]['frames']
+    if len(entry['frame_hashes']) != count or not entry['dependencies']:
+        raise ValueError('incomplete render evidence')
+    # render_shots and cache_valid already hash each frame and dependency.
+    # Bind those digests here without rereading gigabytes of frame data.
+    paths = [(frame_root / f'frame-{i:06d}.png', digest)
+             for i, digest in enumerate(entry['frame_hashes'])]
+    paths.extend((Path(item['path']), item['sha256']) for item in entry['dependencies'])
+    boxes = frame_root / 'boxes.json'
+    json.loads(boxes.read_text())
+    paths.append((boxes, sha256(boxes)))
+    paths.append((Path(loaded['shots'][0]['html']), entry['fingerprint']))
+    paths.extend((Path(font['path']), entry['fingerprint']) for font in loaded['fonts'])
+    files = []
+    for path, digest in paths:
+        stat = path.stat()
+        files.append((str(path), stat.st_mtime_ns, stat.st_size, digest))
+    return {'version': 1, 'clock': [shot.get('measuredSeconds'), shot.get('estimatedSeconds')],
+            'manifest': loaded, 'runtime': state['runtime'], 'fingerprint': entry['fingerprint'],
+            'filesDigest': hashlib.sha256(json.dumps(files).encode()).hexdigest()}
+
+
+def _boundary_check(frame_root: Path, sid: str, count: int) -> None:
+    from PIL import Image
+    from video_tools.video_black_frames import frame_content
+    for index in sorted({0, count - 1}):
+        path = frame_root / f'frame-{index:06d}.png'
+        with Image.open(path) as image:
+            width = min(320, image.width)
+            height = max(4, round(image.height * width / image.width))
+        try:
+            raw = subprocess.check_output(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-i', str(path),
+                                           '-vf', f'scale={width}:{height}:flags=area', '-pix_fmt', 'rgb24',
+                                           '-f', 'rawvideo', '-'], timeout=30)
+            if len(raw) != width * height * 3:
+                raise ValueError('incomplete frame')
+            metric = frame_content(Image.frombytes('RGB', (width, height), raw))
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            raise RenderError('shot_frame_unreadable', f'Shot {sid} local frame {index} could not be inspected') from error
+        if metric['emptyDark']:
+            raise RenderError('empty_shot_frame', f'Shot {sid} local frame {index} is empty')
+
+
 class LocalMedia:
     def render(self, root: Path, shot: dict) -> dict:
         sid = shot['shotId']
+        if not isinstance(sid, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', sid):
+            raise RenderError('invalid_input', 'Invalid shot ID')
         path = root / 'manifests' / (sid + '.json')
-        write_json(path, manifest(root, [shot]))
-        loaded = load_manifest(path)
-        state = render_shots(loaded, root / 'cache' / sid)
-        if state['status'] != 'completed':
-            raise RenderError('render_failed', 'Shot render failed')
-        frames = loaded['shots'][0]['frames']
+        with _shot_lock(root, sid):
+            write_json(path, manifest(root, [shot]))
+            loaded = load_manifest(path)
+            cache = root / 'cache' / sid
+            status_path = cache / 'shot-status.json'
+            evidence_path = cache / 'direct-evidence.json'
+            try:
+                previous = json.loads(status_path.read_text())
+                evidence = json.loads(evidence_path.read_text())
+                valid = evidence == _cache_evidence(cache, sid, shot, loaded, previous)
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                valid = False
+            if not valid and status_path.exists():
+                # Keep the renderer's ownership marker, but force its normal rebuild path.
+                atomic_bytes(status_path, b'{"shots": []}\n')
+            state = render_shots(loaded, cache)
+            if state['status'] != 'completed':
+                raise RenderError('render_failed', 'Shot render failed')
+            frames = loaded['shots'][0]['frames']
+            frame_root = cache / sid / 'frames'
+            try:
+                _boundary_check(frame_root, sid, frames)
+            except RenderError:
+                if not state['shots'][0].get('cached'):
+                    raise
+                atomic_bytes(status_path, b'{"shots": []}\n')
+                state = render_shots(loaded, cache)
+                if state['status'] != 'completed':
+                    raise RenderError('render_failed', 'Shot render failed')
+                _boundary_check(frame_root, sid, frames)
+            try:
+                evidence = _cache_evidence(cache, sid, shot, loaded, state)
+                atomic_bytes(evidence_path, json.dumps(evidence, sort_keys=True).encode())
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                # Rendering remains usable, but an unverifiable result is never reused.
+                evidence_path.unlink(missing_ok=True)
+            return self._render_derivatives(root, shot, frames)
+
+    def _render_derivatives(self, root: Path, shot: dict, frames: int) -> dict:
+        sid = shot['shotId']
         source = root / 'cache' / sid / sid / 'frames' / f'frame-{min(frames - 1, int(.8 * frames)):06d}.png'
         from video_tools.video_derivatives import jpeg_frame
         poster = root / 'posters' / (sid + '.jpg')
@@ -146,6 +248,36 @@ class LocalMedia:
                 raise OutputCheckError(checks)
             pending.replace(root / 'output.mp4')
             return {'durationSeconds': frames / FPS, 'frames': frames, 'checks': checks}
+        # Composition can be invoked independently of render, including for
+        # older jobs. Validate the renderer's original cache contract here too.
+        from video_render import multi_shot
+        for shot in job['shots']:
+            sid = shot['shotId']
+            shot_path = root / 'manifests' / (sid + '.json')
+            write_json(shot_path, manifest(root, [shot]))
+            loaded = load_manifest(shot_path)
+            cache = root / 'cache' / sid
+            frame_root = cache / sid / 'frames'
+            try:
+                state = json.loads((cache / 'shot-status.json').read_text())
+                entry = state['shots'][0]
+                runtime = multi_shot.runtime_identity(loaded)
+                request = multi_shot.request_for(loaded, loaded['shots'][0], transparent=False)
+                expected = multi_shot.fingerprint(request, runtime)
+                valid = (entry.get('id') == sid and multi_shot.cache_valid(
+                    entry, expected, frame_root, loaded['shots'][0]['frames']))
+                evidence_path = cache / 'direct-evidence.json'
+                if valid and (shot.get("measuredSeconds") is not None or evidence_path.exists()):
+                    valid = json.loads(evidence_path.read_text()) == _cache_evidence(cache, sid, shot, loaded, state)
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                valid = False
+            if valid:
+                try:
+                    _boundary_check(frame_root, sid, loaded['shots'][0]['frames'])
+                except RenderError:
+                    valid = False
+            if not valid:
+                self.render(root, shot)
         frames = sum(s['frames'] for s in value['shots'])
         narrated = job['narration']['status'] == 'ready'
         pending = root / 'output.pending.mp4'

@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import sys
+import stat
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -40,8 +41,9 @@ else:
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-from studio._project_paths import ProjectStoreError, media_counts, piece_display_name, read_json
+from studio._project_paths import ProjectStoreError, manifest_summary as _manifest_summary, media_counts, piece_display_name, read_json
 from studio.project_store import _atomic, _thread_lock
+from studio.inbox_manifest import InboxManifestError, read_inbox_manifest
 from media import utc_now_iso as now
 from runtime_paths import local_media_root
 from music_library.library import MusicLibrary
@@ -73,6 +75,16 @@ def promo_beat(track_id, media_root):
             'sections': sections, 'firstBuildBar': next((s['startBar'] for s in sections if s['kind'] == 'build'), None)}
 
 
+def _manifest(root):
+    try:
+        manifest, _ = read_inbox_manifest(root)
+    except InboxManifestError as exc:
+        if exc.reason == 'missing':
+            return None
+        raise ProjectStoreError('review_unreadable', '无法读取素材清单') from exc
+    return manifest
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -90,19 +102,31 @@ def scene_name(scene):
 
 
 def safe_file(path, root):
-    # A derived locator must never follow a symlink back to a camera original.
-    path, root = Path(path), Path(root).resolve()
-    if path.is_symlink() or not path.is_file():
-        return None
+    # Check every component without following symlinks; do not hide I/O errors.
+    path, root = Path(path), Path(root)
     try:
-        resolved = path.resolve()
-        resolved.relative_to(root)
         relative = path.relative_to(root)
-        if any((root / Path(*relative.parts[:i])).is_symlink() for i in range(1, len(relative.parts))):
+        if not relative.parts or '..' in relative.parts:
             return None
-        return resolved
+        current = root
+        if stat.S_ISLNK(current.lstat().st_mode):
+            return None
+        for part in relative.parts:
+            current = current / part
+            info = current.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                return None
+        return path if stat.S_ISREG(info.st_mode) else None
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return None
+
+
+def _derived_file(path, workspace, allowed_root):
+    try:
+        path.relative_to(allowed_root)
     except ValueError:
         return None
+    return safe_file(path, workspace)
 
 
 @contextmanager
@@ -148,10 +172,34 @@ class MediaReview:
             if cached and cached[0] == key:
                 return cached[1]
             document = read_json(path)
-            self._evidence_cache[path] = (key, document)
+            self._evidence_cache[path] = (key, document, None)
             return document
 
-    def shots(self, identity):
+    def _evidence_index(self, folder, document):
+        # Only the immutable document projection is cached. File presence is checked
+        # on every use, since preview generators can add or remove files independently.
+        with self._evidence_lock:
+            cached = self._evidence_cache.get(folder / 'shots.json')
+            if cached and cached[1] is document and cached[2] is not None:
+                return cached[2]
+            index = {}
+            for row in document['shots']:
+                if row['kind'] == 'video':
+                    index.setdefault(('shot', row['id']), folder / 'previews' / (row['id'] + '.mp4'))
+                for i, frame in enumerate(row['frames']):
+                    index.setdefault(('frame', f"{row['id']}-{i}"), frame)
+            if cached and cached[1] is document:
+                self._evidence_cache[folder / 'shots.json'] = (cached[0], document, index)
+            return index
+
+    def _shot_file(self, root, folder, index, kind, identifier):
+        locator = index.get((kind, identifier))
+        if locator is None:
+            return None
+        path = root / locator if kind == 'frame' else locator
+        return _derived_file(path, root, folder / ('frames' if kind == 'frame' else 'previews'))
+
+    def shots(self, identity, *, _capture_times=...):
         root = self.workspace(identity)
         folder = root / 'ai-analysis/shots'
         document = self.evidence_document(folder)
@@ -168,8 +216,8 @@ class MediaReview:
         if document is not None and (not isinstance(document, dict) or not isinstance(document.get('shots'), list)):
             raise ProjectStoreError('review_unreadable', '无法读取挑镜头结果')
         document = document or {'shots': [], 'hook_candidates': [], 'run_status': 'not_started'}
-        manifest = read_json(root / 'ai-analysis/media-manifest.json', optional=True) or {'items': []}
-        capture_times = {item.get('relative_path'): item.get('created_at') for item in manifest['items']}
+        index = self._evidence_index(folder, document)
+        capture_times = _manifest_summary(_manifest(root))[1] if _capture_times is ... else _capture_times
         rows = []
         by_scene = {}
         for row in document['shots']:
@@ -189,7 +237,9 @@ class MediaReview:
             if len(prefix) >= 3 and len(name) > len(prefix):
                 name = name[len(prefix):].lstrip('_ -')
             identifier = row['id']
-            frame_ids = [f'/api/review/pieces/{identity}/media/frame/{identifier}-{i}' for i in range(len(row['frames']))]
+            frame_ids = [f'/api/review/pieces/{identity}/media/frame/{identifier}-{i}'
+                         for i in range(len(row['frames']))
+                         if self._shot_file(root, folder, index, 'frame', f'{identifier}-{i}')]
             source = root / row['source_relative_path']
             try:
                 timestamp = capture_times.get(row['source_relative_path'])
@@ -200,7 +250,7 @@ class MediaReview:
                          'status': status, 'name': name.replace('_', ' · '), 'scene_name': scene_name(row['scene']),
                          'filename': Path(row['source_relative_path']).name, 'captured': captured,
                          'frames': frame_ids, 'duration': 2.5 if row['kind'] == 'photo' else (row.get('duration_sec') or 0),
-                         'preview': f'/api/review/pieces/{identity}/media/shot/{identifier}' if row['kind'] == 'video' else (frame_ids[0] if frame_ids else None)})
+                         'preview': (f'/api/review/pieces/{identity}/media/shot/{identifier}' if self._shot_file(root, folder, index, 'shot', identifier) else None) if row['kind'] == 'video' else (frame_ids[0] if frame_ids else None)})
         earliest = {scene: min(r['captured'] for r in rows if r['scene'] == scene) for scene in by_scene}
         rows.sort(key=lambda r: (earliest[r['scene']], r['scene'], r['filename'], r.get('start_sec') or 0))
         selected = [row['id'] for row in rows if row['status'] == 'selected']
@@ -240,7 +290,7 @@ class MediaReview:
         root = self.workspace(identity)
         result = []
         for path in sorted((root / 'output').glob('v*/*.mp4'), key=lambda p: (int(p.parent.name[1:]) if p.parent.name[1:].isdigit() else float('inf'), p.parent.name, p.name)):
-            if safe_file(path, root / 'output'):
+            if _derived_file(path, root, root / 'output'):
                 result.append(dict(id=digest(path.relative_to(root).as_posix())[:24], version=path.parent.name, name=path.stem))
         return result
 
@@ -263,12 +313,10 @@ class MediaReview:
             if not isinstance(parent, dict) or not isinstance(parent.get('title'), str) or not parent['title'].strip():
                 raise ProjectStoreError('review_unreadable', '无法读取项目名称')
             piece.update(group_id=digest(str(root.parent))[:20], group_title=parent['title'])
-        manifest = read_json(root / 'ai-analysis/media-manifest.json', optional=True)
-        if manifest is not None:
-            if not isinstance(manifest, dict) or not isinstance(manifest.get('items'), list):
-                raise ProjectStoreError('review_unreadable', '无法读取素材清单')
-            piece.update(media_counts(root, manifest=manifest))
-        shots = self.shots(identity)
+        manifest = _manifest(root)
+        counts, capture_times = _manifest_summary(manifest)
+        piece.update(counts)
+        shots = self.shots(identity, _capture_times=capture_times)
         outputs = self.outputs(identity)
         running = (shots['progress'] or {}).get('status') == 'running'
         piece.update(outputs=outputs, versions=len({o['version'] for o in outputs}),
@@ -278,11 +326,11 @@ class MediaReview:
         hook = next((r for h in shots['hook_candidates'] for r in shots['shots'] if r['id'] == h['id'] and r['frames']), None)
         if hook:
             piece['cover'] = hook['frames'][len(hook['frames']) // 2]
-        elif outputs:
+        elif outputs and self._poster(identity, root, outputs[-1]['id'], shots):
             piece['cover'] = f'/api/review/pieces/{identity}/media/poster/{outputs[-1]["id"]}'
         elif manifest:
             photo = next((x for x in manifest['items'] if x.get('media_type', x.get('type')) == 'image'), None)
-            if photo:
+            if photo and safe_file(self.store.state_dir / 'media-previews' / (identity + '-' + digest(photo)[:24] + '.jpg'), self.store.state_dir / 'media-previews'):
                 piece['cover'] = f'/api/review/pieces/{identity}/media/photo/{digest(photo)[:24]}'
         return piece
 
@@ -336,6 +384,21 @@ class MediaReview:
             result = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(folder / track['audio_file']), '-ac', '1', '-ar', '8000', '-f', 'f32le', '-'], capture_output=True, check=True)
             _atomic(path, waveform(np.frombuffer(result.stdout, dtype='<f4')))
 
+    def _poster(self, identity, root, output_id, shots=None):
+        posters = root / 'ai-analysis/output-posters'
+        poster = _derived_file(posters / (output_id + '.jpg'), root, posters)
+        if poster:
+            return poster
+        # Until the output poster is ready, use an existing selected frame
+        # from this project. Never open the original media in a list request.
+        if shots is None:
+            shots = self.shots(identity)
+        for row in shots['shots']:
+            if row['status'] == 'selected' and row['frames']:
+                frame = row['frames'][len(row['frames']) // 2]
+                return self.media(identity, 'frame', frame.rsplit('/', 1)[-1])
+        return None
+
     def media(self, identity, kind, identifier):
         if not re.fullmatch(r'[A-Za-z0-9_-]+', identifier):
             return None
@@ -343,21 +406,18 @@ class MediaReview:
         folder = root / 'ai-analysis/shots'
         if kind in ('frame', 'shot'):
             document = self.evidence_document(folder) or {'shots': []}
-            for row in document['shots']:
-                if kind == 'shot' and row['id'] == identifier and row['kind'] == 'video':
-                    return safe_file(folder / 'previews' / (identifier + '.mp4'), folder / 'previews')
-                if kind == 'frame':
-                    for i, frame in enumerate(row['frames']):
-                        if identifier == f'{row["id"]}-{i}':
-                            return safe_file(root / frame, folder / 'frames')
+            if not isinstance(document, dict) or not isinstance(document.get('shots'), list):
+                raise ProjectStoreError('review_unreadable', '无法读取挑镜头结果')
+            return self._shot_file(root, folder, self._evidence_index(folder, document), kind, identifier)
         if kind in ('output', 'poster'):
             for path in sorted((root / 'output').glob('v*/*.mp4')):
-                if digest(path.relative_to(root).as_posix())[:24] == identifier and safe_file(path, root / 'output'):
+                if digest(path.relative_to(root).as_posix())[:24] == identifier and _derived_file(path, root, root / 'output'):
                     if kind == 'output':
                         return path
-                    return safe_file(root / 'ai-analysis/output-posters' / (identifier + '.jpg'), root / 'ai-analysis/output-posters')
+                    return self._poster(identity, root, identifier)
         if kind == 'photo':
-            manifest = read_json(root / 'ai-analysis/media-manifest.json', optional=True) or {'items': []}
+            manifest = _manifest(root) or {'items': []}
+            _manifest_summary(manifest)
             if not any(item.get('media_type', item.get('type')) == 'image' and digest(item)[:24] == identifier for item in manifest['items']):
                 return None
             return safe_file(self.store.state_dir / 'media-previews' / (identity + '-' + identifier + '.jpg'), self.store.state_dir / 'media-previews')

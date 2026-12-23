@@ -322,6 +322,34 @@ class PhotoNodeRegistry:
         atomic_write_text(destination, json.dumps(payload, ensure_ascii=True, allow_nan=False) + "\n", encoding=None)
         return payload
 
+    def _recover_opened_refine(self, output_root, workspace, descriptor, handoff, full_descriptor, before):
+        """Resume only from the original durable open evidence; never rebuild an orphan."""
+        if self.refine_context is None or {'retryShotId', 'renderShotIds'} & full_descriptor.keys():
+            return False
+        record = output_root / 'studio-refine.json'
+        project = output_root / 'editor/concat-project'
+        markers = (record, project, output_root / 'studio-refine.lock', output_root / 'video-refine.json',
+                   output_root / 'studio-refine-opening.json')
+        if not any(path.exists() or path.is_symlink() for path in markers):
+            return False
+        from media_ops.media_project_selection import RefineRun
+
+        identity = full_descriptor['identity']
+        run = RefineRun(self.refine_context(identity))
+        if run.directory != output_root:
+            raise ProductContractError('photo_execution_failed')
+        with run.locked():
+            self.refine_context(identity)
+            current = self._binding()
+            validate_video_handoff(handoff, current['identity'], expected_handoff_digest=current['handoff_digest'])
+            if (self._descriptor(workspace, str(descriptor.relative_to(workspace)), handoff) != full_descriptor
+                    or before != {path: file_sha256(path) for path in before}):
+                raise ProductContractError('photo_execution_failed')
+            state = run.read()
+            if state is None or state['opened'].get('source_sha256') not in {'sha256:' + digest for digest in before.values()}:
+                raise ProductContractError('photo_execution_failed')
+        return True
+
     def execute(self, node: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         NodeExecutionError = import_module("openclaw_media.node_registry").NodeExecutionError
 
@@ -346,6 +374,8 @@ class PhotoNodeRegistry:
             before = {p: file_sha256(p) for p in sources}
             output_root = local_path(workspace, context["run_ref"])
             output_root.mkdir(parents=True, exist_ok=True)
+            if self._recover_opened_refine(output_root, workspace, descriptor, handoff, full_descriptor, before):
+                raise NodeExecutionError("photo_waiting_manual_refine")
             opened_for_refine = False
             try:
                 native = None
@@ -378,14 +408,30 @@ class PhotoNodeRegistry:
                             project.resolve() != output_root / "editor/concat-project" or not (project / "concat.json").is_file()):
                         raise ProductContractError("photo_execution_failed")
                     with run.locked():
-                        if run.read() is None:
+                        # The project may have changed while we waited for the lock.
+                        self.refine_context(identity)
+                        state = run.read()
+                        if file_sha256(source) != before[source]:
+                            raise ProductContractError("photo_execution_failed")
+                        if state is not None:
+                            if state["opened"].get("source_sha256") != "sha256:" + before[source]:
+                                raise ProductContractError("photo_execution_failed")
+                        else:
                             backend = get_backend("concat")
+                            run._begin_open()
                             try:
-                                opened = backend.open_for_refine(project_dir=project)
+                                try:
+                                    opened = backend.open_for_refine(project_dir=project)
+                                except Exception:
+                                    run._clear_open_intent()
+                                    raise
                             finally:
                                 backend.close()
                             self.refine_context(identity)
+                            if file_sha256(source) != before[source]:
+                                raise ProductContractError("photo_execution_failed")
                             run.record_opened(project, opened, "sha256:" + before[source])
+                            run._clear_open_intent()
                     opened_for_refine = True
                 else:
                     candidate = self._candidate(binding, full_descriptor, root, workspace, before, native, output_root)

@@ -5,9 +5,11 @@ partly derive from HeyGen HyperFrames (Apache-2.0).
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 import copy
+import hashlib
 import json
 import math
 import os
@@ -236,9 +238,11 @@ def failure_code(exc: Exception, default='generation_failed') -> str:
         return 'output_check_failed'
     if isinstance(exc, DirectVideoError):
         return exc.code
+    if isinstance(exc, llm.LLMStartupError):
+        return 'claude_cli_unavailable'
     if isinstance(exc, llm.LLMError):
         text = str(exc).lower()
-        return 'model_timeout' if 'timed out' in text else 'claude_cli_unavailable' if 'required' in text or 'could not start' in text else 'model_failed'
+        return 'model_timeout' if 'timed out' in text else 'model_failed'
     return default
 
 
@@ -254,6 +258,11 @@ class Generator(StyleMixin, RevisionMixin):
         self.slots = threading.BoundedSemaphore(workers)
         self.lock = threading.RLock()
         self.active = set()
+        # Circuit state is local to this process; a restart permits a fresh probe.
+        self._channels = {}
+        self._circuit_lock = threading.Lock()
+        self._circuit_cooldown = 30.0
+        self._dispatch_rows = {}
         self.model_call = model_call or llm.generate_text
         self.media = media or LocalMedia()
         self.library = RevisionLibrary(state_dir)
@@ -301,7 +310,11 @@ class Generator(StyleMixin, RevisionMixin):
                     for lock in locks:
                         lock.unlink(missing_ok=True)
                 for shot in job['shots']:
-                    if shot['status'] in {'queued', 'writing', 'written', 'rendering'}:
+                    retiming = job.get('_retiming') or {}
+                    if shot['status'] in {'written', 'rendering'} and shot.get('currentVersion'):
+                        shot['_resumeWritten'] = shot['currentVersion']
+                    if (shot['status'] in {'queued', 'writing', 'written', 'rendering'}
+                            or shot['shotId'] in retiming.get('rewrite', []) + retiming.get('render', [])):
                         shot.update(status='interrupted', failureCode='process_interrupted')
                     if shot.get('look', {}).get('status') == 'running':
                         shot['look'].update(status='failed', failureCode='look_failed')
@@ -451,28 +464,149 @@ class Generator(StyleMixin, RevisionMixin):
     def timed_call(self, root: Path, phase: str, system: str, user: dict, *, image_paths=None, **details):
         started = time.perf_counter()
         status, code = 'passed', None
+        probe = None
+        call_started = False
         try:
-            return self.call(system, user, image_paths=image_paths)
+            if phase in {'write', 'choose_recipe'}:
+                probe = self._channel_enter('claude_cli')
+            call_started = True
+            result = self.call(system, user, image_paths=image_paths)
+            if probe is not None:
+                self._channel_success('claude_cli', probe)
+            return result
+        except llm.LLMStartupError as exc:
+            if not getattr(exc, '_circuit_blocked', False):
+                self._channel_failure('claude_cli')
+            else:
+                exc._write_not_started = phase == 'write'
+            status, code = 'failed', failure_code(exc)
+            raise
         except Exception as exc:
+            if probe is not None:
+                # A timeout or bad response proves the executable started.
+                self._channel_success('claude_cli', probe)
             status, code = 'failed', failure_code(exc)
             raise
         finally:
             self.record(root, phase, elapsedSeconds=round(time.perf_counter() - started, 3),
-                        status=status, failureCode=code, **details)
+                        status=status, failureCode=code, callStarted=call_started, **details)
+
+    def _channel_enter(self, channel):
+        with self._circuit_lock:
+            state = self._channels.get(channel)
+            if state is None:
+                return None
+            if time.monotonic() >= state['until'] and not state['probe']:
+                state['probe'] = True
+                return state
+            exc = llm.LLMStartupError('writing channel temporarily unavailable')
+            exc._circuit_blocked = True
+            raise exc
+
+    def _channel_failure(self, channel):
+        with self._circuit_lock:
+            self._channels[channel] = {'until': time.monotonic() + self._circuit_cooldown, 'probe': False}
+
+    def _channel_success(self, channel, probe):
+        with self._circuit_lock:
+            state = self._channels.get(channel)
+            if state is probe and state['probe']:
+                self._channels.pop(channel, None)
+
+    def _channel_capacity(self, channel):
+        with self._circuit_lock:
+            state = self._channels.get(channel)
+            if state is None:
+                return self.workers
+            return 0 if state['probe'] or time.monotonic() < state['until'] else 1
+
+    def dispatch_shots(self, project_id, job_id, shot_ids, instruction=None):
+        """Bound submissions and stop filling the queue on a startup failure."""
+        root = self.path(project_id, job_id)
+        remaining = deque(shot_ids)
+        submitted = completed = blocked = 0
+        started = time.perf_counter()
+        job = self.read(project_id, job_id)
+        requested = set(remaining)
+        resumed = sum(s['shotId'] in requested and s['status'] in {'failed', 'interrupted'} for s in job['shots'])
+
+        def run_shot(sid, queued):
+            self._dispatch_record(root, 'dequeue', shotId=sid,
+                                  queueSeconds=round(time.perf_counter() - queued, 6))
+            return self.write_shot(project_id, job_id, sid, instruction, _batch=True)
+
+        with ThreadPoolExecutor(max_workers=self.workers) as pool:
+            running = {}
+            while remaining or running:
+                while remaining and len(running) < self._channel_capacity('claude_cli'):
+                    sid = remaining.popleft()
+                    queued = time.perf_counter()
+                    future = pool.submit(run_shot, sid, queued)
+                    running[future] = sid
+                    submitted += 1
+                    self._dispatch_record(root, 'submit', shotId=sid)
+                if not running:
+                    break
+                done, _ = wait(running, return_when=FIRST_COMPLETED)
+                for future in done:
+                    sid = running.pop(future)
+                    outcome = future.result()
+                    completed += 1
+                    blocked += int(outcome == 'blocked')
+                    self._dispatch_record(root, 'complete', shotId=sid, outcome=outcome)
+        if remaining:
+            waiting = set(remaining)
+            with self.lock:
+                job = self.read(project_id, job_id)
+                for shot in job['shots']:
+                    if shot['shotId'] in waiting:
+                        shot.update(status='failed', failureCode='claude_cli_unavailable')
+                        shot['_dispatchBlocked'] = True
+                        blocked += 1
+                self.save(root, job)
+        self._dispatch_record(root, 'batch', flush=True, submitted=submitted, completed=completed,
+                              inFlight=len(running), blocked=blocked, resumed=resumed,
+                              elapsedSeconds=round(time.perf_counter() - started, 3))
+
+    def _dispatch_record(self, root, event, *, flush=False, **details):
+        """Record queue diagnostics. Rows stay in memory until the batch ends: a synced
+        write under the shared lock while shots are running delays the next one."""
+        with self.lock:
+            rows = self._dispatch_rows.setdefault(root, [])
+            rows.append({'event': event, 'recordedAt': now(), **details})
+            if flush:
+                path = root / 'dispatch-metrics.json'
+                dump(path, (json.loads(path.read_text()) if path.exists() else []) + rows)
+                del self._dispatch_rows[root]
 
     def render(self, root: Path, shot: dict) -> dict | None:
         started = time.perf_counter()
         status = 'passed'
+        receipt = {}
         try:
             if 'barSeconds' in shot:
                 shot['measuredSeconds'] = self.promo_seconds(root, shot)
+            # Record the actual arguments at the render seam; dependency and
+            # renderer identity are not proven here, so this is not a cache key.
+            try:
+                job_path = root / 'job.json'
+                job = json.loads(job_path.read_text()) if job_path.exists() else {}
+                code = (root / 'shots' / (shot['shotId'] + '.html')).read_bytes()
+                seconds = shot['measuredSeconds'] or shot['estimatedSeconds']
+                receipt = {'frames': max(1, round(seconds * FPS)), 'fps': FPS,
+                           'width': job.get('width', 1080), 'height': job.get('height', 1920),
+                           'seconds': seconds, 'timingSource': shot.get('timingSource'),
+                           'htmlSha256': hashlib.sha256(code).hexdigest(),
+                           'equivalence': 'unproven_recompute'}
+            except (OSError, ValueError, KeyError, TypeError):
+                receipt = {'equivalence': 'unproven_recompute'}
             return self.media.render(root, shot)
         except Exception:
             status = 'failed'
             raise
         finally:
             self.record(root, 'render', shotId=shot['shotId'], status=status,
-                        elapsedSeconds=round(time.perf_counter() - started, 3))
+                        elapsedSeconds=round(time.perf_counter() - started, 3), **receipt)
 
     @staticmethod
     def promo_seconds(root: Path, shot: dict) -> float:
@@ -501,13 +635,21 @@ class Generator(StyleMixin, RevisionMixin):
 
     def generate(self, project_id: str, job_id: str) -> None:
         root = self.path(project_id, job_id)
+        if self.read(project_id, job_id).get('_retiming'):
+            self._align(project_id, job_id)
+            return
         with self.lock:
             job = self.read(project_id, job_id)
-            job['design']['status'] = 'writing'
-            self.save(root, job)
-        design = (copy.deepcopy(job['_baseDesign']) if job.get('_baseDesign') is not None and not job['style'].strip()
-                  else self.make_design(root, job))
-        dump(root / 'design.json', design)
+            design_ready = job['design']['status'] == 'done' and (root / 'design.json').exists()
+            if not design_ready:
+                job['design']['status'] = 'writing'
+                self.save(root, job)
+        if design_ready:
+            design = json.loads((root / 'design.json').read_text())
+        else:
+            design = (copy.deepcopy(job['_baseDesign']) if job.get('_baseDesign') is not None and not job['style'].strip()
+                      else self.make_design(root, job))
+            dump(root / 'design.json', design)
         with self.lock:
             source = job['design'].get('source')
             job['design'] = {'status': 'done', **{k: v for k, v in design.items() if k != 'perShot'}, 'source': source}
@@ -516,15 +658,19 @@ class Generator(StyleMixin, RevisionMixin):
                 shot['mainAction'] = rows[index]['mainAction'] if index < len(rows) else shot.get('visual') or shot['dialogue']
             job['status'] = 'writing'
             self.save(root, job)
-        with ThreadPoolExecutor(max_workers=self.workers) as pool:
-            list(pool.map(lambda sid: self.write_shot(project_id, job_id, sid), [s['shotId'] for s in job['shots'] if not s.get('fromDraft')]))
+        self.dispatch_shots(project_id, job_id,
+                            [s['shotId'] for s in job['shots'] if not s.get('fromDraft') and s['status'] != 'rendered'])
         self.finish_shots(project_id, job_id)
         job = self.read(project_id, job_id)
+        if job['status'] == 'ready' and job.pop('_awaitingInitialAlignment', False):
+            job['narration']['status'] = 'aligning'
+            self.save(root, job)
         if job['narration']['status'] == 'aligning':
             if job['status'] == 'ready':
                 self._align(project_id, job_id)
             else:
                 job['narration']['status'] = 'invalid'
+                job['_awaitingInitialAlignment'] = True
                 self.save(root, job)
 
     def finish_shots(self, project_id, job_id):
@@ -534,18 +680,58 @@ class Generator(StyleMixin, RevisionMixin):
             job.update(status='failed' if failed else 'ready', failureCode=failed['failureCode'] if failed else None)
             self.save(self.path(project_id, job_id), job)
 
-    def write_shot(self, project_id: str, job_id: str, sid: str, instruction: str | None = None, *, retry_errors: list | None = None) -> None:
+    def write_shot(self, project_id: str, job_id: str, sid: str, instruction: str | None = None, *, retry_errors: list | None = None, _batch=False) -> str:
         root = self.path(project_id, job_id)
+        queued = time.perf_counter()
         with self.slots:
+            self._dispatch_record(root, 'start', flush=not _batch, shotId=sid,
+                                  queueSeconds=round(time.perf_counter() - queued, 6))
             with self.lock:
                 job = self.read(project_id, job_id)
                 index = next(i for i, s in enumerate(job['shots']) if s['shotId'] == sid)
                 shot = job['shots'][index]
-                shot.update(status='writing', failureCode=None, lastInstruction=instruction, writingStartedAt=now())
-                job['status'] = 'writing'
-                self.save(root, job)
-            checks, phase = {'errors': [], 'warnings': []}, 'writing'
+                resume_version = shot.get('_resumeWritten')
+                version_code = self.version_dir(root, sid, resume_version) / 'code.html' if resume_version else None
+                code_path = root / 'shots' / (sid + '.html')
+                resume_written = (retry_errors is None and resume_version == shot.get('currentVersion')
+                                  and version_code is not None and version_code.is_file() and code_path.is_file()
+                                  and not shot['checks']['errors']
+                                  and version_code.read_bytes() == code_path.read_bytes())
+                if resume_written:
+                    shot.update(status='rendering', failureCode=None)
+                    job['status'] = 'rendering'
+                    self.save(root, job)
+                else:
+                    shot.pop('_resumeWritten', None)
+                    shot.update(status='writing', failureCode=None, lastInstruction=instruction, writingStartedAt=now())
+                    job['status'] = 'writing'
+                    self.save(root, job)
+            checks = copy.deepcopy(shot['checks']) if resume_written else {'errors': [], 'warnings': []}
+            phase = 'writing'
             try:
+                if resume_written:
+                    phase = 'rendering'
+                    layout = self.render(root, shot)
+                    with self.lock:
+                        current = self.read(project_id, job_id)
+                        target = current['shots'][index]
+                        self.record_layout(root, target, layout)
+                        revision = max([target['posterRevision'], *[v['posterRevision'] for v in target['versions']]]) + 1
+                        target.update(status='rendered', renderedAt=now(), posterRevision=revision, fromDraft=False)
+                        target.pop('_resumeWritten', None)
+                        target.pop('_dispatchBlocked', None)
+                        target['boxes'] = read_json(root / 'boxes' / (sid + '.json'), [])
+                        target['look'] = empty_look()
+                        shutil.copyfile(root / 'posters' / (sid + '.jpg'), self.version_dir(root, sid, target['currentVersion']) / 'poster.jpg')
+                        self.save_version(root, target)
+                        self.retain_clip(root, target)
+                        retiming = current.get('_retiming')
+                        if retiming and sid in retiming['rewrite']:
+                            retiming['rewrite'].remove(sid)
+                        self.save(root, current)
+                    if not current.get('_isDraft'):
+                        self.review_shot(project_id, job_id, sid, False)
+                    return 'completed'
                 design = json.loads((root / 'design.json').read_text())
                 promo_context = {}
                 promo = job.get('kind') == 'promo'
@@ -653,22 +839,34 @@ class Generator(StyleMixin, RevisionMixin):
                     self.record_layout(root, target, layout)
                     revision = max([target['posterRevision'], *[v['posterRevision'] for v in target['versions']]]) + 1
                     target.update(status='rendered', renderedAt=now(), posterRevision=revision, fromDraft=False)
+                    target.pop('_resumeWritten', None)
+                    target.pop('_dispatchBlocked', None)
                     target['boxes'] = read_json(root / 'boxes' / (sid + '.json'), [])
                     target['look'] = empty_look()
                     shutil.copyfile(root / 'posters' / (sid + '.jpg'),
                                     self.version_dir(root, sid, target['currentVersion']) / 'poster.jpg')
                     self.save_version(root, target)
                     self.retain_clip(root, target)
+                    retiming = current.get('_retiming')
+                    if retiming and sid in retiming['rewrite']:
+                        retiming['rewrite'].remove(sid)
                     self.save(root, current)
                 if not current.get('_isDraft'):
                     self.review_shot(project_id, job_id, sid, bool(request))
+                return 'completed'
             except Exception as exc:
                 with self.lock:
                     current = self.read(project_id, job_id)
+                    if getattr(exc, '_write_not_started', False):
+                        current['shots'][index]['attempts'] -= 1
                     current['shots'][index].update(status='failed', failureCode=failure_code(exc, 'render_failed' if phase == 'rendering' else 'generation_failed'), checks=checks)
+                    if _batch and isinstance(exc, llm.LLMStartupError):
+                        current['shots'][index]['_dispatchBlocked'] = True
                     if phase == 'rendering':
+                        current['shots'][index]['_resumeWritten'] = current['shots'][index]['currentVersion']
                         self.save_version(root, current['shots'][index])
                     self.save(root, current)
+                return 'blocked' if getattr(exc, '_circuit_blocked', False) else 'failed'
 
     def rewrite(self, project_id: str, job_id: str, sid: str, instruction: str | None = None, *, recipe_id=None) -> dict:
         if recipe_id is None and isinstance(instruction, str) and instruction.strip() and len(instruction) <= 200:
@@ -716,8 +914,31 @@ class Generator(StyleMixin, RevisionMixin):
         self.save(root, job)
 
     def _rewrite(self, project_id, job_id, sid, instruction, retry_errors=None):
+        job = self.read(project_id, job_id)
+        if job.get('_retiming') and sid in job['_retiming']['render']:
+            self._align(project_id, job_id)
+            return
         self.write_shot(project_id, job_id, sid, instruction, retry_errors=retry_errors)
+        job = self.read(project_id, job_id)
+        if job.get('_retiming'):
+            if next(s for s in job['shots'] if s['shotId'] == sid)['status'] == 'rendered':
+                self._align(project_id, job_id)
+            else:
+                self.finish_shots(project_id, job_id)
+            return
+        if next(s for s in job['shots'] if s['shotId'] == sid)['status'] == 'rendered':
+            pending = [s['shotId'] for s in job['shots'] if s.get('_dispatchBlocked') and s['failureCode'] == 'claude_cli_unavailable']
+            if pending:
+                self.dispatch_shots(project_id, job_id, pending)
         self.finish_shots(project_id, job_id)
+        with self.lock:
+            job = self.read(project_id, job_id)
+            align = job['status'] == 'ready' and job.pop('_awaitingInitialAlignment', False)
+            if align:
+                job['narration']['status'] = 'aligning'
+                self.save(self.path(project_id, job_id), job)
+        if align:
+            self._align(project_id, job_id)
 
     @staticmethod
     def copy_narration(root, stream, length, shot_count):
@@ -768,33 +989,38 @@ class Generator(StyleMixin, RevisionMixin):
     def _align(self, project_id, job_id):
         root = self.path(project_id, job_id)
         job = self.read(project_id, job_id)
-        started = time.perf_counter()
-        from pipeline.transcribe_audio import TranscriptionError
-        diagnostic = {}
-        try:
-            transcript = self.media.transcribe(root / 'narration.wav')
-        except TranscriptionError as exc:
-            diagnostic = {'asrError': str(exc), 'asrErrorType': type(exc).__name__}
-            transcript = None
-        except Exception as exc:
-            diagnostic = {'asrError': str(exc), 'asrErrorType': type(exc).__name__}
-            transcript = None
-        durations, source = allocate_timing(job['shots'], job['narration']['durationSeconds'], transcript)
-        self.record(root, 'alignment', timingSource=source, elapsedSeconds=round(time.perf_counter() - started, 3), **diagnostic)
-        dump(root / 'checks' / 'timing.json', {'timingSource': source, 'seconds': durations})
-        rewrite = []
-        with self.lock:
-            for shot, duration in zip(job['shots'], durations):
-                code = (root / 'shots' / (shot['shotId'] + '.html')).read_text()
-                if duration + 1e-6 < (declared_seconds(code) or shot['estimatedSeconds']):
-                    rewrite.append(shot['shotId'])
-                shot.update(measuredSeconds=duration, timingSource=source)
-            job['status'] = 'rendering'
-            self.save(root, job)
-        with ThreadPoolExecutor(max_workers=self.workers) as pool:
-            list(pool.map(lambda sid: self.write_shot(project_id, job_id, sid, '配音短于原动画，请按新的实测 D 重排，保持结尾完整。'), rewrite))
+        if not job.get('_retiming'):
+            started = time.perf_counter()
+            from pipeline.transcribe_audio import TranscriptionError
+            diagnostic = {}
+            try:
+                transcript = self.media.transcribe(root / 'narration.wav')
+            except TranscriptionError as exc:
+                diagnostic = {'asrError': str(exc), 'asrErrorType': type(exc).__name__}
+                transcript = None
+            except Exception as exc:
+                diagnostic = {'asrError': str(exc), 'asrErrorType': type(exc).__name__}
+                transcript = None
+            durations, source = allocate_timing(job['shots'], job['narration']['durationSeconds'], transcript)
+            self.record(root, 'alignment', timingSource=source, elapsedSeconds=round(time.perf_counter() - started, 3),
+                        frames=[max(1, round(d * FPS)) for d in durations], fps=FPS, **diagnostic)
+            dump(root / 'checks' / 'timing.json', {'timingSource': source, 'seconds': durations})
+            rewrite, render = [], []
+            with self.lock:
+                job = self.read(project_id, job_id)
+                for shot, duration in zip(job['shots'], durations):
+                    code = (root / 'shots' / (shot['shotId'] + '.html')).read_text()
+                    (rewrite if duration + 1e-6 < (declared_seconds(code) or shot['estimatedSeconds']) else render).append(shot['shotId'])
+                    shot.update(measuredSeconds=duration, timingSource=source)
+                job['_retiming'] = {'rewrite': rewrite, 'render': render}
+                job['status'] = 'rendering'
+                self.save(root, job)
+        job = self.read(project_id, job_id)
+        rewrite = list(job['_retiming']['rewrite'])
+        self.dispatch_shots(project_id, job_id, rewrite, '配音短于原动画，请按新的实测 D 重排，保持结尾完整。')
+        job = self.read(project_id, job_id)
         for shot in job['shots']:
-            if shot['shotId'] not in rewrite:
+            if shot['shotId'] in job['_retiming']['render']:
                 try:
                     layout = self.render(root, shot)
                     with self.lock:
@@ -806,6 +1032,7 @@ class Generator(StyleMixin, RevisionMixin):
                         target['look'] = empty_look()
                         self.snapshot_version(root, target, None)
                         self.retain_clip(root, target)
+                        current['_retiming']['render'].remove(shot['shotId'])
                         self.save(root, current)
                     self.review_shot(project_id, job_id, shot['shotId'])
                 except Exception:
@@ -816,7 +1043,10 @@ class Generator(StyleMixin, RevisionMixin):
                         self.save(root, current)
         with self.lock:
             current = self.read(project_id, job_id)
-            current['narration']['status'] = 'ready'
+            pending = current['_retiming']['rewrite'] or current['_retiming']['render']
+            current['narration']['status'] = 'invalid' if pending else 'ready'
+            if not pending:
+                current.pop('_retiming', None)
             self.save(root, current)
         self.finish_shots(project_id, job_id)
 

@@ -633,6 +633,7 @@
       "properties": {
         "editor": {
           "enum": [
+            "concat",
             "otio_kdenlive",
             "chatcut",
             "openchatcut",
@@ -2437,6 +2438,7 @@
         },
         "editor": {
           "enum": [
+            "concat",
             "otio_kdenlive",
             "chatcut",
             "openchatcut",
@@ -5579,6 +5581,7 @@
       "properties": {
         "editor": {
           "enum": [
+            "concat",
             "otio_kdenlive",
             "chatcut",
             "openchatcut",
@@ -6134,6 +6137,7 @@
       "properties": {
         "editor": {
           "enum": [
+            "concat",
             "otio_kdenlive",
             "chatcut",
             "openchatcut",
@@ -6264,6 +6268,7 @@
       "properties": {
         "id": {
           "enum": [
+            "concat",
             "kdenlive",
             "chatcut",
             "openchatcut",
@@ -6276,6 +6281,7 @@
           "properties": {
             "editor": {
               "enum": [
+                "concat",
                 "otio_kdenlive",
                 "chatcut",
                 "openchatcut",
@@ -6332,7 +6338,7 @@
             "$ref": "#/$defs/editor_option"
           },
           "minItems": 4,
-          "maxItems": 4
+          "maxItems": 5
         },
         "selected": {
           "anyOf": [
@@ -6348,6 +6354,7 @@
           "anyOf": [
             {
               "enum": [
+                "concat",
                 "kdenlive",
                 "chatcut",
                 "openchatcut",
@@ -6784,6 +6791,7 @@
         },
         "editor": {
           "enum": [
+            "concat",
             "otio_kdenlive",
             "chatcut",
             "openchatcut",
@@ -6851,6 +6859,7 @@
           "properties": {
             "editor": {
               "enum": [
+                "concat",
                 "otio_kdenlive",
                 "chatcut",
                 "openchatcut",
@@ -7142,6 +7151,7 @@
           "anyOf": [
             {
               "enum": [
+                "concat",
                 "otio_kdenlive",
                 "chatcut",
                 "openchatcut",

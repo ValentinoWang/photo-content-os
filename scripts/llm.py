@@ -54,6 +54,10 @@ class LLMError(Exception):
     """Raised when LLM generation cannot produce a usable result."""
 
 
+class LLMStartupError(LLMError):
+    """The selected model executable is missing or could not be started."""
+
+
 def configured_model(value: str | None = None) -> str:
     return (value or os.getenv("OPENCLAW_CREATIVE_MODEL") or DEFAULT_CREATIVE_MODEL).strip()
 
@@ -500,7 +504,7 @@ def generate_text_with_claude_cli(
     claude_bin = os.getenv("OPENCLAW_CLAUDE_BIN") or "claude"
     claude_path = shutil.which(claude_bin)
     if not claude_path:
-        raise LLMError("claude CLI is required when OPENCLAW_CREATIVE_PROVIDER=claude_cli")
+        raise LLMStartupError("claude CLI is required when OPENCLAW_CREATIVE_PROVIDER=claude_cli")
     images = validated_image_paths(image_paths)
     try:
         timeout = int(os.getenv("OPENCLAW_CLAUDE_TIMEOUT_SEC", str(DEFAULT_CLAUDE_TIMEOUT_SEC)))
@@ -544,7 +548,7 @@ def generate_text_with_claude_cli(
         except subprocess.TimeoutExpired as exc:
             raise LLMError(f"claude CLI generation timed out after {timeout}s") from exc
         except OSError as exc:
-            raise LLMError("claude CLI could not start") from exc
+            raise LLMStartupError("claude CLI could not start") from exc
     if completed.returncode != 0:
         raise LLMError(f"claude CLI generation failed ({completed.returncode})")
     try:

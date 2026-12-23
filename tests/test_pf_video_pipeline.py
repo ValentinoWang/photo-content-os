@@ -16,6 +16,8 @@ adapter = load_script('bridge/openclaw_video_execution', 'pf_adapter', register=
 from edit_backends.editors import kdenlive_render as renderer
 from bridge.openclaw_product_contract import ProductContractError, video_digest
 from video_tools.video_candidate import project_candidate, waveform_peaks, preview_video, cut_projection
+from video_tools.ffmpeg_capabilities import require_ffmpeg
+from video_tools.video_subtitles import _caption_font
 
 
 def run(*args):
@@ -35,15 +37,16 @@ def descriptor():
 class FrameMappingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        font = _caption_font()
+        ffmpeg = require_ffmpeg(font, caption_options=False)
         evidence = os.getenv('PF_FRAME_EVIDENCE_ROOT')
         cls.temporary = None if evidence else tempfile.TemporaryDirectory(prefix='pf-frame-')
         cls.root = Path(evidence) if evidence else Path(cls.temporary.name)
         cls.root.mkdir(parents=True, exist_ok=True)
         cls.source = cls.root / 'source.mp4'
-        font = '/System/Library/Fonts/Supplemental/Arial.ttf'
         barcode = 'if(lt(Y,20)*lt(X,160),20+210*mod(floor(N/pow(2,floor(X/16))),2),70)'
         vf = f"format=rgb24,geq=r='{barcode}':g='{barcode}':b='{barcode}',drawtext=fontfile={font}:text='frame=%{{n}} t=%{{pts}}':x=170:y=2:fontsize=12:fontcolor=white"
-        run('ffmpeg','-v','error','-y','-f','lavfi','-i','color=blue:s=320x180:r=30:d=20',
+        run(ffmpeg,'-v','error','-y','-f','lavfi','-i','color=blue:s=320x180:r=30:d=20',
             '-f','lavfi','-i','sine=frequency=440:duration=20:sample_rate=48000','-vf',vf,
             '-c:v','libx264','-crf','12','-pix_fmt','yuv420p','-c:a','aac',str(cls.source))
         cls.suggestions = cls.root / 'suggestions.json'

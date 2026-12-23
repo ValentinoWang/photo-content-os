@@ -73,7 +73,7 @@ class Media:
                 return httpx.Response(exc.status, json={"error": {"code": exc.code}})
         raise AssertionError((method, target))
 
-    def device_heartbeat(self, device, **request):
+    def device_heartbeat(self, device, /, **request):
         assert device == DEVICE
         self.state["device_revision"] += 1
         claim = self.job if self.job and self.job["state"] == "queued" else None
@@ -192,10 +192,12 @@ def concat_double(source, recorded, mode):
     class Concat(parent):
         def call(self, tool, args, **kwargs):
             project = Path(args["path"]) if "path" in args else None
+            if tool == "concat_version":
+                return {"concat": "0.2.12", "mcp": {"mode": "headless"}}
             if tool == "project_save":
                 project.mkdir()
                 (project / "concat.json").write_text(json.dumps(self._state()))
-            if tool == "project_open":
+            if tool == "project_open" or (tool == "timeline_read" and args.get("readonly")):
                 state = json.loads((project / "concat.json").read_bytes())
                 self.saved_state = state
                 return state

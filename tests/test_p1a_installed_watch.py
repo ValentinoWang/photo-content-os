@@ -133,6 +133,7 @@ from pathlib import Path
 cfg = json.loads(Path(sys.argv[1]).read_text())
 sys.path[:0] = [cfg['repo'], cfg['scripts'], cfg['tests']]
 import bridge.openclaw_media_agent as wrapper
+import bridge.openclaw_product_contract as contract
 import bridge.openclaw_video_execution as execution
 from openclaw_media import cli
 from openclaw_media.agent import Agent, AgentState, AgentStateStore
@@ -190,7 +191,7 @@ class FileRemote:
         if mutation == 'twin':
             for owner in (descriptor['identity'], descriptor['mxHandoff']['identity'], job['video_identity']):
                 owner['photoProjectId' if 'photoProjectId' in owner else 'project_id'] = cfg['twin_id']
-            descriptor['mxHandoff']['handoff_digest'] = __import__('openclaw_product_contract').video_digest(
+            descriptor['mxHandoff']['handoff_digest'] = contract.video_digest(
                 {k: v for k, v in descriptor['mxHandoff'].items() if k != 'handoff_digest'})
             data = canonical(descriptor); meta.update(sha256='sha256:' + hashlib.sha256(data).hexdigest(), sizeBytes=len(data))
         if mutation == 'digest':

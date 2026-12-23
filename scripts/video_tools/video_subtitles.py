@@ -25,6 +25,7 @@ from edit_backends.editors.kdenlive_render import probe_media, review_module
 from media import write_text_atomic
 from bridge.openclaw_product_contract import ProductContractError
 from video_tools.video_subtitle_bilingual import bilingual_layout, caption_text_width
+from video_tools.ffmpeg_capabilities import require_ffmpeg
 
 
 def _write_receipt(path, content):
@@ -343,10 +344,12 @@ def burn_subtitles(video: Path, subtitles: Path, output: Path, *,
         return style['bottomRatio']
     if output.resolve() in (video.resolve(), subtitles.resolve()):
         _reject()
+    font = _caption_font()
+    ffmpeg = require_ffmpeg(font)
     with tempfile.TemporaryDirectory(prefix='photo-subtitles-', dir=output.parent) as directory:
         root = Path(directory).resolve()
         rendered = root / ('rendered' + output.suffix)
-        (root/'caption-font.ttc').symlink_to(_caption_font())
+        (root/'caption-font.ttc').symlink_to(font)
         for index,cue in enumerate(cues):
             textfile = f'cue-{index:04}.txt'
             (root/textfile).write_text('\n'.join(cue['lines']),encoding='utf-8')
@@ -365,7 +368,7 @@ def burn_subtitles(video: Path, subtitles: Path, output: Path, *,
         (root/'captions.filters').write_text('[0:v]'+','.join(filters)+'[captioned]', encoding='utf-8')
         flags = '+faststart+write_colr' if transfer else '+faststart'
         command = [
-            'ffmpeg', '-nostdin', '-hide_banner', '-v', 'error', '-xerror', '-y', '-i', str(video.resolve()),
+            ffmpeg, '-nostdin', '-hide_banner', '-v', 'error', '-xerror', '-y', '-i', str(video.resolve()),
             '-/filter_complex', 'captions.filters', '-map', '[captioned]', '-map', '0:a:0?',
             *codec, '-threads', '1', '-crf', '18', '-c:a', 'copy',
             '-map_metadata', '-1', '-movflags', flags, str(rendered),

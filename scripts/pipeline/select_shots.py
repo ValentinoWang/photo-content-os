@@ -9,14 +9,18 @@ if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
 from atomic_write import atomic_write_text
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 import html
 import json
 import math
+import os
 from pathlib import Path
 import statistics
+import shutil
 import subprocess
 import time
 from urllib.parse import quote
@@ -31,6 +35,7 @@ from media import VIDEO_EXTS, IMAGE_EXTS, DERIVED_DIR_NAMES, analysis_dir, video
 from media import write_json_atomic
 from runtime_paths import local_media_root
 from pipeline.shot_quality import read_frame, read_photo, frame_metrics, motion_series, split_long_scene
+from pipeline.shot_quality import _timed_stage, _cost_log, _run_measured
 
 if __package__ and "." in __package__:
     from ..constants import (
@@ -208,7 +213,7 @@ def apply_quality(row: dict, median: float | None, config: dict):
 
 
 def make_proxy(source: Path, output: Path, config: dict):
-    result = subprocess.run(['ffmpeg','-v','error','-y','-threads','1','-i',str(source),
+    result = _run_measured(['ffmpeg','-v','error','-y','-threads','1','-i',str(source),
                              '-an','-vf',f"fps={config['motion_fps']},scale={config['motion_width']}:-2",
                              '-c:v','libx264','-preset','ultrafast','-crf','24','-threads','1',str(output)],
                             capture_output=True,timeout=300)
@@ -216,6 +221,89 @@ def make_proxy(source: Path, output: Path, config: dict):
         raise ValueError('video_decode_failed')
 
 
+def _interval_samples(intervals, samples):
+    """Keep sample order and open endpoints; use the old scan for unsafe input."""
+    try:
+        times = [sample['time_sec'] for sample in samples]
+        valid = (all(isinstance(t, (int, float)) and math.isfinite(t) for t in times)
+                 and all(a <= b for a, b in zip(times, times[1:]))
+                 and all(isinstance(t, (int, float)) and math.isfinite(t)
+                         for interval in intervals for t in interval)
+                 and all(start <= end for start, end in intervals)
+                 and all(a[0] <= b[0] for a, b in zip(intervals, intervals[1:])))
+    except (TypeError, ValueError, OverflowError):
+        valid = False
+    if not valid:
+        for start, end in intervals:
+            yield [s for s in samples if start < s['time_sec'] < end]
+        return
+    nonoverlapping = all(a[1] <= b[0] for a, b in zip(intervals, intervals[1:]))
+    left = right = 0
+    for start, end in intervals:
+        if nonoverlapping:
+            while left < len(times) and times[left] <= start:
+                left += 1
+            right = max(left, right)
+            while right < len(times) and times[right] < end:
+                right += 1
+        else:
+            left = bisect_right(times, start)
+            right = bisect_left(times, end)
+        yield samples[left:right]
+
+
+def _file_version(path):
+    """Hash the bytes actually read and reject a file changing during the read."""
+    with open(path, 'rb') as stream:
+        before = stream.fileno()
+        first = os.fstat(before)
+        digest = hashlib.sha256()
+        size = 0
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+            size += len(chunk)
+        last = os.fstat(before)
+    current = Path(path).stat()
+    signature = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+    if signature(first) != signature(last) or signature(last) != signature(current):
+        raise OSError('file changed while hashing')
+    _cost_log.info('shot_hash', extra={'input_bytes': size})
+    return digest.digest()
+
+
+def _read_exact_frame(source, timestamp, config, requests, cache, decoder_path):
+    """Reuse only duplicate requests with verified bytes and identical arguments."""
+    address = str(timestamp)
+    remaining = requests[address]
+    requests[address] -= 1
+    if remaining <= 1 and address not in cache:
+        return read_frame(source, timestamp, config)
+    try:
+        if not decoder_path:
+            raise OSError('decoder unavailable')
+        key = (_file_version(source), _file_version(decoder_path), address,
+               json.dumps(config, sort_keys=True, separators=(',', ':'), allow_nan=False),
+               id(read_frame))
+    except (OSError, TypeError, ValueError):
+        cache.pop(address, None)
+        return read_frame(source, timestamp, config)
+    entry = cache.pop(address, None)
+    if entry is not None and entry[0] == key:
+        if remaining > 1:
+            cache[address] = entry
+        _cost_log.info('shot_frame_reuse', extra={'frames_reused': 1})
+        return entry[1]
+    frame = read_frame(source, timestamp, config)
+    if frame is not None and remaining > 1:
+        try:
+            if (_file_version(source), _file_version(decoder_path)) == key[:2]:
+                cache[address] = (key, frame)
+        except OSError:
+            pass
+    return frame
+
+
+@_timed_stage
 def collect_video(project,source,output,identifier,config):
     from scenedetect import open_video, SceneManager, ContentDetector
     relative = source.relative_to(project).as_posix()
@@ -245,18 +333,21 @@ def collect_video(project,source,output,identifier,config):
         proxy.unlink(missing_ok=True)
     flow = [(s['time_sec'],s['flow']) for s in motion['samples']]
     intervals = [segment for a,b in scenes for segment in split_long_scene(a,b,flow,config)]
+    requests = Counter(str(start+(end-start)*fraction)
+                       for start,end in intervals for fraction in [.2,.5,.8])
+    cache = {}
+    decoder_path = shutil.which('ffmpeg')
     rows = []
-    for index,(start,end) in enumerate(intervals,1):
+    for index,((start,end),series) in enumerate(zip(intervals, _interval_samples(intervals, motion['samples'])),1):
         row = empty_row(f'{identifier}-{index:03d}','video',relative,start,end)
         for fraction in [.2,.5,.8]:
             timestamp = start+(end-start)*fraction
             try:
-                frame = read_frame(source,timestamp,config)
+                frame = _read_exact_frame(source, timestamp, config, requests, cache, decoder_path)
             except (subprocess.TimeoutExpired,cv2.error):
                 frame = None
             add_frame(row,frame,timestamp,project,output,config)
         aggregate_frames(row)
-        series = [s for s in motion['samples'] if start<s['time_sec']<end]
         if series:
             row['metrics']['motion_mean'] = statistics.mean(s['flow'] for s in series)
             peak = max(series,key=lambda s:s['flow'])
@@ -299,7 +390,7 @@ def aggregate_frames(row):
 def analyze_interval_motion(row,source,output,config):
     proxy = output/'cache'/f"{row['id']}.mp4"
     try:
-        result = subprocess.run(['ffmpeg','-v','error','-y','-threads','1','-ss',str(row['start_sec']),
+        result = _run_measured(['ffmpeg','-v','error','-y','-threads','1','-ss',str(row['start_sec']),
             '-i',str(source),'-t',str(row['duration_sec']),'-an','-vf',
             f"fps={config['motion_fps']},scale={config['motion_width']}:-2",'-c:v','libx264',
             '-preset','ultrafast','-crf','24','-threads','1',str(proxy)],capture_output=True,timeout=90)
@@ -472,6 +563,7 @@ def apply_model_decision(row,decision):
         row['status']='usable'
 
 
+@_timed_stage
 def call_model(document,project,output,images,prompt,call_id,allowed,model,provider):
     started = time.perf_counter()
     call = {'id':call_id,'model':configured_model(model),'provider':configured_provider(provider),

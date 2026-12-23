@@ -37,7 +37,7 @@ def test_preview_is_published_and_invalidated_at_command_acceptance(setup):
 
 
 def test_default_preview_delegates_to_b3_entry_without_editor_fallback(setup,monkeypatch):
-    from studio.roughcut.application import drafts as roughcut_drafts
+    from studio.roughcut import drafts as roughcut_drafts
     service,app,identity,root=setup
     calls=[]
     def generate_preview(**kwargs):
@@ -58,7 +58,7 @@ def test_default_preview_delegates_to_b3_entry_without_editor_fallback(setup,mon
 ])
 def test_default_preview_entry_rerenders_changes_without_generating_draft(setup,monkeypatch,command):
     """Run the preview compiler/indexer with a synthetic renderer/probe boundary."""
-    from studio.roughcut.application import drafts as roughcut_drafts
+    from studio.roughcut import drafts as roughcut_drafts
     service,app,identity,root=setup
     service.preview_renderer=None
     renders=[]
@@ -102,7 +102,7 @@ def test_default_preview_entry_rerenders_changes_without_generating_draft(setup,
 
 
 def test_missing_preview_entry_fails_without_publishing_fake_video(setup,monkeypatch):
-    from studio.roughcut.application import drafts as roughcut_drafts
+    from studio.roughcut import drafts as roughcut_drafts
     service,app,identity,root=setup
     monkeypatch.delattr(roughcut_drafts,'generate_preview',raising=False)
     service.preview_renderer=None

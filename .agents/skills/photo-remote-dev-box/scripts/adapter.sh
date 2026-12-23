@@ -87,4 +87,8 @@ rbox_after_sync() {
   else
     echo '[photo] ffmpeg 9.1 HIT' >&2
   fi
+  # Core sync ships only the skill directory; the scaling tests also import this helper.
+  local perf="$HARNESS_ROOT/Core/scripts/quality/perf_budget.py"
+  [ ! -f "$perf" ] || rs "mkdir -p $(q "${perf%/*}") && cat > $(q "$perf")" < "$perf" || {
+    rc=$?; echo "性能测试底座没有传到位，退出码 $rc" >&2; exit "$rc"; }
 }

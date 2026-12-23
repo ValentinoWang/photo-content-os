@@ -5,6 +5,7 @@ import copy
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
@@ -43,6 +44,10 @@ else:
         )
 CATALOG = SCHEMAS['roughcut-api.schema.json']['x-error-catalog']
 _held_locks = threading.local()
+_validator_lock = threading.RLock()
+_diagnosed_schemas = set()
+_checked_schemas = {}
+_log = logging.getLogger(__name__)
 
 
 def digest(value):
@@ -52,10 +57,56 @@ def digest(value):
 
 def validate(name, value, *, presets=False, code='request_invalid'):
     file = 'editing-presets.schema.json' if presets else 'roughcut-api.schema.json'
-    key = (file, name)
-    if key not in VALIDATORS:
-        VALIDATORS[key] = Draft202012Validator({**SCHEMAS[file], '$ref': '#/$defs/' + name})
-    if not VALIDATORS[key].is_valid(value):
+    with _validator_lock:
+        schema = SCHEMAS[file]
+        # Snapshot each loaded version once. Never validate against a mutated
+        # schema using a validator compiled for an older version.
+        checked = _checked_schemas.get(file)
+        if checked is None or checked[0] != schema:
+            schema = copy.deepcopy(schema)
+            version = digest(schema)
+        else:
+            schema, version = checked
+        key = (file, name, version)
+        validator = VALIDATORS.get(key)
+        if validator is None:
+            try:
+                if checked is None or checked[1] != version:
+                    Draft202012Validator.check_schema(schema)
+                    _checked_schemas[file] = (schema, version)
+                    for previous in list(VALIDATORS):
+                        if previous[0] == file:
+                            del VALIDATORS[previous]
+                validator = Draft202012Validator({**schema, '$ref': '#/$defs/' + name})
+                resolver = validator._resolver
+                seen = set()
+
+                def check_refs(node, current):
+                    if isinstance(node, dict):
+                        if '$ref' in node:
+                            resolved = current.lookup(node['$ref'])
+                            marker = (node['$ref'], id(resolved.contents))
+                            if marker not in seen:
+                                seen.add(marker)
+                                check_refs(resolved.contents, resolved.resolver)
+                        for keyword, child in node.items():
+                            if keyword not in ('$ref', 'const', 'enum', 'default', 'examples'):
+                                check_refs(child, current)
+                    elif isinstance(node, list):
+                        for child in node:
+                            check_refs(child, current)
+
+                check_refs({'$ref': '#/$defs/' + name}, resolver)
+            except Exception as exc:
+                marker = (file, version)
+                if marker not in _diagnosed_schemas:
+                    _diagnosed_schemas.add(marker)
+                    location = name if re.fullmatch(r'[A-Za-z0-9_]+', name) else '<invalid>'
+                    _log.error('roughcut schema contract failure file=%s definition=%s version=%s category=%s',
+                               file, location, version, type(exc).__name__)
+                raise _SchemaContractError(code) from exc
+            VALIDATORS[key] = validator
+    if not validator.is_valid(value):
         raise RoughcutError(code)
 
 
@@ -94,6 +145,10 @@ class RoughcutError(ValueError):
 
     def response(self):
         return {'ok': False, 'error': copy.deepcopy(self.failure)}
+
+
+class _SchemaContractError(RoughcutError):
+    """Internal distinction; retain the caller's existing public error mapping."""
 
 
 def safe_path(path, root, code, *, absent=False):
@@ -229,7 +284,9 @@ class RoughcutStore:
         value = self.reader.read(path, self.root, 'roughcut_state_unreadable', optional=True)
         if value is None:
             return None
-        stamp = self.reader.cache[path][0]
+        stamp = (self.reader.cache[path][0],
+                 digest(SCHEMAS['roughcut-api.schema.json']),
+                 digest(SCHEMAS['editing-presets.schema.json']))
         if self.validated_states.get(path) == stamp:
             return value
         try:

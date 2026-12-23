@@ -24,16 +24,27 @@ def read_json(path, *, optional=False):
         raise ProjectStoreError('review_unreadable', '无法读取本机记录') from exc
 
 
-def media_counts(root, *, manifest=...):
-    if manifest is ...:
-        manifest = read_json(root / 'ai-analysis/media-manifest.json', optional=True)
+def manifest_summary(manifest):
+    """Count videos and photos and index capture times in one pass."""
     if manifest is None:
-        return dict(videos=0, photos=0)
+        return dict(videos=0, photos=0), {}
     if (not isinstance(manifest, dict) or not isinstance(manifest.get('items'), list)
             or any(not isinstance(item, dict) for item in manifest['items'])):
         raise ProjectStoreError('review_unreadable', '无法读取素材清单')
-    return dict(videos=sum(x.get('media_type', x.get('type')) == 'video' for x in manifest['items']),
-                photos=sum(x.get('media_type', x.get('type')) == 'image' for x in manifest['items']))
+    counts = dict(videos=0, photos=0)
+    captures = {}
+    for item in manifest['items']:
+        kind = item.get('media_type', item.get('type'))
+        counts['videos'] += kind == 'video'
+        counts['photos'] += kind == 'image'
+        captures[item.get('relative_path')] = item.get('created_at')
+    return counts, captures
+
+
+def media_counts(root, *, manifest=...):
+    if manifest is ...:
+        manifest = read_json(root / 'ai-analysis/media-manifest.json', optional=True)
+    return manifest_summary(manifest)[0]
 
 
 def piece_display_name(title):

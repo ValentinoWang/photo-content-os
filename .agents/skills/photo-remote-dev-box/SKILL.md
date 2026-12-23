@@ -99,7 +99,7 @@ R277（以及 R276 `--real`）复制 Studio 状态时写死了 macOS 的 `/bin/c
 
 租到临时机时，`rbox run` 同步完代码会先跑 `scripts/prep_remote.sh`，不用手工装：
 
-- `.venv` 按 `requirements-dev.txt` 用 uv 建，同一台机上没变就跳过（显示 `[photo] .venv HIT`）。默认不装 torch、torchvision、open_clip_torch、musicdl；要用就在命令前加 `PHOTO_FULL_DEPS=1`。
+- `.venv` 按 `requirements-dev.txt` 用 uv 建，同一台机上没变就跳过（显示 `[photo] .venv HIT`）。机器上没有 uv 时先从同一个镜像装 0.9.5 到用户目录，只用 python3 标准库，核对 SHA256。默认不装 torch、torchvision、open_clip_torch、musicdl；要用就在命令前加 `PHOTO_FULL_DEPS=1`。
 - ffmpeg 9.1 从本机缓存 `~/.local/share/photo-rbox/ffmpeg-n9.1-linux64.xz` 上传，两头都核对 SHA256。缓存缺失或校验不符时直接失败，不会退回系统自带的 6.1（6.1 不支持 `-/filter_complex`）。缓存丢了：从 BtbN 的 9.1 Linux64 GPL 包取出 `ffmpeg` 单独压成 xz，新文件的 SHA256 写进 `scripts/adapter.sh`。
 - 一次要跑几条命令，用 `rbox hold -- bash <脚本>` 包起来，几条共用一台机，只准备一次。
 
