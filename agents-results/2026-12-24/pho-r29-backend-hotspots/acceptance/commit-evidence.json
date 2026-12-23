@@ -1,0 +1,50 @@
+{
+  "source_commit": "831c33d120a1a7c1ecc56037dce5c35e5fb7c6a6",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-24/pho-r29-backend-hotspots/acceptance/unit/result.md",
+      "result_sha256": "2677f0f398f87db1b0f6821817211c0f64faacdba2e5f9d40fcfdbb421e0f72f",
+      "source_identity": "831c33d120a1a7c1ecc56037dce5c35e5fb7c6a6",
+      "layer": "machine/unit",
+      "run_id": "pho-r29-831c33d"
+    }
+  ],
+  "patch_id": "de743c5a5757329cba863811229d28a9d8f4763e",
+  "preimage": {
+    ".agents/skills/photo-remote-dev-box/SKILL.md": "84d5624850ded68a0cfd10bad328a6330743120d",
+    ".agents/skills/photo-remote-dev-box/scripts/adapter.sh": "ac67fa19d4535b8a5e023429b9c14d660cb73118",
+    ".agents/skills/photo-remote-dev-box/scripts/prep_remote.sh": "4d10625d8e409ec48e8042bb49ac60c77cb50eb9",
+    "acceptance/requests/2026-W52/2026-12-24-Pho_R29-backend-hotspots-land/request.json": "",
+    "acceptance/requests/2026-W52/2026-12-24-Pho_R29-backend-hotspots-land/request.md": "",
+    "schemas/roughcut-api.schema.json": "e472cfb2f486a9e53d1bc4ec055b0b0fefd052cb",
+    "scripts/bridge/openclaw_video_execution.py": "dc077eb3d688f17b0de9049056d3c15063abc2f4",
+    "scripts/check_obsidian_doc_sync.py": "d4a34f7388b913a285dcf32ae9785be146c7af80",
+    "scripts/direct_video/generate.py": "791b02db1a9d641197cff7f5966e69e59e572419",
+    "scripts/direct_video/media.py": "9d8a5cd070b9f780bbde3efa5a2cb9a3a03251cf",
+    "scripts/llm.py": "5f6fb640c7712164dfc74226e2739058053e35a9",
+    "scripts/media_ops/media_project_selection.py": "725a9a9fccaaa10cacb940f10ad18ba16a3a1876",
+    "scripts/pipeline/select_shots.py": "b9783506408dee3c3f9da7f7f1e53e85cb63be44",
+    "scripts/pipeline/shot_previews.py": "3e8531f94247f960a9c55d039dd6cd7f96a6b77b",
+    "scripts/pipeline/shot_quality.py": "e43187a9bf78f840d9fec4cc2dc032994df78581",
+    "scripts/quality/backend_hotspots_preflight.py": "",
+    "scripts/video_tools/ffmpeg_capabilities.py": "",
+    "scripts/video_tools/video_subtitles.py": "4b860c39179faa9bdb25da7bf3bd41ac67cc0ec1",
+    "studio/_project_paths.py": "58c9577dabd5959af149930694a9a9260237f07c",
+    "studio/inbox_manifest.py": "",
+    "studio/media_review.py": "994cca8ac8ad5c003e388367f210332ad7885a5d",
+    "studio/roughcut/store.py": "737d806844790aa2d8f59deea5db2cc1132df5fa",
+    "studio/server.py": "a85a80729fce7d3fa087a4bba80df7146a4e8f2d",
+    "tests/test_backend_hotspots_concat_recovery.py": "",
+    "tests/test_backend_hotspots_direct_dispatch.py": "",
+    "tests/test_backend_hotspots_direct_render.py": "",
+    "tests/test_backend_hotspots_media_review.py": "",
+    "tests/test_backend_hotspots_preflight.py": "",
+    "tests/test_backend_hotspots_roughcut_contract.py": "",
+    "tests/test_backend_hotspots_shot_selection.py": "",
+    "tests/test_backend_hotspots_studio_transport.py": "",
+    "tests/test_p1a_installed_concat_return.py": "e899b8006c83d33db1790ca7b7cdd6f8124de6c9",
+    "tests/test_p1a_installed_watch.py": "faea0b6fda2a9792b64d113d6e23981362121e80",
+    "tests/test_pf_video_pipeline.py": "dcaa90f9b14a9c97640c82bc851a04015631becd",
+    "tests/test_r226_jobs.py": "294524778c95c5c554b5ac8f56f43b7232eb7ca4"
+  }
+}
