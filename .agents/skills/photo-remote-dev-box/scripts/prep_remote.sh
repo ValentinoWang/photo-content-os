@@ -60,6 +60,27 @@ PY
   }
   printf '%s\n' "$key" > "$stamp"
 fi
+# Font setup is optional for non-rendering jobs. Leave stdout to ffmpeg.
+apt=(apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10 -o DPkg::Lock::Timeout=30)
+if (( EUID != 0 )); then apt=(sudo -n "${apt[@]}"); fi
+install_render_package() {
+  local package=$1
+  if ! apt-cache show "$package" >/dev/null 2>&1; then
+    timeout -k 3 45 "${apt[@]}" update -qq >&2 || echo "[photo] ${package} 软件源更新失败 (rc=$?)" >&2
+  fi
+  timeout -k 3 150 "${apt[@]}" install -y --no-install-recommends "$package" >&2 ||
+    echo "[photo] ${package} 安装失败 (rc=$?)，请检查免密 sudo 和软件源" >&2
+}
+font=/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc
+if [[ ! -f $font ]]; then
+  install_render_package fonts-noto-cjk
+  if [[ ! -f $font ]]; then echo "[photo] 仍缺少中文字体 $font" >&2; fi
+fi
+# The fixed host gets MLT in setup_remote.sh. Native editor jobs on a lease need it too.
+if [[ -d .p1a-wheel || ${PWD##*/} == .suite-* ]] && ! command -v melt >/dev/null; then
+  install_render_package melt
+fi
+
 # Keep stdout reserved for the ffmpeg handshake. Only a complete, smoke-tested
 # install is visible to jobs, even when two worktrees prepare the same host.
 prepare_browser() (
@@ -72,6 +93,11 @@ prepare_browser() (
   if [[ -r $mirrors ]]; then
     # shellcheck source=/dev/null
     source "$mirrors"
+  fi
+  # The scheduler ships a flat manifest. Browser prep precedes run.sh unpacking it.
+  if [[ ${PWD##*/} == .suite-* && -f source.tar.gz ]]; then
+    tar -xzf source.tar.gz scripts/atomic_write.py third_party/edit-tools.lock.json \
+      third_party/browser-runtime/package{,-lock}.json
   fi
   lock=third_party/edit-tools.lock.json
   read -r nv archive sha256 pw revision version < <(python3 - "$lock" <<'PY'
@@ -129,8 +155,6 @@ PY
   [[ -x $shell ]] || { echo "未找到 Chromium 修订 $revision"; exit 1; }
   libs=$(ldd "$shell")
   if [[ $libs == *"not found"* ]]; then
-    apt=(apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10)
-    if (( EUID != 0 )); then apt=(sudo -n "${apt[@]}"); fi
     timeout -k 3 30 "${apt[@]}" update -qq
     sound=libasound2
     if apt-cache show libasound2t64 >/dev/null 2>&1; then sound=libasound2t64; fi

@@ -20,6 +20,7 @@ from typing import Any
 
 if __package__ and "." in __package__:
     from ..constants import (
+        RAW360_SUFFIXES,
         PLAN_SCHEMA_VERSION,
         DEFAULT_TIME_GAP_SECONDS,
         DEFAULT_DISTANCE_METERS,
@@ -31,6 +32,7 @@ else:
     if _sdir not in _sys.path:
         _sys.path.insert(0, _sdir)
     from constants import (
+        RAW360_SUFFIXES,
         PLAN_SCHEMA_VERSION,
         DEFAULT_TIME_GAP_SECONDS,
         DEFAULT_DISTANCE_METERS,
@@ -48,13 +50,28 @@ def parse_captured_at(value: object) -> datetime | None:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if parsed.tzinfo is None:
-        return None
-    return parsed
+    return parsed if len(value) >= 16 else None
 
 
 def item_captured_at(item: dict[str, Any]) -> datetime | None:
-    return parse_captured_at(item.get("captured_at")) or parse_captured_at(item.get("created_at"))
+    # Keep each camera's own clock for grouping, including a date without a zone.
+    for key in ("captured_at", "captured_local", "DateTimeOriginal", "com.apple.quicktime.creationdate"):
+        value = item.get(key)
+        if key == "DateTimeOriginal" and isinstance(value, str):
+            value = value.replace(":", "-", 2)
+        captured = parse_captured_at(value)
+        if captured:
+            return captured
+    # Legacy video_info wrote the container tag here. A bare filesystem created_at
+    # has no provenance and must never put an undated file into today's batch.
+    if item.get("media_type") == "video" and (item.get("timeSource") == "file_created"
+            or ("video_codec" in item and "avg_frame_rate" in item and "timeSource" not in item)):
+        return parse_captured_at(item.get("created_at"))
+    return None
+
+
+def local_clock(value: datetime) -> datetime:
+    return value.replace(tzinfo=None)
 
 
 def item_gps(item: dict[str, Any]) -> tuple[float, float] | None:
@@ -70,6 +87,10 @@ def item_gps(item: dict[str, Any]) -> tuple[float, float] | None:
 
 
 def live_group_key(item: dict[str, Any]) -> str | None:
+    if item.get("group_id"):
+        return item["group_id"]
+    if item.get("live_group_id") or item.get("content_identifier"):
+        return "live:" + (item.get("live_group_id") or item["content_identifier"])
     if not isinstance(item.get("live_photo_status"), str):
         return None
     relative_path = item.get("relative_path")
@@ -101,30 +122,32 @@ def source_composition(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def build_units(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     grouped: dict[str, list[dict[str, Any]]] = {}
+    raw = {Path(i["relative_path"]).with_suffix("").as_posix().casefold()
+           for i in items if i.get("relative_path") and Path(i["relative_path"]).suffix.lower() in RAW360_SUFFIXES}
     for item in items:
         media_id = item.get("media_id")
         if not isinstance(media_id, str) or not media_id:
             raise BatchPlanError("each manifest item requires a non-empty media_id")
-        key = live_group_key(item) or f"media:{media_id}"
+        path = Path(item.get("relative_path") or media_id)
+        stem = path.with_suffix("").as_posix().casefold()
+        key = live_group_key(item) or (f"raw:{stem}" if stem in raw else f"media:{media_id}")
         grouped.setdefault(key, []).append(item)
 
     units: list[dict[str, Any]] = []
     for key in sorted(grouped):
-        members = sorted(grouped[key], key=lambda item: str(item["media_id"]))
+        members = sorted(grouped[key], key=lambda item: (item.get("part", 0), str(item["media_id"])))
         captured = [value for value in (item_captured_at(item) for item in members) if value is not None]
         gps = [value for value in (item_gps(item) for item in members) if value is not None]
         reasons: list[str] = []
         if not captured:
             reasons.append("missing_captured_at")
-        if not gps:
-            reasons.append("missing_gps")
         units.append(
             {
                 "unit_id": key,
                 "is_live_group": key.startswith("live:"),
                 "items": members,
                 # The earliest observed capture time is a stable group position.
-                "captured_at": min(captured) if captured else None,
+                "captured_at": min(captured, key=local_clock) if captured else None,
                 # Preserve a paired Live Photo by using one observed location, never separate members.
                 "gps": gps[0] if gps else None,
                 "pending_reasons": reasons,
@@ -147,27 +170,30 @@ def plan_batches(
     if time_gap_seconds <= 0 or distance_meters <= 0:
         raise BatchPlanError("time and distance thresholds must be positive")
 
-    units = build_units(manifest["items"])
+    units = build_units([i for i in manifest["items"] if not i.get("placeholder")])
     pending_units = [unit for unit in units if unit["pending_reasons"]]
     eligible_units = sorted(
         (unit for unit in units if not unit["pending_reasons"]),
-        key=lambda unit: (unit["captured_at"], unit["unit_id"]),
+        key=lambda unit: (local_clock(unit["captured_at"]), unit["unit_id"]),
     )
     batches: list[dict[str, Any]] = []
     current: list[dict[str, Any]] = []
     previous: dict[str, Any] | None = None
 
+    last_gps = None
     for unit in eligible_units:
         boundary_reasons: list[str] = []
         if previous is not None:
-            elapsed_seconds = (unit["captured_at"] - previous["captured_at"]).total_seconds()
-            if elapsed_seconds > time_gap_seconds:
+            elapsed_seconds = (local_clock(unit["captured_at"]) - local_clock(previous["captured_at"])).total_seconds()
+            if elapsed_seconds > time_gap_seconds or unit["captured_at"].date() != previous["captured_at"].date():
                 boundary_reasons.append("time_gap_exceeded")
-            if haversine_meters(previous["gps"], unit["gps"]) > distance_meters:
+            if last_gps and unit["gps"] and haversine_meters(last_gps, unit["gps"]) > distance_meters:
                 boundary_reasons.append("distance_exceeded")
         if previous is not None and boundary_reasons:
             batches.append(make_batch(len(batches) + 1, current))
             current = []
+            last_gps = None
+        last_gps = unit["gps"] or last_gps
         current.append(unit)
         previous = unit
     if current:

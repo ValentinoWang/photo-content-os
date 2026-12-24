@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import threading
 import time
+import uuid
 
 import pytest
 
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
 from studio.server import serve
 from test_r276_direct_video import FakeMedia, FakeModel, promo_input, wav
+from tests._studio_page import approve_ask, session_cookie
 
 
 @pytest.fixture
@@ -26,17 +28,42 @@ def api(tmp_path):
     app.direct_video.generator.model_call = FakeModel()
     app.direct_video.generator.media = FakeMedia()
     host = f'127.0.0.1:{server.server_address[1]}'
-    def request(path, method='GET', body=None, headers=None):
+    csrf_token_holder = {}
+
+    def send(path, method, body, hdrs):
         connection = http.client.HTTPConnection(host, timeout=10)
         data = json.dumps(body).encode() if isinstance(body, dict) else body
-        final_headers = {'Host': host, 'Content-Type': 'application/json', **(headers or {})}
+        final_headers = {'Host': host, 'Content-Type': 'application/json', **hdrs}
         connection.request(method, path, data, final_headers)
         response = connection.getresponse()
         raw = response.read()
         result = (response.status, dict(response.getheaders()), json.loads(raw) if response.getheader('Content-Type', '').startswith('application/json') else raw)
         connection.close()
         return result
+
+    def request(path, method='GET', body=None, headers=None):
+        supplied = dict(headers or {})
+        token = csrf_token_holder.get('token')
+        use_page = (
+            method != 'GET'
+            and token is not None
+            and supplied.get('X-Content-OS-CSRF') == token
+            and 'Origin' not in supplied
+        )
+        if use_page:
+            cookie, origin = session_cookie(server, app)
+            supplied.setdefault('Cookie', cookie)
+            supplied.setdefault('Origin', origin)
+            supplied.setdefault('Idempotency-Key', uuid.uuid4().hex)
+        status, resp_headers, parsed = send(path, method, body, supplied)
+        if status == 428 and use_page and isinstance(parsed, dict) and parsed.get('askId'):
+            d_status, d_body = approve_ask(server, parsed['askId'], token, app=app)
+            assert d_status == 200, d_body
+            return send(path, method, body, supplied)
+        return status, resp_headers, parsed
+
     _, _, bootstrap = request('/api/bootstrap')
+    csrf_token_holder['token'] = bootstrap['csrfToken']
     csrf = {'X-Content-OS-CSRF': bootstrap['csrfToken']}
     _, _, created = request('/api/projects', 'POST', {'title': '合成测试'}, csrf)
     pid = created['project']['id']
@@ -88,8 +115,11 @@ def test_routes_csrf_origin_and_validation(api):
 
 def test_promo_recipe_catalog(api):
     request, csrf, pid, app, _ = api
+    manifest_path = ROOT / 'scripts' / 'direct_video' / 'shot_recipes' / 'index.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    assert isinstance(manifest, list) and len(manifest) > 100
     status, _, data = request('/api/direct/recipes')
-    assert status == 200 and len(data['recipes']) == 124
+    assert status == 200 and len(data['recipes']) == len(manifest)
     assert len(data['categories']) == 10
     recipe = next(row for row in data['recipes'] if row['posterUrl'])
     assert request(recipe['posterUrl'])[0] == 200

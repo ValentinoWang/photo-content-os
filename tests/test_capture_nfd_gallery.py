@@ -1,4 +1,4 @@
-"""Unit tests for pure functions and cleanup guarantees in scripts/qa/capture_nfd_gallery.py."""
+"""NFD gallery package, cleanup, and real Studio browser coverage."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import qa.capture_nfd_gallery as cap  # noqa: E402
+from atomic_write import atomic_write_bytes, atomic_write_text, write_text_atomic  # noqa: E402
+from constants import NODE_STUDIO_VIEW_JS, STUDIO_DENIED_TEXT, STUDIO_NO_SESSION_MESSAGE  # noqa: E402
 
 
 def _make_solid_png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
@@ -250,8 +252,22 @@ def test_parse_demo_project_output_ignores_child_script_logs() -> None:
     assert parsed == {"status": "passed", "project_dir": "/tmp/demo/p1", "media_count": 3}
 
 
+def _fake_start_with_session(fake_proc: object, url: str, recorded_files: list[Path] | None = None):
+    ticket = "A" * 43
+
+    def _start(*, state_dir: Path, media_root: Path, port: int, session_file: Path | None = None):
+        if session_file is not None:
+            write_text_atomic(session_file, f"{url}/_studio/session#{ticket}", mode=0o600, random_temp=True, cleanup="always")
+            if recorded_files is not None:
+                recorded_files.append(session_file)
+        return fake_proc, url
+
+    return _start
+
+
 def test_capture_gallery_cleans_temp_dir_and_stops_server_on_failure(tmp_path: Path) -> None:
     created_tmp_dirs: list[Path] = []
+    session_files: list[Path] = []
     real_mkdtemp = cap.tempfile.mkdtemp
 
     def track_mkdtemp(*args: object, **kwargs: object) -> str:
@@ -265,7 +281,11 @@ def test_capture_gallery_cleans_temp_dir_and_stops_server_on_failure(tmp_path: P
     with (
         mock.patch.object(cap.tempfile, "mkdtemp", side_effect=track_mkdtemp),
         mock.patch.object(cap, "prepare_demo_environment", return_value=(tmp_path, tmp_path, {"id": "demo"})),
-        mock.patch.object(cap, "start_studio_server", return_value=(fake_proc, "http://127.0.0.1:49999")),
+        mock.patch.object(
+            cap,
+            "start_studio_server",
+            side_effect=_fake_start_with_session(fake_proc, "http://127.0.0.1:49999", session_files),
+        ),
         mock.patch.object(cap, "run_browser_capture", side_effect=RuntimeError("boom")),
         mock.patch.object(cap, "stop_process") as mock_stop,
     ):
@@ -273,6 +293,8 @@ def test_capture_gallery_cleans_temp_dir_and_stops_server_on_failure(tmp_path: P
             cap.capture_gallery(out_dir=out_dir, port=0)
 
     mock_stop.assert_called_once_with(fake_proc)
+    assert len(session_files) == 1
+    assert not session_files[0].exists()
     assert len(created_tmp_dirs) == 1
     assert not created_tmp_dirs[0].exists()
 
@@ -303,7 +325,7 @@ def test_write_package_from_raw_outputs_valid_json_and_png(tmp_path: Path) -> No
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir()
     tile_path = raw_dir / "home-0.png"
-    tile_path.write_bytes(_make_solid_png(1440, 900, (240, 244, 248)))
+    atomic_write_bytes(tile_path, _make_solid_png(1440, 900, (240, 244, 248)))
     out_dir = tmp_path / "pkg"
     raw_data = {
         "captures": [
@@ -324,6 +346,206 @@ def test_write_package_from_raw_outputs_valid_json_and_png(tmp_path: Path) -> No
     assert manifest["records"][0]["id"] == "studio-home"
     assert (out_dir / manifest["records"][0]["file"]).is_file()
     assert steps["version"] == 1
+
+
+@pytest.fixture(scope="module")
+def studio_browser() -> tuple[str, str, str]:
+    try:
+        node, module = cap._resolve_node_and_playwright()
+    except RuntimeError as exc:
+        pytest.skip(f"Studio browser unavailable: {exc}")
+    executable = cap._resolve_browser_executable() or ""
+    if not executable:
+        # Playwright may have its own Chromium even without a configured binary.
+        check = subprocess.run(
+            [node, "--input-type=module", "-", module],
+            input="""import {pathToFileURL} from 'node:url';
+const {chromium} = await import(pathToFileURL(process.argv[2]).href);
+await (await chromium.launch()).close();""",
+            capture_output=True, text=True, timeout=30,
+        )
+        if "Executable doesn't exist" in check.stderr:
+            pytest.skip("Studio browser unavailable: Playwright Chromium is not installed")
+        check.check_returncode()
+    return node, module, executable
+
+
+def test_capture_gallery_demo_in_browser(
+    tmp_path: Path,
+    studio_browser: tuple[str, str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = tmp_path / "demo"
+    cap.capture_gallery(out_dir=out)
+    captured = capsys.readouterr()
+    assert "/_studio/session#" not in captured.out
+    assert "/_studio/session#" not in captured.err
+    records = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["records"]
+    assert [record["id"] for record in records] == [
+        "studio-home", "studio-inbox", "studio-projects", "studio-library",
+        "studio-music", "studio-settings", "studio-project-detail",
+    ]
+    for record in records:
+        assert record["viewport"] == {"width": 1440, "height": 900}
+        assert record["file"] == f"screenshots/{record['id']}.png"
+        with Image.open(out / record["file"]) as shot:
+            assert shot.size == (1440, record["scrollHeight"])
+            assert shot.height >= 900
+            darkest, lightest = shot.convert("L").getextrema()
+            assert darkest < lightest
+    steps = json.loads((out / "steps.json").read_text(encoding="utf-8"))
+    assert len(steps["steps"]) == len(steps["verified"]) == 8
+    assert all(step["ok"] for step in steps["verified"])
+
+
+def test_capture_rejects_denied_page_nonzero_and_redacts_session_link(
+    tmp_path: Path,
+    studio_browser: tuple[str, str, str],
+) -> None:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import os
+    import threading
+
+    secret_ticket = "Z" * 43
+
+    class DeniedHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/_studio/session":
+                body = (
+                    b"<!doctype html><meta charset='utf-8'><script>"
+                    b"const t=location.hash.slice(1);history.replaceState(null,'',location.pathname);"
+                    b"fetch(location.pathname,{method:'POST',body:t}).then(()=>location.replace('/'));"
+                    b"</script>"
+                )
+            else:
+                body = f"<!doctype html><meta charset='utf-8'><main id='desk-page'><p>{STUDIO_DENIED_TEXT}</p></main>".encode(
+                    "utf-8"
+                )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length") or "0")
+            if length:
+                self.rfile.read(length)
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), DeniedHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        session_link = f"{base_url}/_studio/session#{secret_ticket}"
+        raw_dir = tmp_path / "raw"
+        node_bin, pw_module, browser_exe = studio_browser
+        driver_path = tmp_path / "capture_driver.mjs"
+        result_path = tmp_path / "capture_raw.json"
+        atomic_write_text(driver_path, cap.NODE_CAPTURE_DRIVER, encoding="utf-8")
+        proc = subprocess.run(
+            [node_bin, str(driver_path)],
+            env={
+                **os.environ,
+                "NFD_PW_MODULE": pw_module,
+                "NFD_BROWSER_EXE": browser_exe,
+                "NFD_BASE_URL": base_url,
+                "NFD_RAW_DIR": str(raw_dir),
+                "NFD_RESULT_PATH": str(result_path),
+                "NFD_VIEWPORT_WIDTH": "1440",
+                "NFD_VIEWPORT_HEIGHT": "900",
+            },
+            input=session_link,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert proc.returncode != 0
+        combined = proc.stdout + "\n" + proc.stderr
+        assert STUDIO_DENIED_TEXT in combined
+        assert "/_studio/session#" not in combined
+        assert secret_ticket not in combined
+
+        with pytest.raises(RuntimeError, match=STUDIO_DENIED_TEXT) as exc_info:
+            cap._capture_via_node_playwright(
+                base_url,
+                tmp_path / "raw-wrapper",
+                browser_executable=browser_exe or None,
+                session_link=session_link,
+            )
+        assert "/_studio/session#" not in str(exc_info.value)
+        assert secret_ticket not in str(exc_info.value)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_reopen_without_session_link_fails_closed() -> None:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    class NoLinkOpenHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path == "/_studio/open":
+                self.send_response(204)
+                self.end_headers()
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), NoLinkOpenHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        with pytest.raises(RuntimeError, match=STUDIO_NO_SESSION_MESSAGE):
+            cap._request_reopen_session_link(base_url)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_studio_wait_rejects_loading_empty_and_error_in_browser(studio_browser: tuple[str, str, str]) -> None:
+    node, module, executable = studio_browser
+    script = NODE_STUDIO_VIEW_JS + """
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+const {chromium} = await import(pathToFileURL(process.argv[2]).href);
+const browser = await chromium.launch({executablePath: process.argv[3] || undefined});
+try {
+  const page = await browser.newPage();
+  const wait = () => waitStudioView(false, page, 'home', '#old', 300);
+  await page.setContent('<main class="main" data-design-state="home">' +
+    '<section id="review-screen"><b id="old">旧页面</b></section>' +
+    '<section id="desk-page">读取中</section></main>');
+  await assert.rejects(wait, {name: 'TimeoutError'});
+  await page.setContent('<section id="desk-page">   </section>');
+  await assert.rejects(wait, /Studio rendered empty page: home/);
+  await page.setContent('<section id="desk-page"><p role="alert">作品没读到</p></section>');
+  await assert.rejects(wait, /Studio rendered error state: 作品没读到/);
+  await page.setContent('<section id="desk-page">项目</section><div id="desk-status">' +
+    '<div data-design-state="denied">请先允许访问</div></div>');
+  await assert.rejects(wait, /请先允许访问/);
+} finally {
+  await browser.close();
+}
+"""
+    result = subprocess.run(
+        [node, "--input-type=module", "-", module, executable],
+        input=script, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_studio_hierarchy_probe_assets_and_report() -> None:
@@ -384,14 +606,16 @@ def test_studio_css_uses_typography_tokens_without_raw_px_or_antialiased() -> No
     assert "var(--ty-font-family)" in styles_css
 
 
-def test_studio_hierarchy_probe_rejects_inverted_dom_via_playwright(tmp_path: Path) -> None:
+def test_studio_hierarchy_probe_rejects_inverted_dom_via_playwright(
+    tmp_path: Path, studio_browser: tuple[str, str, str]
+) -> None:
     import os
     import qa.check_studio_hierarchy as hcheck
 
-    node_bin, pw_module = cap._resolve_node_and_playwright()
-    browser_exe = cap._resolve_browser_executable()
+    node_bin, pw_module, browser_exe = studio_browser
     driver = tmp_path / "neg_probe.mjs"
-    driver.write_text(
+    atomic_write_text(
+        driver,
         """
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -484,6 +708,7 @@ def test_studio_hierarchy_check_cleans_up_on_failure(tmp_path: Path) -> None:
     import qa.check_studio_hierarchy as hcheck
 
     created_tmp_dirs: list[Path] = []
+    session_files: list[Path] = []
     real_mkdtemp = hcheck.tempfile.mkdtemp
 
     def track_mkdtemp(*args: object, **kwargs: object) -> str:
@@ -495,7 +720,11 @@ def test_studio_hierarchy_check_cleans_up_on_failure(tmp_path: Path) -> None:
     with (
         mock.patch.object(hcheck.tempfile, "mkdtemp", side_effect=track_mkdtemp),
         mock.patch.object(hcheck, "prepare_demo_environment", return_value=(tmp_path, tmp_path, {"id": "demo"})),
-        mock.patch.object(hcheck, "start_studio_server", return_value=(fake_proc, "http://127.0.0.1:49999")),
+        mock.patch.object(
+            hcheck,
+            "start_studio_server",
+            side_effect=_fake_start_with_session(fake_proc, "http://127.0.0.1:49999", session_files),
+        ),
         mock.patch.object(hcheck, "_resolve_node_and_playwright", return_value=("node", "pw")),
         mock.patch.object(hcheck, "_resolve_browser_executable", return_value=None),
         mock.patch.object(hcheck.subprocess, "run", return_value=mock.MagicMock(returncode=1, stderr="probe error", stdout="")),
@@ -505,5 +734,52 @@ def test_studio_hierarchy_check_cleans_up_on_failure(tmp_path: Path) -> None:
             hcheck.run_studio_hierarchy_check()
 
     mock_stop.assert_called_once_with(fake_proc)
+    assert len(session_files) == 1
+    assert not session_files[0].exists()
     assert len(created_tmp_dirs) == 1
     assert not created_tmp_dirs[0].exists()
+
+
+def test_serve_demo_uses_default_desk_boot(tmp_path: Path) -> None:
+    import threading
+    import urllib.request
+    from studio.server import serve
+
+    calls: list[dict[str, object]] = []
+
+    class FakeServer:
+        def __enter__(self) -> FakeServer:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def serve_forever(self) -> None:
+            return None
+
+    def fake_serve(**kwargs: object) -> FakeServer:
+        calls.append(kwargs)
+        return FakeServer()
+
+    with mock.patch("studio.server.serve", side_effect=fake_serve):
+        cap._serve_demo(tmp_path, 0)
+
+    assert len(calls) == 1
+    assert "desk_hooks" not in calls[0]
+    assert calls[0]["state_dir"] == tmp_path
+    assert calls[0]["port"] == 0
+    assert calls[0]["prepare_caches"] is True
+
+    srv = serve(state_dir=tmp_path, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = srv.server_address[1]
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/desk/catalog", timeout=5) as resp:
+            assert resp.status == 200
+            ops = {item["op"] for item in json.loads(resp.read().decode("utf-8"))["operations"]}
+        assert {"works.list", "assets.list"} <= ops
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2)

@@ -106,9 +106,11 @@ class _Sessions:
         except (CookieError, KeyError):
             raise _denied() from None
         with self._lock:
+            now = monotonic()
             grant = self._grants.get(cookie)
-            if not grant or monotonic() >= grant[1]:
+            if not grant or now >= grant[1]:
                 raise _denied()
+            self._grants[cookie] = (grant[0], now + 86400)
             return grant[0]
 
     def require_browser(self, actor):

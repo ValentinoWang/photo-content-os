@@ -295,7 +295,7 @@ class VideoWorkflow:
 
     def _host_assets(self, host, project_id):
         static=Path(__file__).with_name('static')
-        names=('styles.css','workflow.css','handoff.js','studio-host.js','video-actions.js')
+        names=('styles.css','workflow.css','handoff.js','review-common.js','studio-host.js','video-actions.js')
         digest=hashlib.sha256(b''.join((static/name).read_bytes() for name in names)).hexdigest()[:16]
         self._host_asset_path='assets/'+digest
         assets=host/self._host_asset_path

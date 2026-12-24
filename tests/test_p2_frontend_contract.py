@@ -40,6 +40,95 @@ class FrontendContractTests(unittest.TestCase):
                                 text=True, capture_output=True, cwd=STATIC, timeout=90)
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
 
+    def test_single_loading_block_while_slots_load_in_chromium(self):
+        if not os.environ.get("PLAYWRIGHT_MODULE"):
+            self.skipTest("需要开发机上的 Playwright")
+        result = subprocess.run(["node", "--input-type=module"], input=SINGLE_LOADING_CASE,
+                                text=True, capture_output=True, cwd=STATIC, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+
+
+SINGLE_LOADING_CASE = r"""
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+const {chromium} = await import(process.env.PLAYWRIGHT_MODULE.replace(/index\.js$/, 'index.mjs'));
+const browser = await chromium.launch({executablePath:process.env.VIDEO_RENDER_BROWSER || undefined});
+try {
+ const page = await browser.newPage({reducedMotion:'reduce'});
+ page.setDefaultTimeout(5000);
+ const origin = 'http://127.0.0.1:8765';
+ const errors = [];
+ page.on('pageerror', e => errors.push(e.message));
+ let releaseSlot;
+ let blockSlot = true;
+ const fixture = `
+   export function mount(ctx) {
+     const {root} = ctx;
+     root.innerHTML = '<h1 class="ty-page-title">工作台</h1><div data-feedback></div><div data-slot="asks"></div>';
+     const feedback = root.querySelector('[data-feedback]');
+     const ready = ctx.read(feedback, () => new Promise(resolve => {
+       window.__finishRead = () => resolve({ok:true});
+     }), () => {
+       root.dataset.readDone = '1';
+     }, {stoppable:true});
+     return {ready, dispose(){ window.__pageDisposed = true; }};
+   }`;
+ const slotModule = `
+   export function mount({root}) {
+     root.dataset.mounted = 'asks';
+     return () => { window.__slotDisposed = true; };
+   }`;
+ await page.route('**/*', async r => {
+   const u = new URL(r.request().url()), path = u.pathname;
+   if (u.origin !== origin) { errors.push('external'); return r.abort(); }
+   if (path === '/pages/home.js') return r.fulfill({contentType:'text/javascript', body:fixture});
+   if (path === '/pages/projects.js') return r.fulfill({contentType:'text/javascript', body:"export function mount(ctx){ctx.root.innerHTML='<h1>项目</h1>';}"});
+   if (path === '/pages/home-asks.js') {
+     if (blockSlot) await new Promise(resolve => { releaseSlot = resolve; });
+     return r.fulfill({contentType:'text/javascript', body:slotModule});
+   }
+   if (path.startsWith('/pages/')) return r.fulfill({status:404, body:''});
+   if (path.startsWith('/api/')) {
+     return r.fulfill({json:{ok:true,csrfToken:'local',projects:[{id:'p',revision:1}],
+       settings:{upstream:{upstream_features_available:true}},diagnostics:{checks:[]},
+       operations:[{op:'status',slots:[{screen:'home',name:'asks',module:'home-asks'}]}],
+       assets:[],groups:[],pieces:[],tasks:[],requests:[],items:[],egress:{state:'missing'},data:{}}});
+   }
+   const file = path==='/'?'index.html':path==='/typography-tokens.css'?'../../design/generated/typography-tokens.css':path.slice(1);
+   return r.fulfill({body:await readFile(file), contentType:file.endsWith('.css')?'text/css':file.endsWith('.js')?'text/javascript':'text/html'});
+ });
+ await page.goto(origin + '/#view=home&projectId=p');
+ await page.locator('#desk-page [data-design-state="loading"]').waitFor();
+ // Wait past both shell and page 300ms delayedLoading thresholds while slot is still blocked.
+ await page.waitForTimeout(250);
+ assert.equal(await page.locator('[data-design-state="loading"]').count(), 1);
+ assert.equal(await page.locator('#desk-status [data-design-state="loading"]').count(), 0);
+ assert.equal(await page.locator('#desk-page [data-design-state="loading"] [data-state-action="stop"]').count(), 1);
+ blockSlot = false;
+ releaseSlot();
+ await page.locator('[data-slot="asks"][data-mounted="asks"]').waitFor({state:'attached'});
+ await page.evaluate(() => window.__finishRead());
+ await page.waitForFunction(() => document.querySelector('#desk-page').dataset.readDone === '1');
+ assert.equal(await page.locator('[data-design-state="loading"]').count(), 0);
+ // Dispose while a slot is still pending must not leave any shell or page loading block behind.
+ blockSlot = true;
+ releaseSlot = null;
+ await page.reload();
+ await page.locator('#desk-page [data-design-state="loading"]').waitFor();
+ await page.locator('[data-nav="projects"]').click();
+ await page.getByRole('heading', {name:'项目'}).waitFor();
+ await page.waitForTimeout(450);
+ assert.equal(await page.locator('[data-design-state="loading"]').count(), 0);
+ assert.equal(await page.evaluate(() => window.__pageDisposed), true);
+ blockSlot = false;
+ releaseSlot?.();
+ await page.waitForTimeout(100);
+ assert.equal(await page.locator('[data-slot="asks"]').count(), 0);
+ assert.equal(await page.evaluate(() => window.__slotDisposed), undefined);
+ assert.deepEqual(errors, []);
+} finally { await browser.close(); }
+"""
+
 
 BROWSER_CASE = r"""
 import assert from 'node:assert/strict';

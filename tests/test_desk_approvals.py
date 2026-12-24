@@ -138,6 +138,23 @@ def test_studio_rechecks_before_execution(tmp_path, desk, change):
     assert request_ask(tmp_path, **QUOTE) == ask
 
 
+def test_list_asks_keeps_good_rows_and_marks_expiry(tmp_path, monkeypatch):
+    from scripts.atomic_write import write_text_atomic
+
+    monkeypatch.setattr(approvals, "_now", lambda: 10)
+    first = request_ask(tmp_path, **QUOTE, expiresAt=12)
+    second = request_ask(tmp_path, **dict(QUOTE, key="two"))
+    write_text_atomic(tmp_path / "asks" / "bad.json", "{")
+    monkeypatch.setattr(approvals, "_now", lambda: 12)
+    rows = {row["askId"]: row for row in approvals.list_asks(tmp_path)}
+    assert rows["bad"]["state"] == "unreadable"
+    assert rows[first["askId"]]["state"] == "expired"
+    item = rows[second["askId"]]
+    assert item["state"] == "pending"
+    assert all(item[name] == QUOTE[name] for name in ("actor", "op", "targets", "calls", "cap"))
+    assert "key" not in item and "digest" not in item
+
+
 def test_deadline_and_refusal_are_final(tmp_path, desk, monkeypatch):
     now = 1800000000
     monkeypatch.setattr(approvals, "_now", lambda: now)
@@ -224,7 +241,10 @@ def test_reconnect_keeps_four_independent_grants(tmp_path, monkeypatch):
             assert desk.browser(before) is grant
     with pytest.raises(DeskError):
         desk.require_browser(grants[0][1])
-    now = 86401
+    # Sliding expiry: the last loop iteration (now=4) touched grants[1..4], so refresh only grants[-1] before 86404.
+    now = 86403
+    assert desk.browser(grants[-1][0]) is grants[-1][1]
+    now = 86404
     with pytest.raises(DeskError):
         desk.browser(grants[1][0])
     desk.require_browser(grants[-1][1])
@@ -257,3 +277,18 @@ def test_macos_opener_keeps_ticket_off_process_arguments(monkeypatch, desk):
     argv, kwargs = calls[0]
     assert "/_studio/session#" in kwargs["input"]
     assert argv == ["/usr/bin/osascript", "-"]
+
+
+def test_quote_freezes_frames_and_via_when_present(tmp_path, desk):
+    quoted = dict(QUOTE, frames=9, via="Codex")
+    ask = request_ask(tmp_path, **quoted)
+    rows = {row["askId"]: row for row in approvals.list_asks(tmp_path)}
+    assert rows[ask["askId"]]["frames"] == 9
+    assert rows[ask["askId"]]["via"] == "Codex"
+    actor = browser(desk)
+    for change in ({"frames": 10}, {"via": "Claude"}, {"frames": None}):
+        with pytest.raises(DeskError) as caught:
+            decide_once(desk, ask["askId"], actor=actor, decision="approve",
+                        current=lambda c=change: {**quoted, **c}, execute=pytest.fail)
+        assert (caught.value.status, caught.value.code) == (409, "ask_changed")
+

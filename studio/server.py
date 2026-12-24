@@ -70,9 +70,15 @@ from music_library.errors import MusicError
 from studio.ai_patch import AIPatchError, generate_patch  # type: ignore  # noqa: E402
 from studio.logging_setup import ensure_logging_configured  # type: ignore  # noqa: E402
 from studio.settings.analysis_budget import AnalysisBudgetError, AnalysisBudgetStore  # type: ignore  # noqa: E402
+from studio.settings.diagnostics import DiagnosticsCoordinator  # type: ignore  # noqa: E402
 from studio import routes
 from studio.api_contract import MEDIA_OPERATIONS, is_registered_route, is_roughcut_route, match_route, route_inventory
 from studio.desk.registry import Registry
+from studio.desk.bootstrap import boot_desk
+from studio.desk.jobs import JobError
+from studio.desk.sessions import DeskError, issue_session
+from studio.desk.policy import LEGACY_APPROVAL_KIND, denied, is_trusted_web, legacy_approval_kind, requester
+from studio.desk.runtime import run_operation, guard_stream
 from studio.settings.archive_location_config import (  # type: ignore  # noqa: E402
     ArchiveLocationConfig,
     ArchiveLocationConfigError,
@@ -229,6 +235,7 @@ class StudioApplication:
         self.doctor_checks = []
         self.doctor_checked_at = None
         self.doctor_thread = None
+        self.diagnostics_coordinator = DiagnosticsCoordinator(self)
         self.csrf_token = csrf_token or secrets.token_urlsafe(32)
         self.settings_dir = self.store.state_dir / SETTINGS_DIRNAME
         self.settings_dir.mkdir(parents=True, exist_ok=True)
@@ -249,9 +256,10 @@ class StudioApplication:
         self.video_workflow = VideoWorkflow(self)
         from studio.direct.video import DirectVideo
         self.direct_video = DirectVideo(self.store)
-        self.desk_hooks = desk_hooks or routes.DeskHooks()
+        self.server = None
         self.registry = Registry()
-        routes.register(self.registry)
+        self.managed_desk = desk_hooks is None
+        self.desk_hooks = desk_hooks if desk_hooks is not None else boot_desk(self)
         if self.desk_hooks.startup:
             self.desk_hooks.startup(self)
 
@@ -545,100 +553,10 @@ class StudioApplication:
         }
 
     def refresh_doctor(self):
-        if self.doctor_thread and self.doctor_thread.is_alive():
-            return
-        def run():
-            from doctor import collect_checks
-            checks, metadata = collect_checks()
-            labels = {'openchatcut': 'OpenChatCut', 'openfilm': 'OpenFilm'}
-            public = []
-            for check in checks:
-                if check.id == 'openclaw_cloud_pairing':
-                    continue
-                if check.id.startswith('edit_tool_'):
-                    tool = check.id.removeprefix('edit_tool_')
-                    summary = labels[tool] + ' · ' + (metadata['edit_tools'][tool]['version'] or '未知版本')
-                else:
-                    summary = check.summary
-                public.append(dict(id=check.id, status='ready' if check.ok else check.state, summary=summary,
-                                   repair=check.action if not check.ok else None))
-            try:
-                from edit_backends.registry import get_backend
-                concat_backend = get_backend('concat')
-                try:
-                    concat_probe = concat_backend.probe()
-                finally:
-                    concat_backend.close()
-                concat_ready = concat_probe.get('status') == 'online'
-                concat_ver = str(concat_probe.get('version') or '')
-                public.append(dict(
-                    id='concat',
-                    status='ready' if concat_ready else str(concat_probe.get('status') or 'unavailable'),
-                    summary='Concat · ' + (concat_ver or '未知版本') if concat_ready else 'Concat 还没安装',
-                    repair=None if concat_ready else str(concat_probe.get('reason') or 'concat_app_unavailable'),
-                ))
-            except Exception as exc:
-                public.append(dict(
-                    id='concat',
-                    status='unknown',
-                    summary='Concat 状态读不到',
-                    repair=f'concat_probe_failed:{type(exc).__name__}',
-                ))
-            for name, title in [('chatcut', 'ChatCut Desktop'), ('jianying', '剪映'), ('kdenlive', 'Kdenlive')]:
-                tool = metadata['tools'][name]
-                ready = tool['status'] == 'online'
-                public.append(dict(id='chatcut_mcp' if name=='chatcut' else name, status='ready' if ready else tool['status'],
-                                   summary=title + (' · ' + str(tool['version']) if ready else ' 还没连上本机'),
-                                   repair=None if ready else '还没连上本机。在 ChatCut 里开启本机连接后，点「重新检查」。' if name=='chatcut' else title + '：' + tool['reason']))
-            self.doctor_checks = public
-            self.doctor_checked_at = datetime.now(timezone.utc).isoformat()
-        self.doctor_thread = threading.Thread(target=run, daemon=True)
-        self.doctor_thread.start()
+        return self.diagnostics_coordinator.refresh(synchronous=False)
 
     def diagnostics_projection(self, *, refresh=False) -> dict[str, Any]:
-        checks = [
-            {
-                "id": "project_store",
-                "status": "ready",
-                "summary": "项目存储可读写",
-                "repair": None,
-            },
-            {
-                "id": "asset_library",
-                "status": "ready" if self.asset_index_path.is_file() else "not_configured",
-                "summary": "结构化素材索引已就绪" if self.asset_index_path.is_file() else "尚未建立结构化素材索引",
-                "repair": None if self.asset_index_path.is_file() else "登记一项可复用素材",
-            },
-        ]
-        providers = self.model_provider_store.list_configs()
-        checks.append(
-            {
-                "id": "creative_model",
-                "status": "ready" if providers else "not_configured",
-                "summary": "创意模型已配置" if providers else "尚未配置创意模型",
-                "repair": None if providers else "在设置中添加模型提供方",
-            }
-        )
-        upstream = self.upstream_session.snapshot()
-        checks.append(
-            {
-                "id": "upstream_identity",
-                "status": "ready" if upstream.get("upstream_features_available") is True else "optional",
-                "summary": "上游身份已连接" if upstream.get("upstream_features_available") is True else "上游身份未连接，本地功能仍可用",
-                "repair": None,
-            }
-        )
-        checks.extend(self.doctor_checks)
-        if refresh or not self.doctor_checks:
-            self.refresh_doctor()
-        canonical = json.dumps(checks, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        return {
-            "schemaVersion": "photo_content_os_diagnostics_v1",
-            "checks": checks,
-            "checked_at": self.doctor_checked_at,
-            "checking": bool(self.doctor_thread and self.doctor_thread.is_alive()),
-            "reportDigest": "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
-        }
+        return self.diagnostics_coordinator.projection(refresh=refresh, synchronous=False)
 
     def upstream_tasks_projection(self) -> list[dict[str, object]]:
         allowed = {"queued", "running", "completed", "failed", "expired", "cancelled"}
@@ -708,6 +626,8 @@ class StudioApplication:
                 self._response_bytes = 0
                 self._request_id = secrets.token_hex(8)
                 self._validated_response_origin = None
+                self._request_body = None
+                self._save_receipt = None
                 try:
                     super().handle_one_request()
                 except _ResponseAborted:
@@ -787,9 +707,11 @@ class StudioApplication:
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(length))
-                for name, value in (headers or {}).items():
+                provided = headers or {}
+                for name, value in provided.items():
                     self.send_header(name, value)
-                self.send_header("Cache-Control", "no-store" if content_type.startswith("application/json") else "no-cache")
+                if not any(name.lower() == "cache-control" for name in provided):
+                    self.send_header("Cache-Control", "no-store" if content_type.startswith("application/json") else "no-cache")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("X-Frame-Options", "DENY")
                 self.send_header("Referrer-Policy", "no-referrer")
@@ -838,9 +760,18 @@ class StudioApplication:
                     self._stream_response(source, 206 if requested else 200, length, content_type, headers)
 
             def _json(self, status: int, value: Any) -> None:
+                save = getattr(self, "_save_receipt", None)
+                if save:
+                    self._save_receipt = None
+                    save(int(status), value)
                 self._send(status, _json_bytes(value), "application/json; charset=utf-8")
 
+            def _capture(self, save):
+                self._save_receipt = save
+
             def _body(self) -> dict[str, Any]:
+                if self._request_body is not None:
+                    return self._request_body
                 raw_length = self.headers.get("Content-Length", "0")
                 try:
                     length = int(raw_length)
@@ -935,11 +866,43 @@ class StudioApplication:
                     if roughcut and parsed.query:
                         raise ProjectStoreError("body_invalid", "请求内容无效")
                     value = {} if method == "GET" else self._body()
-                    self._json(*app.registry.dispatch(ctx, op, value))
+                    dispatch = run_operation if app.managed_desk else app.registry.dispatch
+                    self._json(*dispatch(ctx, op, value))
                     return True
                 if callback:
                     return self._concat_return_request(method)
+                if app.managed_desk and method != "GET" and operation in LEGACY_APPROVAL_KIND:
+                    if operation == "mutateProjectDocument" and params.get("action") != "ai-patch":
+                        pass
+                    elif operation == "returnLocalVideo":
+                        if not is_trusted_web(ctx, operation):
+                            value, self.rfile = guard_stream(ctx, self.rfile)
+                            result = run_operation(ctx, operation, value, legacy=True, capture=self._capture)
+                            if result is not None:
+                                self._json(*result)
+                                return True
+                    else:
+                        value = self._request_body = self._body()
+                        if legacy_approval_kind(operation, value, params) is not None:
+                            self._assert_direct_origin()
+                            result = run_operation(ctx, operation, value, legacy=True, capture=self._capture)
+                            if result is not None:
+                                self._json(*result)
+                                return True
                 return roughcut and self._roughcut_request(method)
+
+            def _require_browser_session(self, parsed) -> None:
+                # Same-origin GETs need not carry Origin. Still verify Host and cookie.
+                ctx = routes.RequestContext(app, self.headers, "GET", parsed.path, {}, parsed.query)
+                actor = requester(ctx)
+                session = ctx.approval_session()
+                if actor != "local" or not session:
+                    raise denied()
+                session.browser({
+                    "Host": self.headers.get("Host"),
+                    "Cookie": self.headers.get("Cookie", ""),
+                    "Origin": self.headers.get("Origin", session.origin),
+                })
 
             def do_GET(self) -> None:  # noqa: N802
                 try:
@@ -951,6 +914,58 @@ class StudioApplication:
                     if self._route_request("GET", parsed):
                         return
                     segments = self._segments(parsed.path)
+                    if len(segments) == 5 and segments[:3] == ["api", "footage", "frame"]:
+                        self._require_browser_session(parsed)
+                        from scripts.intake.inbox_frame import FRAME_CACHE_CONTROL, FrameQueueTimeout, render_frame
+
+                        query = urllib.parse.parse_qs(parsed.query)
+                        widths = query.get("w", [])
+                        if len(widths) != 1 or not widths[0].isascii() or not widths[0].isdecimal():
+                            self._json(HTTPStatus.BAD_REQUEST, _error("invalid_width", "图片宽度无效"))
+                            return
+                        version = query.get("v", [None])[0]
+                        try:
+                            frame = render_frame(app, segments[3], segments[4], width=int(widths[0]), version=version)
+                        except FrameQueueTimeout:
+                            self._send(
+                                HTTPStatus.SERVICE_UNAVAILABLE,
+                                _json_bytes(_error("frame_queue_busy", "画面还在排队，稍后再试")),
+                                "application/json; charset=utf-8",
+                                {"Retry-After": "2"},
+                            )
+                            return
+                        except ValueError:
+                            self._json(HTTPStatus.BAD_REQUEST, _error("invalid_request", "请求参数无效"))
+                            return
+                        if frame is None:
+                            self._json(HTTPStatus.NOT_FOUND, _error("media_not_found", "这张读不出来"))
+                            return
+                        try:
+                            size = frame.stat().st_size
+                            source = self._open_source(frame, 0)
+                        except OSError:
+                            self._json(HTTPStatus.NOT_FOUND, _error("media_not_found", "这张读不出来"))
+                            return
+                        with source:
+                            self._stream_response(
+                                source,
+                                HTTPStatus.OK,
+                                size,
+                                "image/jpeg",
+                                {"Cache-Control": FRAME_CACHE_CONTROL},
+                            )
+                        return
+                    if len(segments) == 5 and segments[:3] == ["api", "footage", "clip"]:
+                        self._require_browser_session(parsed)
+                        from scripts.intake.inbox_frame import resolve_asset_media
+
+                        try:
+                            path = resolve_asset_media(app, segments[3], segments[4])
+                        except ValueError:
+                            self._json(HTTPStatus.BAD_REQUEST, _error("invalid_request", "请求参数无效"))
+                            return
+                        self._media(path)
+                        return
                     if parsed.path == "/api/project-selections":
                         try:
                             requests = app.project_selection.list_pending()
@@ -1203,7 +1218,7 @@ class StudioApplication:
                         self._json(HTTPStatus.OK, {"ok": True, "diff": diff})
                         return
                     self._json(HTTPStatus.NOT_FOUND, _error("route_not_found", "接口不存在"))
-                except (ProjectStoreError, DirectVideoError, ValueError, MusicError) as exc:
+                except (ProjectStoreError, DirectVideoError, ValueError, MusicError, DeskError) as exc:
                     self._handle_error(exc)
 
             def do_POST(self) -> None:  # noqa: N802
@@ -1238,7 +1253,10 @@ class StudioApplication:
                         raise ProjectStoreError("body_invalid", "缺少导出文件路径")
                     if not nonce or nonce != header_nonce:
                         raise ProjectStoreError("csrf_invalid", "回传校验令牌无效")
+                    from scripts.runtime_paths import local_media_root
                     target = Path(output_path).expanduser().resolve()
+                    if not target.is_relative_to(local_media_root().resolve()):
+                        raise ProjectStoreError("csrf_invalid", "未找到匹配的回传凭据")
                     manifest_candidates = list(target.parent.glob("*/.studio-return.json"))
                     if (target.parent / ".studio-return.json").is_file():
                         manifest_candidates.insert(0, target.parent / ".studio-return.json")
@@ -1248,13 +1266,23 @@ class StudioApplication:
                             data = json.loads(candidate.read_text(encoding="utf-8"))
                         except (OSError, json.JSONDecodeError):
                             continue
-                        if (data.get("projectId") == project_id
+                        if (isinstance(data, dict) and not candidate.is_symlink()
+                                and data.get("outputFile") == str(target)
+                                and data.get("returnPath", parsed.path) == parsed.path
+                                and data.get("studioOrigin", "http://" + self.headers["Host"]) == "http://" + self.headers["Host"]
+                                and data.get("projectId") == project_id
                                 and data.get("projectRevision") == project_revision
                                 and data.get("nonce") == nonce):
                             matched_manifest = candidate
                             break
                     if matched_manifest is None:
                         raise ProjectStoreError("csrf_invalid", "未找到匹配的回传凭据")
+                    if app.managed_desk:
+                        ctx = routes.RequestContext(app, self.headers, method, parsed.path, {}, parsed.query)
+                        result = run_operation(ctx, "returnFromConcatDesktop", body, legacy=True, capture=self._capture)
+                        if result is not None:
+                            self._json(*result)
+                            return True
                     if not target.is_file() or target.stat().st_size == 0:
                         raise ProjectStoreError("body_invalid", "导出的成片文件不存在或为空")
                     import subprocess as _sp
@@ -1466,7 +1494,8 @@ class StudioApplication:
                         self._json(HTTPStatus.OK, {"ok": True, "archive": updated.to_dict(), "settings": app.settings_projection()})
                         return
                     if method == "POST" and segments == ["api", "settings", "upstream", "pair"]:
-                        if app.desk_hooks.pairing:
+                        use_device_pairing = bool(app.desk_hooks.pairing and "deviceGrant" in body)
+                        if use_device_pairing:
                             snapshot = app.desk_hooks.pairing(body)
                         elif app.upstream_client is None:
                             snapshot = app.upstream_session.consume(_unavailable_pairing())
@@ -1481,7 +1510,8 @@ class StudioApplication:
                                 compatibility_checker=app.compatibility_checker,
                             )
                             snapshot = app.upstream_session.consume(result)
-                        self._json(HTTPStatus.OK, {"ok": True, "upstream": _public_upstream_snapshot(snapshot)})
+                        upstream = snapshot if use_device_pairing else _public_upstream_snapshot(snapshot)
+                        self._json(HTTPStatus.OK, {"ok": True, "upstream": upstream})
                         return
                     if method == "POST" and segments == ["api", "settings", "upstream", "refresh"]:
                         snapshot = (
@@ -1773,12 +1803,14 @@ class StudioApplication:
                     self._json(HTTPStatus.NOT_FOUND, _error("route_not_found", "接口不存在"))
                 except (
                     DirectVideoError,
+                    DeskError,
                     ArchiveLocationConfigError,
                     AnalysisBudgetError,
                     DeleteRecommendationError,
                     MediaTrashFlowError,
                     ModelProviderConfigError,
                     OnboardingStateError,
+                    OSError,
                     ProjectStoreError,
                     MusicError,
                     TypeError,
@@ -1836,6 +1868,23 @@ class StudioApplication:
             def _handle_error(self, exc: Exception) -> None:
                 if getattr(self, "_response_started", False):
                     self._abort_response("error_after_response", "error_handler")
+                if isinstance(exc, OSError):
+                    LOGGER.warning("无法读取或保存记录", exc_info=True)
+                    self._json(503, _error("storage_unavailable", "暂时无法读取或保存记录。"))
+                    return
+                if isinstance(exc, JobError):
+                    message = {
+                        "job_missing": "找不到这项任务。",
+                        "charge_unknown": "上次有一次调用不知道扣没扣费，接着做可能多花一次",
+                        "job_unreadable": "任务记录读不到。",
+                        "version_changed": "内容已经变化，请重新读取。",
+                        "not_resumable": "这项任务暂时不能接着做。",
+                    }.get(exc.code, "任务暂时无法处理。")
+                    self._json(exc.http_status, _error(exc.code, message))
+                    return
+                if isinstance(exc, DeskError):
+                    self._json(exc.status, _error(exc.code, str(exc)))
+                    return
                 if isinstance(exc, SelectionError):
                     status, message = {
                         "video_selection_missing": (404, "这条选项目请求已找不到"),
@@ -1931,6 +1980,8 @@ def serve(
     url = f"http://{url_host}:{actual_port}/"
     LOGGER.info("Studio listening on %s (state_dir=%s)", url, state_dir)
     application.video_workflow.origin = url.rstrip('/')
+    application.server = server
+    server.desk_sessions = issue_session(state_dir, url)
     original_close = server.server_close
     def close_owned_sessions():
         if hasattr(application, 'roughcut'):

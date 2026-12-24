@@ -27,6 +27,9 @@ refresh = load_script("bridge/refresh_openclaw_media_contract_snapshot.py", "wav
 
 
 class Wave6BridgeContractTests(unittest.TestCase):
+    def test_default_catalog_is_in_mediapilot(self):
+        self.assertEqual(refresh.CATALOG_RELATIVE_PATH, Path("apps/media/agent/mediapilot/data/pipelines.json"))
+
     def test_runner_uses_shared_creative_contract_constants(self) -> None:
         self.assertEqual(runner.REQUIRED_CREATIVE_MODEL, REQUIRED_CREATIVE_MODEL)
         self.assertEqual(runner.REQUIRED_CREATIVE_REASONING, REQUIRED_CREATIVE_REASONING)

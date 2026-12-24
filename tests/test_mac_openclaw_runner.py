@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -17,6 +18,45 @@ import bridge.mac_openclaw_runner as runner  # noqa: E402
 
 
 class MacOpenClawRunnerTest(unittest.TestCase):
+    def test_runner_checks_cover_real_entries_without_dispatch(self) -> None:
+        scripts = ROOT / "scripts"
+        entries = {
+            "local_material_match": {
+                "run_analyze_project.sh", "creative/match_materials_to_brief.py",
+                "creative/generate_storyboard_edl.py", "bridge/mac_openclaw_runner.py",
+            },
+            "generate_edit_handoff_pack": {"edit_backends/handoff_pack.py"},
+            "generate_otio_kdenlive_timeline": {"edit_backends/editors/otio_kdenlive.py"},
+            "revise_local_edit_artifacts": {"bridge/mac_openclaw_runner.py"},
+            "generate_ai_edit_log": {"creative/generate_ai_edit_log.py"},
+            "local_output_review": {"creative/review_output_video.py"},
+        }
+        with patch.object(runner, "run_command") as dispatch:
+            checks = runner.runner_checks()
+            dispatch.assert_not_called()
+        self.assertEqual(len(checks), 6)
+        self.assertEqual({row["id"]: row["status"] for row in checks}, dict.fromkeys(entries, "ready"))
+        for task_type, paths in entries.items():
+            with self.subTest(task_type=task_type):
+                actual = {runner._action_script(action) for action in runner.REQUIRED_ACTIONS[task_type]}
+                self.assertEqual(actual, {str(scripts / path) for path in paths})
+                self.assertTrue(all(Path(path).is_file() for path in actual))
+
+        original = runner.script_path
+
+        def missing_log(name: str) -> str:
+            return original("missing.py" if name == "creative/generate_ai_edit_log.py" else name)
+
+        with patch.object(runner, "script_path", side_effect=missing_log):
+            failed = [row for row in runner.runner_checks() if row["status"] != "ready"]
+        self.assertEqual([row["id"] for row in failed], ["generate_ai_edit_log"])
+        self.assertEqual(failed[0]["status"], "unavailable")
+        self.assertNotIn(str(ROOT), failed[0]["summary"])
+        with patch.object(runner, "script_path", side_effect=PermissionError("private")):
+            unreadable = runner.runner_checks()
+        self.assertEqual({row["status"] for row in unreadable}, {"error"})
+        self.assertNotIn("private", str(unreadable))
+
     def test_result_path_keeps_task_filename_suffix(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp) / "vault"

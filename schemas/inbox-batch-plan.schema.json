@@ -7,6 +7,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "input_manifest", "thresholds", "confirmation_status", "migration_status", "batches", "pending_items"],
   "properties": {
+    "plan_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
     "schema_version": {"const": "inbox_batch_plan_v1"},
     "input_manifest": {
       "type": "object",
@@ -33,6 +34,13 @@
     "pending_items": {"type": "array", "items": {"$ref": "#/$defs/pending_item"}}
   },
   "$defs": {
+    "capture": {
+      "type": "string",
+      "anyOf": [
+        {"format": "date-time"},
+        {"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?$"}
+      ]
+    },
     "source_count": {
       "type": "object",
       "additionalProperties": false,
@@ -48,8 +56,8 @@
         "confirmation_status": {"const": "pending"},
         "media_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
         "live_group_unit_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^live:"}},
-        "captured_at_start": {"type": "string", "format": "date-time"},
-        "captured_at_end": {"type": "string", "format": "date-time"},
+        "captured_at_start": {"$ref": "#/$defs/capture"},
+        "captured_at_end": {"$ref": "#/$defs/capture"},
         "source_composition": {"type": "array", "items": {"$ref": "#/$defs/source_count"}}
       }
     },

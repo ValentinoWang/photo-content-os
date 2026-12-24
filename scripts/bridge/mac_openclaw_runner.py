@@ -7,33 +7,35 @@ fixed local scripts. It never executes commands from a task file.
 
 from __future__ import annotations
 
-import sys as _sys
-from pathlib import Path as _Path
-_SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
-if _SCRIPTS_ROOT_DIR not in _sys.path:
-    _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
-from atomic_write import atomic_write_text
 import argparse
-import os
 import json
+import os
 import shlex
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+SCRIPT_DIR = Path(__file__).resolve().parents[1]
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
 # Re-enter the fixed runtime before importing its third-party dependencies.
 if __name__ == "__main__":
-    fixed_runtime = Path(__file__).resolve().parents[2] / ".venv"
-    fixed_python = fixed_runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if Path(sys.prefix).resolve() != fixed_runtime.resolve():
-        if not fixed_python.is_file():
-            raise SystemExit(f"Fixed runner runtime is missing: {fixed_python}")
-        os.execv(str(fixed_python), [str(fixed_python), str(Path(__file__).resolve()), *sys.argv[1:]])
+    from runtime_paths import runtime_dir, runtime_python
+
+    if Path(sys.prefix).resolve() != runtime_dir(SCRIPT_DIR.parent).resolve():
+        fixed_python = str(runtime_python(SCRIPT_DIR.parent))
+        try:
+            os.execv(fixed_python, [fixed_python, str(Path(__file__).resolve()), *sys.argv[1:]])
+        except OSError as exc:
+            raise SystemExit("本机运行环境无法启动。") from exc
 
 import yaml
 
+from atomic_write import atomic_write_text
 from llm import (
     DEFAULT_CREATIVE_PROVIDER,
     REQUIRED_CREATIVE_MODEL,
@@ -51,10 +53,9 @@ from validate_content_os_task import (
 )
 
 
-SCRIPT_DIR = Path(__file__).resolve().parents[1]
-
 if __package__ and "." in __package__:
     from ..constants import (
+        BACKEND_TASK_TYPES,
         CAPABILITIES,
         CONTENT_OS_SPEC_VERSION,
         REQUIRED_ACTIONS,
@@ -63,12 +64,8 @@ if __package__ and "." in __package__:
         OTIO_KDENLIVE_PYTHON,
     )
 else:
-    import sys as _sys
-    from pathlib import Path as _Path
-    _sdir = str(_Path(__file__).resolve().parents[1])
-    if _sdir not in _sys.path:
-        _sys.path.insert(0, _sdir)
     from constants import (
+        BACKEND_TASK_TYPES,
         CAPABILITIES,
         CONTENT_OS_SPEC_VERSION,
         REQUIRED_ACTIONS,
@@ -79,9 +76,12 @@ else:
 REQUIRED_CREATIVE_PROVIDER = DEFAULT_CREATIVE_PROVIDER
 
 
-
 class RunnerError(Exception):
     """Raised when the runner cannot safely execute a task."""
+
+
+class _RuntimeUnavailable(RunnerError):
+    """The selected runtime cannot start. Never retry with a different backend."""
 
 
 def task_identity(task: dict[str, Any]) -> dict[str, Any]:
@@ -156,9 +156,12 @@ def vault_rel(config: RunnerConfig, path: Path) -> str:
         return str(resolved)
 
 
-def run_command(args: list[str], cwd: Path = WORKSPACE_ROOT) -> subprocess.CompletedProcess[str]:
+def run_command(args: list[str], cwd: Path = SCRIPT_DIR.parent) -> subprocess.CompletedProcess[str]:
     print(f"+ {shlex.join(args)}")
-    result = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    try:
+        result = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    except OSError as exc:
+        raise _RuntimeUnavailable("无法启动本机任务。") from exc
     if result.stdout.strip():
         print(result.stdout.rstrip())
     if result.stderr.strip():
@@ -177,28 +180,25 @@ def otio_kdenlive_python() -> str:
     instead of silently invoking another editor adapter or the system Python.
     """
 
-    if not OTIO_KDENLIVE_PYTHON.is_file() or not OTIO_KDENLIVE_PYTHON.stat().st_mode & 0o111:
-        raise RunnerError(
-            "otio_kdenlive runtime is unavailable: expected "
-            f"{OTIO_KDENLIVE_PYTHON}; task is blocked and no fallback backend will be used"
+    if not OTIO_KDENLIVE_PYTHON.is_file() or not os.access(OTIO_KDENLIVE_PYTHON, os.X_OK):
+        raise _RuntimeUnavailable("otio_kdenlive runtime is unavailable; no fallback backend will be used")
+    try:
+        probe = subprocess.run(
+            [str(OTIO_KDENLIVE_PYTHON), "-c", "import opentimelineio; print(opentimelineio.__version__)"],
+            capture_output=True, text=True, check=False, timeout=15,
         )
-    probe = subprocess.run(
-        [str(OTIO_KDENLIVE_PYTHON), "-c", "import opentimelineio; print(opentimelineio.__version__)"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        check=False,
-    )
-    if probe.returncode != 0:
-        detail = probe.stderr.strip() or "cannot import opentimelineio"
-        raise RunnerError(
-            "otio_kdenlive runtime is unavailable: required OpenTimelineIO is missing or broken "
-            f"({detail}); task is blocked and no fallback backend will be used"
-        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise _RuntimeUnavailable("无法检查时间线运行环境。") from exc
+    try:
+        probe.check_returncode()
+    except subprocess.CalledProcessError as exc:
+        raise _RuntimeUnavailable("时间线组件未安装或无法加载。") from exc
     return str(OTIO_KDENLIVE_PYTHON)
 
 
-def write_execution_blocked_result(path: Path, task: dict[str, Any], reason: str) -> None:
+def write_execution_blocked_result(
+    path: Path, task: dict[str, Any], reason: str, *, blocked_reason: str = "execution_contract_failed",
+) -> None:
     result = {
         "spec_version": CONTENT_OS_SPEC_VERSION,
         "doc_type": "mac_result",
@@ -206,7 +206,7 @@ def write_execution_blocked_result(path: Path, task: dict[str, Any], reason: str
         "task_type": task.get("task_type", "unknown_task_type"),
         "completed_by": "mac_openclaw",
         "status": "blocked",
-        "blocked_reason": "execution_contract_failed",
+        "blocked_reason": blocked_reason,
         "detail": reason,
         "project_id": task.get("project_id"),
         "project_revision": task.get("project_revision"),
@@ -579,13 +579,86 @@ work-cache/
     atomic_write_text(path, text, encoding="utf-8")
 
 
+def _action_script(action: str) -> str:
+    """Only canonical actions select scripts, never paths supplied by a task."""
+    if action in {"write_local_assets", "apply_confirmed_revision"}:
+        return str(Path(__file__).resolve())
+    if action in {"generate_edit_handoff_pack", "validate_edit_handoff_pack"}:
+        return script_path("edit_backends/handoff_pack.py")
+    if action in {"generate_otio_timeline", "create_kdenlive_timeline", "validate_kdenlive_timeline"}:
+        return script_path("edit_backends/editors/otio_kdenlive.py")
+    if action == "analyze_project":
+        return script_path("run_analyze_project.sh")
+    if action in {"match_materials_to_brief", "generate_storyboard_edl", "generate_ai_edit_log", "review_output_video"}:
+        return script_path(f"creative/{action}.py")
+    raise RunnerError("无法识别本机任务。")
+
+
+def _check_entries(task_type: str) -> None:
+    if not stat.S_ISREG(OTIO_KDENLIVE_PYTHON.stat().st_mode) or not os.access(OTIO_KDENLIVE_PYTHON, os.X_OK):
+        raise PermissionError("本机运行环境无法启动。")
+    paths = {_action_script(action) for action in REQUIRED_ACTIONS[task_type]}
+    paths.add(script_path("check_runtime_contract.sh"))
+    for path in paths:
+        with Path(path).open("rb") as entry:
+            if not entry.read(1):
+                raise OSError("任务程序为空。")
+
+
+def runner_checks() -> list[dict[str, str | None]]:
+    """Project the six entry checks for Studio without running any editing action."""
+    labels = {
+        "local_material_match": "匹配素材",
+        "generate_edit_handoff_pack": "生成剪辑交接包",
+        "generate_otio_kdenlive_timeline": "生成可编辑时间线",
+        "revise_local_edit_artifacts": "按已确认的要求修改",
+        "generate_ai_edit_log": "生成剪辑记录",
+        "local_output_review": "复核成片",
+    }
+    checks = []
+    for task_type, label in labels.items():
+        try:
+            _check_entries(task_type)
+            if task_type == "generate_otio_kdenlive_timeline":
+                otio_kdenlive_python()
+        except FileNotFoundError:
+            status, detail = "unavailable", "缺少运行文件"
+        except OSError:
+            status, detail = "error", "无法读取运行文件"
+        except RunnerError:
+            status, detail = "error", "运行环境检查失败"
+        else:
+            status, detail = "ready", "已就绪"
+        checks.append(dict(id=task_type, status=status, summary=f"{label} · {detail}", repair=None))
+    return checks
+
+
 def run_runtime_check(skip: bool, task_type: str) -> None:
     if skip:
         return
-    command = ["env", f"PYTHON_BIN={OTIO_KDENLIVE_PYTHON}", "bash", script_path("tooling.check_runtime_contract.sh")]
-    if task_type not in {"generate_otio_kdenlive_timeline"}:
+    command = ["env", f"PYTHON_BIN={OTIO_KDENLIVE_PYTHON}", "bash", script_path("check_runtime_contract.sh")]
+    if task_type != "generate_otio_kdenlive_timeline":
         command.append("--skip-package-pins")
     run_command(command)
+
+
+def _preflight(task: dict[str, Any], skip_runtime_check: bool) -> None:
+    kind = task["task_type"]
+    if kind == "revise_local_edit_artifacts":
+        # A revision must pass the same gate as its already selected backend.
+        by_backend = {backend: name for name, backend in BACKEND_TASK_TYPES.items()}
+        if task["editor_backend"] not in by_backend:
+            raise RunnerError("本次修改指定的剪辑方式不受支持。")
+        kind = by_backend[task["editor_backend"]]
+    try:
+        _check_entries(kind)
+        run_runtime_check(skip_runtime_check, kind)
+    except FileNotFoundError as exc:
+        raise _RuntimeUnavailable("缺少本机运行文件。") from exc
+    except OSError as exc:
+        raise _RuntimeUnavailable("无法读取本机运行文件。") from exc
+    except RunnerError as exc:
+        raise _RuntimeUnavailable("本机运行环境检查失败。") from exc
 
 
 def local_material_match_result(
@@ -679,7 +752,7 @@ def run_local_material_match(
             run_command(
                 [
                     "bash",
-                    script_path("run_analyze_project.sh"),
+                    _action_script("analyze_project"),
                     str(project_dir),
                     "--audio",
                     "--transcript-provider",
@@ -690,12 +763,12 @@ def run_local_material_match(
                     REQUIRED_CREATIVE_REASONING,
                 ]
             )
-            tools_used["analyze_project"] = script_path("run_analyze_project.sh")
+            tools_used["analyze_project"] = _action_script("analyze_project")
 
         run_command(
             [
-                sys.executable,
-                script_path("creative/match_materials_to_brief.py"),
+                str(OTIO_KDENLIVE_PYTHON),
+                _action_script("match_materials_to_brief"),
                 str(project_dir),
                 "--brief",
                 str(brief),
@@ -709,12 +782,12 @@ def run_local_material_match(
                 REQUIRED_CREATIVE_REASONING,
             ]
         )
-        tools_used["match_materials_to_brief"] = script_path("creative/match_materials_to_brief.py")
+        tools_used["match_materials_to_brief"] = _action_script("match_materials_to_brief")
 
         run_command(
             [
-                sys.executable,
-                script_path("creative/generate_storyboard_edl.py"),
+                str(OTIO_KDENLIVE_PYTHON),
+                _action_script("generate_storyboard_edl"),
                 str(project_dir),
                 "--brief",
                 str(brief),
@@ -732,10 +805,10 @@ def run_local_material_match(
                 REQUIRED_CREATIVE_REASONING,
             ]
         )
-        tools_used["generate_storyboard_edl"] = script_path("creative/generate_storyboard_edl.py")
+        tools_used["generate_storyboard_edl"] = _action_script("generate_storyboard_edl")
 
         write_local_assets(local_assets, task, project_dir, edl)
-        tools_used["write_local_assets"] = str(Path(__file__).resolve())
+        tools_used["write_local_assets"] = _action_script("write_local_assets")
     else:
         tools_used["write_result"] = "existing_outputs"
 
@@ -1025,8 +1098,8 @@ def run_edit_handoff_pack(
 
     if execute:
         command = [
-            sys.executable,
-            script_path("edit_backends/handoff_pack.py"),
+            str(OTIO_KDENLIVE_PYTHON),
+            _action_script("generate_edit_handoff_pack"),
             "generate",
             "--project-id",
             str(task["project_id"]),
@@ -1046,11 +1119,11 @@ def run_edit_handoff_pack(
         if revision_basis is not None:
             command.extend(["--revision-basis", str(revision_basis)])
         run_command(command)
-        tools_used["generate_edit_handoff_pack"] = script_path("edit_backends/handoff_pack.py")
+        tools_used["generate_edit_handoff_pack"] = _action_script("generate_edit_handoff_pack")
         run_command(
             [
-                sys.executable,
-                script_path("edit_backends/handoff_pack.py"),
+                str(OTIO_KDENLIVE_PYTHON),
+                _action_script("validate_edit_handoff_pack"),
                 "validate",
                 "--manifest",
                 str(pack_dir / "manifest.json"),
@@ -1058,7 +1131,7 @@ def run_edit_handoff_pack(
                 str(validation_result),
             ]
         )
-        tools_used["validate_edit_handoff_pack"] = script_path("edit_backends/handoff_pack.py")
+        tools_used["validate_edit_handoff_pack"] = _action_script("validate_edit_handoff_pack")
     else:
         tools_used["write_result"] = "existing_backend_outputs"
     write_handoff_pack_result(config, task, result_path, validation_result, tools_used)
@@ -1126,8 +1199,11 @@ def run_otio_kdenlive_timeline(
     tools_used: dict[str, str] = {}
 
     if execute:
-        script = script_path("edit_backends/otio_kdenlive.py")
-        interpreter = otio_kdenlive_python()
+        script = _action_script("generate_otio_timeline")
+        try:
+            interpreter = otio_kdenlive_python()
+        except _RuntimeUnavailable as exc:
+            raise _RuntimeUnavailable("时间线运行环境不可用。") from exc
         run_command(
             [
                 interpreter,
@@ -1233,8 +1309,8 @@ def run_ai_edit_log(
 
     if execute:
         args = [
-            sys.executable,
-            script_path("creative/generate_ai_edit_log.py"),
+            str(OTIO_KDENLIVE_PYTHON),
+            _action_script("generate_ai_edit_log"),
             "--project-package",
             str(project_dir),
             "--output",
@@ -1255,7 +1331,7 @@ def run_ai_edit_log(
         if allow_replace_generated:
             args.append("--allow-overwrite")
         run_command(args)
-        tools_used["generate_ai_edit_log"] = script_path("creative/generate_ai_edit_log.py")
+        tools_used["generate_ai_edit_log"] = _action_script("generate_ai_edit_log")
     else:
         tools_used["write_result"] = "existing_outputs"
 
@@ -1283,8 +1359,8 @@ def run_output_review(
 
     if execute:
         args = [
-            sys.executable,
-            script_path("creative/review_output_video.py"),
+            str(OTIO_KDENLIVE_PYTHON),
+            _action_script("review_output_video"),
             "--task-id",
             str(task["task_id"]),
             "--project-id",
@@ -1319,7 +1395,7 @@ def run_output_review(
         if publish_pack.exists():
             args.extend(["--publish-pack", str(publish_pack)])
         run_command(args)
-        tools_used["review_output_video"] = script_path("creative/review_output_video.py")
+        tools_used["review_output_video"] = _action_script("review_output_video")
     else:
         tools_used["write_result"] = "existing_outputs"
 
@@ -1340,21 +1416,22 @@ def run_task(
     if result_path.exists() and not allow_replace_result:
         try:
             previous = load_validator_yaml(result_path)
-        except ValidationError:
-            previous = {}
+        except ValidationError as exc:
+            raise RunnerError("无法读取已有结果。") from exc
         same_request = previous.get("request_fingerprint") == request_fingerprint(task)
         if previous.get("status") == "done" and same_request:
+            if any(previous.get(key) != value for key, value in task_identity(task).items()):
+                raise RunnerError("已有结果与本次任务不一致，无法复用。")
             print(f"result={result_path} (idempotent replay)")
             return result_path
         if previous.get("status") == "blocked" and (same_request or not previous.get("request_fingerprint")):
             result_path.unlink()
         else:
             raise RunnerError(f"result already exists; use --allow-replace-result to overwrite: {result_path}")
-    if execute:
-        run_runtime_check(skip_runtime_check, str(task.get("task_type") or ""))
-
     task_type = str(task["task_type"])
     try:
+        if execute:
+            _preflight(task, skip_runtime_check)
         if task_type == "local_material_match":
             run_local_material_match(config, task, result_path, execute, skip_analyze)
         elif task_type == "generate_edit_handoff_pack":
@@ -1369,6 +1446,9 @@ def run_task(
             run_output_review(config, task, result_path, execute)
         else:
             raise RunnerError(f"unsupported task_type: {task_type}")
+    except _RuntimeUnavailable as exc:
+        write_execution_blocked_result(result_path, task, str(exc), blocked_reason="runtime_unavailable")
+        raise
     except RunnerError as exc:
         if execute:
             write_execution_blocked_result(result_path, task, str(exc))

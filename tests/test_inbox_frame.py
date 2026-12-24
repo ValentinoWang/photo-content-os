@@ -1,0 +1,688 @@
+"""Tests for inbox frame extraction, HDR tonemapping, fallback lookup, and HTTP routes."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+SYSTEM = Path(__file__).resolve().parents[1]
+SCRIPTS = SYSTEM / "scripts"
+if str(SYSTEM) not in sys.path:
+    sys.path.insert(0, str(SYSTEM))
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+from PIL import Image, ImageDraw, ImageStat
+
+from scripts.atomic_write import write_bytes_atomic, write_json_atomic
+from scripts.intake import inbox_frame
+from scripts.intake.asset_library_index import empty_index, save_index, upsert_asset
+from studio.constants import TRASH_RECEIPT_SCHEMA_VERSION
+from studio.desk.sessions import agent_token, issue_session
+from studio.project_store import ProjectStore
+from studio.server import StudioApplication
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    return _sha256_bytes(path.read_bytes())
+
+
+def _has_ffmpeg() -> bool:
+    return shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+
+
+def _make_portrait_exif_jpeg(path: Path) -> None:
+    """Create a 640x320 landscape raster tagged with EXIF Orientation=6 (90 CW -> 320x640 portrait)."""
+    img = Image.new("RGB", (640, 320), (30, 120, 220))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((0, 0, 160, 320), fill=(240, 60, 60))
+    exif = Image.Exif()
+    exif[274] = 6  # Orientation: Rotate 90 CW
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=92, exif=exif.tobytes())
+    write_bytes_atomic(path, buf.getvalue(), random_temp=True, cleanup="always")
+
+
+def _make_black_then_sharp_video(path: Path) -> None:
+    """Create a 4s video: 0-1.5s black, 1.5-2.7s crisp checkerboard, 2.7-4.0s solid gray."""
+    # Concatenate three segments with identical codec/size/fps.
+    work = path.parent
+    seg1 = work / "_seg_black.mp4"
+    seg2 = work / "_seg_sharp.mp4"
+    seg3 = work / "_seg_flat.mp4"
+    lst = work / "_concat.txt"
+
+    sharp_png = work / "_sharp.png"
+    img = Image.new("RGB", (320, 240), (20, 20, 20))
+    draw = ImageDraw.Draw(img)
+    step = 16
+    for y in range(0, 240, step):
+        for x in range(0, 320, step):
+            color = (245, 245, 245) if ((x // step) + (y // step)) % 2 == 0 else (15, 15, 15)
+            draw.rectangle((x, y, x + step - 1, y + step - 1), fill=color)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    write_bytes_atomic(sharp_png, buf.getvalue(), random_temp=True, cleanup="always")
+
+    common = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "24", "-g", "12", "-an", "-y"]
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x240:d=1.5:r=24", *common, str(seg1)], check=True)
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-loop", "1", "-t", "1.2", "-i", str(sharp_png), *common, str(seg2)], check=True)
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=gray:s=320x240:d=1.3:r=24", *common, str(seg3)], check=True)
+    write_bytes_atomic(lst, f"file '{seg1.name}'\nfile '{seg2.name}'\nfile '{seg3.name}'\n".encode("utf-8"), random_temp=True, cleanup="always")
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", "-movflags", "+faststart", "-y", str(path)], check=True)
+
+
+def _make_hdr_video(path: Path) -> None:
+    """Create a 2s 10-bit PQ BT.2020 test video."""
+    # Draw vivid colored bars in 10-bit PQ/bt2020 so tonemapping keeps contrast and color.
+    cmd = [
+        "ffmpeg", "-nostdin", "-v", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24:duration=2",
+        "-c:v", "libx264",
+        "-pix_fmt", "yuv420p10le",
+        "-color_primaries", "bt2020",
+        "-color_trc", "smpte2084",
+        "-colorspace", "bt2020nc",
+        "-x264-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+        "-movflags", "+faststart",
+        "-an", "-y", str(path),
+    ]
+    subprocess.run(cmd, check=True)
+
+
+class InboxFrameTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="inbox-frame-")
+        self.root = Path(self._tmp.name).resolve()
+        self.state_dir = self.root / "state"
+        self.media_root = self.root / "media"
+        self.staging_dir = self.media_root / ".inbox"
+        self.project_dir = self.media_root / "trip-2026"
+        self.trash_dir = self.root / "trash"
+        for directory in (self.state_dir, self.media_root, self.staging_dir, self.project_dir, self.trash_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+
+        self._env = mock.patch.dict(os.environ, {"LOCAL_MEDIA_ROOT": str(self.media_root)})
+        self._env.start()
+
+        self.store = ProjectStore(self.state_dir)
+        self.app = StudioApplication(self.store)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.app.handler())
+        self.port = self.server.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.app.video_workflow.origin = self.base
+        self.app.server = self.server
+        self.server.desk_sessions = issue_session(self.state_dir, self.base + "/")
+        self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._thread.start()
+
+        sessions = self.server.desk_sessions
+        self.cookie = sessions.exchange(sessions.link.split("#")[1]).split(";")[0]
+        self.agent_name = "test-agent"
+        self.agent_secret = agent_token(self.state_dir, self.agent_name)
+
+        self.scan_id = "a" * 64
+        self.project = self.store.create_project(title="测试项目", local_workspace=str(self.project_dir))
+        self.project_id = self.project["id"]
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.app.review_jobs.close()
+        try:
+            self.app.video_workflow.close()
+        finally:
+            self.server.server_close()
+        self._thread.join(timeout=5)
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def _write_manifest(self, items: list[dict[str, object]], *, scan_id: str | None = None,
+                        project_dir: Path | None = None) -> str:
+        sid = scan_id or self.scan_id
+        payload = {
+            "manifest_version": 2,
+            "project_dir": str(project_dir or self.project_dir),
+            "items": items,
+        }
+        write_json_atomic(self.staging_dir / f"{sid}.json", payload, random_temp=True, cleanup="always")
+        return sid
+
+    def _make_item(self, path: Path, asset_id: str, media_type: str, *, rel: str | None = None,
+                   sha256: str | None = None, size: int | None = None) -> dict[str, object]:
+        actual_sha = sha256 or _sha256_file(path)
+        actual_size = size if size is not None else path.stat().st_size
+        return {
+            "assetId": asset_id,
+            "media_id": asset_id[:12],
+            "filename": path.name,
+            "relative_path": rel or path.name,
+            "absolute_path": str(path),
+            "media_type": media_type,
+            "sha256": actual_sha,
+            "file_signature": [0, actual_size, 0, 0],
+        }
+
+    def _get(self, path: str, *, headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], bytes]:
+        req = urllib.request.Request(self.base + path, headers=headers or {})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                raw_headers = {k.lower(): v for k, v in resp.headers.items()}
+                cache_vals = resp.headers.get_all("Cache-Control") or []
+                if cache_vals:
+                    raw_headers["cache-control-all"] = "|".join(cache_vals)
+                return resp.status, raw_headers, resp.read()
+        except urllib.error.HTTPError as err:
+            raw_headers = {k.lower(): v for k, v in err.headers.items()}
+            return err.code, raw_headers, err.read()
+
+    def _browser_headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
+        return {"Cookie": self.cookie, "Origin": self.base, **(extra or {})}
+
+    def test_auth_requires_browser_session_and_rejects_agent_token(self) -> None:
+        photo = self.project_dir / "a.jpg"
+        _make_portrait_exif_jpeg(photo)
+        asset_id = "1" * 32
+        self._write_manifest([self._make_item(photo, asset_id, "image")])
+
+        agent_headers = {"X-Desk-Agent": self.agent_name, "Authorization": f"Bearer {self.agent_secret}"}
+        bad_origin = {"Cookie": self.cookie, "Origin": "http://127.0.0.1:9999"}
+        bad_cookie = {"Cookie": "invalid=nope", "Origin": self.base}
+
+        for route in (f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320",
+                      f"/api/footage/clip/{self.scan_id}/{asset_id}"):
+            for label, hdrs in (("none", {}), ("agent", agent_headers),
+                                ("bad_origin", bad_origin), ("bad_cookie", bad_cookie),
+                                ("agent_plus_cookie", {**self._browser_headers(), **agent_headers})):
+                status, _, _ = self._get(route, headers=hdrs)
+                self.assertEqual(status, 403, f"{route} with {label} returned {status}")
+
+    def test_width_validation_and_immutable_cache_header(self) -> None:
+        photo = self.project_dir / "portrait.jpg"
+        _make_portrait_exif_jpeg(photo)
+        asset_id = "2" * 32
+        sha = _sha256_file(photo)
+        self._write_manifest([self._make_item(photo, asset_id, "image", sha256=sha)])
+
+        for bad in ("", "?w=0", "?w=500", "?w=abc", "?w=320&w=640", "?w=-320"):
+            status, _, _ = self._get(f"/api/footage/frame/{self.scan_id}/{asset_id}{bad}", headers=self._browser_headers())
+            self.assertEqual(status, 400, f"bad query {bad!r} returned {status}")
+
+        for width in (320, 640, 1280):
+            status, headers, body = self._get(
+                f"/api/footage/frame/{self.scan_id}/{asset_id}?w={width}&path=/etc/passwd",
+                headers={"Cookie": self.cookie},  # same-origin GET without Origin
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["content-type"], "image/jpeg")
+            self.assertEqual(headers["cache-control-all"], "private, max-age=31536000, immutable")
+            self.assertTrue(body.startswith(b"\xff\xd8"))
+            cached_path = self.staging_dir / "frames" / f"{sha}_{width}.jpg"
+            self.assertTrue(cached_path.is_file())
+            with Image.open(io.BytesIO(body)) as out:
+                # Portrait EXIF image must stay taller than wide.
+                self.assertGreater(out.height, out.width, f"w={width} got {out.size}")
+
+        # Second request must hit cache without calling _render_media.
+        with mock.patch("scripts.intake.inbox_frame._render_media", side_effect=AssertionError("should hit cache")):
+            status, headers, body = self._get(
+                f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320&v=2",
+                headers=self._browser_headers(),
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["cache-control-all"], "private, max-age=31536000, immutable")
+        self.assertTrue(body.startswith(b"\xff\xd8"))
+
+    def test_video_black_first_frame_selects_sharp_frame(self) -> None:
+        if not _has_ffmpeg():
+            self.skipTest("ffmpeg not installed")
+        clip = self.project_dir / "black_then_sharp.mp4"
+        _make_black_then_sharp_video(clip)
+        asset_id = "3" * 32
+        self._write_manifest([self._make_item(clip, asset_id, "video")])
+
+        status, headers, body = self._get(
+            f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["cache-control-all"], "private, max-age=31536000, immutable")
+        with Image.open(io.BytesIO(body)) as out:
+            gray = out.convert("L")
+            stat = ImageStat.Stat(gray)
+            self.assertGreater(stat.stddev[0], 50.0, f"expected sharp checkerboard, got mean={stat.mean[0]} std={stat.stddev[0]}")
+
+    def test_hdr_video_uses_tonemap_filter(self) -> None:
+        if not _has_ffmpeg():
+            self.skipTest("ffmpeg not installed")
+        clip = self.project_dir / "hdr_pq.mp4"
+        _make_hdr_video(clip)
+        probed = inbox_frame._probe_video(clip, time.monotonic() + 12.0)
+        self.assertIsNotNone(probed)
+        assert probed is not None
+        stream, _ = probed
+        vf, is_hdr = inbox_frame._video_filter(stream, 320)
+        self.assertTrue(is_hdr)
+        self.assertIn("tonemap=tonemap=mobius:desat=0", vf)
+        self.assertIn("p=bt709:t=bt709:m=bt709", vf)
+
+        asset_id = "4" * 32
+        self._write_manifest([self._make_item(clip, asset_id, "video")])
+        status, _, body = self._get(
+            f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(body.startswith(b"\xff\xd8"))
+        with Image.open(io.BytesIO(body)) as out:
+            stat = ImageStat.Stat(out.convert("L"))
+            self.assertGreater(stat.stddev[0], 20.0, f"HDR frame looks flat/washed out: {stat.mean[0]}/{stat.stddev[0]}")
+
+    def test_concurrency_capped_at_two(self) -> None:
+        items = []
+        for idx in range(4):
+            path = self.project_dir / f"img_{idx}.jpg"
+            img = Image.new("RGB", (64, 64), (idx * 50, 80, 120))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG")
+            write_bytes_atomic(path, buf.getvalue(), random_temp=True, cleanup="always")
+            items.append(self._make_item(path, f"{idx:032d}", "image"))
+        self._write_manifest(items)
+
+        lock = threading.Lock()
+        active = 0
+        max_active = 0
+
+        def slow_render(path: Path, media_type: str, width: int, deadline: float) -> bytes:
+            nonlocal active, max_active
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+            time.sleep(0.15)
+            with lock:
+                active -= 1
+            buf = io.BytesIO()
+            Image.new("RGB", (width, width), (10, 20, 30)).save(buf, format="JPEG")
+            return buf.getvalue()
+
+        results: list[Path | None] = []
+        with mock.patch("scripts.intake.inbox_frame._render_media", side_effect=slow_render):
+            threads = [
+                threading.Thread(
+                    target=lambda i=i: results.append(
+                        inbox_frame.render_frame(self.app, self.scan_id, f"{i:032d}", width=320)
+                    )
+                )
+                for i in range(4)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
+
+        self.assertEqual(len(results), 4)
+        self.assertTrue(all(isinstance(item, Path) and item.is_file() for item in results))
+        self.assertLessEqual(max_active, 2)
+
+    def test_timeout_and_corrupt_file_return_404_with_no_partial_cache(self) -> None:
+        bad_file = self.project_dir / "corrupt.jpg"
+        write_bytes_atomic(bad_file, b"not-a-valid-jpeg", random_temp=True, cleanup="always")
+        bad_id = "5" * 32
+        bad_sha = _sha256_file(bad_file)
+
+        timeout_file = self.project_dir / "slow.mp4"
+        write_bytes_atomic(timeout_file, b"\x00\x00\x00\x18ftypmp42", random_temp=True, cleanup="always")
+        timeout_id = "6" * 32
+        timeout_sha = _sha256_file(timeout_file)
+
+        self._write_manifest([
+            self._make_item(bad_file, bad_id, "image", sha256=bad_sha),
+            self._make_item(timeout_file, timeout_id, "video", sha256=timeout_sha),
+        ])
+
+        status, _, _ = self._get(
+            f"/api/footage/frame/{self.scan_id}/{bad_id}?w=320",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 404)
+        self.assertFalse((self.staging_dir / "frames" / f"{bad_sha}_320.jpg").exists())
+
+        def fake_timeout(*_args, **_kwargs):
+            raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=12)
+
+        with mock.patch("scripts.intake.inbox_frame.subprocess.run", side_effect=fake_timeout):
+            status, _, _ = self._get(
+                f"/api/footage/frame/{self.scan_id}/{timeout_id}?w=320",
+                headers=self._browser_headers(),
+            )
+        self.assertEqual(status, 404)
+        frames_dir = self.staging_dir / "frames"
+        leftovers = list(frames_dir.iterdir()) if frames_dir.exists() else []
+        self.assertEqual(leftovers, [])
+
+    def test_symlink_and_traversal_are_rejected(self) -> None:
+        outside = self.root / "secret.jpg"
+        _make_portrait_exif_jpeg(outside)
+        link = self.project_dir / "link.jpg"
+        link.symlink_to(outside)
+
+        link_id = "7" * 32
+        escape_id = "8" * 32
+        self._write_manifest([
+            self._make_item(link, link_id, "image", rel="link.jpg", sha256=_sha256_file(outside), size=outside.stat().st_size),
+            {
+                "assetId": escape_id,
+                "relative_path": "../secret.jpg",
+                "absolute_path": str(outside),
+                "media_type": "image",
+                "sha256": _sha256_file(outside),
+                "file_signature": [0, outside.stat().st_size, 0, 0],
+            },
+        ])
+
+        self.assertIsNone(inbox_frame.resolve_asset_media(self.app, self.scan_id, link_id))
+        self.assertIsNone(inbox_frame.resolve_asset_media(self.app, self.scan_id, escape_id))
+        for bad_scan, bad_asset in (("not-hex", link_id), (self.scan_id, "../etc/passwd")):
+            with self.assertRaises(ValueError):
+                inbox_frame.resolve_asset_media(self.app, bad_scan, bad_asset)
+
+        status, _, _ = self._get(
+            f"/api/footage/frame/{self.scan_id}/{link_id}?w=320",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 404)
+        status, _, _ = self._get(
+            f"/api/footage/frame/bad-scan/{link_id}?w=320",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 400)
+
+    def test_fallback_by_sha256_to_index_and_trash_and_clip_ranges(self) -> None:
+        if not _has_ffmpeg():
+            self.skipTest("ffmpeg not installed")
+        # Asset A: moved from scan path into indexed workspace location.
+        src_a = self.project_dir / "moved_a.mp4"
+        _make_black_then_sharp_video(src_a)
+        sha_a = _sha256_file(src_a)
+        size_a = src_a.stat().st_size
+        id_a = "a1" + "0" * 30
+        item_a = self._make_item(src_a, id_a, "video", sha256=sha_a, size=size_a)
+
+        moved_a = self.project_dir / "library" / "archived_a.mp4"
+        moved_a.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src_a), str(moved_a))
+
+        index, _ = upsert_asset(empty_index(), {
+            "asset_id": "asset-archived-a",
+            "title": "归档视频A",
+            "category": "broll",
+            "public_status": "internal",
+            "card_path": "cards/archived_a.asset.md",
+            "icloud_copy": None,
+            "source_project": self.project_dir.name,
+            "source_relative_path": "library/archived_a.mp4",
+            "source_sha256": sha_a,
+            "source_size": size_a,
+            "notes": "",
+            "tags": [],
+            "uses": [],
+            "cuts": [],
+        })
+        save_index(self.app.asset_index_path, index)
+
+        # Asset B: moved to trash with receipt + system-trash mapping.
+        src_b = self.project_dir / "trashed_b.jpg"
+        _make_portrait_exif_jpeg(src_b)
+        sha_b = _sha256_file(src_b)
+        size_b = src_b.stat().st_size
+        id_b = "b2" + "0" * 30
+        item_b = self._make_item(src_b, id_b, "image", sha256=sha_b, size=size_b)
+
+        trashed_b = self.trash_dir / "trashed_b.jpg"
+        shutil.move(str(src_b), str(trashed_b))
+
+        receipts_path = self.app.settings_dir / "trash-receipts" / f"{self.project_id}.json"
+        write_json_atomic(receipts_path, {
+            "schema_version": TRASH_RECEIPT_SCHEMA_VERSION,
+            "receipts": {
+                "r1": {
+                    "receipt_id": "r1",
+                    "status": "trashed",
+                    "sha256": sha_b,
+                    "content_sha256": sha_b,
+                    "trash_location_id": "macos-test-b",
+                }
+            },
+        }, random_temp=True, cleanup="always")
+        registry_path = self.app.settings_dir / "system-trash" / f"{self.project_id}.json"
+        write_json_atomic(registry_path, {
+            "schema_version": 1,
+            "locations": {"macos-test-b": str(trashed_b)},
+        }, random_temp=True, cleanup="always")
+
+        # Asset C: removed everywhere -> None / 404.
+        id_c = "c3" + "0" * 30
+        item_c = {
+            "assetId": id_c,
+            "relative_path": "gone.mp4",
+            "absolute_path": str(self.project_dir / "gone.mp4"),
+            "media_type": "video",
+            "sha256": "f" * 64,
+            "file_signature": [0, 123, 0, 0],
+        }
+
+        self._write_manifest([item_a, item_b, item_c])
+
+        # Verify fallback resolution.
+        self.assertEqual(inbox_frame.resolve_asset_media(self.app, self.scan_id, id_a), moved_a.resolve())
+        self.assertEqual(inbox_frame.resolve_asset_media(self.app, self.scan_id, id_b), trashed_b.resolve())
+        self.assertIsNone(inbox_frame.resolve_asset_media(self.app, self.scan_id, id_c))
+
+        # Frame works for both index fallback and trash fallback.
+        for aid in (id_a, id_b):
+            status, headers, body = self._get(
+                f"/api/footage/frame/{self.scan_id}/{aid}?w=320",
+                headers=self._browser_headers(),
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(body.startswith(b"\xff\xd8"))
+            self.assertEqual(headers["cache-control-all"], "private, max-age=31536000, immutable")
+
+        # Missing asset returns 404.
+        status, _, _ = self._get(
+            f"/api/footage/clip/{self.scan_id}/{id_c}",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 404)
+
+        # Clip route reuses _media(): full 200, Range 206, unsatisfiable Range 416.
+        full_bytes = moved_a.read_bytes()
+        status, headers, body = self._get(
+            f"/api/footage/clip/{self.scan_id}/{id_a}",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("accept-ranges"), "bytes")
+        self.assertEqual(body, full_bytes)
+
+        status, headers, body = self._get(
+            f"/api/footage/clip/{self.scan_id}/{id_a}",
+            headers=self._browser_headers({"Range": "bytes=0-15"}),
+        )
+        self.assertEqual(status, 206)
+        self.assertEqual(headers.get("content-range"), f"bytes 0-15/{len(full_bytes)}")
+        self.assertEqual(body, full_bytes[:16])
+
+        status, headers, _ = self._get(
+            f"/api/footage/clip/{self.scan_id}/{id_a}",
+            headers=self._browser_headers({"Range": f"bytes={len(full_bytes) + 100}-"}),
+        )
+        self.assertEqual(status, 416)
+        self.assertEqual(headers.get("content-range"), f"bytes */{len(full_bytes)}")
+
+    def _make_small_jpegs(self, count: int, prefix: str) -> list[tuple[str, Path]]:
+        entries: list[tuple[str, Path]] = []
+        items = []
+        for idx in range(count):
+            path = self.project_dir / f"{prefix}_{idx}.jpg"
+            img = Image.new("RGB", (64, 64), ((idx * 19) % 256, 100, 160))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG")
+            write_bytes_atomic(path, buf.getvalue(), random_temp=True, cleanup="always")
+            asset_id = f"{prefix}{idx:04d}"
+            entries.append((asset_id, path))
+            items.append(self._make_item(path, asset_id, "image"))
+        self._write_manifest(items)
+        return entries
+
+    def test_twelve_concurrent_frames_wait_in_queue_without_404(self) -> None:
+        entries = self._make_small_jpegs(12, "qwait")
+
+        def slow_render(path: Path, media_type: str, width: int, deadline: float) -> bytes:
+            time.sleep(0.5)
+            buf = io.BytesIO()
+            Image.new("RGB", (width, width), (20, 40, 60)).save(buf, format="JPEG")
+            return buf.getvalue()
+
+        outcomes: list[tuple[str, int, bytes]] = []
+        lock = threading.Lock()
+
+        def worker(asset_id: str) -> None:
+            status, _, body = self._get(
+                f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320",
+                headers=self._browser_headers(),
+            )
+            with lock:
+                outcomes.append((asset_id, status, body))
+
+        with mock.patch("scripts.intake.inbox_frame.FRAME_TIMEOUT_SECONDS", 1.0), \
+             mock.patch("scripts.intake.inbox_frame._render_media", side_effect=slow_render):
+            threads = [threading.Thread(target=worker, args=(aid,)) for aid, _ in entries]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=20)
+
+        self.assertEqual(len(outcomes), 12)
+        non_200 = [(aid, st) for aid, st, _ in outcomes if st != 200]
+        self.assertEqual(non_200, [], f"expected all 12 frames 200, got failures: {non_200}")
+        for _, _, body in outcomes:
+            self.assertTrue(body.startswith(b"\xff\xd8"))
+
+    def test_singleflight_same_frame_five_requests_renders_once(self) -> None:
+        entries = self._make_small_jpegs(1, "sf")
+        asset_id = entries[0][0]
+        count_lock = threading.Lock()
+        render_count = 0
+
+        def counting_render(path: Path, media_type: str, width: int, deadline: float) -> bytes:
+            nonlocal render_count
+            with count_lock:
+                render_count += 1
+            time.sleep(0.25)
+            buf = io.BytesIO()
+            Image.new("RGB", (width, width), (80, 90, 100)).save(buf, format="JPEG")
+            return buf.getvalue()
+
+        statuses: list[int] = []
+        lock = threading.Lock()
+
+        def worker() -> None:
+            status, _, body = self._get(
+                f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320",
+                headers=self._browser_headers(),
+            )
+            self.assertTrue(status != 200 or body.startswith(b"\xff\xd8"))
+            with lock:
+                statuses.append(status)
+
+        with mock.patch("scripts.intake.inbox_frame._render_media", side_effect=counting_render):
+            threads = [threading.Thread(target=worker) for _ in range(5)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=15)
+
+        self.assertEqual(statuses, [200] * 5)
+        self.assertEqual(render_count, 1)
+
+    def test_queue_timeout_returns_503_with_retry_after(self) -> None:
+        entries = self._make_small_jpegs(3, "qfull")
+        started = threading.Event()
+        entered = 0
+        entered_lock = threading.Lock()
+
+        def holding_render(path: Path, media_type: str, width: int, deadline: float) -> bytes:
+            nonlocal entered
+            with entered_lock:
+                entered += 1
+                if entered >= 2:
+                    started.set()
+            time.sleep(0.6)
+            buf = io.BytesIO()
+            Image.new("RGB", (width, width), (30, 50, 70)).save(buf, format="JPEG")
+            return buf.getvalue()
+
+        holders: list[threading.Thread] = []
+        third_result: list[tuple[int, dict[str, str]]] = []
+
+        def hold(asset_id: str) -> None:
+            self._get(f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320", headers=self._browser_headers())
+
+        with mock.patch("scripts.intake.inbox_frame.QUEUE_TIMEOUT_SECONDS", 0.15, create=True), \
+             mock.patch("scripts.intake.inbox_frame.FRAME_TIMEOUT_SECONDS", 2.0), \
+             mock.patch("scripts.intake.inbox_frame._render_media", side_effect=holding_render):
+            holders = [threading.Thread(target=hold, args=(entries[i][0],)) for i in (0, 1)]
+            for thread in holders:
+                thread.start()
+            self.assertTrue(started.wait(timeout=5))
+            status, headers, _ = self._get(
+                f"/api/footage/frame/{self.scan_id}/{entries[2][0]}?w=320",
+                headers=self._browser_headers(),
+            )
+            third_result.append((status, headers))
+            for thread in holders:
+                thread.join(timeout=10)
+
+        status, headers = third_result[0]
+        self.assertEqual(status, 503)
+        self.assertEqual(headers.get("retry-after"), "2")
+
+    def test_index_unreadable_logs_asset_id_without_absolute_path(self) -> None:
+        photo = self.project_dir / "missing_after_move.jpg"
+        _make_portrait_exif_jpeg(photo)
+        asset_id = "idxerr01"
+        sha = _sha256_file(photo)
+        size = photo.stat().st_size
+        self._write_manifest([self._make_item(photo, asset_id, "image", sha256=sha, size=size)])
+        photo.unlink()
+
+        with mock.patch.object(self.app, "load_asset_index", side_effect=RuntimeError("disk offline")), \
+             self.assertLogs("scripts.intake.inbox_frame", level="WARNING") as captured:
+            found = inbox_frame.resolve_asset_media(self.app, self.scan_id, asset_id)
+
+        self.assertIsNone(found)
+        joined = "\n".join(captured.output)
+        self.assertIn("读不到索引", joined)
+        self.assertIn(asset_id, joined)
+        self.assertNotIn(str(self.root), joined)
+
+
+if __name__ == "__main__":
+    unittest.main()

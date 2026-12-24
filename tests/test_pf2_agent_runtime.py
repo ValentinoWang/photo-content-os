@@ -15,7 +15,7 @@ adapter = native_tests.adapter
 contract = native_tests.contract
 
 
-@unittest.skipUnless(native_tests.AGENT_AVAILABLE and os.getenv('VIDEO_RENDER_PLAYWRIGHT_MODULE'), 'Requires locked Agent and pinned browser')
+@unittest.skipUnless(native_tests.AGENT_AVAILABLE and os.getenv('VIDEO_RENDER_PLAYWRIGHT_MODULE'), 'Requires mediapilot 0.3.0 Agent and pinned browser')
 class Stage5RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.f = native_tests.NativeRuntimeTests('test_native_composition_projection_and_replay')
@@ -94,7 +94,7 @@ class Stage5RuntimeTests(unittest.TestCase):
         descriptor, run_ref, inputs = self.job('job_pf2_frame', shotImageTask=task)
         try:
             output = f.runtime.create_video_shot_image(run_ref, task=task, inputs=inputs)
-        except import_module('openclaw_media.remote_client').RemoteError:
+        except import_module('mediapilot.remote_client').RemoteError:
             self.fail((f.workspace / run_ref / 'shot_image.log').read_text())
         from video_tools.video_derivatives import inspect_jpeg
         measured = inspect_jpeg(f.workspace / output['image_ref']); self.assertEqual(measured['shortEdge'], 360)
@@ -113,7 +113,7 @@ class Stage5RuntimeTests(unittest.TestCase):
         self.assertEqual(inspect_jpeg(f.workspace / image['image_ref'])['shortEdge'], 64)
         self.assertNotIn(str(f.root), json.dumps(image))
         with patch.object(f.runtime.node_registry, '_invoke', side_effect=AssertionError('Mismatched task rendered')):
-            with self.assertRaises(import_module('openclaw_media.remote_client').RemoteError):
+            with self.assertRaises(import_module('mediapilot.remote_client').RemoteError):
                 f.runtime.create_video_shot_image(run_ref, task={**task, 'shotId': '02'}, inputs=inputs)
         # Confirmed inline code can see its controlled JPEG slot, not other
         # project assets that happen to have a guessable filename.
@@ -121,7 +121,7 @@ class Stage5RuntimeTests(unittest.TestCase):
         code = '<body><img src="../../private.png"></body>'
         shots[0]['renderCode'] = {'language': 'html', 'code': code, 'contentDigest': 'sha256:' + hashlib.sha256(code.encode()).hexdigest()}
         descriptor, run_ref, inputs = self.job('job_pf2_code_private_asset', shots=shots, shotImageTask=task)
-        with self.assertRaises(import_module('openclaw_media.remote_client').RemoteError):
+        with self.assertRaises(import_module('mediapilot.remote_client').RemoteError):
             f.runtime.create_video_shot_image(run_ref, task=task, inputs=inputs)
 
     def test_revision_rejects_digest_identity_and_unselected_changes(self):

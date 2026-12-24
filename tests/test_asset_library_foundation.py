@@ -7,8 +7,12 @@ import json
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
+
+from jsonschema import Draft202012Validator
 
 from _support import load_script
 
@@ -21,6 +25,7 @@ repeat_photos = load_script("intake/select_repeat_photo_groups.py", "select_repe
 group_distribution = load_script("media_ops/distribute_group_photos_by_name.py", "distribute_group_photos")
 register_asset = load_script("intake/register_reusable_asset.py", "register_reusable_asset")
 from intake import asset_library_index  # noqa: E402
+from media import MediaIdentityError  # noqa: E402
 
 
 class RepeatPhotoSelectionTests(unittest.TestCase):
@@ -343,6 +348,201 @@ class ReusableAssetRegistrationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "media path must be inside project"):
                 register_asset.register_asset(self.args(project, outside, empty_library), apply=True)
             self.assertFalse(empty_library.exists())
+
+
+class ArchiveIndexTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.path = self.root / "index.json"
+        self.asset = {
+            "asset_id": "a" * 32, "source": "batch", "source_project": None,
+            "source_relative_path": "clips/1.mov", "source_sha256": "b" * 64,
+            "source_size": 42, "title": "第一段", "category": "录像",
+            "card_path": "cards/1.asset.md", "tags": ["夜景"], "uses": [],
+            "public_status": "待确认", "cuts": [], "icloud_copy": None, "notes": "",
+        }
+
+    def create(self, **fields):
+        index, changed = asset_library_index.upsert_asset(
+            asset_library_index.empty_index(), dict(self.asset, **fields), expectedRevision=0)
+        self.assertTrue(changed)
+        asset_library_index.save_index(self.path, index, expectedRevision=0)
+        return index
+
+    def test_no_project_versions_and_legacy_projection(self):
+        first = self.create(
+            tags=[{"category": "光线", "value": "夜景", "source": "manual"}],
+            facts="夜景", story="天黑", fit="片头", annotations=[{"text": "留"}],
+            segments=[{"startMs": 0, "endMs": 500}], thumbnails=["thumb/a.jpg"],
+            locations=[{"path": "clips/1.mov", "verified": True}],
+            processing=[{"action": "切分"}], usage={"favorites": [{}], "added": [], "used": []},
+            tier="keep", tierBy="manual", tierReason="清楚", livePhotoId="pair",
+            originalAssetId="parent", part={"no": 1, "startMs": 1000, "endMs": 2000},
+            speech=[{"startMs": 10, "endMs": 50, "text": "开场"}])
+        tag = {"category": "光线", "value": "夜景", "source": "manual"}
+        self.assertEqual(asset_library_index.query_assets(first, tags=[tag]), first["assets"])
+        self.assertEqual(asset_library_index.query_assets(first, tags=[dict(tag, source="auto")]), [])
+        second, _ = asset_library_index.upsert_asset(first, dict(self.asset, source_sha256="c" * 64))
+        asset_library_index.save_index(self.path, second, expectedRevision=1)
+        data = asset_library_index.load_index(self.path)
+        schema = json.loads((SCHEMAS / "asset-library-index.schema.json").read_text())
+        Draft202012Validator(schema).validate(data)
+        self.assertEqual(data["facets"]["tags"], [{"name": "夜景", "asset_count": 1}])
+        row, = asset_library_index.query_assets(data, tags=["夜景"])
+        self.assertEqual((row["assetId"], row["version"], row["sha256"]), ("a" * 32, 2, "c" * 64))
+        old, new = row["versions"]
+        self.assertEqual(old, first["assets"][0]["versions"][0])
+        self.assertEqual(old["speech"][0]["text"], "开场")
+        self.assertEqual(old["part"]["startMs"], 1000)
+        self.assertEqual(old["usage"]["used"], [])
+        self.assertEqual(old["tags"][0]["category"], "光线")
+        self.assertEqual(new["speech"], [])
+        self.assertEqual(row["tags"], ["夜景"])
+
+    def test_v1_alias_migration_and_unknown_nested_fields_survive_registration(self):
+        media = self.root / "clip.mov"
+        media.write_bytes(b"fixture")
+        args = ReusableAssetRegistrationTests().args(self.root, media, self.root / "library")
+        path = self.root / "library" / "index.json"
+        old_id = asset_library_index.stable_asset_id(self.root.name, media.name)
+        old = dict(self.asset, asset_id=old_id, source_project=self.root.name,
+                   source_relative_path=media.name, source_size=media.stat().st_size,
+                   source_sha256=register_asset.file_sha256(media), extra={"nested": [1]})
+        del old["source"]
+        legacy = {"schema_version": "asset_library_index_v1", "revision": 7, "asset_count": 1,
+                  "categories": [{"name": "录像", "asset_count": 1}],
+                  "tags": [{"name": "夜景", "asset_count": 1}], "uses": [], "assets": [old],
+                  "future": {"x": ["y"]}}
+        path.parent.mkdir()
+        path.write_text(json.dumps(legacy))
+        alias = {"source": self.root.name, "legacyId": old_id, "assetId": "d" * 32,
+                 "sha256": old["source_sha256"], "legacyIds": [old_id, "previous"]}
+        loaded = asset_library_index.load_index(path, aliases=[alias])
+        self.assertEqual(json.loads(path.read_text()), legacy)
+        version = loaded["assets"][0]["versions"][0]
+        self.assertEqual(version["tags"], [{"category": "free", "value": "夜景", "source": "legacy"}])
+        loaded["facets"]["tags"][0]["future"] = {"note": "保留"}
+        version["future"] = {"notes": [{"x": 42}]}
+        version["tags"][0]["future"] = True
+        asset_library_index.save_index(path, loaded, expectedRevision=7)
+        args.tags = "夜景、室外"
+        register_asset.register_asset(args, apply=True)
+        result = asset_library_index.load_index(path)
+        row = asset_library_index.get_asset(result, "previous")
+        self.assertEqual(result["asset_count"], 1)
+        self.assertEqual(result["future"], legacy["future"])
+        self.assertEqual(result["facets"]["tags"][0]["future"], {"note": "保留"})
+        self.assertEqual(row["asset_id"], alias["assetId"])
+        self.assertEqual(row["extra"], old["extra"])
+        updated, = row["versions"]
+        self.assertEqual(updated["future"], version["future"])
+        self.assertIn(version["tags"][0], updated["tags"])
+        self.assertEqual(row["tags"], ["夜景", "室外"])
+
+    def test_card_symlink_cannot_overwrite_the_index(self):
+        media = self.root / "clip.mov"
+        media.write_bytes(b"fixture")
+        library = self.root / "library"
+        args = ReusableAssetRegistrationTests().args(self.root, media, library)
+        _, card = register_asset.register_asset(args, apply=True)
+        path = library / "index.json"
+        before = path.read_bytes()
+        card.unlink()
+        card.symlink_to(path)
+        args.title = "新说明"
+        with self.assertRaises(asset_library_index.AssetIndexError):
+            register_asset.register_asset(args, apply=True)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_no_project_registration_reuses_identity(self):
+        media = self.root / "clip.mov"
+        media.write_bytes(b"fixture")
+        args = ReusableAssetRegistrationTests().args(self.root, media, self.root / "library")
+        args.project_dir = None
+        for _ in range(2):
+            register_asset.register_asset(args, apply=True)
+        index = asset_library_index.load_index(self.root / "library/index.json")
+        self.assertEqual(index["revision"], 1)
+        self.assertIsNone(index["assets"][0]["source_project"])
+
+    def test_sidecars_recover_only_a_missing_or_corrupt_index(self):
+        initial = self.create()
+        path = self.root / "batch.json"
+        asset_library_index.export_sidecar(path, initial)
+        self.assertFalse(path.stat().st_mode & 0o222)
+        current, _ = asset_library_index.upsert_asset(initial, dict(self.asset, title="新说明"))
+        asset_library_index.save_index(self.path, current, expectedRevision=1)
+        before = self.path.read_bytes()
+        with self.assertRaises(asset_library_index.AssetIndexError) as stale:
+            asset_library_index.rebuild_index(self.path, [path])
+        self.assertEqual((stale.exception.status, stale.exception.code), (409, "stale_batch"))
+        self.assertEqual(self.path.read_bytes(), before)
+        asset_library_index.export_sidecar(path, current)
+        altered = json.loads(path.read_text())
+        altered["assets"][0]["title"] = "外部修改"
+        with self.assertRaisesRegex(asset_library_index.AssetIndexError, "改过"):
+            asset_library_index.rebuild_index(self.path, [altered])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.path.unlink()
+        self.assertEqual(asset_library_index.rebuild_index(self.path, [path]), current)
+        self.assertEqual(asset_library_index.load_index(self.path), current)
+        self.path.write_text("{broken")
+        asset_library_index.rebuild_index(self.path, [path])
+        self.assertEqual(asset_library_index.load_index(self.path), current)
+
+    def test_ambiguous_frozen_identity_is_not_chosen_by_position(self):
+        aliases = [{"source": "batch", "assetId": key * 32, "legacyId": "old",
+                    "sha256": self.asset["source_sha256"]} for key in ("c", "d")]
+        with self.assertRaises(MediaIdentityError) as ambiguous:
+            asset_library_index.upsert_asset(asset_library_index.empty_index(),
+                                             dict(self.asset, asset_id="old"), aliases=aliases)
+        self.assertEqual(ambiguous.exception.code, "identity_ambiguous")
+
+    def test_independent_batches_with_the_same_filename_and_digest_recover_together(self):
+        first = self.create()
+        other = dict(self.asset, source="second", asset_id="e" * 32, card_path="cards/2.asset.md")
+        full, _ = asset_library_index.upsert_asset(first, other)
+        asset_library_index.save_index(self.path, full, expectedRevision=1)
+        snapshots = [asset_library_index.export_sidecar(self.root / f"{name}.json", full, batchId=name)
+                     for name in ("second", "batch")]
+        self.assertEqual([s["asset_count"] for s in snapshots], [1, 1])
+        self.path.unlink()
+        self.assertEqual(asset_library_index.rebuild_index(self.path, snapshots), full)
+        self.assertEqual(asset_library_index.load_index(self.path), full)
+
+    def test_bad_paths_and_ranges_never_replace_index(self):
+        data = self.create()
+        before = self.path.read_bytes()
+        for patch in ({"locations": [{"path": "../outside"}]}, {"thumbnails": ["/tmp/a"]},
+                      {"thumbnails": ["C:bad"]}, {"speech": [{"startMs": 8, "endMs": 2, "text": "话"}]}):
+            bad = deepcopy(data)
+            bad["assets"][0]["versions"][0].update(patch)
+            with self.assertRaises(asset_library_index.AssetIndexError) as invalid:
+                asset_library_index.save_index(self.path, bad, expectedRevision=1)
+            self.assertEqual((invalid.exception.status, invalid.exception.code), (422, "index_invalid"))
+            self.assertEqual(self.path.read_bytes(), before)
+
+    def test_only_one_writer_can_commit_the_same_revision(self):
+        data = self.create()
+
+        def commit(title):
+            newer, _ = asset_library_index.upsert_asset(data, dict(self.asset, title=title), expectedRevision=1)
+            try:
+                asset_library_index.save_index(self.path, newer, expectedRevision=1)
+            except asset_library_index.AssetIndexError as exc:
+                return exc.code
+            return title
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(commit, ["一", "二"]))
+        self.assertEqual(results.count("stale_batch"), 1)
+        saved = asset_library_index.load_index(self.path)
+        self.assertEqual(saved["revision"], 2)
+        self.assertIn(saved["assets"][0]["title"], results)
+        with self.assertRaises(asset_library_index.AssetIndexError):
+            asset_library_index.upsert_asset(saved, self.asset, expectedRevision=1)
 
 
 if __name__ == "__main__":

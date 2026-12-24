@@ -203,8 +203,11 @@ def test_lost_open_record_and_project_with_prior_journal_are_blocked(recovery, m
 
 
 def test_interrupted_open_is_distinct_from_explicit_open_failure(run, monkeypatch):
-    # The agent package is optional in this repository; the port only needs its error type.
-    RemoteError = pytest.importorskip("openclaw_media.remote_client").RemoteError
+    # Do not silently skip when the mediapilot 0.3.0 wheel is absent.
+    try:
+        from mediapilot.remote_client import RemoteError
+    except ModuleNotFoundError as exc:
+        pytest.fail(f"mediapilot 0.3.0 is required (run with WHEEL=1): {exc}")
 
     port = StudioSelectionPort.__new__(StudioSelectionPort)
     monkeypatch.setattr(port, "_refine_run", lambda _: run)
@@ -236,7 +239,7 @@ def test_installed_preflight_rejects_each_missing_wheel_form(wheel):
 
 def test_installed_restart_with_lost_open_record_blocks_without_rebuild(installed, world):
     from media_ops.media_project_selection import StudioSelectionPort
-    from openclaw_media.remote_client import RemoteError
+    from mediapilot.remote_client import RemoteError
 
     config = stage_fixture(world, "ok")
     assert watch(installed, config, world) == {"build": 1, "open": 1}
@@ -255,7 +258,7 @@ def test_installed_restart_with_lost_open_record_blocks_without_rebuild(installe
 
 def test_installed_lease_restart_and_lost_upload_keep_one_candidate_digest(installed, world):
     from media_ops.media_project_selection import StudioSelectionPort
-    from openclaw_media.remote_client import RemoteError
+    from mediapilot.remote_client import RemoteError
     from studio.server import StudioApplication
 
     config = stage_fixture(world, "ok")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -20,6 +21,10 @@ from llm import LLMError  # noqa: E402
 class DesktopServerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        environment = patch.dict(os.environ, LOCAL_MEDIA_ROOT=self.temp.name,
+                                 MUSIC_LIBRARY_ROOT=str(Path(self.temp.name) / "music"))
+        environment.start()
+        self.addCleanup(environment.stop)
         self.server = serve(state_dir=Path(self.temp.name) / "state", host="127.0.0.1", port=0)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -31,9 +36,91 @@ class DesktopServerTests(unittest.TestCase):
         self.thread.join(timeout=2)
         self.temp.cleanup()
 
-    def request(self, path, *, method="GET", body=None, csrf=None):
+    def test_old_writes_cannot_self_approve(self):
+        _, bootstrap = self.request("/api/bootstrap")
+        csrf = bootstrap["csrfToken"]
+        for path in ("/api/projects/delete", "/api/review/pieces/demo/jobs",
+                     "/api/review/pieces/demo/roughcut/transcriptions", "/api/projects/demo/direct/jobs",
+                     "/api/projects/demo/documents/brief/ai-patch", "/api/projects/demo/video-return"):
+            with self.subTest(path=path):
+                status, payload = self.request(path, method="POST", csrf=csrf,
+                                               body={"confirmed": True, "actor": "browser"})
+                self.assertIn(status, (403, 428))
+                self.assertIn(payload["error"]["code"], ("denied", "approval_required"))
+        for path in ("/api/settings/analysis-budget", "/api/desk/run/jobs.settle",
+                     "/api/desk/run/asks.decide", "/api/concat/return"):
+            self.assertEqual(self.request(path, method="POST", csrf=csrf, body={})[0], 403)
+
+    def test_old_special_routes_request_distinct_approval_before_starting(self):
+        _, bootstrap = self.request("/api/bootstrap")
+        csrf = bootstrap["csrfToken"]
+        _, created = self.request("/api/projects", method="POST", csrf=csrf, body={"title": "临时作品"})
+        project = created["project"]
+        ids = set()
+        for path, body in (
+            ("/api/review/pieces/demo/jobs", {"action": "start"}),
+            ("/api/review/pieces/demo/roughcut/transcriptions", {
+                "expectedRevision": 1, "selectionDigest": "a" * 64, "shot_ids": ["s1"],
+            }),
+            (f"/api/projects/{project['id']}/direct/jobs", {"expectedRevision": project["revision"]}),
+            (f"/api/projects/{project['id']}/documents/brief/ai-patch", {
+                "instruction": "改一行", "selectedBlockIds": ["brief-goal"],
+                "expectedRevision": project["revision"],
+            }),
+        ):
+            status, ask = self.request(path, method="POST", csrf=csrf, body=body)
+            self.assertEqual(status, 428, ask)
+            self.assertNotIn(ask["askId"], ids)
+            ids.add(ask["askId"])
+        _, current = self.request(f"/api/projects/{project['id']}")
+        self.assertEqual(current["project"]["revision"], project["revision"])
+
+    def test_unrestricted_roughcut_command_and_document_patch_skip_approval(self):
+        _, bootstrap = self.request("/api/bootstrap")
+        csrf = bootstrap["csrfToken"]
+        _, created = self.request("/api/projects", method="POST", csrf=csrf, body={"title": "临时作品"})
+        project = created["project"]
+        rc_status, _ = self.request(
+            "/api/review/pieces/demo/roughcut/commands", method="POST", csrf=csrf,
+            body={"command": {"type": "select_music"}},
+        )
+        self.assertNotIn(rc_status, (403, 428))
+        patch_status, _ = self.request(
+            f"/api/projects/{project['id']}/documents/brief/patch", method="POST", csrf=csrf,
+            body={
+                "selectedBlockIds": ["brief-goal"],
+                "replacements": {"brief-goal": "改一行"},
+                "expectedRevision": project["revision"],
+            },
+        )
+        self.assertEqual(patch_status, 200)
+
+    def test_job_and_session_errors_keep_status_and_code(self):
+        _, bootstrap = self.request("/api/bootstrap")
+        for op, body, expected, code in (
+            ("jobs.show", {"jobId": "missing"}, 404, "job_missing"),
+            ("asks.decide", {"actor": "browser"}, 403, "denied"),
+        ):
+            status, payload = self.request("/api/desk/run/" + op, method="POST",
+                                           body=body, csrf=bootstrap["csrfToken"])
+            self.assertEqual((status, payload["error"]["code"]), (expected, code))
+            self.assertRegex(payload["error"]["message"], "[一-龥]")
+
+    def approved_patch(self, path, *, method, body, csrf):
+        headers = {"Idempotency-Key": "patch"}
+        status, ask = self.request(path, method=method, body=body, csrf=csrf, extra=headers)
+        self.assertEqual(status, 428)
+        sessions = self.server.desk_sessions
+        cookie = sessions.exchange(sessions.link.split("#")[1]).split(";")[0]
+        status, decision = self.request("/api/desk/run/asks.decide", method="POST", csrf=csrf,
+                                        body={"askId": ask["askId"], "decision": "approve"},
+                                        extra={"Cookie": cookie, "Origin": self.base})
+        self.assertEqual(status, 200, decision)
+        return self.request(path, method=method, body=body, csrf=csrf, extra=headers)
+
+    def request(self, path, *, method="GET", body=None, csrf=None, extra=None):
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": "application/json", **(extra or {})}
         if body is not None:
             headers["Content-Type"] = "application/json"
         if csrf:
@@ -109,7 +196,7 @@ class DesktopServerTests(unittest.TestCase):
         project = created["project"]
         response_text = json.dumps({"replacements": {"brief-goal": "只改这一块"}}, ensure_ascii=False)
         with patch("llm.generate_text", return_value=response_text):
-            status, payload = self.request(
+            status, payload = self.approved_patch(
                 f"/api/projects/{project['id']}/documents/brief/ai-patch",
                 method="POST", csrf=bootstrap["csrfToken"],
                 body={
@@ -142,7 +229,7 @@ class DesktopServerTests(unittest.TestCase):
         project = created["project"]
         response_text = json.dumps({"replacements": {"brief-goal": "只改这一块"}}, ensure_ascii=False)
         with patch("llm.generate_text", return_value=response_text) as generate_text:
-            status, _ = self.request(
+            status, _ = self.approved_patch(
                 f"/api/projects/{project['id']}/documents/brief/ai-patch",
                 method="POST",
                 csrf=bootstrap["csrfToken"],
@@ -172,7 +259,7 @@ class DesktopServerTests(unittest.TestCase):
         project = created["project"]
         raw_error = "codex backend model-x failed at /private/secret/project"
         with patch("llm.generate_text", side_effect=LLMError(raw_error)):
-            status, payload = self.request(
+            status, payload = self.approved_patch(
                 f"/api/projects/{project['id']}/documents/brief/ai-patch",
                 method="POST",
                 csrf=bootstrap["csrfToken"],
@@ -242,7 +329,7 @@ class DesktopServerTests(unittest.TestCase):
 
         response_text = json.dumps({"replacements": {"brief-goal": "只改这一块"}}, ensure_ascii=False)
         with patch("llm.generate_text", return_value=response_text) as generate_text:
-            status, _ = self.request(
+            status, _ = self.approved_patch(
                 f"/api/projects/{target['id']}/documents/brief/ai-patch", method="POST", csrf=csrf,
                 body={"instruction": "只修改目标", "selectedBlockIds": ["brief-goal"], "expectedRevision": target["revision"]},
             )

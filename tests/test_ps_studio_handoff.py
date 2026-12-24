@@ -57,7 +57,7 @@ class StudioHandoffTests(unittest.TestCase):
         self.write(self.run / 'native-suggest.json', {'duration': 10, 'precision': 'word', 'auto_cut_allowed': True, 'suggestions': [
             {'type':'repetition', 'start':1, 'end':2, 'evidence_text':'重说', 'auto_cut_allowed':True},
             {'type':'repetition', 'start':3, 'end':4, 'evidence_text':'只复核', 'auto_cut_allowed':False}]})
-        self.env = patch.dict(os.environ, {'LOCAL_MEDIA_ROOT': str(self.media), 'PHOTO_STUDIO_VIDEO_WORKSPACE': str(self.media), 'PHOTO_STUDIO_VIDEO_BINDING':'', 'OPENCLAW_MEDIA_VIDEO_TOOLS_REPORT':''})
+        self.env = patch.dict(os.environ, {'LOCAL_MEDIA_ROOT': str(self.media), 'PHOTO_STUDIO_VIDEO_WORKSPACE': str(self.media), 'PHOTO_STUDIO_VIDEO_BINDING':'', 'MEDIAPILOT_VIDEO_TOOLS_REPORT':'', 'OPENCLAW_MEDIA_VIDEO_TOOLS_REPORT':''})
         self.env.start()
         self.addCleanup(self.env.stop)
 
@@ -75,7 +75,7 @@ class StudioHandoffTests(unittest.TestCase):
         editor.update(changes)
         path=self.root/'tools.json'
         self.write(path, {'editor':editor})
-        os.environ['OPENCLAW_MEDIA_VIDEO_TOOLS_REPORT']=str(path)
+        os.environ['MEDIAPILOT_VIDEO_TOOLS_REPORT']=str(path)
 
     def test_studio_url_always_identifies_the_root(self):
         for origin in ('http://127.0.0.1:8765', 'http://127.0.0.1:8765/', 'http://localhost:8765'):
@@ -118,6 +118,7 @@ class StudioHandoffTests(unittest.TestCase):
         before=self.app.store.get_project(self.project['id'])
         self.write(self.run/'handoff_manifest.json', {'private':'unchanged'})
         old=(self.run/'handoff_manifest.json').read_bytes()
+        # Legacy unsaved-preference fixture (P27: new-work Concat default is owned by B10).
         self.assertEqual(self.app.video_editor_choice(self.project['id']), {'editor':'otio_kdenlive','method':'external','revision':1})
         chosen=self.app.video_editor_choice(self.project['id'], {'editor':'openfilm','method':'external','revision':1})
         self.assertEqual(chosen, {'editor':'openfilm','method':'external','revision':2})

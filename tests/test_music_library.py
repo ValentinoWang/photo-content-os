@@ -451,3 +451,162 @@ def test_duration_difference_above_two_seconds_rejected_even_for_long_song(tmp_p
     with pytest.raises(MusicError, match='时长.*不符'):
         library.import_link('https://music.163.com/song?id=90001')
     assert library.list_tracks() == []
+
+
+def _fake_music_app(tracks=None, *, projects=None, music_error=None, egress_state='configured'):
+    from types import SimpleNamespace
+    from studio._project_paths import ProjectStoreError
+
+    track_rows = list(tracks or [])
+    project_rows = dict(projects or {})
+
+    class FakeMediaReview:
+        def tracks(self):
+            if music_error is not None:
+                raise music_error
+            return list(track_rows)
+
+        def music_payload(self):
+            return {
+                'tracks': self.tracks(),
+                'registry_version': 1,
+                'taxonomy': {'sections': [{'id': 'quiet', 'name': '安静'}], 'tag_categories': [], 'display': {}},
+            }
+
+    class FakeStore:
+        def get_project(self, project_id):
+            if project_id not in project_rows:
+                raise ProjectStoreError('project_not_found', '作品不存在')
+            return project_rows[project_id]
+
+    class FakeReviewJobs:
+        def music_settings(self):
+            if egress_state == 'raise':
+                raise MusicError('配置损坏')
+            return {'egress': {'state': egress_state}, 'account': {'state': 'absent'}}
+
+    return SimpleNamespace(
+        media_review=FakeMediaReview(),
+        store=FakeStore(),
+        review_jobs=FakeReviewJobs(),
+    )
+
+
+def test_music_picker_accepts_only_cut_and_direct_and_roundtrips():
+    from studio.desk.registry import Registry
+    from studio.desk.sessions import DeskError
+    from studio.settings.music_picker import choose_track, music_list, register, validate_return_to
+
+    track_a = {'file_sha256': 'a' * 64, 'title': '合成曲目甲', 'platform': 'qishui', 'duration_seconds': 96}
+    projects = {
+        'proj-cut': {'id': 'proj-cut', 'title': '合成作品一', 'revision': 3},
+        'proj-direct': {'id': 'proj-direct', 'title': '合成作品二', 'revision': 7},
+    }
+    app = _fake_music_app([track_a], projects=projects, egress_state='absent')
+
+    for screen, pid, rev in (('cut', 'proj-cut', 3), ('direct', 'proj-direct', 7)):
+        return_to = {'screen': screen, 'projectId': pid, 'jobId': 'job-1', 'draftKey': 'draft-1'}
+        listed = music_list(app, return_to=return_to, expected_revision=rev)
+        assert listed['tracks'] == [track_a]
+        assert listed['returnContext']['projectTitle'] == projects[pid]['title']
+        assert listed['settings']['egress']['state'] == 'absent'
+
+        picked = choose_track(app, return_to=return_to, track_id='a' * 64, expected_context=return_to, expected_revision=rev)
+        assert picked == {'trackId': 'a' * 64, 'returnTo': return_to, 'cancelled': False}
+
+        cancelled = choose_track(app, return_to=return_to, cancelled=True, expected_context=return_to, expected_revision=rev)
+        assert cancelled == {'trackId': None, 'returnTo': return_to, 'cancelled': True}
+
+    with pytest.raises(DeskError) as exc_bad_source:
+        validate_return_to({'screen': 'library', 'projectId': 'proj-cut'})
+    assert exc_bad_source.value.status == 422
+
+    with pytest.raises(DeskError) as exc_missing:
+        choose_track(app, return_to={'screen': 'cut', 'projectId': 'proj-cut'}, track_id='b' * 64)
+    assert exc_missing.value.status == 404
+    assert exc_missing.value.code == 'track_missing'
+
+    with pytest.raises(DeskError) as exc_changed:
+        choose_track(
+            app,
+            return_to={'screen': 'cut', 'projectId': 'proj-cut'},
+            expected_context={'screen': 'direct', 'projectId': 'proj-direct'},
+            track_id='a' * 64,
+        )
+    assert exc_changed.value.status == 409
+    assert exc_changed.value.code == 'context_changed'
+
+    with pytest.raises(DeskError) as exc_stale_rev:
+        choose_track(
+            app,
+            return_to={'screen': 'cut', 'projectId': 'proj-cut'},
+            expected_revision=2,
+            track_id='a' * 64,
+        )
+    assert exc_stale_rev.value.status == 409
+    assert exc_stale_rev.value.code == 'context_changed'
+
+    # Registry dispatch returns registered status codes and exact schemas.
+    registry = Registry()
+    register(registry)
+    from types import SimpleNamespace
+    ctx = SimpleNamespace(app=app)
+    status, body = registry.dispatch(ctx, 'music.list', {'returnTo': {'screen': 'cut', 'projectId': 'proj-cut'}})
+    assert status == 200 and body['ok'] is True and len(body['data']['tracks']) == 1
+    status, body = registry.dispatch(ctx, 'music.choose', {
+        'returnTo': {'screen': 'direct', 'projectId': 'proj-direct'},
+        'trackId': 'z' * 64,
+    })
+    assert status == 404 and body['error']['code'] == 'track_missing'
+    status, body = registry.dispatch(ctx, 'music.choose', {
+        'returnTo': {'screen': 'direct', 'projectId': 'missing-proj'},
+        'trackId': 'a' * 64,
+    })
+    assert status == 409 and body['error']['code'] == 'context_changed'
+
+
+def test_music_list_distinguishes_unreadable_and_denied_from_empty():
+    from studio.desk.sessions import DeskError
+    from studio.settings.music_picker import music_list
+
+    corrupt_app = _fake_music_app(music_error=MusicError('索引文件损坏'))
+    with pytest.raises(DeskError) as exc_unreadable:
+        music_list(corrupt_app)
+    assert exc_unreadable.value.status == 503
+    assert exc_unreadable.value.code == 'music_unreadable'
+
+    denied_app = _fake_music_app(music_error=PermissionError('denied'))
+    with pytest.raises(DeskError) as exc_denied:
+        music_list(denied_app)
+    assert exc_denied.value.status == 403
+    assert exc_denied.value.code == 'denied'
+
+    unreadable_settings_app = _fake_music_app(tracks=[], egress_state='raise')
+    listed = music_list(unreadable_settings_app)
+    assert listed['tracks'] == []
+    assert listed['settings']['egress']['state'] == 'unreadable'
+
+
+def test_music_page_module_has_required_blocks_and_picker_contract():
+    page = Path(__file__).resolve().parents[1] / 'studio/static/pages/music.js'
+    text = page.read_text(encoding='utf-8')
+    for block in (
+        'music-head',
+        'music-link',
+        'music-hint',
+        'music-now',
+        'music-filter',
+        'music-list',
+        'music-facts',
+    ):
+        assert f'data-design-id="{block}"' in text, block
+    assert 'export function chooseTrack' in text
+    assert 'mountBeatMap' in text
+    assert 'waveHeights' in text
+    assert '不选了，回去' in text
+    assert '给《' in text
+    assert '@media (hover:hover)' in text
+    assert 'music.list' in text and 'music.choose' in text
+    assert '/api/review/music/import' in text
+    assert '/reanalyze' in text
+

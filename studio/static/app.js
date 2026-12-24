@@ -1,4 +1,4 @@
-import {configureDesk, delayedLoading, formatTime, go, mountPage, openDialog, request, run, stateBlock} from '/ui/desk.js';
+import {bindExpired, configureDesk, delayedLoading, formatTime, go, mountPage, openDialog, reopenStudio, request, run, stateBlock} from '/ui/desk.js';
 import {flowSteps, deliveryLabel, diagnosticGroups} from '/review-common.js';
 import { createStudio } from '/review-view.js';
 import { renderHandoff, formatDuration } from '/handoff.js';
@@ -8,7 +8,7 @@ import { reconcileTrashResult } from '/trash-result.js';
 const state = { csrf: '', projects: [], project: null, settings: null, screen: 'home', wizard: 1, deleteCandidates: [], deleteError: '', deleteResultError: '', selectedDeleteNumbers: [], inboxPlan: null, inboxPlanError: '', selectedBatchId: '', assets: [], assetStatistics: null, assetError: '', selectedAsset: null, libraryView: 'grid', edlView: 'timeline', diagnostics: null, analysisBudget: null, setup: null, upstreamTasks: [], videoHandoff: null };
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]);
-const notice = (message, bad = false) => { const node = $('#toast'); node.textContent = message; node.className = `toast show${bad ? ' error' : ''}`; clearTimeout(notice.timer); notice.timer = setTimeout(() => node.className = 'toast', 2600); };
+const notice = (message, bad = false) => { if (state.sessionExpired && message === '这一页放太久了') return; const node = $('#toast'); node.textContent = message; node.className = `toast show${bad ? ' error' : ''}`; clearTimeout(notice.timer); notice.timer = setTimeout(() => node.className = 'toast', 2600); };
 function bindFormLimits(form) {
   bindLimits(form);
   const submit = form.querySelector('button:not([type]), button[type="submit"]');
@@ -41,6 +41,7 @@ async function api(path, options = {}) {
       throw new Error('策划台连不上，这台电脑上的功能照常');
     }
     if (error.state === 'offline') offline(error);
+    if (error.state === 'expired' && (activePage || state.legacyStarted)) showExpired(pendingResume);
     throw error;
   }
 }
@@ -292,6 +293,9 @@ async function loadInboxPlan() { if (!state.project?.id) { state.inboxPlan = nul
 async function loadDeleteRecommendations() { state.deleteResultError = ''; if (!state.project?.id) { state.deleteCandidates = []; state.selectedDeleteNumbers = []; state.deleteError = '先选择并连接一个项目，才能读取删除建议。'; return; } try { const response = await api(`/api/projects/${encodeURIComponent(state.project.id)}/media-delete/recommendations`, { method: 'POST', body: {} }); state.deleteCandidates = response.candidates || []; state.selectedDeleteNumbers = []; state.deleteError = ''; } catch (error) { state.deleteCandidates = []; state.selectedDeleteNumbers = []; state.deleteError = error.message; } }
 async function selectProject(id) { try { const response = await api(`/api/projects/${encodeURIComponent(id)}`); state.project = response.project; state.videoHandoff = response.videoHandoff || null; await Promise.all([loadInboxPlan(), loadDeleteRecommendations()]); showScreen('project'); renderProject(); } catch (error) { notice(error.message, true); } }
 function openProjectDialog() { openDialog($('#project-dialog')); }
+document.addEventListener('studio:open-surface', event => {
+  if (typeof event.detail === 'string') openSurface(event.detail);
+});
 document.querySelectorAll('[data-surface]').forEach(button => button.onclick = () => openSurface(button.dataset.surface));
 document.querySelectorAll('[data-close-surface]').forEach(button => button.onclick = closeSurface);
 document.querySelectorAll('[data-cancel-project]').forEach(b=>b.onclick=()=>$('#project-dialog').close());
@@ -343,21 +347,39 @@ function recover() {
   }
 }
 
+let expiredPhase = 'idle';
+let expiredOverlayTarget = null;
+let pendingResume = navigate;
+let sessionChecking = false;
+
+function setExpiredPhase(phase) {
+  expiredPhase = phase;
+  if (state.sessionExpired) updateFrame();
+}
+
+const expiredAccountLabels = {
+  idle: ['这一页放太久了', '重新打开'],
+  opened: ['已经在新标签页打开', '接着用'],
+  failed: ['没能打开', '再试一次'],
+};
+
 function updateFrame({askCount, needsAttention} = {}) {
+  const expired = !!state.sessionExpired;
   const upstream = state.settings?.upstream;
-  const connected = state.settingsError ? undefined : state.agent?.online ?? upstream?.upstream_features_available;
+  const connected = expired ? undefined : (state.settingsError ? undefined : state.agent?.online ?? upstream?.upstream_features_available);
   const paused = state.agent?.running === false;
   const name = upstream?.accountLabel || '策划台';
   account.hidden = false;
-  account.dataset.designId = connected ? 'frame-desk' : 'frame-desk-off';
-  account.classList.toggle('off', !connected);
-  $('[data-deskstate]').textContent = connected ? '策划台已连上' :
+  account.dataset.designId = expired ? 'frame-desk-expired' : connected ? 'frame-desk' : 'frame-desk-off';
+  account.classList.toggle('off', expired || !connected);
+  const [expiredState, expiredAction] = expiredAccountLabels[expiredPhase] || expiredAccountLabels.idle;
+  $('[data-deskstate]').textContent = expired ? expiredState : connected ? '策划台已连上' :
     connected === false ? '没连上' : '无法读取本机记录';
-  $('[data-deskline]').textContent = connected ? (paused ? '已暂停' : '在等新稿') :
+  $('[data-deskline]').textContent = expired ? expiredAction : connected ? (paused ? '已暂停' : '在等新稿') :
     connected === false ? '点这里重连' : '再试一次';
   $('[data-account]').textContent = name;
   $('.acct .av').textContent = name.slice(0,1);
-  $('[data-agent="stop"]').disabled = paused || !state.operations.some(item => item.op==='agent.stop');
+  $('[data-agent="stop"]').disabled = expired || paused || !state.operations.some(item => item.op==='agent.stop');
   const issues = diagnosticGroups(state.diagnostics?.checks || [],state.pieces || []).issues;
   $('#desk-todo').hidden = !(needsAttention ?? (issues.length || state.settingsError ||
     state.musicSettings?.egress?.state !== 'configured'));
@@ -368,6 +390,14 @@ function updateFrame({askCount, needsAttention} = {}) {
 }
 
 account.querySelector('summary').onclick = event => {
+  if (state.sessionExpired) {
+    event.preventDefault();
+    const btn = statusRegion.querySelector('[data-design-state="expired"] [data-state-action]');
+    if (btn) btn.click();
+    else if (expiredPhase === 'opened') tryResumeSession(pendingResume);
+    else reopenStudio().then(ok => setExpiredPhase(ok ? 'opened' : 'failed'));
+    return;
+  }
   if (account.classList.contains('off')) {
     event.preventDefault();
     if (!state.settingsError && (state.settings?.upstream || state.agent)) openSurface('login');
@@ -389,10 +419,18 @@ async function refreshAccount() {
     if (typeof settings?.upstream?.upstream_features_available !== 'boolean') throw new Error('无法读取本机记录');
     state.settings = settings;
     state.settingsError = '';
+    state.settingsErrorState = '';
+    state.sessionExpired = false;
+    expiredPhase = 'idle';
     if (state.operations.some(item => item.op === 'agent.show')) state.agent = (await run('agent.show')).data;
   } catch (error) {
     state.settingsError = error.message;
-    notice(error.message,true);
+    state.settingsErrorState = error.state || 'error';
+    if (error.state === 'expired') {
+      state.sessionExpired = true;
+    } else {
+      notice(error.message,true);
+    }
   }
   updateFrame();
 }
@@ -435,18 +473,88 @@ async function legacy(route) {
   if (location.hash.slice(1) !== hash) history.replaceState(null,'','#'+hash);
   if (!studio) {
     studio = createStudio({state,api,notice,openProjectDialog,openSurface,renderProject,renderInbox,
-      loadLibrary,loadInboxPlan,loadDeleteRecommendations,mountProjectSelections});
+      loadLibrary,loadInboxPlan,loadDeleteRecommendations,mountProjectSelections,
+      onExpired:(error, retry) => showExpired(() => { $('.topbar').hidden = false; retry(); })});
     bindNavigation();
   }
-  if (!state.legacyStarted) {
-    await studio.start();
-    state.legacyStarted = true;
-  } else studio.go(route);
+  try {
+    if (!state.legacyStarted) {
+      await studio.start();
+      state.legacyStarted = true;
+    } else studio.go(route);
+  } catch (error) {
+    if (error?.state === 'expired') return showExpired(() => legacy(route));
+    throw error;
+  }
   updateFrame();
 }
 
+function showExpired(retry) {
+  pendingResume = retry || navigate;
+  state.sessionExpired = true;
+  const activeContainer = !$('#desk-page').hidden && $('#desk-page').childElementCount ? $('#desk-page')
+    : !$('#review-screen').hidden && $('#review-screen').childElementCount ? $('#review-screen') : null;
+  if (activeContainer) {
+    expiredOverlayTarget = activeContainer;
+    activeContainer.hidden = true;
+    if (activeContainer.id === 'review-screen') $('.topbar').hidden = true;
+  } else if (!$('#review-screen').hidden) {
+    $('#review-screen').hidden = true;
+    $('.topbar').hidden = true;
+  }
+  if (!statusRegion.querySelector('[data-design-state="expired"]')) {
+    bindExpired(statusRegion, () => tryResumeSession(pendingResume), setExpiredPhase, expiredPhase);
+  }
+  updateFrame();
+}
+
+async function tryResumeSession(retry) {
+  if (!state.sessionExpired || sessionChecking) return false;
+  if (document.visibilityState === 'hidden') return false;
+  sessionChecking = true;
+  try {
+    const res = await request('/api/settings', {timeout: 3000});
+    const settings = res.settings;
+    if (typeof settings?.upstream?.upstream_features_available !== 'boolean') return false;
+    state.settings = settings;
+    state.settingsError = '';
+    state.settingsErrorState = '';
+    state.sessionExpired = false;
+    expiredPhase = 'idle';
+    if (!state.analysisBudget) {
+      try { state.analysisBudget = (await request('/api/settings/analysis-budget', {timeout: 3000})).analysisBudget; } catch { /* ignore */ }
+    }
+    if (state.operations?.some(item => item.op === 'agent.show')) {
+      try { state.agent = (await run('agent.show')).data; } catch { /* ignore */ }
+    }
+    statusRegion.replaceChildren();
+    if (expiredOverlayTarget) {
+      const target = expiredOverlayTarget;
+      expiredOverlayTarget = null;
+      target.hidden = false;
+      if (target.id === 'review-screen') $('.topbar').hidden = false;
+    } else if (typeof retry === 'function') {
+      retry();
+    }
+    updateFrame();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    sessionChecking = false;
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') tryResumeSession(pendingResume);
+});
+window.addEventListener('focus', () => {
+  tryResumeSession(pendingResume);
+});
+
 function showFailure(error, retry) {
   if (error.state === 'offline') return offline(error);
+  if (error.state === 'expired') return showExpired(retry);
   statusRegion.innerHTML = stateBlock(error.state || 'error');
   const button = statusRegion.querySelector('button');
   if (button) button.onclick = error.state==='denied' ? () => go('settings') : retry;
@@ -456,6 +564,8 @@ function navigate(event) {
   // The legacy renderer also listens for hashchange. Only one renderer owns a route.
   event?.stopImmediatePropagation();
   activePage?.dispose();
+  expiredOverlayTarget = null;
+  pendingResume = navigate;
   const route = routeFromLocation();
   const screen = route.view;
   const projectId = route.projectId ?? route.piece;
@@ -504,6 +614,7 @@ async function bootstrap() {
       const result = results[index];
       if (field==='tasks') state.taskError = result.status==='rejected';
       if (result.status==='fulfilled') state[field==='tasks'?'upstreamTasks':field] = result.value[field];
+      else if (result.reason?.state === 'expired') state.sessionExpired = true;
       else notice(result.reason.message,true);
     }
     const order = ['storage_location','runtime_environment','editor','account_device'];

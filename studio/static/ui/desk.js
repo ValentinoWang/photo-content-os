@@ -1,21 +1,20 @@
-import {flowSteps, glyph} from '/review-common.js';
+import {flowSteps, formatTime, glyph} from '/review-common.js';
+import {reopenStudio, withApproval} from '/ui/approval.js';
+export {formatTime};
+export {reopenStudio};
 
 const screens = new Set('home inbox projects files mend shots cut edit film script board plan relay direct library music settings'.split(' '));
 const extensions = new Set(('home-asks settings-device settings-places inbox-names inbox-archive inbox-target ' +
+  'inbox-tiers inbox-long library-said library-where settings-speech ' +
   'inbox-rename inbox-copies files-storage library-tags library-segments library-topics direct-film film-submit relay-open relay-first').split(' '));
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const messages = {
   timeout:'等了太久，没读到结果', invalid:'服务返回的内容读不到', error:'这次没读到，请再试一次',
-  denied:'请先在这台电脑上允许访问', offline:'制作台停了。填过的都还在，重新打开就接着用。',
+  denied:'请先在这台电脑上允许访问', expired:'这一页放太久了', offline:'制作台停了。填过的都还在，重新打开就接着用。',
   upstream:'策划台连不上，这台电脑上的功能照常', conflict:'内容有变化，请重新读取后再试',
   loading:'读取中', empty:'还没有内容', filtered:'没有符合条件的结果',
 };
-export function formatTime(value, options = {}) {
-  const date = new Date(value);
-  if (value == null || value === '' || Number.isNaN(date.valueOf())) return '时间未知';
-  return date.toLocaleString('zh-CN', {hourCycle:'h23', ...options});
-}
 
 function failure(state, status = 0, code = state) {
   return Object.assign(new Error(messages[state]), {state, status, code});
@@ -31,36 +30,62 @@ export function configureDesk(token, catalog) {
   operations = new Map(catalog.map(spec => [spec.op, spec]));
 }
 
-export async function request(path, {timeout = 15000, key, revision, ...options} = {}) {
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  options.signal?.throwIfAborted();
-  options.signal?.addEventListener('abort', abort, {once:true});
-  const timer = setTimeout(abort, timeout);
+export async function request(path, {timeout = 15000, key, revision, skipApproval = false, ...options} = {}) {
+  const method = String(options.method || 'GET').toUpperCase();
+  const isWrite = method !== 'GET' && method !== 'HEAD';
+  const bodyIsObject = options.body != null && typeof options.body !== 'string';
+  const serializedBody = bodyIsObject ? JSON.stringify(options.body) : options.body;
+  const bodyVersion = bodyIsObject ? (options.body.expectedRevision ?? options.body.revision ?? revision) : revision;
+  const baseKey = key ?? (bodyIsObject ? options.body.key : undefined);
+
+  const sendOnce = async idemKey => {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    options.signal?.throwIfAborted();
+    options.signal?.addEventListener('abort', abort, {once:true});
+    const timer = setTimeout(abort, timeout);
+    try {
+      const headers = new Headers(options.headers);
+      headers.set('Accept', 'application/json');
+      if (isWrite) {
+        headers.set('X-Content-OS-CSRF', csrf);
+        headers.set('Idempotency-Key', idemKey);
+        if (bodyVersion != null) headers.set('X-Project-Revision', String(bodyVersion));
+      }
+      if (bodyIsObject) headers.set('Content-Type', 'application/json');
+      return await fetch(path, {...options, body: serializedBody, mode:'same-origin', credentials:'same-origin',
+        headers, signal:controller.signal});
+    } catch (error) {
+      if (options.signal?.aborted) throw options.signal.reason;
+      if (controller.signal.aborted) throw failure('timeout');
+      throw failure('offline');
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', abort);
+    }
+  };
+
   try {
-    const headers = new Headers(options.headers);
-    headers.set('Accept', 'application/json');
-    if (options.method && options.method !== 'GET') {
-      headers.set('X-Content-OS-CSRF', csrf);
-      headers.set('Idempotency-Key', key ?? options.body?.key ?? crypto.randomUUID());
-      const version = options.body?.expectedRevision ?? options.body?.revision ?? revision;
-      if (version != null) headers.set('X-Project-Revision', String(version));
-    }
-    if (options.body && typeof options.body !== 'string') {
-      headers.set('Content-Type', 'application/json');
-      options.body = JSON.stringify(options.body);
-    }
-    const response = await fetch(path, {...options, mode:'same-origin', credentials:'same-origin',
-      headers, signal:controller.signal});
+    const useApproval = isWrite && !skipApproval && !path.endsWith('/asks.decide');
+    const response = useApproval
+      ? await withApproval(sendOnce, {csrf, key: baseKey})
+      : await sendOnce(baseKey ?? crypto.randomUUID());
     const payload = await response.json().catch(error => {
-      if (controller.signal.aborted) throw error;
+      if (options.signal?.aborted) throw error;
       if (response.ok) throw failure('invalid', response.status);
       return null;
     });
     if (!response.ok || payload?.ok === false) {
       const code = payload?.error?.code;
       const status = response.status;
-      if (status === 403) throw failure('denied', status, code);
+      if (status === 403) {
+        if (code === 'browser_required' || code === 'denied') {
+          throw failure('expired', status, code);
+        }
+        const error = failure('denied', status, code);
+        if (code === 'folder_denied') error.folder = payload.error;
+        throw error;
+      }
       if (status === 409) throw failure('conflict', status, code);
       if (['agent_unavailable','device_offline','upstream_unavailable'].includes(code)) {
         throw failure('upstream', status, code);
@@ -72,12 +97,9 @@ export async function request(path, {timeout = 15000, key, revision, ...options}
     return payload;
   } catch (error) {
     if (options.signal?.aborted) throw options.signal.reason;
-    if (controller.signal.aborted) throw failure('timeout');
-    if (error.state) throw error;
+    if (error?.state) throw error;
+    if (error?.code === 'cancelled') throw Object.assign(error, {state: 'cancelled'});
     throw failure('offline');
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener('abort', abort);
   }
 }
 
@@ -126,27 +148,60 @@ const pageCopy = {
   settings:[null,null,'这一项没读到，别的设置照常能改'],
 };
 
+const expiredCopy = {
+  idle: ['这一页放太久了', '重新打开就能接着用，填过的都还在', 'reopen', '重新打开'],
+  opened: ['已经在新标签页打开，这一页也能接着用', '', 'continue', '接着用'],
+  failed: ['没能打开', '请从电脑上的制作台图标重新进', 'reopen', '再试一次'],
+};
+
 export function stateBlock(state, options = {}) {
   const [empty, next, unreadable] = pageCopy[options.screen] || [];
   const {title, detail, filter, lastSuccess, seconds=0, stoppable, action, label} = options;
   const loading = state === 'loading';
-  const icon = {denied:'lock',empty:'inbox',filtered:'split',offline:'link',loading:'wave'}[state] || 'alert';
+  const icon = {denied:'lock',expired:'lock',empty:'inbox',filtered:'split',offline:'link',loading:'wave'}[state] || 'alert';
   const description = state === 'filtered' ? `没有符合“${filter}”的结果` :
     loading && seconds >= 4 ? `还在读，已经 ${seconds} 秒` : title || (state==='empty' && empty) ||
       (state==='error' && unreadable) || messages[state] || messages.error;
+  const detailText = detail === undefined && state === 'expired' ? expiredCopy.idle[1] : detail;
   const buttons = {
     loading:stoppable ? ['stop','停下'] : [], filtered:['clear','清掉条件'],
     empty:[action || 'continue',label || next], denied:[action || 'settings',label || '设置与诊断'],
+    expired:[action || expiredCopy.idle[2], label || expiredCopy.idle[3]],
     offline:[], upstream:[],
   };
   const [verb, text] = buttons[state] || ['retry','再试一次'];
   const skeleton = loading ? '<div class="desk-skeleton" aria-hidden="true"><i></i><i></i><i></i></div>' : '';
   return `<div class="desk-state" data-design-state="${escape(state)}" role="${icon==='alert'?'alert':'status'}">
     ${skeleton}${glyph(icon)}<strong class="ty-body">${escape(description)}</strong>
-    ${detail ? `<p class="ty-note">${escape(detail)}</p>` : ''}
+    ${detailText ? `<p class="ty-note">${escape(detailText)}</p>` : ''}
     ${lastSuccess ? `<p class="ty-note">这是 ${escape(lastSuccess)} 读到的</p>` : ''}
     ${text ? `<button type="button" class="btn" data-state-action="${escape(verb)}">${escape(text)}</button>` : ''}
   </div>`;
+}
+
+export function bindExpired(host, onResume, onPhase, initialPhase = 'idle') {
+  let busy = false;
+  const paint = phase => {
+    const [title, detail, action, label] = expiredCopy[phase] || expiredCopy.idle;
+    host.innerHTML = stateBlock('expired', {title, detail, action, label});
+    onPhase?.(phase);
+    const button = host.querySelector('[data-state-action]');
+    if (!button) return;
+    if (action === 'continue') {
+      button.onclick = () => onResume?.();
+      return;
+    }
+    button.onclick = async () => {
+      if (busy) return;
+      busy = true;
+      button.disabled = true;
+      const ok = await reopenStudio();
+      busy = false;
+      paint(ok ? 'opened' : 'failed');
+    };
+  };
+  paint(initialPhase);
+  return paint;
 }
 
 export const stepbar = steps => flowSteps(steps.map(s => ({...s,title:escape(s.title),note:escape(s.note)})));
@@ -281,7 +336,7 @@ export function mountPage(screen, context) {
       if (combined.aborted) return;
       stop();
       const state = error.state || 'error';
-      if (state === 'offline') return onFailure(error);
+      if (state === 'offline' || state === 'expired') return onFailure(error);
       host.innerHTML = block(state, {...options,lastSuccess:current.time});
       const button = host.querySelector('[data-state-action]');
       if (button) button.onclick = state==='denied' ? options.allow || (() => go('settings')) :
@@ -319,7 +374,7 @@ export function mountPage(screen, context) {
           return await run(op,args,{revision:source.revision,...options,
             signal:options?.signal ? AbortSignal.any([signal,options.signal]) : signal});
         } catch (error) {
-          if (!signal.aborted && error.state === 'offline') onFailure(error);
+          if (!signal.aborted && (error.state === 'offline' || error.state === 'expired')) onFailure(error);
           throw error;
         }
       };
@@ -336,9 +391,9 @@ export function mountPage(screen, context) {
       const mounted = await page.mount(ctx);
       onDispose(mounted);
       signal.throwIfAborted();
+      stop();
       await mountSlots(ctx);
       signal.throwIfAborted();
-      stop();
       handle.state = mounted?.state ?? 'ready';
       handle.data = mounted?.data;
     } catch (error) {

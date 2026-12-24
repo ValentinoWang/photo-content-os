@@ -1,10 +1,19 @@
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import jsonschema
+from PIL import Image
 
 from _support import load_script
 
@@ -28,7 +37,284 @@ def item(media_id, captured_at, latitude, longitude, **extra):
     }
 
 
+def scan_fixture(tmp):
+    from studio.desk.registry import Registry
+    from studio.routes import footage
+    from studio.settings.folders import pick_folder
+    card = Path(tmp)/"card"
+    card.mkdir()
+    for n in range(3):
+        Image.new("RGB", (10, 10), (n, 0, 0)).save(card/f"{n}.png")
+    ctx = SimpleNamespace(app=SimpleNamespace(store=SimpleNamespace(state_dir=Path(tmp)/"state")))
+    registry = Registry()
+    footage.register(registry)
+    return ctx, registry, card, pick_folder(ctx.app, str(card))["folderRef"]
+
+
+def scan_call(registry, ctx, op, **args):
+    status, body = registry.dispatch(ctx, op, args)
+    assert status == 200, body
+    return body["data"]
+
+
+def launch(registry, ctx, ref):
+    status, body = registry.dispatch(ctx, "footage.add", {"folderRef": ref})
+    assert status == 202 and body["data"]["resumable"], body
+    return body["data"]
+
+
+def wait_for_scan(ctx, job, expected):
+    from studio.desk.jobs import show_job
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        view = show_job(ctx.app, job["jobId"])
+        if view["state"] not in ("queued", "running", "stopping"):
+            assert view["state"] == expected, view
+            return view
+        time.sleep(.01)
+    raise AssertionError("scan did not finish")
+
+
+def scan_result(registry, ctx, job, expected="done"):
+    wait_for_scan(ctx, job, expected)
+    return scan_call(registry, ctx, "footage.list", jobId=job["jobId"])
+
+
 class InboxBatchPlannerTests(unittest.TestCase):
+    def test_local_clock_without_location_and_no_disk_date(self):
+        rows = [
+            item("local", None, None, None, captured_local="2026-05-14T18:10:00",
+                 timeSource="exif_local", media_type="image"),
+            item("aware", "2026-05-14T18:11:00-04:00", None, None, media_type="image"),
+            item("copied", None, None, None, created_at="2026-05-14T18:12:00Z", media_type="image"),
+        ]
+        plan = planner.plan_batches({"manifest_version": 2, "items": rows}, manifest_sha256="a"*64)
+        self.assertEqual([b["media_ids"] for b in plan["batches"]], [["local", "aware"]])
+        self.assertEqual(plan["batches"][0]["captured_at_start"], "2026-05-14T18:10:00")
+        self.assertEqual([p["media_ids"] for p in plan["pending_items"]], [["copied"]])
+        self.assertNotIn("gps_latitude", json.dumps(plan))
+        jsonschema.validate(plan, json.loads((ROOT/"schemas/inbox-batch-plan.schema.json").read_text()),
+                            format_checker=jsonschema.FormatChecker())
+
+    def test_grant_picker_drop_notes_cancel_and_external_source(self):
+        from studio.desk.registry import Registry
+        from studio.routes import footage
+        from studio.settings import folders
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LOCAL_MEDIA_ROOT": tmp+"/media"}):
+            card = Path(tmp)/"存储卡"
+            card.mkdir()
+            tags = Image.Exif()
+            tags[36867] = "2026:05:14 18:10:00"
+            for name in ("1.jpg", "2.jpg"):
+                Image.new("RGB", (16, 12), "blue").save(card/name, exif=tags)
+            Image.new("RGB", (8, 8)).save(card/"undated.jpg")
+            (card/".waiting.jpg.icloud").touch()
+            (card/"link.jpg").symlink_to(card/"1.jpg")
+            def snapshot():
+                return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in card.iterdir()}
+            before = snapshot()
+            ctx = SimpleNamespace(app=SimpleNamespace(store=SimpleNamespace(state_dir=Path(tmp)/"state")))
+            registry = Registry()
+            footage.register(registry)
+            with patch.object(folders, "_choose_directory", return_value=None):
+                self.assertEqual(folders.pick_folder(ctx.app), {"cancelled": True})
+            self.assertFalse((Path(tmp)/"media").exists())
+            self.assertEqual(registry.dispatch(ctx, "footage.add", {"folderRef": str(card)})[0], 403)
+            with patch.object(folders, "_choose_directory", return_value=card):
+                grant = folders.pick_folder(ctx.app)["folderRef"]
+            def invoke(op, ref, **changes):
+                if op == "footage.add" and not changes:
+                    return scan_result(registry, ctx, launch(registry, ctx, ref))
+                status, body = registry.dispatch(ctx, op, {"folderRef": ref, **changes})
+                self.assertEqual(status, 200, body.get("error"))
+                return body["data"]
+            initial = launch(registry, ctx, grant)
+            self.assertEqual(wait_for_scan(ctx, initial, "done")["step"], "看过 3 个，共 3 个")
+            data = scan_result(registry, ctx, initial)
+            dropped = folders.pick_folder(ctx.app, str(card))["folderRef"]
+            self.assertEqual(data, invoke("footage.add", dropped))
+            self.assertNotIn(tmp, json.dumps(data))
+            self.assertNotIn("gps_", json.dumps(data))
+            self.assertEqual(data["sourceLabel"], "存储卡")
+            self.assertEqual(data["counts"]["total"], 3)
+            self.assertEqual(data["counts"]["placeholders"], 1)
+            batch, = data["batches"]
+            self.assertEqual(len(set(batch["members"])), 2)
+            self.assertTrue(batch["thumbnails"][0].startswith("data:image/jpeg;base64,"))
+            self.assertEqual(len(data["pending"]), 1)
+            invoke("footage.add", grant, batchId=batch["id"], placeOrEvent="山路", note="保留开头")
+            again = invoke("footage.list", dropped)
+            self.assertEqual(again["batches"][0]["place"], "山路")
+            self.assertEqual(again["batches"][0]["note"], "保留开头")
+            self.assertIn("山路", again["places"])
+            dated = invoke("footage.add", grant, batchId=data["pending"][0]["id"], capturedDate="2026-05-13")
+            self.assertEqual(dated["pending"], [])
+            self.assertEqual(dated["batches"][0]["start"][:10], "2026-05-13")
+            self.assertEqual(invoke("footage.add", dropped), dated)
+            self.assertEqual(before, snapshot())
+            cloud = Path(tmp)/"cloud"
+            cloud.mkdir()
+            (cloud/".unread.jpg.icloud").touch()
+            ref = folders.pick_folder(ctx.app, str(cloud))["folderRef"]
+            job = launch(registry, ctx, ref)
+            wait_for_scan(ctx, job, "failed")
+            status, body = registry.dispatch(ctx, "footage.list", {"jobId": job["jobId"]})
+            self.assertEqual((status, body["error"]["code"]), (422, "placeholder"))
+
+    def test_slow_scan_survives_grant_expiry_and_concurrent_edit(self):
+        from studio.settings import folders
+        from media_ops import scan_media_manifest as scanner
+        from studio.inbox_manifest import scan_folder
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LOCAL_MEDIA_ROOT": tmp+"/media"}):
+            ctx, registry, card, ref = scan_fixture(tmp)
+            first = scan_folder(ctx.app, ref)
+            batch = first["pending"][0]
+            Image.new("RGB", (10, 10)).save(card/"last.png")
+            started, finish = threading.Event(), threading.Event()
+            advance, advanced = threading.Event(), threading.Event()
+            original = scanner.media_identity
+            clock = time.monotonic()
+
+            def slow(path, source, *, progress):
+                progress(12)
+                started.set()
+                if not advance.wait(5):
+                    raise TimeoutError()
+                progress(45)
+                advanced.set()
+                if not finish.wait(5):
+                    raise TimeoutError()
+                return original(path, source)
+
+            with (patch.object(scanner, "media_identity", side_effect=slow) as called,
+                  patch.object(folders, "monotonic", side_effect=lambda: clock),
+                  patch("studio.inbox_manifest.monotonic", side_effect=lambda: clock)):
+                job = launch(registry, ctx, ref)
+                try:
+                    self.assertTrue(started.wait(2))
+                    self.assertEqual(launch(registry, ctx, ref)["jobId"], job["jobId"])
+                    view = scan_call(registry, ctx, "footage.job", jobId=job["jobId"], action="show")
+                    self.assertIn("看过 3 个，共 4 个", view["step"])
+                    self.assertIn("%", view["step"])
+                    changed = scan_call(registry, ctx, "footage.add", folderRef=ref,
+                                        batchId=batch["id"], placeOrEvent="山路")
+                    self.assertIn("山路", changed["places"])
+                    clock += 301
+                    advance.set()
+                    self.assertTrue(advanced.wait(2))
+                    later = scan_call(registry, ctx, "footage.job", jobId=job["jobId"], action="show")
+                    self.assertNotEqual(view["step"], later["step"])
+                    with self.assertRaises(folders.FolderError):
+                        folders.resolve_folder(ctx.app, ref)
+                finally:
+                    advance.set()
+                    finish.set()
+                result = scan_result(registry, ctx, job)
+                self.assertEqual(called.call_count, 1)
+                self.assertEqual(result["counts"]["files"], 4)
+                self.assertEqual(next(b for b in result["pending"] if b["id"] == batch["id"])["place"], "山路")
+
+    def test_stop_keeps_partial_batches_and_resume_reuses_fingerprints(self):
+        from media_ops import scan_media_manifest as scanner
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LOCAL_MEDIA_ROOT": tmp+"/media"}):
+            ctx, registry, card, ref = scan_fixture(tmp)
+            started, finish = threading.Event(), threading.Event()
+            original = scanner.media_identity
+            seen = []
+
+            def slow(path, source, *, progress):
+                if path.name == "1.png" and not finish.is_set():
+                    started.set()
+                    finish.wait(5)
+                    progress(5)
+                seen.append(path.name)
+                return original(path, source)
+
+            with patch.object(scanner, "media_identity", side_effect=slow):
+                job = launch(registry, ctx, ref)
+                try:
+                    self.assertTrue(started.wait(2))
+                    scan_call(registry, ctx, "footage.job", action="stop", jobId=job["jobId"])
+                finally:
+                    finish.set()
+                partial = scan_result(registry, ctx, job, "stopped")
+                self.assertEqual(partial["counts"]["files"], 1)
+                self.assertTrue(partial["counts"]["incomplete"])
+                resumed = scan_call(registry, ctx, "footage.job", action="resume", jobId=job["jobId"])
+                self.assertEqual(resumed["jobId"], job["jobId"])
+                self.assertEqual(scan_result(registry, ctx, resumed)["counts"]["files"], 3)
+                self.assertEqual(seen, ["0.png", "1.png", "2.png"])
+                Image.new("RGB", (16, 16), "red").save(card/"0.png")
+                scan_result(registry, ctx, launch(registry, ctx, ref))
+                self.assertEqual(seen, ["0.png", "1.png", "2.png", "0.png"])
+
+    def test_restart_during_hash_uses_durable_checkpoint(self):
+        from media_ops import scan_media_manifest as scanner
+        from studio.desk.jobs import show_job, resume_job
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LOCAL_MEDIA_ROOT": tmp+"/media"}):
+            ctx, registry, card, ref = scan_fixture(tmp)
+            # Kill the host before the worker can publish a partial manifest or terminal receipt.
+            pid = os.fork()
+            if pid == 0:
+                original = scanner.media_identity
+
+                def crash(path, source, **kwargs):
+                    if path.name == "1.png":
+                        os._exit(37)
+                    return original(path, source, **kwargs)
+
+                with patch.object(scanner, "media_identity", side_effect=crash):
+                    launch(registry, ctx, ref)
+                    threading.Event().wait(5)
+                os._exit(38)
+            self.assertEqual(os.waitpid(pid, 0)[1], 37 << 8)
+            app = SimpleNamespace(store=ctx.app.store)
+            receipt, = (app.store.state_dir/"desk-jobs").glob("*.json")
+            self.assertEqual(show_job(app, receipt.stem)["state"], "interrupted")
+            with patch.object(scanner, "media_identity", wraps=scanner.media_identity) as called:
+                job = resume_job(app, receipt.stem)
+                data = scan_result(registry, SimpleNamespace(app=app), job)
+                self.assertEqual(data["counts"]["files"], 3)
+                self.assertEqual([c.args[0].name for c in called.call_args_list], ["1.png", "2.png"])
+
+    def test_interrupted_card_resumes_only_unread_files(self):
+        from studio.inbox_manifest import scan_folder
+        from studio.settings.folders import pick_folder
+        from media_ops import scan_media_manifest as scanner
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LOCAL_MEDIA_ROOT": tmp+"/media"}):
+            root = Path(tmp)/"card"
+            root.mkdir()
+            for n in range(3):
+                Image.new("RGB", (12, 12), (n, 0, 0)).save(root/f"{n}.png")
+            app = SimpleNamespace(store=SimpleNamespace(state_dir=Path(tmp)/"state"))
+            grant = pick_folder(app, str(root))["folderRef"]
+            identity = scanner.media_identity
+
+            def unplugged(path, source):
+                if path.name != "0.png":
+                    raise FileNotFoundError(2, "missing")
+                return identity(path, source)
+
+            with patch.object(scanner, "media_identity", side_effect=unplugged):
+                partial = scan_folder(app, grant)
+            self.assertEqual(partial["counts"]["disconnected"], 2)
+            self.assertEqual(partial["counts"]["total"], 1)
+            with patch.object(scanner, "media_identity", wraps=identity) as called:
+                again = scan_folder(app, grant)
+            self.assertEqual(called.call_count, 2)
+            self.assertEqual(again["counts"]["total"], 3)
+            self.assertEqual(again["counts"]["disconnected"], 0)
+            self.assertIn(partial["pending"][0]["id"], [b["id"] for b in again["pending"]])
+
+    def test_old_video_provenance_and_user_correction(self):
+        disk = {"media_type": "video", "created_at": "2026-05-10T09:12:00Z"}
+        self.assertIsNone(planner.item_captured_at(disk))
+        old = dict(disk, video_codec="h264", avg_frame_rate="25/1")
+        self.assertEqual(planner.item_captured_at(old).isoformat(), "2026-05-10T09:12:00+00:00")
+        old.update(captured_local="2026-05-09T13:43:00", timeSource="manual")
+        self.assertEqual(planner.item_captured_at(old).isoformat(), "2026-05-09T13:43:00")
+
     def test_splits_events_by_time_and_distance_and_counts_sources(self):
         manifest = {
             "manifest_version": 2,
@@ -73,9 +359,9 @@ class InboxBatchPlannerTests(unittest.TestCase):
             ],
         }
         plan = planner.plan_batches(manifest, manifest_sha256="c" * 64)
-        self.assertEqual([["valid"]], [batch["media_ids"] for batch in plan["batches"]])
+        self.assertEqual([["no-gps", "valid"]], [batch["media_ids"] for batch in plan["batches"]])
         self.assertEqual(
-            {"media:no-time": ["missing_captured_at"], "media:no-gps": ["missing_gps"]},
+            {"media:no-time": ["missing_captured_at"]},
             {entry["unit_id"]: entry["reasons"] for entry in plan["pending_items"]},
         )
 
@@ -107,6 +393,165 @@ class InboxBatchPlannerTests(unittest.TestCase):
             plan = json.loads(output_path.read_text(encoding="utf-8"))
             self.assertEqual(f"sha256:{hashlib.sha256(raw).hexdigest()}", plan["input_manifest"]["manifest_sha256"])
             self.assertEqual([manifest_path, output_path], sorted(root.rglob("*.json")))
+
+    @unittest.skipUnless(os.environ.get("PLAYWRIGHT_MODULE"), "需要开发机浏览器")
+    def test_browser_import_edit_readback_and_recovery(self):
+        from scripts.qa.capture_nfd_gallery import _resolve_browser_executable, _resolve_node_and_playwright
+        try:
+            node, module = _resolve_node_and_playwright()
+        except RuntimeError:
+            # A prepared worker may expose its installation through NODE_PATH instead.
+            node, module = shutil.which("node") or "node", ""
+        browser = _resolve_browser_executable() or shutil.which("chromium") or shutil.which("google-chrome")
+        test = r"""
+import {readFile, mkdir} from 'node:fs/promises';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url);
+const runtime=process.argv[1] ? await import(process.argv[1]) : require('playwright');
+const {chromium}=runtime.default || runtime;
+const dir = join(homedir(), '.photo-content-os/evidence/pdesk-solid-f01');
+await mkdir(dir,{recursive:true});
+const browser = await chromium.launch({executablePath:process.argv[2] || undefined});
+try {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror',e=>errors.push(e.message));
+  let mode, fixture, drops;
+  await page.route('**/*', async route=>{
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (path==='/') return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/typography-tokens.css">'+
+      '<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/workflow.css">'+
+      '<link rel="stylesheet" href="/review.css"><div id="offline" hidden></div><div id="status"></div><main id="desk-page"></main>'});
+    const ok = data=>route.fulfill({json:{ok:true,data}});
+    if (path.startsWith('/api/desk/run/')) {
+      const args = req.postDataJSON();
+      if (path.endsWith('works.list')) return ok({works:[]});
+      if (path.endsWith('folders.pick')) {
+        if (args.droppedPath) drops.push(args.droppedPath);
+        return ok(mode==='cancel'?{cancelled:true}:{folderRef:'synthetic'});
+      }
+      if (path.endsWith('footage.job')) {
+        assert.equal(args.jobId,'reading');
+        if (args.action==='stop') mode='stopped';
+        if (args.action==='resume') mode='ready';
+        return ok({jobId:'reading',state:mode==='loading'?'running':mode==='stopped'?'stopped':'done',
+          step:'看过 2 个，共 4 个，这个文件已读 50%（512 MB）'});
+      }
+      if (path.endsWith('footage.list')) {
+        assert.equal(args.jobId,'reading');
+        return ok(mode==='stopped'?{...fixture,counts:{...fixture.counts,incomplete:true}}:fixture);
+      }
+      if (mode==='denied') return route.fulfill({status:403,json:{ok:false,error:{code:'folder_denied',message:'没有读取文件夹的权限'}}});
+      if (mode==='offline') return route.abort();
+      if (mode==='error') return ok({});
+      if (args.batchId) {
+        const b=fixture.batches.find(b=>b.id===args.batchId);
+        b.place=args.placeOrEvent;
+        b.note=args.note;
+        return ok(fixture);
+      }
+      return ok({jobId:'reading',state:mode==='loading'?'running':'done',step:'看过 2 个，共 4 个'});
+    }
+    if (!/^\/[\w/-]+\.(js|css)$/.test(path)) return route.abort();
+    const file = path==='/typography-tokens.css'?'../../design/generated/typography-tokens.css':path.slice(1);
+    return route.fulfill({contentType:path.endsWith('js')?'text/javascript':'text/css',body:await readFile(file)});
+  });
+  for (const width of [1440,1710,390]) {
+    mode='ready'; drops=[];
+    await page.setViewportSize({width,height:width===390?844:900});
+    await page.goto('http://127.0.0.1:8765/');
+    const image = await page.evaluate(async ()=>{
+      const {mountPage,configureDesk}=await import('/ui/desk.js');
+      configureDesk('test',['works.list','folders.pick','footage.add','footage.list','footage.job'].map(op=>({op})));
+      window.draft={};
+      window.view=mountPage('inbox',{draft,root:document.querySelector('main'),status:document.querySelector('#status'),
+        onFailure:e=>{
+          if(e.state!=='offline') throw e;
+          const banner=document.querySelector('#offline');
+          banner.hidden=false;banner.textContent=e.message;
+          document.querySelectorAll('button').forEach(b=>b.disabled=true);
+        }});
+      await view.ready;
+      const canvas=document.createElement('canvas');
+      const ctx=canvas.getContext('2d');ctx.fillStyle='#527862';ctx.fillRect(0,0,300,150);
+      return canvas.toDataURL('image/jpeg');
+    });
+    function row(id,place,start) {
+      return {id,place,note:'',start,end:start,groups:[{kind:'image',members:[id]}],members:[id],thumbnails:[image]};
+    }
+    fixture={scanId:'s',sourceLabel:'存储卡',places:[],counts:{total:4,batches:3,pending:1},
+      batches:[row('a','山路','2026-05-15T13:00:00'),row('b','湖边','2026-05-14T10:00:00'),
+        row('c','','2026-05-12T19:10:00')],pending:[row('d','',null)]};
+    const capture = async name=>{
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.screenshot({path:join(dir,width+'-'+name+'.png'),fullPage:true});
+    };
+    const button = name=>page.getByRole('button',{name,exact:true});
+    const state = name=>page.locator('[data-design-state="'+name+'"]').waitFor();
+    await state('empty');await capture('empty');
+    mode='loading';
+    await button('选文件夹').click();
+    await state('loading');
+    assert(await page.locator('.batchform').isHidden());
+    await page.getByText(/看过 2 个，共 4 个.*50%/).waitFor();
+    if (width===390) await page.getByText(/还在读，已经 .* 秒/).waitFor({timeout:7000});
+    await capture('loading');
+    await button('停下').click();
+    const memo=page.locator('[data-memo]');
+    await memo.waitFor();
+    await page.getByText(/还没读完/).waitFor();
+    assert(await page.locator('[data-title]').evaluate(e=>e.getBoundingClientRect().bottom<=innerHeight));
+    await capture('stopped');
+    await button('接着读').click();
+    await button('接着读').waitFor({state:'hidden'});
+    for (const name of ['long','tiers','names','archive']) assert.equal(await page.locator('[data-slot="'+name+'"]').evaluate(e=>e.offsetHeight),0);
+    for (const [id,panel] of [['a','b2'],['b','b1'],['c','b3'],['d','b4']]) {
+      await page.locator('[data-batch="'+id+'"]').click();
+      await page.locator('[data-design-id="inbox-title-'+panel+'"]').waitFor();
+      await capture(panel);
+    }
+    await page.locator('[data-batch=a]').click();
+    await memo.fill('保留开头');
+    const saved=page.waitForResponse(r=>r.url().endsWith('/footage.add'));
+    await memo.press('Tab');await saved;
+    assert.equal(fixture.batches[0].note,'保留开头');
+    const dropped=page.waitForResponse(r=>r.url().endsWith('/footage.add'));
+    await page.evaluate(()=>{
+      const transfer=new DataTransfer();
+      transfer.setData('text/uri-list','file:///synthetic/card');
+      document.querySelector('main').dispatchEvent(new DragEvent('drop',{dataTransfer:transfer,bubbles:true}));
+    });
+    await dropped;
+    assert.deepEqual(drops,['/synthetic/card']);
+    assert.equal(await memo.inputValue(),'保留开头');
+    await page.evaluate(()=>window.draft.filter='未命中');
+    await button('重新分批').click(); await state('filtered');await capture('filtered');
+    await button('清掉条件').click();
+    for (const name of ['error','denied','offline']) {
+      mode=name;
+      await button('重新分批').click();
+      if(name==='offline') await page.locator('#offline').waitFor();
+      else {
+        await state(name);
+        assert.match(await page.locator('[data-feedback]').innerText(),/这是 .* 读到的/);
+      }
+      assert.equal(await memo.inputValue(),'保留开头');
+      await capture(name);
+    }
+    assert(await button('导入').isDisabled());
+  }
+  assert.deepEqual(errors,[]);
+} finally { await browser.close(); }
+"""
+        run = subprocess.run([node, "--input-type=module", "-e", test, module, browser or ""],
+                             cwd=ROOT / "studio/static", text=True, capture_output=True, timeout=90)
+        self.assertEqual(run.returncode, 0, run.stderr[-2000:])
 
 
 if __name__ == "__main__":

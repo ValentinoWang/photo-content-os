@@ -13,19 +13,23 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 
-from atomic_write import atomic_write_bytes, atomic_write_text, write_json_atomic
+from atomic_write import atomic_write_bytes, atomic_write_text, write_json_atomic, write_text_atomic
 import argparse
+from contextlib import closing
 import hashlib
+from http.client import HTTPConnection, HTTPException
 import io
 import json
 import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -57,7 +61,11 @@ if __package__ and "." in __package__:
         SERVER_READY_RE,
         SERVER_START_TIMEOUT_SEC,
         CAPTURE_TIMEOUT_SEC,
+        STUDIO_DENIED_TEXT,
+        STUDIO_NO_SESSION_MESSAGE,
         NAV_ORDER,
+        GALLERY_NAV_TARGETS,
+        STUDIO_VIEW_READY_JS,
         NODE_CAPTURE_DRIVER,
     )
 else:
@@ -80,7 +88,11 @@ else:
         SERVER_READY_RE,
         SERVER_START_TIMEOUT_SEC,
         CAPTURE_TIMEOUT_SEC,
+        STUDIO_DENIED_TEXT,
+        STUDIO_NO_SESSION_MESSAGE,
         NAV_ORDER,
+        GALLERY_NAV_TARGETS,
+        STUDIO_VIEW_READY_JS,
         NODE_CAPTURE_DRIVER,
     )
 
@@ -394,13 +406,127 @@ def prepare_demo_environment(tmp_root: Path) -> tuple[Path, Path, dict[str, Any]
     return media_root, state_dir, project
 
 
+_SESSION_LINK_RE = re.compile(r"/_studio/session#[^\s\"'`)]*")
+
+
+def _redact_session(text: str, session_link: str = "") -> str:
+    """Remove one-time session URLs and tickets from logs or error messages."""
+    redacted = _SESSION_LINK_RE.sub("/_studio/session#[redacted]", text)
+    if session_link:
+        redacted = redacted.replace(session_link, "[redacted]")
+        if "#" in session_link:
+            ticket = session_link.split("#", 1)[1].strip()
+            if ticket:
+                redacted = redacted.replace(ticket, "[redacted]")
+    return redacted
+
+
+def _validate_session_link(base_url: str, session_link: str | None) -> str:
+    prefix = base_url.rstrip("/") + "/_studio/session#"
+    if not isinstance(session_link, str):
+        raise RuntimeError(STUDIO_NO_SESSION_MESSAGE)
+    cleaned = session_link.strip()
+    if not cleaned.startswith(prefix) or not cleaned[len(prefix):].strip():
+        raise RuntimeError(STUDIO_NO_SESSION_MESSAGE)
+    return cleaned
+
+
+def _read_and_remove_session_link(session_file: Path | None, base_url: str) -> str:
+    """Read a one-time session link from a private temp file and remove it immediately."""
+    if session_file is None:
+        raise RuntimeError(STUDIO_NO_SESSION_MESSAGE)
+    try:
+        try:
+            info = session_file.lstat()
+        except FileNotFoundError:
+            raise RuntimeError(STUDIO_NO_SESSION_MESSAGE) from None
+        if not stat.S_ISREG(info.st_mode) or (sys.platform != "win32" and stat.S_IMODE(info.st_mode) != 0o600):
+            raise RuntimeError(STUDIO_NO_SESSION_MESSAGE)
+        raw = session_file.read_text(encoding="utf-8")
+    except OSError:
+        raise RuntimeError(STUDIO_NO_SESSION_MESSAGE) from None
+    finally:
+        session_file.unlink(missing_ok=True)
+    return _validate_session_link(base_url, raw)
+
+
+def _request_reopen_session_link(base_url: str) -> str:
+    """Request a session link through Studio's existing reopen endpoint, or fail closed."""
+    parsed = urlsplit(base_url)
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+        or parsed.port is None
+        or parsed.username is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise RuntimeError(STUDIO_NO_SESSION_MESSAGE)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    try:
+        with closing(HTTPConnection(parsed.hostname, parsed.port, timeout=5)) as conn:
+            conn.request("POST", "/_studio/open", headers={"Host": parsed.netloc, "Origin": origin})
+            resp = conn.getresponse()
+            body = resp.read().decode("utf-8", errors="ignore").strip()
+    except (OSError, HTTPException):
+        raise RuntimeError(STUDIO_NO_SESSION_MESSAGE) from None
+    if resp.status not in (200, 201, 204):
+        raise RuntimeError(STUDIO_NO_SESSION_MESSAGE)
+    if body:
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            candidate = body
+        else:
+            candidate = (
+                payload.get("url") or payload.get("link") or payload.get("sessionUrl") or ""
+                if isinstance(payload, dict)
+                else ""
+            )
+        if isinstance(candidate, str) and candidate.strip():
+            return _validate_session_link(origin, candidate.strip())
+    raise RuntimeError(STUDIO_NO_SESSION_MESSAGE)
+
+
+def _serve_demo(state_dir: Path, port: int, session_file: Path | None = None) -> None:
+    """Run the real Studio on loopback for the isolated demo."""
+    from launch_studio import _session_handler
+    from studio.server import serve
+
+    ready_url: list[str] = []
+    with serve(
+        state_dir=state_dir,
+        port=port,
+        prepare_caches=True,
+        on_ready=ready_url.append,
+    ) as server:
+        sessions = getattr(server, "desk_sessions", None)
+        if sessions is not None:
+            server.RequestHandlerClass = _session_handler(server.RequestHandlerClass, sessions)
+            if session_file is not None:
+                write_text_atomic(
+                    session_file,
+                    sessions.link,
+                    mode=None if sys.platform == "win32" else 0o600,
+                    random_temp=True,
+                    cleanup="always",
+                    fsync=True,
+                )
+        elif session_file is not None:
+            raise RuntimeError(STUDIO_NO_SESSION_MESSAGE)
+        if ready_url:
+            print(f"Photo Content OS Studio: {ready_url[0]}", flush=True)
+        server.serve_forever()
+
+
 def start_studio_server(
     *,
     state_dir: Path,
     media_root: Path,
     port: int,
+    session_file: Path | None = None,
 ) -> tuple[subprocess.Popen[str], str]:
-    """Start scripts/launch_studio.py on the requested (or ephemeral) port and read back its URL."""
+    """Start the isolated demo Studio on the requested (or ephemeral) port and read back its URL."""
     env = {
         **os.environ,
         "LOCAL_MEDIA_ROOT": str(media_root),
@@ -408,20 +534,21 @@ def start_studio_server(
     }
     cmd = [
         sys.executable,
-        str(SCRIPT_DIR / "launch_studio.py"),
-        "--state-dir",
+        "-c",
+        "from qa.capture_nfd_gallery import _serve_demo; "
+        "from pathlib import Path; import sys; "
+        "_serve_demo(Path(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3]) if len(sys.argv) > 3 else None)",
         str(state_dir),
-        "--host",
-        "127.0.0.1",
-        "--port",
         str(port),
-        "--no-browser",
     ]
+    if session_file is not None:
+        cmd.append(str(session_file))
     proc = subprocess.Popen(
         cmd,
+        cwd=SCRIPT_DIR,
         env=env,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        # HTTP access logs must not fill the readiness pipe after we stop reading it.
         text=True,
         start_new_session=True,
     )
@@ -435,7 +562,8 @@ def start_studio_server(
                 if rest:
                     output_lines.append(rest)
                 raise RuntimeError(
-                    f"Studio exited before ready (rc={proc.returncode}): {''.join(output_lines).strip()}"
+                    f"Studio exited before ready (rc={proc.returncode}): "
+                    f"{_redact_session(''.join(output_lines).strip())}"
                 )
             line = proc.stdout.readline()
             if not line:
@@ -446,7 +574,8 @@ def start_studio_server(
             if url:
                 return proc, url
         raise TimeoutError(
-            f"Timed out waiting for Studio ready URL after {SERVER_START_TIMEOUT_SEC}s: {''.join(output_lines).strip()}"
+            f"Timed out waiting for Studio ready URL after {SERVER_START_TIMEOUT_SEC}s: "
+            f"{_redact_session(''.join(output_lines).strip())}"
         )
     except Exception:
         stop_process(proc)
@@ -549,9 +678,12 @@ def _capture_via_python_playwright(
     raw_dir: Path,
     *,
     browser_executable: str | None,
+    session_link: str,
 ) -> dict[str, Any]:
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
     from playwright.sync_api import sync_playwright  # type: ignore[import-not-found]
 
+    session_link = _validate_session_link(base_url, session_link)
     raw_dir.mkdir(parents=True, exist_ok=True)
     captures: list[dict[str, Any]] = []
     transitions: list[dict[str, Any]] = []
@@ -559,37 +691,16 @@ def _capture_via_python_playwright(
     failed_requests: list[str] = []
 
     def wait_view_ready(page: Any, expected_state_prefix: str, required_selector: str) -> None:
-        page.wait_for_function(
-            """([prefix, selector]) => {
-              const main = document.querySelector('.main');
-              const state = main ? (main.dataset.designState || '') : '';
-              const root = document.querySelector('#review-screen');
-              if (!root || !state.startsWith(prefix)) return false;
-              const target = document.querySelector(selector);
-              if (!target) return false;
-              const text = (root.textContent || '').trim();
-              if (!text) return false;
-              const imgs = [...root.querySelectorAll('img')];
-              return imgs.every(img => img.complete && img.naturalWidth > 0);
-            }""",
-            arg=[expected_state_prefix, required_selector],
-            timeout=15000,
-        )
-        page.wait_for_load_state("networkidle", timeout=15000)
-        page.evaluate("() => document.fonts ? document.fonts.ready : Promise.resolve()")
-        page.wait_for_timeout(150)
-
-        error_text = page.evaluate(
-            """() => {
-              const rootAlert = document.querySelector('#review-screen > p[role="alert"]');
-              if (rootAlert && rootAlert.textContent.trim()) return rootAlert.textContent.trim();
-              const toast = document.querySelector('#toast.error');
-              if (toast && toast.textContent.trim()) return toast.textContent.trim();
-              return '';
-            }"""
-        )
-        if error_text:
-            raise RuntimeError(f"Studio rendered error state: {error_text}")
+        args = [expected_state_prefix, required_selector, False]
+        try:
+            page.wait_for_function(STUDIO_VIEW_READY_JS, arg=args, timeout=15000)
+            page.wait_for_load_state("networkidle", timeout=15000)
+            page.evaluate("() => document.fonts.ready")
+            page.wait_for_timeout(150)
+            page.wait_for_function(STUDIO_VIEW_READY_JS, arg=args, timeout=15000)
+        except PlaywrightTimeoutError:
+            page.evaluate(STUDIO_VIEW_READY_JS, [*args, True])
+            raise
 
     def capture_segmented(page: Any, page_id: str) -> dict[str, Any]:
         page.evaluate("() => window.scrollTo(0, 0)")
@@ -653,26 +764,28 @@ def _capture_via_python_playwright(
                 timezone_id="Asia/Shanghai",
             )
             page = context.new_page()
-            page.on("pageerror", lambda err: page_errors.append(str(err)))
+            page.on("pageerror", lambda err: page_errors.append(_redact_session(str(err), session_link)))
             page.on(
                 "response",
-                lambda resp: failed_requests.append(f"{resp.status} {resp.url}")
+                lambda resp: failed_requests.append(_redact_session(f"{resp.status} {resp.url}", session_link))
                 if resp.status >= 400 and resp.url.startswith(base_url)
                 else None,
             )
 
-            page.goto(base_url + "/", wait_until="networkidle", timeout=20000)
+            page.goto(session_link, wait_until="commit", timeout=20000)
+            page.wait_for_url(base_url.rstrip("/") + "/", timeout=20000)
+            page.wait_for_load_state("networkidle", timeout=20000)
+            if failed_requests:
+                raise RuntimeError(
+                    f"HTTP errors during session bootstrap: {'; '.join(failed_requests)}"
+                )
+            initial_body = str(page.evaluate("() => document.body?.innerText || ''"))
+            if STUDIO_DENIED_TEXT in initial_body:
+                raise RuntimeError(f"Studio rendered error state: {STUDIO_DENIED_TEXT}")
             wait_view_ready(page, "home", '[data-design-id="R208-HOME-recent"] [data-piece]')
             captures.append(capture_segmented(page, "studio-home"))
 
-            nav_targets = [
-                ("studio-home", "studio-inbox", "inbox", "整理台", "inbox", '[data-design-id="R208-INBOX-empty"]'),
-                ("studio-inbox", "studio-projects", "projects", "项目", "projects", '[data-design-id="R208-PROJECTS"]'),
-                ("studio-projects", "studio-library", "library", "素材库", "library", '[data-design-id^="R208-LIBRARY"]'),
-                ("studio-library", "studio-music", "music", "音乐库", "music", '[data-design-id="R208-MUSIC-import"]'),
-                ("studio-music", "studio-settings", "settings", "设置与诊断", "settings-", '[data-design-id="R208-SETTINGS"]'),
-            ]
-            for from_id, to_id, nav_key, control, state_prefix, selector in nav_targets:
+            for from_id, to_id, nav_key, control, state_prefix, selector in GALLERY_NAV_TARGETS:
                 page.locator(f'.nav [data-nav="{nav_key}"]').click()
                 wait_view_ready(page, state_prefix, selector)
                 transitions.append(
@@ -703,8 +816,14 @@ def _capture_via_python_playwright(
                 }
             )
 
-            piece_card = page.locator('[data-design-id="R208-HOME-recent"] [data-piece]').first
-            piece_title = (piece_card.locator("b").first.text_content() or "").strip() or "演示作品"
+            piece_card = page.locator(
+                ':is(#desk-page [data-design-id="home-next"] button[data-project-id],'
+                ' #desk-page .work[data-project-id],'
+                ' [data-design-id="R208-HOME-recent"] [data-piece]):visible'
+            ).first
+            title_el = piece_card.locator("b, .ty-row-title").first
+            raw_title = title_el.text_content() if title_el.count() else piece_card.text_content()
+            piece_title = (raw_title or "").strip() or "演示作品"
             piece_card.click()
             wait_view_ready(page, "piece-", '[data-design-id="R208-STEPS"]')
             transitions.append(
@@ -735,6 +854,8 @@ def _capture_via_python_playwright(
                 }
             )
             context.close()
+        except Exception as exc:
+            raise RuntimeError(_redact_session(str(exc), session_link)) from None
         finally:
             browser.close()
 
@@ -753,7 +874,9 @@ def _capture_via_node_playwright(
     raw_dir: Path,
     *,
     browser_executable: str | None,
+    session_link: str,
 ) -> dict[str, Any]:
+    session_link = _validate_session_link(base_url, session_link)
     node_bin, pw_module = _resolve_node_and_playwright()
     driver_path = raw_dir / "capture_driver.mjs"
     result_path = raw_dir / "capture_raw.json"
@@ -773,25 +896,33 @@ def _capture_via_node_playwright(
     proc = subprocess.Popen(
         [node_bin, str(driver_path)],
         env=env,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         start_new_session=True,
     )
     try:
-        stdout, stderr = proc.communicate(timeout=CAPTURE_TIMEOUT_SEC)
+        stdout, stderr = proc.communicate(input=session_link, timeout=CAPTURE_TIMEOUT_SEC)
     except Exception:
         stop_process(proc)
         raise
     if proc.returncode != 0:
         raise RuntimeError(
-            f"Node Playwright capture failed (rc={proc.returncode}): {(stderr or stdout).strip()}"
+            f"Node Playwright capture failed (rc={proc.returncode}): "
+            f"{_redact_session((stderr or stdout).strip(), session_link)}"
         )
     return json.loads(result_path.read_text(encoding="utf-8"))
 
 
-def run_browser_capture(base_url: str, raw_dir: Path) -> dict[str, Any]:
+def run_browser_capture(
+    base_url: str,
+    raw_dir: Path,
+    *,
+    session_link: str | None = None,
+) -> dict[str, Any]:
     """Capture Studio views using Python playwright.sync_api, falling back to repo Node Playwright."""
+    validated_link = _validate_session_link(base_url, session_link)
     browser_executable = _resolve_browser_executable()
     try:
         import playwright.sync_api  # noqa: F401
@@ -800,11 +931,13 @@ def run_browser_capture(base_url: str, raw_dir: Path) -> dict[str, Any]:
             base_url,
             raw_dir,
             browser_executable=browser_executable,
+            session_link=validated_link,
         )
     return _capture_via_python_playwright(
         base_url,
         raw_dir,
         browser_executable=browser_executable,
+        session_link=validated_link,
     )
 
 
@@ -902,6 +1035,7 @@ def capture_gallery(*, out_dir: Path, port: int = 0) -> dict[str, Any]:
         raise ValueError(f"port out of range: {port}")
 
     tmp_root = Path(tempfile.mkdtemp(prefix="pco-nfd-gallery-"))
+    session_file = tmp_root / "studio-session.link"
     server_proc: subprocess.Popen[str] | None = None
     try:
         validated_out = validate_output_directory(out_dir)
@@ -910,8 +1044,14 @@ def capture_gallery(*, out_dir: Path, port: int = 0) -> dict[str, Any]:
             state_dir=state_dir,
             media_root=media_root,
             port=port,
+            session_file=session_file,
         )
-        raw_data = run_browser_capture(base_url, tmp_root / "raw-captures")
+        session_link = _read_and_remove_session_link(session_file, base_url)
+        raw_data = run_browser_capture(
+            base_url,
+            tmp_root / "raw-captures",
+            session_link=session_link,
+        )
         summary = write_package_from_raw(
             raw_data,
             out_dir=validated_out,
@@ -920,6 +1060,7 @@ def capture_gallery(*, out_dir: Path, port: int = 0) -> dict[str, Any]:
         summary["studio_url"] = base_url
         return summary
     finally:
+        session_file.unlink(missing_ok=True)
         stop_process(server_proc)
         shutil.rmtree(tmp_root, ignore_errors=True)
 

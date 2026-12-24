@@ -61,3 +61,36 @@ def test_unexpected_programming_error_is_not_swallowed(tmp_path):
     gen.library.save_rules(state)
     with pytest.raises(RuntimeError, match='unexpected'):
         gen.draft_rules()
+
+
+def test_only_authorized_version_can_be_read_and_pinned_bytes_are_immutable(tmp_path):
+    from media_ops.media_project_selection import RefineRun, SelectionError
+
+    run = RefineRun(dict(workspace=tmp_path.resolve(), identity={'jobId': 'job_fixture'},
+                         descriptor={'public_account_id': 'account_fixture'},
+                         run_record=dict(job_id='job_fixture', device_id='device_fixture',
+                                         binding_id='binding_fixture', binding_generation=1,
+                                         handoff_digest='sha256:fixture')))
+    project = run.directory / 'editor/concat-project'
+    project.mkdir(parents=True)
+    (project / 'concat.json').write_text('{}')
+    run.record_opened(project, {'editor_backend': 'concat', 'opened': True}, 'sha256:source')
+    video = run.directory / 'returned.mp4'
+    preview = run.directory / 'preview.mp4'
+    payload = dict(candidate={'preview': {}}, progress={}, preview_ref=preview.relative_to(run.workspace).as_posix())
+    for version in ('cut-1', 'cut-2'):
+        video.write_bytes(version.encode())
+        preview.write_bytes(version.encode())
+        run.pin_candidate(payload, video, lambda: None, version_id=version)
+    assert run.authorized_receipt(run.read()) is None
+    run.pin_version('cut-1', lambda: None)
+    receipt = run.authorized_receipt(run.read(), 'cut-1')
+    assert (run.workspace / receipt['preview_ref']).read_bytes() == b'cut-1'
+    with pytest.raises(SelectionError, match='video_identity_stale'):
+        run.authorized_receipt(run.read(), 'cut-2')
+    with pytest.raises(SelectionError, match='video_refine_candidate_changed'):
+        run.pin_candidate(payload, video, lambda: None, version_id='cut-1')
+    run.pin_version('cut-2', lambda: None)
+    second = run.authorized_receipt(run.read())
+    assert second['candidate_ref'] != receipt['candidate_ref']
+    assert (run.workspace / second['preview_ref']).read_bytes() == b'cut-2'

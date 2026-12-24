@@ -38,9 +38,19 @@ def _quote(data):
             raise _changed()
         revision, calls, cap = values["revision"], values["calls"], values["cap"]
         if (type(revision) not in (str, int) or revision == "" or not isinstance(values["targets"], list)
-                or type(calls) is not int or calls < 0 or type(cap) not in (int, float)
-                or not math.isfinite(cap) or cap < 0):
+                or (calls is not None and (type(calls) is not int or calls < 0))
+                or (cap is not None and (type(cap) not in (int, float) or not math.isfinite(cap) or cap < 0))):
             raise _changed()
+        if "frames" in data:
+            frames = data["frames"]
+            if frames is not None and (type(frames) is not int or frames < 0):
+                raise _changed()
+            values["frames"] = frames
+        if "via" in data:
+            via = data["via"]
+            if via is not None and not isinstance(via, str):
+                raise _changed()
+            values["via"] = via
         return json.dumps(values, sort_keys=True, allow_nan=False)
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise _changed() from exc
@@ -69,6 +79,8 @@ def _check_time(deadline):
 
 def _read(path, *, creating=False):
     try:
+        if path.is_symlink():
+            raise _unreadable()
         record = read_json_object(path, error=lambda _: _unreadable())
     except DeskError as exc:
         if isinstance(exc.__cause__, FileNotFoundError):
@@ -83,7 +95,9 @@ def _read(path, *, creating=False):
             or type(record.get("expiresAt")) not in (int, float) or not math.isfinite(record["expiresAt"])
             or state not in ("pending", "rejected", "charge_unknown", "completed")
             or ("executionId" in record) != (state in ("charge_unknown", "completed"))
-            or ("receipt" in record) != (state == "completed")):
+            or ("receipt" in record) != (state == "completed")
+            or ("receipt" in record and not isinstance(record["receipt"], dict))
+            or ("intent" in record and not isinstance(record["intent"], dict))):
         raise _unreadable()
     return record
 
@@ -105,11 +119,52 @@ def _result(record):
     return {k: record[k] for k in ("askId", "state", "executionId", "receipt") if k in record}
 
 
-def request_ask(state_dir: Path, *, expiresAt=None, **data):
+def ask_identity(actor, key):
+    return hashlib.sha256(json.dumps([actor, key]).encode()).hexdigest()
+
+
+def read_ask(state_dir, ask_id, *, creating=False):
+    if not isinstance(ask_id, str) or not re.fullmatch("[0-9a-f]{64}", ask_id):
+        raise _changed()
+    return _read(Path(state_dir) / "asks" / f"{ask_id}.json", creating=creating)
+
+
+def list_asks(state_dir: Path):
+    """Project safe summary fields only. A damaged entry cannot hide the others."""
+    folder = Path(state_dir).expanduser() / "asks"
+    try:
+        paths = sorted(folder.iterdir())
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise _unreadable() from exc
+    now = _now()
+    items = []
+    for path in paths:
+        if path.suffix != ".json":
+            continue
+        try:
+            record = _read(path)
+            quote = json.loads(record["quote"])
+            if not isinstance(quote, dict) or _quote(quote) != record["quote"]:
+                raise _unreadable()
+            item = {name: quote[name] for name in ("actor", "op", "targets", "revision", "calls", "cap")}
+            for opt in ("frames", "via"):
+                if opt in quote:
+                    item[opt] = quote[opt]
+            item.update(_result(record), expiresAt=record["expiresAt"])
+            if item["state"] == "pending" and now >= item["expiresAt"]:
+                item["state"] = "expired"
+        except (DeskError, ValueError, TypeError, OverflowError):
+            item = dict(askId=path.stem, state="unreadable", message="这条确认记录读不到。")
+        items.append(item)
+    return items
+
+
+def request_ask(state_dir: Path, *, expiresAt=None, intent=None, **data):
     """Use the authenticated requester and idempotency key, never a confirmed flag."""
     quote = _quote(data)
-    identity = json.dumps([data["actor"], data["key"]]).encode()
-    ask_id = hashlib.sha256(identity).hexdigest()
+    ask_id = ask_identity(data["actor"], data["key"])
     path = Path(state_dir).expanduser() / "asks" / f"{ask_id}.json"
     with _locked(path):
         record = _read(path, creating=True)
@@ -117,6 +172,8 @@ def request_ask(state_dir: Path, *, expiresAt=None, **data):
             deadline = _deadline(expiresAt, _now())
             _check_time(deadline)
             record = dict(askId=ask_id, state="pending", quote=quote, expiresAt=deadline)
+            if intent is not None:
+                record["intent"] = intent
             _save(path, record)
         elif record["quote"] != quote:
             raise _changed()

@@ -45,8 +45,8 @@ class Media:
     def request(self, method, path, *, headers, content, credential):
         from urllib.parse import parse_qsl, urlsplit
         import httpx
-        from openclaw_media.generated_product_contract import OPERATIONS
-        from openclaw_media.remote_client import RemoteError
+        from mediapilot.generated_product_contract import OPERATIONS
+        from mediapilot.remote_client import RemoteError
 
         assert credential == "fixture-secret"
         url = urlsplit(path)
@@ -125,7 +125,7 @@ class Media:
         return self.advance(WAITING, lease_id=None, lease_expires_at=None)
 
     def video_refine_resume(self, job, **body):
-        from openclaw_media.remote_client import RemoteError
+        from mediapilot.remote_client import RemoteError
         assert body["evidence_digest"] == self.state["wait"]["evidence"]["evidence_digest"]
         assert body["confirmed_content_digest"] == self.state["wait"]["confirmed_content_digest"]
         assert self.state.get("pinned", body["candidate_digest"]) == body["candidate_digest"]
@@ -149,7 +149,7 @@ class Media:
         assert body["lease_id"] == self.job["lease_id"] and body["expected_revision"] == self.job["revision"]
 
     def video_artifact_upload(self, job, **body):
-        from openclaw_media.remote_client import RemoteError
+        from mediapilot.remote_client import RemoteError
         self.check(job, body)
         raw = base64.b64decode(body["contentBase64"], validate=True)
         assert body["sha256"] == "sha256:" + hashlib.sha256(raw).hexdigest()
@@ -221,12 +221,12 @@ def concat_double(source, recorded, mode):
 
 def run_installed(config):
     from contextlib import ExitStack
-    from openclaw_media import cli
-    from openclaw_media.agent import Agent, AgentState, AgentStateStore
-    from openclaw_media.catalog import InstalledCatalog
-    from openclaw_media.device_credentials import DeviceCredentialStore
-    from openclaw_media.remote_client import RemoteClient
-    import openclaw_media.photo_refine_resume as installed_refine
+    from mediapilot import cli
+    from mediapilot.agent import Agent, AgentState, AgentStateStore
+    from mediapilot.catalog import InstalledCatalog
+    from mediapilot.device_credentials import DeviceCredentialStore
+    from mediapilot.remote_client import RemoteClient
+    import mediapilot.photo_refine_resume as installed_refine
     import bridge.openclaw_media_agent as wrapper
     import bridge.openclaw_video_execution as execution
 
@@ -326,7 +326,7 @@ def job_identity(job):
 
 def test_installed_watch_resumes_the_checked_concat_return_after_expiry(installed, world, monkeypatch):
     from media_ops.media_project_selection import StudioSelectionPort
-    from openclaw_media.remote_client import RemoteError
+    from mediapilot.remote_client import RemoteError
     from studio.server import StudioApplication
 
     config = stage_fixture(world, "ok")

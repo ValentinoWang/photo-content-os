@@ -22,8 +22,8 @@ if ENABLED:
 def test_source_frame_save_confirmed_rewrite_target_render_and_real_posters(video, tmp_path, monkeypatch):
     from _support import load_script
     from test_video_render import create_fixture
-    exchange = import_module('openclaw_media.video_exchange')
-    catalog = import_module('openclaw_media.catalog').InstalledCatalog()
+    exchange = import_module('mediapilot.video_exchange')
+    catalog = import_module('mediapilot.catalog').InstalledCatalog()
     adapter = load_script('bridge/openclaw_video_execution', 'pf2_service_adapter', register=True)
     # Media and Photo have independent modules named media. The Photo
     # renderer keeps its module instance, and the service cache is restored.
@@ -92,7 +92,7 @@ def test_source_frame_save_confirmed_rewrite_target_render_and_real_posters(vide
     hidden = source.with_suffix('.offline'); source.rename(hidden)
     try:
         with patch.dict(sys.modules, {'media': photo_common}):
-            with pytest.raises(import_module('openclaw_media.remote_client').RemoteError) as failed:
+            with pytest.raises(import_module('mediapilot.remote_client').RemoteError) as failed:
                 runtime.create_video_shot_image(run_ref, task=descriptor['shotImageTask'], inputs=inputs)
         vr = exchange.failure(image_job, failed.value.code)
         v['devices'].result_job(image_job['job_id'], v['credential'], result_status='blocked', result_refs=[], artifact_refs=[], failure_code=failed.value.code,

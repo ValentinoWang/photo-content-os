@@ -52,6 +52,8 @@ ROUTE_SPECS: tuple[dict[str, object], ...] = routes() + direct_style_contract.ro
     {'method': 'GET', 'path': '/api/projects/{projectId}/direct/jobs/{jobId}/shots/{shotId}/code', 'operation_id': 'getDirectShotCode', 'summary': 'getDirectShotCode', 'response_media': 'text/plain; charset=utf-8'},
     {'method': 'GET', 'path': '/api/projects/{projectId}/direct/jobs/{jobId}/output.mp4', 'operation_id': 'getDirectOutput', 'summary': 'getDirectOutput', 'response_media': 'video/mp4', 'byte_ranges': True},
     {"method": "GET", "path": "/api/review/assets/{assetId}/preview", "operation_id": "getAssetPreview", "summary": "Read a derived asset preview", "response_media": "video/mp4", "byte_ranges": True},
+    {'method': 'GET', 'path': '/api/footage/frame/{scanId}/{assetId}', 'operation_id': 'getFootageFrame', 'summary': 'Read a cached footage frame thumbnail', 'response_media': 'image/jpeg'},
+    {'method': 'GET', 'path': '/api/footage/clip/{scanId}/{assetId}', 'operation_id': 'getFootageClip', 'summary': 'Stream a footage clip with byte ranges', 'response_media': 'video/mp4', 'byte_ranges': True},
     {'method': 'GET', 'path': '/api/review/catalog', 'operation_id': 'getReviewCatalog', 'summary': 'getReviewCatalog'},
     {'method': 'GET', 'path': '/api/review/pieces/{pieceId}/shots', 'operation_id': 'getReviewShots', 'summary': 'getReviewShots'},
     {'method': 'POST', 'path': '/api/review/pieces/{pieceId}/decisions', 'operation_id': 'saveReviewDecision', 'summary': 'saveReviewDecision', 'write': True},

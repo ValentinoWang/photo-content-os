@@ -35,8 +35,12 @@ def test_roughcut_capabilities_unlocks_concat_multi_source():
 
 def test_studio_static_and_server_surface_concat_as_primary_editor():
     server_src = (ROOT / "studio/server.py").read_text(encoding="utf-8")
-    assert "get_backend('concat')" in server_src
+    diagnostics_src = (ROOT / "studio/settings/diagnostics.py").read_text(encoding="utf-8")
+    assert 'get_backend("concat")' in diagnostics_src
     assert '/api/concat/return' in server_src
+    from studio.settings.diagnostics import _default_probe
+    diag_rows = _default_probe(None)
+    assert any(isinstance(row, dict) and row.get("id") == "concat" for row in diag_rows)
 
     app_src = (ROOT / "studio/roughcut/application.py").read_text(encoding="utf-8")
     assert "('concat','concat','external')" in app_src

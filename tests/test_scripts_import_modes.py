@@ -8,8 +8,42 @@ from pathlib import Path
 
 import pytest
 
+from scripts.bridge.openclaw_video_execution import ENTRYPOINTS, SCRIPTS, _LOCAL_DRIVER
 
 ROOT = Path(__file__).resolve().parents[1]
+
+_CALLBACKS = {
+    "transcribe": "transcribe_project",
+    "suggest": "generate_suggestions",
+    "chatcut": "execute_handoff",
+    "kdenlive": "render",
+    "editor": "render",
+    "review": "review_output_video",
+    "compose": "compose",
+    "multi_shot": "render_shots",
+    "teaching_clips": "teaching_clips",
+    "shot_image": "create_shot_image",
+}
+
+
+@pytest.mark.parametrize("action", sorted(ENTRYPOINTS.keys() | _CALLBACKS.keys()))
+def test_local_driver_entrypoint(action, tmp_path):
+    relative = Path(ENTRYPOINTS[action])
+    script = SCRIPTS / relative
+    assert script.is_file()
+    request = {
+        "scripts_root": str(SCRIPTS), "script": str(script),
+        "module": ".".join(relative.with_suffix("").parts), "function": _CALLBACKS[action],
+    }
+    # Stop the production driver after lookup, before any action can run.
+    loader, boundary, _ = _LOCAL_DRIVER.partition("kwargs = ")
+    assert boundary
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", loader + "print(callable(callback))"],
+        input=json.dumps(request), cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "True"
 
 
 def test_outline_contract_direct_script(tmp_path):

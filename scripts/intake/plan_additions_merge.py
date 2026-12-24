@@ -16,6 +16,7 @@ from pathlib import Path
 
 from media import (
     ANALYSIS_DIR,
+    RAW360_SUFFIXES,
     IMAGE_EXTS,
     MEDIA_EXTS,
     METADATA_EXTS,
@@ -33,7 +34,6 @@ from media import (
     now_iso,
     project_path,
     relative_posix,
-    safe_slug,
     source_type,
     video_info,
 )
@@ -41,7 +41,6 @@ from media import (
 
 if __package__ and "." in __package__:
     from ..constants import (
-        RAW_TOKENS,
         PLAN_ADDITIONS_MERGE_GENERIC_NAME_RE as GENERIC_NAME_RE,
     )
 else:
@@ -51,7 +50,6 @@ else:
     if _sdir not in _sys.path:
         _sys.path.insert(0, _sdir)
     from constants import (
-        RAW_TOKENS,
         PLAN_ADDITIONS_MERGE_GENERIC_NAME_RE as GENERIC_NAME_RE,
     )
 
@@ -131,8 +129,8 @@ def classify_target(
     sections: dict[str, str | None],
     visual: dict[str, object],
 ) -> tuple[str, str, str, str | None]:
-    if ext in METADATA_EXTS or any(token in text for token in RAW_TOKENS):
-        return str(sections["raw"]), "raw_or_pending", "文件名或格式显示为原始、录屏、待修复、待重构、模糊待选等不可直用素材", None
+    if ext in METADATA_EXTS or ext in RAW360_SUFFIXES or any(t in text for t in ("原始", "录屏")):
+        return str(sections["raw"]), "raw_or_pending", "原始格式、关联文件或录屏", None
     return str(sections["llm_pending"]), "needs_llm_review", "非 Raw 增量素材需要 LLM/人工结合项目全局结构判读；脚本不按关键词投放到内容目录", None
 
 
@@ -147,23 +145,12 @@ def suggested_filename(
     live_name_stems: dict[tuple[str, str], str],
 ) -> tuple[str, str, bool]:
     name = path.name
-    ext = path.suffix
-    stem = path.stem
-    if GENERIC_NAME_RE.match(name):
-        if live_group_id:
-            return (
-                f"待命名_LIVE_{live_group_id}{ext}",
-                "Live Photo 原始组使用同一个待命名 LIVE 基名，保证 HEIC/MOV/XMP 同名不同后缀",
-                True,
-            )
-        if "screenrecording" in name.lower():
-            return f"录屏_原始_{entry_id}{ext}", "原始录屏文件名已替换为可复核的录屏原始命名", True
-        return f"待命名_{entry_id}{ext}", "原始相机文件名缺少画面信息，需要根据关键帧或人工判断改成人话命名", True
-    if target_lifecycle == "needs_llm_review":
-        return f"{safe_slug(stem)}_待命名{ext}", "缺少显式场景线索，需要 LLM/人工判读后再确认命名", True
-    if target_lifecycle == "raw_or_pending" and not any(token in stem for token in RAW_TOKENS):
-        return f"{safe_slug(stem)}_待确认{ext}", "进入 raw-pending但原名没有不可直用原因，追加待确认", True
-    return name, "沿用已有描述性文件名", False
+    if live_group_id or path.suffix.lower() in RAW360_SUFFIXES:
+        return name, "关联文件保留原名，整组核对", True
+    stem = re.sub(r"(?:_(?:未修|待修复?|模糊待选|待防抖|待降噪|待转码|待重构|待截取|待确认|待命名|太暗))+$", "", path.stem)
+    if GENERIC_NAME_RE.match(name) or not stem:
+        return name, "缺少画面描述，保留原名等人核对", True
+    return stem + path.suffix, "处理状态单独记录", target_lifecycle == "needs_llm_review"
 
 
 def media_record(
@@ -272,7 +259,7 @@ def build_plan(additions_dir: Path, target_project: Path) -> dict[str, object]:
         target_relative_path = f"{target_dir}/{name}"
         target_exists = (target_project / target_relative_path).exists()
         unresolved = lifecycle == "needs_llm_review"
-        needs_review = bool(needs_name_review or target_exists or lifecycle == "raw_or_pending" and "待确认" in name)
+        needs_review = bool(needs_name_review or target_exists)
         confidence = "low" if needs_review else "medium"
         record.update(
             {
@@ -323,7 +310,7 @@ def llm_review_prompt(plan: dict[str, object]) -> str:
         "2. 能确认的条目，把 `additions-merge-plan.json` 中的 `status` 改为 `approved`，并填写准确的 `target_relative_path`。",
         "3. 不能确认的条目保持 `blocked` 或 `needs_review=true`，不要强行放入 Raw。",
         "4. Live Photo 或原始关联组必须保持同名不同后缀；不要把同组素材拆成不同语义。",
-        "5. 命名只说画面内容和处理状态，不把“精选”“高光”写进 L3 项目归档文件名。",
+        "5. 命名只说画面内容，处理状态写进标签，不把“精选”“高光”写进 L3 项目归档文件名。",
         "",
         "## 待判读素材",
         "",

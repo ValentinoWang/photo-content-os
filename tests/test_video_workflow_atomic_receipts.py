@@ -69,3 +69,50 @@ def test_subtitle_sidecar_failure_then_retry(tmp_path):
     cues = video_subtitles.write_direct_subtitles(descriptor, srt, fps=30, total_frames=4276)
     raw = sidecar.read_text(encoding='utf-8')
     assert raw.endswith('\n') and len(json.loads(raw)['cues']) == len(cues) == 45
+
+
+def test_film_ledger_atomic_replace_failure_preserves_prior_state(tmp_path):
+    import hashlib
+    from studio.roughcut.film_store import list_films, receive_film
+
+    video = tmp_path / 'sample.mp4'
+    data1 = b'film-version-one'
+    video.write_bytes(data1)
+    sha1 = hashlib.sha256(data1).hexdigest()
+    runner = lambda *a, **k: {
+        'state': 'ready',
+        'checks': [{'id': 'picture', 'title': '画面', 'status': 'pass', 'detail': 'ok', 'errorCodes': []}],
+        'summary': {'playable': 'pass'},
+        'meta': {'durationSeconds': 10.0},
+        'errorCodes': [],
+    }
+    first = receive_film(
+        tmp_path / 'state', project_id='proj_atomic', revision=1,
+        source_kind='manual', export_id='exp_1', local_ref=video, sha256=sha1, check_runner=runner,
+    )
+    video2 = tmp_path / 'sample2.mp4'
+    data2 = b'film-version-two'
+    video2.write_bytes(data2)
+    sha2 = hashlib.sha256(data2).hexdigest()
+    with patch('scripts.atomic_write.os.replace', side_effect=OSError('replace failed')):
+        with pytest.raises(OSError, match='replace failed'):
+            receive_film(
+                tmp_path / 'state', project_id='proj_atomic', revision=1,
+                source_kind='manual', export_id='exp_2', local_ref=video2, sha256=sha2, check_runner=runner,
+            )
+    listed = list_films(tmp_path / 'state', project_id='proj_atomic')
+    assert len(listed['versions']) == 1
+    assert listed['versions'][0]['versionId'] == first['versionId']
+
+
+def test_film_ledger_corrupt_raises_unreadable_not_empty(tmp_path):
+    from studio.roughcut.film_store import FilmStoreError, _safe_project_dir, list_films
+
+    state = tmp_path / 'state'
+    project_dir = _safe_project_dir(state, 'proj_corrupt')
+    project_dir.mkdir(parents=True)
+    (project_dir / 'films.json').write_text('{corrupt', encoding='utf-8')
+    with pytest.raises(FilmStoreError) as exc:
+        list_films(state, project_id='proj_corrupt')
+    assert exc.value.status == 503
+    assert exc.value.code == 'films_unreadable'

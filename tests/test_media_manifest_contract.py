@@ -3,9 +3,12 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
+import struct
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -64,6 +67,64 @@ def only_item(manifest: dict[str, object], filename: str) -> dict[str, object]:
 
 
 class MediaManifestContractTests(unittest.TestCase):
+    def test_local_exif_identity_and_video_container_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"local.jpg"
+            tags = Image.Exif()
+            tags[36867] = "2026:05:14 12:13:14"
+            Image.new("RGB", (8, 8)).save(path, exif=tags)
+            first = only_item(scanner.scan_project(tmp), path.name)
+            self.assertEqual(first["captured_local"], "2026-05-14T12:13:14")
+            self.assertEqual(first["timeSource"], "exif_local")
+            self.assertIsNone(first["captured_at"])
+            path = path.rename(path.with_name("new.jpg"))
+            again = only_item(scanner.scan_project(tmp), path.name)
+            self.assertEqual(first["assetId"], again["assetId"])
+            tags = {"creation_time": "2026-05-14T02:13:14Z"}
+            with patch.object(media, "ffprobe_json", return_value={"format": {"tags": tags}}):
+                info = media.video_info(Path(tmp)/"part.mp4")
+                self.assertEqual((info["timeSource"], info["captured_local"]),
+                                 ("file_created", "2026-05-14T02:13:14"))
+                tags["com.apple.quicktime.creationdate"] = "2026-05-14T12:13:14+1000"
+                self.assertEqual(media.video_info(path)["captured_at"], "2026-05-14T12:13:14+10:00")
+
+    def test_pair_id_across_folders_missing_motion_and_livp(self):
+        from intake.plan_inbox_batches import build_units
+        from media_ops.media_delete_recommendations import generate_delete_recommendations
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LOCAL_MEDIA_ROOT": tmp+"/media"}):
+            root = Path(tmp)/"card"
+            (root/"video").mkdir(parents=True)
+            def save_live(filename, pair):
+                tags = Image.Exif()
+                value = pair.encode()+b"\0"
+                tags[37500] = (b"Apple iOS\0\0\1MM" + struct.pack(">HHHII", 1, 17, 2, len(value), 32)
+                               + bytes(4) + value)
+                tags[36867] = "2026:05:14 12:13:14"
+                Image.new("RGB", (10, 10)).save(root/filename, exif=tags)
+            pair = "12345678-1234-1234-1234-123456789abc"
+            save_live("a.jpg", pair)
+            save_live("b.jpg", "22345678-1234-1234-1234-123456789abc")
+            (root/"video/other.MOV").write_bytes(b"motion")
+            for name in ("clip.mp4", "clip.LRV", "GH010012.MP4", "GH020012.MP4"):
+                (root/name).write_bytes(b"small")
+            with zipfile.ZipFile(root/"pack.livp", "w") as z:
+                z.writestr("still.jpg", b"test")
+                z.writestr("moving.mov", b"video")
+            def info(path):
+                return {"duration_sec": 0.1, "content_identifier": pair if path.name=="other.MOV" else None}
+            with patch.object(scanner, "video_info", side_effect=info):
+                manifest = scanner.scan_folder(root)
+            rows = manifest["items"]
+            self.assertEqual(only_item(manifest, "b.jpg")["live_photo_status"], "missing_motion")
+            groups = [{i["filename"] for i in u["items"]} for u in build_units(rows)]
+            for names in ({"a.jpg","other.MOV"}, {"clip.mp4","clip.LRV"}, {"still.jpg","moving.mov"},
+                          {"GH010012.MP4","GH020012.MP4"}):
+                self.assertIn(names, groups)
+            self.assertTrue((root/"pack.livp").is_file())
+            self.assertFalse((root/"still.jpg").exists())
+            self.assertEqual(generate_delete_recommendations(manifest), [])
+            jsonschema.validate(manifest, json.loads(SCHEMA.read_text()))
+
     def test_capture_and_software_survive_manifest_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
@@ -96,7 +157,11 @@ class MediaManifestContractTests(unittest.TestCase):
                 with self.subTest(name=name):
                     item = only_item(manifest, name)
                     self.assertIsNone(item["captured_at"])
-                    self.assertEqual(item["timeSource"], "unknown")
+                    if name in ("missing.jpg", "invalid.jpg"):
+                        self.assertEqual(item["captured_local"], "2024-01-01T12:00:00")
+                        self.assertEqual(item["timeSource"], "exif_local")
+                    else:
+                        self.assertEqual(item["timeSource"], "unknown")
             self.assertEqual(only_item(manifest, "invalid.jpg")["software"], "Test Editor")
             self.assertEqual(only_item(manifest, "bad.jpg")["image_health"], "malformed")
 

@@ -109,6 +109,32 @@ def _delivered_records(root, project_id, device_id, job_id):
     return sorted(found, key=lambda r: (r['delivered_at'], r['job_id']))
 
 
+def has_delivered_record(store, project_id, *, device_id=None, root=None, media_root=None) -> bool:
+    """Return True if a delivered run record exists (or is unreadable/corrupt) for this project."""
+    from runtime_paths import local_media_root
+    media = local_media_root(media_root)
+    journal = Path(root) if root is not None else selection_root(media)
+    runs = journal / 'runs'
+    if not runs.exists():
+        return False
+    if not runs.is_dir():
+        return True
+    try:
+        names = sorted(runs.glob('*.json'))
+    except OSError:
+        return True
+    for path in names:
+        try:
+            raw = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return True
+        if not isinstance(raw, dict) or not isinstance(raw.get('project_id'), str):
+            return True
+        if raw.get('project_id') == project_id and (device_id is None or raw.get('device_id') == device_id):
+            return True
+    return False
+
+
 def read_delivered_handoff(store, project_id, *, device_id, job_id=None, root=None, media_root=None):
     """Read the package the installed Agent delivered to this project; never falls back to env or root video.json."""
     from runtime_paths import local_media_root

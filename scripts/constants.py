@@ -157,6 +157,8 @@ DEMO_PROJECT_PLATFORM = "小红书"
 SERVER_READY_RE = re.compile(r"Photo Content OS Studio:\s*(http://[^\s]+)")
 SERVER_START_TIMEOUT_SEC = 45.0
 CAPTURE_TIMEOUT_SEC = 180.0
+STUDIO_DENIED_TEXT = "请先在这台电脑上允许访问"
+STUDIO_NO_SESSION_MESSAGE = "这台制作台没有给网页会话"
 NAV_ORDER: tuple[tuple[str, str, str], ...] = (
     ("home", "nav-home", "工作台"),
     ("inbox", "nav-inbox", "整理台"),
@@ -165,7 +167,86 @@ NAV_ORDER: tuple[tuple[str, str, str], ...] = (
     ("music", "nav-music", "音乐库"),
     ("settings", "nav-settings", "设置与诊断"),
 )
-NODE_CAPTURE_DRIVER = r"""
+GALLERY_NAV_TARGETS = (
+    ('studio-home', 'studio-inbox', 'inbox', '整理台', 'inbox', '[data-design-id="R208-INBOX-empty"]'),
+    ('studio-inbox', 'studio-projects', 'projects', '项目', 'projects', '[data-design-id="R208-PROJECTS"]'),
+    ('studio-projects', 'studio-library', 'library', '素材库', 'library', '[data-design-id^="R208-LIBRARY"]'),
+    ('studio-library', 'studio-music', 'music', '音乐库', 'music', '[data-design-id="R208-MUSIC-import"]'),
+    ('studio-music', 'studio-settings', 'settings', '设置与诊断', 'settings-', '[data-design-id="R208-SETTINGS"]'),
+)
+
+# The same browser-side check runs in both Playwright bindings and the hierarchy audit.
+STUDIO_VIEW_READY_JS = r"""
+([prefix, selector, probe, diagnose]) => {
+  const visible = el => el && !el.hidden && el.checkVisibility({visibilityProperty: true});
+  const desk = document.querySelector('#desk-page');
+  const modular = visible(desk);
+  const root = modular ? desk : document.querySelector('#review-screen');
+  const errors = [
+    '#offline', '#desk-status [role="alert"]', '#desk-page [role="alert"]',
+    ':is(#desk-status, #desk-page, #review-screen) :is([data-design-state="denied"], [data-design-state="offline"])',
+    '#review-screen > p[role="alert"]', '#toast.error',
+  ];
+  for (const el of document.querySelectorAll(errors.join(','))) {
+    if (visible(el) && el.innerText.trim()) {
+      throw new Error('Studio rendered error state: ' + el.innerText.trim());
+    }
+  }
+  if (document.body?.innerText?.includes('请先在这台电脑上允许访问')) {
+    throw new Error('Studio rendered error state: 请先在这台电脑上允许访问');
+  }
+
+  const target = document.querySelector(selector);
+  // Dialogs and overlays have their own readiness target, even over a mounted page.
+  if (!prefix) return Boolean(visible(target) && target.innerText.trim());
+  if (!root) return false;
+  if (modular) {
+    const current = document.querySelector('.nav [aria-current="page"]')?.dataset.nav;
+    if (current && current !== prefix.split('-')[0]) return false;
+    if (root.innerText.includes('读取中') ||
+        [...document.querySelectorAll(':is(#desk-page, #desk-status) [data-design-state="loading"]')].some(visible)) {
+      return false;
+    }
+  } else {
+    const state = document.querySelector('.main')?.dataset.designState || '';
+    if (!state.startsWith(prefix)) return false;
+    if (probe) return Boolean(visible(target) && target.textContent.trim());
+  }
+  if (!(modular ? root.innerText : root.textContent).trim()) {
+    if (diagnose) throw new Error('Studio rendered empty page: ' + prefix);
+    return false;
+  }
+  if (!modular && !target) return false;
+  return [...root.querySelectorAll('img')].every(img => img.complete && img.naturalWidth > 0);
+}
+"""
+
+NODE_STUDIO_VIEW_JS = (
+    "const navTargets = " + json.dumps(GALLERY_NAV_TARGETS, ensure_ascii=False) + ";\n"
+    "const studioViewReady = " + STUDIO_VIEW_READY_JS + r"""
+async function waitStudioView(probe, page, prefix, selector, timeout = 15000) {
+  const args = [prefix, selector, probe];
+  async function wait() {
+    try {
+      await page.waitForFunction(studioViewReady, args, { timeout });
+    } catch (error) {
+      if (error.name === 'TimeoutError') await page.evaluate(studioViewReady, [...args, true]);
+      throw error;
+    }
+  }
+  await wait();
+  await page.waitForLoadState('networkidle', { timeout });
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForTimeout(probe ? 100 : 150);
+  // A page can paint its heading before the data request starts.
+  await wait();
+}
+"""
+)
+
+NODE_CAPTURE_DRIVER = NODE_STUDIO_VIEW_JS + r"""
+const waitViewReady = waitStudioView.bind(null, false);
+import { readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -177,6 +258,18 @@ const rawDir = process.env.NFD_RAW_DIR;
 const resultPath = process.env.NFD_RESULT_PATH;
 const VIEWPORT_WIDTH = Number(process.env.NFD_VIEWPORT_WIDTH || 1440);
 const VIEWPORT_HEIGHT = Number(process.env.NFD_VIEWPORT_HEIGHT || 900);
+const sessionLink = readFileSync(0, 'utf8').trim();
+const sessionPrefix = String(baseUrl || '').replace(/\/+$/, '') + '/_studio/session#';
+const sessionTicket = sessionLink.startsWith(sessionPrefix) ? sessionLink.slice(sessionPrefix.length) : '';
+if (!sessionTicket) {
+  throw new Error('这台制作台没有给网页会话');
+}
+const redactSession = (text) => {
+  let out = String(text ?? '').replace(/\/_studio\/session#[^\s"'`)]*/g, '/_studio/session#[redacted]');
+  if (sessionLink) out = out.split(sessionLink).join('[redacted]');
+  if (sessionTicket) out = out.split(sessionTicket).join('[redacted]');
+  return out;
+};
 
 const mod = await import(pathToFileURL(playwrightModule).href);
 const chromium = mod.chromium || mod.default?.chromium;
@@ -194,35 +287,6 @@ function computeSegments(totalHeight, viewportHeight) {
     offset += height;
   }
   return segs;
-}
-
-async function waitViewReady(page, expectedPrefix, requiredSelector) {
-  await page.waitForFunction(
-    ([prefix, selector]) => {
-      const main = document.querySelector('.main');
-      const state = main ? (main.dataset.designState || '') : '';
-      const root = document.querySelector('#review-screen');
-      if (!root || !state.startsWith(prefix)) return false;
-      if (!document.querySelector(selector)) return false;
-      if (!(root.textContent || '').trim()) return false;
-      const imgs = [...root.querySelectorAll('img')];
-      return imgs.every(img => img.complete && img.naturalWidth > 0);
-    },
-    [expectedPrefix, requiredSelector],
-    { timeout: 15000 }
-  );
-  await page.waitForLoadState('networkidle', { timeout: 15000 });
-  await page.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve()));
-  await page.waitForTimeout(150);
-
-  const errorText = await page.evaluate(() => {
-    const rootAlert = document.querySelector('#review-screen > p[role="alert"]');
-    if (rootAlert && rootAlert.textContent.trim()) return rootAlert.textContent.trim();
-    const toast = document.querySelector('#toast.error');
-    if (toast && toast.textContent.trim()) return toast.textContent.trim();
-    return '';
-  });
-  if (errorText) throw new Error(`Studio rendered error state: ${errorText}`);
 }
 
 async function captureSegmented(page, pageId) {
@@ -278,24 +342,25 @@ try {
     timezoneId: 'Asia/Shanghai',
   });
   const page = await context.newPage();
-  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('pageerror', err => pageErrors.push(redactSession(err)));
   page.on('response', resp => {
     if (resp.status() >= 400 && resp.url().startsWith(baseUrl)) {
-      failedRequests.push(`${resp.status()} ${resp.url()}`);
+      failedRequests.push(redactSession(`${resp.status()} ${resp.url()}`));
     }
   });
 
-  await page.goto(baseUrl + '/', { waitUntil: 'networkidle', timeout: 20000 });
+  await page.goto(sessionLink, { waitUntil: 'commit', timeout: 20000 });
+  await page.waitForURL(baseUrl.replace(/\/+$/, '') + '/', { timeout: 20000 });
+  await page.waitForLoadState('networkidle', { timeout: 20000 });
+  if (failedRequests.length) {
+    throw new Error('HTTP errors during session bootstrap: ' + failedRequests.join('; '));
+  }
+  const initialBody = await page.evaluate(() => document.body?.innerText || '');
+  if (initialBody.includes('请先在这台电脑上允许访问')) {
+    throw new Error('Studio rendered error state: 请先在这台电脑上允许访问');
+  }
   await waitViewReady(page, 'home', '[data-design-id="R208-HOME-recent"] [data-piece]');
   captures.push(await captureSegmented(page, 'studio-home'));
-
-  const navTargets = [
-    ['studio-home', 'studio-inbox', 'inbox', '整理台', 'inbox', '[data-design-id="R208-INBOX-empty"]'],
-    ['studio-inbox', 'studio-projects', 'projects', '项目', 'projects', '[data-design-id="R208-PROJECTS"]'],
-    ['studio-projects', 'studio-library', 'library', '素材库', 'library', '[data-design-id^="R208-LIBRARY"]'],
-    ['studio-library', 'studio-music', 'music', '音乐库', 'music', '[data-design-id="R208-MUSIC-import"]'],
-    ['studio-music', 'studio-settings', 'settings', '设置与诊断', 'settings-', '[data-design-id="R208-SETTINGS"]'],
-  ];
 
   for (const [fromId, toId, navKey, control, prefix, selector] of navTargets) {
     await page.locator(`.nav [data-nav="${navKey}"]`).click();
@@ -324,8 +389,11 @@ try {
     verifiedAt: utcNow(),
   });
 
-  const pieceCard = page.locator('[data-design-id="R208-HOME-recent"] [data-piece]').first();
-  const pieceTitle = ((await pieceCard.locator('b').first().textContent()) || '').trim() || '演示作品';
+  const pieceCard = page.locator(
+    ':is(#desk-page [data-design-id="home-next"] button[data-project-id], #desk-page .work[data-project-id], [data-design-id="R208-HOME-recent"] [data-piece]):visible'
+  ).first();
+  const titleEl = pieceCard.locator('b, .ty-row-title').first();
+  const pieceTitle = (((await titleEl.count()) ? await titleEl.textContent() : await pieceCard.textContent()) || '').trim() || '演示作品';
   await pieceCard.click();
   await waitViewReady(page, 'piece-', '[data-design-id="R208-STEPS"]');
   transitions.push({
@@ -352,6 +420,8 @@ try {
   });
 
   await context.close();
+} catch (err) {
+  throw new Error(redactSession(err?.stack || err?.message || err));
 } finally {
   await browser.close();
 }
@@ -1064,7 +1134,7 @@ PHOTO_PYTHON = Path(__file__).resolve().parent.parent / ".venv/bin/python"
 ENTRYPOINTS = {
     "transcribe": "pipeline/transcribe_audio.py",
     "suggest": "creative/spoken_edit.py",
-    "chatcut": "edit_backends/chatcut_handoff.py",
+    "chatcut": "edit_backends/editors/chatcut_handoff.py",
     "kdenlive": "edit_backends/execution.py",
     "editor": "edit_backends/execution.py",
     "review": "creative/review_output_video.py",
@@ -1134,7 +1204,7 @@ TASK_INBOX = Path("98_Agent任务队列/01_cloud_to_mac_ready")
 RESULT_OUTBOX = Path("98_Agent任务队列/02_mac_to_cloud_results")
 
 # --- refresh_openclaw_media_contract_snapshot.py ---
-CATALOG_RELATIVE_PATH = Path("apps/media/agent/openclaw_media/data/pipelines.json")
+CATALOG_RELATIVE_PATH = Path("apps/media/agent/mediapilot/data/pipelines.json")
 PRODUCT_CONTRACT_RELATIVE_PATH = Path("docs/ai-harness/openclaw-media-product-contract.json")
 PIPELINE_ALIASES = {
     "prepare": "media.project.prepare.v1",
@@ -1457,6 +1527,21 @@ RENAME_PREVIEW_SAMPLING = SamplingPreset(
     edge_margin_ratio=0.15,
     single_frame_floor=0.2,
 )
+
+# rename_media_file.py: semantic long-video segmentation and contact sheets.
+LONG_VIDEO_SEGMENT_MAX_MS = 120_000          # >2 min gets split; every segment <=120s
+LONG_VIDEO_SHEET_WINDOW_MS = 120_000         # one contact sheet per 2-minute window
+LONG_VIDEO_SHEET_CELLS = 16                  # 16 frames per contact sheet
+LONG_VIDEO_SHEET_COLS = 4                    # 4x4 grid
+LONG_VIDEO_SHEET_MAX_EDGE = 1536             # max width/height of contact sheet
+LONG_VIDEO_PAUSE_SNAP_MS = 2_000             # snap cuts to nearest pause within 2s
+LONG_VIDEO_TINY_SEGMENT_MS = 5_000           # merge back only if a few seconds and same topic
+LONG_VIDEO_MAX_FRAMES_PER_CALL = 64          # max images/sheets sent in a single vision call
+LONG_VIDEO_MAX_REASKS_PER_VIDEO = 3          # max resplit re-asks reserved per >2 min video
+LONG_VIDEO_TIME_SPLIT_TARGET_MS = 90_000     # target duration when user explicitly asks to split by time
+LONG_VIDEO_UNPARSED_REASON = "没看懂在哪切"
+LONG_VIDEO_PENDING_SPLIT_REASON = "还没看图，没切"
+LONG_VIDEO_TIME_SPLIT_REASON = "按时间分的"
 
 # review_output_video.py: dense uniform frames (up to 48, one per 0.75s) for
 # frame-level output review; duration<=0 falls back to 0.0, not 0.5.

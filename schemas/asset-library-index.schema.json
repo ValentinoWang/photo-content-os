@@ -2,164 +2,155 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://photo-content-os.local/schemas/asset-library-index.schema.json",
   "title": "Photo Content OS reusable asset library index",
+  "description": "Canonical v2 write format. Readers upgrade v1 without modifying it on disk.",
   "type": "object",
-  "additionalProperties": false,
-  "required": [
-    "schema_version",
-    "revision",
-    "asset_count",
-    "categories",
-    "tags",
-    "uses",
-    "assets"
-  ],
+  "required": ["schema_version", "revision", "asset_count", "categories", "tags", "uses", "facets", "assets"],
   "properties": {
-    "schema_version": {
-      "const": "asset_library_index_v1"
-    },
-    "revision": {
-      "type": "integer",
-      "minimum": 0
-    },
-    "asset_count": {
-      "type": "integer",
-      "minimum": 0
-    },
-    "categories": {
-      "$ref": "#/$defs/facet_counts"
-    },
-    "tags": {
-      "$ref": "#/$defs/facet_counts"
-    },
-    "uses": {
-      "$ref": "#/$defs/facet_counts"
-    },
-    "assets": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/asset"
+    "schema_version": {"const": "asset_library_index_v2"},
+    "revision": {"$ref": "#/$defs/count"},
+    "asset_count": {"$ref": "#/$defs/count"},
+    "categories": {"$ref": "#/$defs/facet_counts"},
+    "tags": {"$ref": "#/$defs/facet_counts"},
+    "uses": {"$ref": "#/$defs/facet_counts"},
+    "facets": {
+      "type": "object",
+      "required": ["categories", "tags", "uses"],
+      "properties": {
+        "categories": {"$ref": "#/$defs/facet_counts"},
+        "tags": {"$ref": "#/$defs/facet_counts"},
+        "uses": {"$ref": "#/$defs/facet_counts"}
       }
-    }
+    },
+    "assets": {"type": "array", "items": {"$ref": "#/$defs/asset"}}
   },
   "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "count": {"type": "integer", "minimum": 0},
+    "positive": {"type": "integer", "minimum": 1},
+    "identity": {"type": "string", "pattern": "^[a-zA-Z0-9_-]+$"},
+    "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "relative_path": {
       "type": "string",
       "minLength": 1,
-      "pattern": "^(?!/)(?![A-Za-z]:[\\\\/])(?!.*\\\\)(?!.*\\.\\.(?:/|$)).+$"
+      "pattern": "^(?!/|[A-Za-z]:)(?!.*[\\\\\\u0000])(?!.*//)(?!.*(?:^|/)(?:\\.{1,2}|~)(?:/|$))(?!.*/$).+$"
     },
     "sorted_unique_strings": {
-      "type": "array",
-      "uniqueItems": true,
-      "items": {
-        "type": "string",
-        "minLength": 1
-      }
+      "type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/text"}
     },
     "facet_counts": {
       "type": "array",
       "items": {
         "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "name",
-          "asset_count"
-        ],
+        "required": ["name", "asset_count"],
         "properties": {
-          "name": {
-            "type": "string",
-            "minLength": 1
-          },
-          "asset_count": {
-            "type": "integer",
-            "minimum": 1
+          "name": {"$ref": "#/$defs/text"},
+          "asset_count": {"$ref": "#/$defs/positive"}
+        }
+      }
+    },
+    "tag": {
+      "type": "object",
+      "required": ["category", "value", "source"],
+      "properties": {
+        "category": {"$ref": "#/$defs/text"},
+        "value": {"$ref": "#/$defs/text"},
+        "source": {"$ref": "#/$defs/text"}
+      }
+    },
+    "range": {
+      "type": "object",
+      "required": ["startMs", "endMs"],
+      "properties": {
+        "startMs": {"$ref": "#/$defs/count"},
+        "endMs": {"$ref": "#/$defs/positive"}
+      }
+    },
+    "location": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "path": {"$ref": "#/$defs/relative_path"},
+        "verified": {"type": "boolean"},
+        "sha256": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "version": {
+      "type": "object",
+      "required": [
+        "version", "sha256", "size", "tags", "facts", "story", "fit", "annotations", "segments",
+        "thumbnails", "locations", "processing", "usage", "tier", "tierBy", "tierReason",
+        "speech", "livePhotoId", "originalAssetId", "part"
+      ],
+      "properties": {
+        "version": {"$ref": "#/$defs/positive"},
+        "sha256": {"$ref": "#/$defs/digest"},
+        "size": {"$ref": "#/$defs/count"},
+        "tags": {"type": "array", "items": {"$ref": "#/$defs/tag"}},
+        "facts": {}, "story": {}, "fit": {},
+        "annotations": {"type": "array"},
+        "segments": {"type": "array", "items": {"$ref": "#/$defs/range"}},
+        "thumbnails": {
+          "type": "array",
+          "items": {"oneOf": [{"$ref": "#/$defs/relative_path"}, {"$ref": "#/$defs/location"}]}
+        },
+        "locations": {"type": "array", "items": {"$ref": "#/$defs/location"}},
+        "processing": {"type": "array"},
+        "usage": {
+          "type": "object",
+          "required": ["favorites", "added", "used"],
+          "properties": {
+            "favorites": {"type": "array"}, "added": {"type": "array"}, "used": {"type": "array"}
           }
+        },
+        "tier": {"type": ["string", "null"]},
+        "tierBy": {"type": ["string", "null"]},
+        "tierReason": {"type": ["string", "null"]},
+        "speech": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/range",
+            "required": ["text"],
+            "properties": {"text": {"$ref": "#/$defs/text"}}
+          }
+        },
+        "livePhotoId": {"type": ["string", "null"]},
+        "originalAssetId": {"type": ["string", "null"]},
+        "part": {
+          "oneOf": [
+            {"type": "null"},
+            {"$ref": "#/$defs/range", "required": ["no"], "properties": {"no": {"$ref": "#/$defs/positive"}}}
+          ]
         }
       }
     },
     "asset": {
       "type": "object",
-      "additionalProperties": false,
       "required": [
-        "asset_id",
-        "title",
-        "category",
-        "card_path",
-        "source_project",
-        "source_relative_path",
-        "source_sha256",
-        "source_size",
-        "public_status",
-        "tags",
-        "uses",
-        "cuts",
-        "icloud_copy",
-        "notes"
+        "asset_id", "assetId", "version", "sha256", "versions", "source", "title", "category",
+        "card_path", "source_project", "source_relative_path", "source_sha256", "source_size",
+        "public_status", "tags", "uses", "cuts", "icloud_copy", "notes"
       ],
       "properties": {
-        "asset_id": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{12}$"
-        },
-        "title": {
-          "type": "string",
-          "minLength": 1
-        },
-        "category": {
-          "type": "string",
-          "minLength": 1
-        },
-        "card_path": {
-          "allOf": [
-            {
-              "$ref": "#/$defs/relative_path"
-            },
-            {
-              "pattern": "\\.asset\\.md$"
-            }
-          ]
-        },
-        "source_project": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "^[^/\\\\]+$"
-        },
-        "source_relative_path": {
-          "$ref": "#/$defs/relative_path"
-        },
-        "source_sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "source_size": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "public_status": {
-          "type": "string",
-          "minLength": 1
-        },
-        "tags": {
-          "$ref": "#/$defs/sorted_unique_strings"
-        },
-        "uses": {
-          "$ref": "#/$defs/sorted_unique_strings"
-        },
-        "cuts": {
-          "$ref": "#/$defs/sorted_unique_strings"
-        },
-        "icloud_copy": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/relative_path"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "notes": {
-          "type": "string"
-        }
+        "asset_id": {"$ref": "#/$defs/identity"},
+        "assetId": {"$ref": "#/$defs/identity"},
+        "legacyIds": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "version": {"$ref": "#/$defs/positive"},
+        "sha256": {"$ref": "#/$defs/digest"},
+        "versions": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/version"}},
+        "source": {"$ref": "#/$defs/text"},
+        "title": {"$ref": "#/$defs/text"},
+        "category": {"$ref": "#/$defs/text"},
+        "card_path": {"$ref": "#/$defs/relative_path", "pattern": "\\.asset\\.md$"},
+        "source_project": {"type": ["string", "null"], "minLength": 1, "pattern": "^[^/\\\\]+$"},
+        "source_relative_path": {"$ref": "#/$defs/relative_path"},
+        "source_sha256": {"$ref": "#/$defs/digest"},
+        "source_size": {"$ref": "#/$defs/count"},
+        "public_status": {"$ref": "#/$defs/text"},
+        "tags": {"$ref": "#/$defs/sorted_unique_strings"},
+        "uses": {"$ref": "#/$defs/sorted_unique_strings"},
+        "cuts": {"$ref": "#/$defs/sorted_unique_strings"},
+        "icloud_copy": {"oneOf": [{"$ref": "#/$defs/relative_path"}, {"type": "null"}]},
+        "notes": {"type": "string"}
       }
     }
   }

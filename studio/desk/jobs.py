@@ -6,10 +6,13 @@ permission to run the effect again. Native roughcut jobs own their own ledger.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 import logging
 import os
 import re
+import subprocess
+import sys
 import threading
 
 from scripts.media import stable_json_hash
@@ -65,8 +68,13 @@ def _read(path):
 
 
 def _public(record):
-    return {name: record[name] for name in ('jobId', 'kind', 'inputRevision', 'step', 'state',
-                                            'charged', 'resumable', 'restartOnly')}
+    view = {name: record[name] for name in ('jobId', 'kind', 'inputRevision', 'step', 'state',
+                                             'charged', 'resumable', 'restartOnly')}
+    if 'progress' in record:
+        view['progress'] = record['progress']
+    if record['kind'] == 'desk' and 'result' in record:
+        view['receipt'] = record['result']
+    return view
 
 
 def _flags(record):
@@ -110,6 +118,12 @@ def _update(record, receipt):
         record['callCount'] = receipt['callCount']
         if charged is None and receipt['unknownThrough'] <= record.get('settledThrough', -1):
             charged = True
+    if record['kind'] == 'desk' and 'result' in receipt:
+        record['result'] = receipt['result']
+    if 'progress' in receipt:
+        record['progress'] = receipt['progress']
+    if 'canStop' in receipt:
+        record['canStop'] = bool(receipt['canStop'])
     record.update(state=state, step=step, charged=charged, canResume=resume)
     _flags(record)
 
@@ -117,18 +131,68 @@ def _update(record, receipt):
 _log = logging.getLogger(__name__)
 _handlers = {}
 _handler_lock = threading.Lock()
+_resumers = {}
 
 
-def _live(pid):
-    if not pid:
-        return False
+def register_resumer(kind, handler):
+    """Installed command owners supply their resume entry point at startup."""
+    _resumers[kind] = handler
+
+
+def _started(pid):
+    """Use the OS creation stamp, never signal a process named in a receipt."""
+    if type(pid) is not int or pid <= 0:
+        return None
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+        if sys.platform.startswith('linux'):
+            # comm may contain spaces and parentheses. Field 22 is ticks since boot.
+            stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+            boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            return boot + ':' + stat[19] if stat[0] != 'Z' else None
+        if sys.platform == 'win32':
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.windll.kernel32
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            handle = kernel.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return None
+            try:
+                times = [wintypes.FILETIME() for _ in range(4)]
+                if kernel.GetProcessTimes(wintypes.HANDLE(handle), *map(ctypes.byref, times)):
+                    return str((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime)
+                return None
+            finally:
+                kernel.CloseHandle(wintypes.HANDLE(handle))
+        proc = subprocess.run(['/bin/ps', '-p', str(pid), '-o', 'lstart='], check=False,
+                              timeout=3, capture_output=True, text=True, env={'LC_ALL': 'C', 'TZ': 'UTC'})
+        return proc.stdout.strip() or None
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    except (IndexError, OSError, subprocess.SubprocessError) as exc:
+        raise JobError('worker_unavailable', 503) from exc
+
+
+@lru_cache(maxsize=1)
+def _own_start(pid):
+    start = _started(pid)
+    if not start:
+        raise JobError('worker_unavailable', 503)
+    return start
+
+
+def _owner(owner):
+    pid = owner.get('pid')
+    start = _own_start(pid) if pid == os.getpid() else _started(pid)
+    return dict(owner, startedAt=start)
+
+
+def _live(owner):
+    if not isinstance(owner, dict) or not owner.get('startedAt'):
         return False
-    except PermissionError:
-        return True
-    return True
+    pid = owner.get('pid')
+    current = _own_start(pid) if pid == os.getpid() else _started(pid)
+    return current == owner['startedAt']
 
 
 def _deliver(path, name, handler):
@@ -140,7 +204,7 @@ def _deliver(path, name, handler):
         running = record.setdefault('delivering', {})
         if _live(running.get(name)):
             return
-        running[name] = os.getpid()
+        claim = running[name] = _owner(dict(pid=os.getpid(), generation=record.get('generation', 0)))
         _atomic(path, record)
     succeeded = False
     try:
@@ -151,10 +215,11 @@ def _deliver(path, name, handler):
     finally:
         with _locked(path.parent):
             record = _read(path)
-            record['delivering'].pop(name, None)
-            if succeeded:
-                record.setdefault('delivered', []).append(name)
-            _atomic(path, record)
+            if record.get('delivering', {}).get(name) == claim:
+                record['delivering'].pop(name)
+                if succeeded:
+                    record.setdefault('delivered', []).append(name)
+                _atomic(path, record)
 
 
 def _notify(path, kind):
@@ -191,6 +256,8 @@ def start_job(context, kind, inputRevision, key, jobId=None, stepReceipt=None, *
             or type(inputRevision) not in (int, str) or inputRevision == ''
             or (stepReceipt is not None and not isinstance(stepReceipt, dict))):
         raise JobError('job_invalid', 422)
+    if isinstance(owner, dict) and 'pid' in owner:
+        owner = _owner(owner)
     key_hash = stable_json_hash([kind, key])
     path = _path(context, jobId if jobId is not None else 'job-' + key_hash)
     with _locked(path.parent):
@@ -267,10 +334,23 @@ def show_job(context, jobId):
     if isinstance(jobId, str) and jobId.startswith('cut-'):
         return desk_roughcut(context, jobId)
     record = _lookup(context, jobId)
+    if record['kind'] in ('footage', 'desk') and record['state'] in ('running', 'stopping'):
+        if not _live(record.get('owner')):
+            path = _path(context, jobId)
+            with _locked(path.parent):
+                record = _lookup(context, jobId)
+                if record['state'] in ('running', 'stopping') and not _live(record.get('owner')):
+                    _update(record, dict(state='interrupted'))
+                    _atomic(path, record)
     if record['kind'] == 'shots' and record.get('owner') and hasattr(context, 'review_jobs'):
         context.review_jobs.shot_progress(record['owner'], jobId)
         record = _lookup(context, jobId)
     return _public(record)
+
+
+def is_stopping(context, job_id):
+    record = _read(_path(context, job_id))
+    return bool(record and record['state'] in ('stopping', 'stopped'))
 
 
 def stop_job(context, jobId):
@@ -288,8 +368,11 @@ def stop_job(context, jobId):
     path = _path(context, jobId)
     with _locked(path.parent):
         record = _lookup(context, jobId)
-        if record['state'] not in ('stopped', 'done', 'failed'):
-            _update(record, {'state': 'stopped'})
+        if record['state'] not in ('stopping', 'stopped', 'done', 'failed'):
+            state = 'stopping' if record['state'] == 'running' and (
+                record['kind'] == 'footage' or record.get('canStop')
+            ) else 'stopped'
+            _update(record, {'state': state})
             _atomic(path, record)
         return _public(record)
 
@@ -317,7 +400,7 @@ def settle_job(context, jobId):
 def _check_resume(record):
     if record['charged'] is None:
         raise JobError('charge_unknown', 409)
-    if (record['kind'] not in ('direct', 'shots') or not record.get('owner')
+    if (record['kind'] not in ('direct', 'shots', *_resumers) or not record.get('owner')
             or not record['resumable'] or record['state'] not in ('stopped', 'failed', 'interrupted')):
         raise JobError('not_resumable', 409)
 
@@ -338,6 +421,9 @@ def _begin(context, job_id, *, manual=False, retained_calls=None):
             if retained_calls is not None:
                 record['settledThrough'] = min(record.get('settledThrough', 0), retained_calls)
         record['state'] = 'running'
+        record['generation'] = record.get('generation', 0) + 1
+        record.pop('delivered', None)
+        record.pop('delivering', None)
         _flags(record)
         _atomic(path, record)
 
@@ -349,6 +435,8 @@ def resume_job(context, jobId):
         raise JobError('not_resumable', 409)
     record = _lookup(context, jobId)
     _check_resume(record)
+    if view['kind'] in _resumers:
+        return _resumers[view['kind']](context, record)
     if view['kind'] == 'shots':
         worker = getattr(context, 'review_jobs', None)
         if worker is None:

@@ -61,6 +61,7 @@ class ContentOsV2RunnerContractTest(unittest.TestCase):
 
         command = run_command.call_args.args[0]
         self.assertEqual(command[:3], ["env", f"PYTHON_BIN={runner.OTIO_KDENLIVE_PYTHON}", "bash"])
+        self.assertEqual(command[3], str(ROOT / "scripts/check_runtime_contract.sh"))
         self.assertIn("--skip-package-pins", command)
 
     def setUp(self) -> None:
@@ -132,6 +133,70 @@ class ContentOsV2RunnerContractTest(unittest.TestCase):
         data.update(overrides)
         return data
 
+    def enqueue(self, task: dict) -> tuple[runner.RunnerConfig, Path]:
+        config = runner.RunnerConfig(vault_root=self.vault, workspace_root=self.root)
+        config.task_inbox.mkdir(parents=True, exist_ok=True)
+        config.capabilities_path.parent.mkdir(parents=True, exist_ok=True)
+        runner.write_yaml(config.capabilities_path, self.capabilities)
+        path = config.task_inbox / f"{task['task_id']}_{task['task_type']}.yaml"
+        runner.write_yaml(path, task)
+        return config, path
+
+    def execute(self, config: runner.RunnerConfig, path: Path) -> Path:
+        return runner.run_task(
+            config, str(path), execute=True, allow_replace_result=False, allow_replace_generated=False,
+            skip_runtime_check=False, skip_analyze=False,
+        )
+
+    def test_all_six_valid_tasks_pass_preflight_before_dispatch(self) -> None:
+        (self.project_dir / "04_script.md").write_text("合成脚本", encoding="utf-8")
+        overview = self.project_dir / "00_项目总览.md"
+        original = overview.read_text(encoding="utf-8")
+        handlers = {
+            "local_material_match": "run_local_material_match",
+            "generate_edit_handoff_pack": "run_edit_handoff_pack",
+            "generate_otio_kdenlive_timeline": "run_otio_kdenlive_timeline",
+            "revise_local_edit_artifacts": "run_revision_task",
+            "generate_ai_edit_log": "run_ai_edit_log",
+            "local_output_review": "run_output_review",
+        }
+        for kind, handler in handlers.items():
+            with self.subTest(kind=kind):
+                backend = "otio_kdenlive" if kind == "generate_otio_kdenlive_timeline" else "handoff_pack"
+                overview.write_text(original.replace("handoff_pack", backend), encoding="utf-8")
+                task = self.task(task_type=kind, editor_backend=backend, allowed_actions=runner.REQUIRED_ACTIONS[kind],
+                                 change_request_id=CHANGE_ID if kind == "revise_local_edit_artifacts" else "")
+                config, path = self.enqueue(task)
+                with patch.object(runner, "run_command") as gate, patch.object(runner, handler) as dispatch:
+                    self.execute(config, path)
+                gate.assert_called_once()
+                self.assertEqual("--skip-package-pins" in gate.call_args.args[0], backend != "otio_kdenlive")
+                dispatch.assert_called_once()
+                self.assertEqual(dispatch.call_args.args[1], task)
+
+    def test_preflight_failure_writes_blocked_result_without_switching_backend(self) -> None:
+        task = self.task()
+        config, path = self.enqueue(task)
+        result_path = runner.result_path_for(config, path, task)
+        with patch.object(runner, "run_revision_task") as dispatch, patch.object(runner, "run_command") as gate:
+            with patch.object(runner, "OTIO_KDENLIVE_PYTHON", self.root / "missing"):
+                with self.assertRaises(runner.RunnerError):
+                    self.execute(config, path)
+            gate.assert_not_called()
+            blocked = runner.load_yaml(result_path)
+            self.assertEqual((blocked["status"], blocked["blocked_reason"]), ("blocked", "runtime_unavailable"))
+            self.assertEqual(blocked["change_request_id"], CHANGE_ID)
+            gate.side_effect = runner.RunnerError("gate failed")
+            with self.assertRaises(runner.RunnerError):
+                self.execute(config, path)
+            gate.assert_called_once()
+            dispatch.assert_not_called()
+        result = runner.load_yaml(result_path)
+        self.assertEqual((result["status"], result["blocked_reason"]), ("blocked", "runtime_unavailable"))
+        self.assertFalse(result["fallback_used"])
+        self.assertEqual({key: result[key] for key in runner.task_identity(task)}, runner.task_identity(task))
+        self.assertEqual(runner.load_yaml(path), task)
+
     def test_accepts_confirmed_current_revision_with_matching_backend(self) -> None:
         summary = task_validator.validate_task(self.task(), self.capabilities, self.vault)
 
@@ -142,6 +207,15 @@ class ContentOsV2RunnerContractTest(unittest.TestCase):
     def test_blocks_stale_revision_before_mac_can_write(self) -> None:
         with self.assertRaisesRegex(task_validator.ValidationError, "stale project_revision"):
             task_validator.validate_task(self.task(project_revision=2), self.capabilities, self.vault)
+
+        stale = self.task(project_revision=2)
+        config, path = self.enqueue(stale)
+        with patch.object(runner, "run_command") as command, self.assertRaises(runner.RunnerError):
+            self.execute(config, path)
+        command.assert_not_called()
+        result = runner.load_yaml(runner.result_path_for(config, path, stale))
+        self.assertEqual((result["status"], result["blocked_reason"]), ("blocked", "invalid_task_contract"))
+        self.assertEqual((result["project_revision"], result["editor_backend"]), (2, "handoff_pack"))
 
     def test_blocks_revision_without_structured_change_summary(self) -> None:
         with self.assertRaisesRegex(task_validator.ValidationError, "inputs.change_summary"):
@@ -308,7 +382,16 @@ class ContentOsV2RunnerContractTest(unittest.TestCase):
         self.assertEqual(result["project_revision"], 3)
         self.assertEqual(result["editor_backend"], "handoff_pack")
         self.assertFalse(result["fallback_used"])
-        self.assertTrue(Path(result["outputs"]["handoff_manifest"]).is_file())
+        manifest_path = Path(result["outputs"]["handoff_manifest"])
+        self.assertTrue(manifest_path.is_file())
+        self.assertEqual(json.loads(manifest_path.read_text(encoding="utf-8")), result["backend_result"])
+        self.assertEqual(result["backend_validation"]["project_revision"], handoff_task["project_revision"])
+        self.assertEqual(self.execute(config, task_path), result_path)
+        result["project_revision"] = 2
+        runner.write_yaml(result_path, result)
+        with patch.object(runner, "run_command") as command, self.assertRaises(runner.RunnerError):
+            self.execute(config, task_path)
+        command.assert_not_called()
 
     def test_otio_runner_uses_fixed_venv_from_regular_python(self) -> None:
         local_project = self.root / "local-project-otio"
@@ -422,6 +505,11 @@ class ContentOsV2RunnerContractTest(unittest.TestCase):
         self.assertEqual(result["status"], "done")
         self.assertEqual(result["editor_backend"], "otio_kdenlive")
         self.assertTrue(Path(result["outputs"]["otio_timeline"]).is_file())
+        validation = json.loads(Path(result["outputs"]["timeline_validation"]).read_text(encoding="utf-8"))
+        self.assertEqual(validation, result["backend_validation"])
+        self.assertEqual(result["project_revision"], otio_task["project_revision"])
+        self.assertEqual(validation["project_revision"], result["project_revision"])
+        self.assertFalse(result["fallback_used"])
 
     def test_missing_fixed_otio_runtime_blocks_without_interpreter_fallback(self) -> None:
         original = runner.OTIO_KDENLIVE_PYTHON

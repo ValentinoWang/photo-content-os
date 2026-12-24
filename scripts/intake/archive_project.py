@@ -10,10 +10,12 @@ if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 from atomic_write import atomic_write_text
 import argparse
+import errno
 import json
+import os
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from media import ANALYSIS_DIR, file_sha256 as sha256_file, now_iso, project_path, safe_slug, write_text_atomic
 
@@ -65,28 +67,226 @@ def index_card(project: Path, gate: dict[str, Any], manifest: dict[str, Any]) ->
     return f"""# {project.name} 归档索引卡\n\n项目名称：{project.name}\n归档状态：{status}\n生成时间：{manifest['generated_at']}\n归档准入：{'通过' if gate['ready'] else '未通过'}\n\n## 证据\n\n- 归档清单：`archive/{date}_{safe_slug(project.name)}/archive_manifest.json`\n- 项目内文件数：{len(manifest['files'])}\n- 说明：本卡由 `archive_project.py` 生成；云盘、移动硬盘回读和恢复演练仍需独立证据。\n\n## 人工补充\n\n- 检索关键词：\n- iCloud 照片入口：\n- 阿里云盘镜像路径及回读时间：\n- 移动硬盘卷标及路径：\n- 恢复演练证据：\n"""
 
 
-def verify_target(manifest_path: Path, target: Path) -> dict[str, Any]:
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+_DISCONNECT_ERRNOS = frozenset({
+    errno.EIO,
+    errno.ENXIO,
+    errno.ENODEV,
+    errno.ESTALE,
+    errno.ENOTCONN,
+})
+_SHA256_HEX_CHARS = frozenset("0123456789abcdef")
+
+
+def _is_sha256_hex(value: object) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(ch in _SHA256_HEX_CHARS for ch in value)
+
+
+def _is_disconnect_error(exc: OSError) -> bool:
+    return exc.errno in _DISCONNECT_ERRNOS
+
+
+def verify_target(
+    manifest_path: Path,
+    target: Path,
+    *,
+    expected_members: Iterable[str] | None = None,
+    allow_extra: bool = False,
+    ignore_paths: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Verify a target directory strictly against a manifest.
+
+    Rejects missing/invalid ``files``, empty file sets, missing/extra members,
+    symlink/path escapes, size drift, read-back SHA-256 drift, and unreadable
+    or disconnected target media.
+    """
     failures: list[str] = []
+    target_path = Path(target)
+    manifest_file = Path(manifest_path)
+    ignored = {Path(p).as_posix() for p in (ignore_paths or ())}
+
+    def blocked(error_code: str, *, checked: int = 0, expected_count: int = 0, actual_count: int = 0) -> dict[str, Any]:
+        return {
+            "status": "blocked",
+            "checked": checked,
+            "expected_count": expected_count,
+            "actual_count": actual_count,
+            "failures": failures,
+            "error_code": error_code,
+            "target": str(target_path),
+        }
+
+    try:
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        failures.append(f"manifest missing: {manifest_file.name}")
+        return blocked("manifest_invalid")
+    except OSError as exc:
+        if _is_disconnect_error(exc):
+            failures.append("manifest disk disconnected")
+            return blocked("disk_disconnected")
+        failures.append(f"manifest unreadable: {exc.strerror or type(exc).__name__}")
+        return blocked("manifest_invalid")
+    except (ValueError, UnicodeDecodeError):
+        failures.append("manifest invalid json")
+        return blocked("manifest_invalid")
+
+    if not isinstance(manifest, dict):
+        failures.append("manifest root must be an object")
+        return blocked("manifest_invalid")
+    if "files" not in manifest or not isinstance(manifest["files"], list):
+        failures.append("missing files list")
+        return blocked("manifest_invalid")
+    files = manifest["files"]
+    if len(files) == 0:
+        failures.append("empty files list")
+        return blocked("empty_batch")
+
+    try:
+        if not target_path.exists() or not target_path.is_dir():
+            failures.append("target directory missing")
+            return blocked("disk_disconnected", expected_count=len(files))
+        target_root = target_path.resolve(strict=True)
+        with os.scandir(target_root) as entries:
+            next(entries, None)
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError) or _is_disconnect_error(exc):
+            failures.append("target disk disconnected")
+            return blocked("disk_disconnected", expected_count=len(files))
+        failures.append(f"target unreadable: {exc.strerror or type(exc).__name__}")
+        return blocked("target_unreadable", expected_count=len(files))
+
     checked = 0
-    for item in manifest.get("files", []):
-        relative = Path(str(item["path"]))
-        candidate = (target / relative).resolve()
+    seen_paths: set[str] = set()
+    error_code: str | None = None
+
+    def mark_error(code: str) -> None:
+        nonlocal error_code
+        priority = {
+            "disk_disconnected": 5,
+            "target_unreadable": 4,
+            "file_corrupted": 3,
+            "member_mismatch": 2,
+            "manifest_invalid": 1,
+        }
+        if error_code is None or priority.get(code, 0) > priority.get(error_code, 0):
+            error_code = code
+
+    for item in files:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"].strip():
+            failures.append("invalid manifest file entry")
+            mark_error("manifest_invalid")
+            continue
+        raw_rel = item["path"].strip()
+        if "\\" in raw_rel or "\x00" in raw_rel or Path(raw_rel).is_absolute():
+            failures.append(f"path escapes target: {raw_rel}")
+            mark_error("member_mismatch")
+            continue
+        relative = Path(raw_rel)
+        rel_posix = relative.as_posix()
+        if any(part in ("", ".", "..") for part in relative.parts):
+            failures.append(f"path escapes target: {raw_rel}")
+            mark_error("member_mismatch")
+            continue
+        if rel_posix in seen_paths:
+            failures.append(f"duplicate member: {rel_posix}")
+            mark_error("member_mismatch")
+            continue
+        seen_paths.add(rel_posix)
+
+        size_val = item.get("size")
+        expected_sha = item.get("sha256")
+        if type(size_val) is not int or size_val < 0 or not _is_sha256_hex(expected_sha):
+            failures.append(f"invalid entry metadata: {rel_posix}")
+            mark_error("manifest_invalid")
+            continue
+
+        joined = target_root / relative
         try:
-            candidate.relative_to(target.resolve())
+            if joined.is_symlink():
+                checked += 1
+                failures.append(f"symlink rejected: {rel_posix}")
+                mark_error("member_mismatch")
+                continue
+            candidate = joined.resolve(strict=False)
+            candidate.relative_to(target_root)
         except ValueError:
-            failures.append(f"path escapes target: {relative}")
+            failures.append(f"path escapes target: {rel_posix}")
+            mark_error("member_mismatch")
             continue
+        except OSError as exc:
+            if _is_disconnect_error(exc):
+                failures.append(f"disk disconnected: {rel_posix}")
+                mark_error("disk_disconnected")
+                break
+            failures.append(f"unreadable: {rel_posix}")
+            mark_error("target_unreadable")
+            continue
+
         checked += 1
-        if not candidate.is_file():
-            failures.append(f"missing: {relative}")
+        try:
+            if not candidate.is_file():
+                failures.append(f"missing: {rel_posix}")
+                mark_error("member_mismatch")
+                continue
+            actual_size = candidate.stat().st_size
+            if actual_size != size_val:
+                failures.append(f"size mismatch: {rel_posix}")
+                mark_error("file_corrupted")
+                continue
+            if sha256_file(candidate) != expected_sha:
+                failures.append(f"sha256 mismatch: {rel_posix}")
+                mark_error("file_corrupted")
+                continue
+        except OSError as exc:
+            if _is_disconnect_error(exc):
+                failures.append(f"disk disconnected: {rel_posix}")
+                mark_error("disk_disconnected")
+                break
+            failures.append(f"unreadable: {rel_posix}")
+            mark_error("target_unreadable")
             continue
-        if candidate.stat().st_size != int(item["size"]):
-            failures.append(f"size mismatch: {relative}")
-            continue
-        if sha256_file(candidate) != item["sha256"]:
-            failures.append(f"sha256 mismatch: {relative}")
-    return {"status": "passed" if not failures else "blocked", "checked": checked, "failures": failures, "target": str(target)}
+
+    if expected_members is not None:
+        wanted = {Path(m).as_posix() for m in expected_members}
+        for missing_member in sorted(wanted - seen_paths):
+            failures.append(f"missing expected member: {missing_member}")
+            mark_error("member_mismatch")
+        for extra_member in sorted(seen_paths - wanted):
+            failures.append(f"unexpected manifest member: {extra_member}")
+            mark_error("member_mismatch")
+
+    actual_files: set[str] = set()
+    if not allow_extra and error_code != "disk_disconnected":
+        try:
+            for dirpath, _dirnames, filenames in os.walk(target_root):
+                base = Path(dirpath)
+                for filename in filenames:
+                    rel = (base / filename).relative_to(target_root).as_posix()
+                    if rel in ignored:
+                        continue
+                    actual_files.add(rel)
+            for extra_rel in sorted(actual_files - seen_paths):
+                failures.append(f"unexpected file: {extra_rel}")
+                mark_error("member_mismatch")
+        except OSError as exc:
+            if _is_disconnect_error(exc):
+                failures.append("disk disconnected during scan")
+                mark_error("disk_disconnected")
+            else:
+                failures.append(f"target scan unreadable: {exc.strerror or type(exc).__name__}")
+                mark_error("target_unreadable")
+    else:
+        actual_files = {p for p in seen_paths if (target_root / p).is_file()}
+
+    return {
+        "status": "passed" if not failures else "blocked",
+        "checked": checked,
+        "expected_count": len(files),
+        "actual_count": len(actual_files),
+        "failures": failures,
+        "error_code": error_code,
+        "target": str(target_path),
+    }
 
 
 def restore_from_manifest(manifest_path: Path, source: Path, destination: Path) -> dict[str, Any]:

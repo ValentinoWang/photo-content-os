@@ -1,5 +1,6 @@
 """Existing renderer scheduling tests do not exercise the CI adapter or its receipts."""
 from datetime import datetime, timezone
+import hashlib
 import importlib.util
 import json
 import os
@@ -8,11 +9,13 @@ import plistlib
 import subprocess
 import sys
 import tarfile
+import zipfile
 from unittest.mock import Mock
 
 import pytest
 import yaml
 
+from scripts.atomic_write import atomic_write_bytes, atomic_write_stream, atomic_write_text
 from scripts.tooling import full_suite as suite
 
 SHA = "a" * 40
@@ -83,7 +86,32 @@ def test_engine_collects_only_new_head(tmp_path, monkeypatch):
     assert engine.read(state)["state"] == "running"
 
 
+def _wheel_cache(tmp_path, monkeypatch):
+    cache = tmp_path / "wheels"
+    cache.mkdir()
+    monkeypatch.setattr(suite, "WHEELS", cache)
+    old = cache / "mediapilot-9.0-py3-none-any.whl"
+    atomic_write_bytes(old, b"older")
+    os.utime(old, (1, 1))
+    wheel = cache / "mediapilot-0.3.0-py3-none-any.whl"
+    info = "mediapilot-0.3.0.dist-info"
+    with atomic_write_stream(wheel, binary=True) as stream, zipfile.ZipFile(stream, "w") as z:
+        z.writestr("mediapilot/__init__.py", "fixture = True")
+        z.writestr(f"{info}/METADATA", "Metadata-Version: 2.1\nName: mediapilot\nVersion: 0.3.0\n")
+        z.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        z.writestr(f"{info}/RECORD", "".join(f"{name},,\n" for name in [*z.namelist(), f"{info}/RECORD"]))
+    return wheel
+
+
+def test_missing_wheel_stops_before_dispatch(tmp_path, monkeypatch):
+    monkeypatch.setattr(suite, "WHEELS", tmp_path)
+    with pytest.raises(ValueError, match="找不到策划台安装包"):
+        suite.prepare(tmp_path, SHA)
+    assert not (tmp_path / "run.sh").exists()
+
+
 def test_prepare_uses_only_committed_inputs(tmp_path, monkeypatch):
+    wheel = _wheel_cache(tmp_path, monkeypatch)
     repo, stage = tmp_path / "repo", tmp_path / "stage"
     repo.mkdir()
     stage.mkdir()
@@ -97,10 +125,18 @@ def test_prepare_uses_only_committed_inputs(tmp_path, monkeypatch):
     checker = [suite.CHECKER, "tools/console/atomic_io.py",
                "Core/skills/ui-copy-quality/assets/ui-copy-lexicon.default.json",
                "Core/skills/ui-copy-quality/references/placeholder-entities.json"]
+    worker = """import hashlib, os, sys
+from pathlib import Path
+import mediapilot
+assert mediapilot.fixture and Path(sys.prefix).resolve() == Path(".venv").resolve()
+wheel = Path(os.environ["P1A_AGENT_WHEEL"])
+assert wheel.is_absolute() and hashlib.sha256(wheel.read_bytes()).hexdigest() == os.environ["P1A_AGENT_WHEEL_SHA256"]
+print("worker", *sys.argv[1:])
+"""
     for name in blocked + checker + ["requirements-dev.txt", "scripts/tooling/full_suite.py"]:
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("committed")
+        atomic_write_text(path, worker if name.endswith("full_suite.py") else "committed")
     (repo / "scripts/repository-safety-media-allowlist.json").write_text('{"files":{}}')
     git("add", "-f", ".")
     git("-c", "user.name=CI", "-c", "user.email=ci@localhost", "commit", "-qm", "snapshot")
@@ -113,11 +149,35 @@ def test_prepare_uses_only_committed_inputs(tmp_path, monkeypatch):
     assert (stage / "requirements-dev.txt").read_text() == "committed"
     with tarfile.open(stage / "source.tar.gz") as source:
         assert not set(source.getnames()).intersection(blocked + ["untracked"])
-        assert source.extractfile("scripts/tooling/full_suite.py").read() == b"committed"
+        assert source.extractfile("scripts/tooling/full_suite.py").read() == worker.encode()
     with tarfile.open(stage / "checker.tar.gz") as tools:
         assert {p.name for p in tools if p.isfile()} == set(checker)
     assert git("-C", str(stage), "rev-parse", "--show-toplevel") == str(stage.resolve())
     subprocess.run(["bash", "-n", stage / "run.sh"], check=True, timeout=10)
+    staged, = stage.glob("*.whl")
+    assert staged.name == wheel.name and staged.read_bytes() == wheel.read_bytes()
+    assert hashlib.sha256(wheel.read_bytes()).hexdigest() in (stage / "run.sh").read_text()
+    if sys.platform.startswith("linux"):  # The generated runner uses GNU cp, timeout and sha256sum.
+        _exercise_worker(stage, staged, wheel, sha)
+
+
+def _exercise_worker(stage, staged, wheel, sha):
+    command = ["bash", "run.sh", sha]
+    atomic_write_bytes(staged, b"tampered")
+    failed = subprocess.run(command, cwd=stage, capture_output=True, text=True, timeout=10)
+    assert failed.returncode == 96 and "SHA256" in failed.stderr
+    assert not (stage / "source").exists()
+
+    atomic_write_bytes(staged, wheel.read_bytes())
+    shared = stage.parent / "shared"
+    subprocess.run([sys.executable, "-m", "venv", shared], check=True, timeout=60)
+    (stage / ".venv").symlink_to(shared, target_is_directory=True)
+    result = subprocess.run(command, cwd=stage, capture_output=True, text=True, timeout=60,
+                            env=dict(os.environ, UV_OFFLINE="1", PIP_NO_INDEX="1"))
+    assert result.returncode == 0, result.stderr
+    assert f"worker --remote {sha}" in result.stdout
+    assert not (stage / "source/.venv").samefile(shared)
+    assert not list(shared.glob("lib/python*/site-packages/mediapilot*"))
 
 
 def _receipt(folder, xml=GREEN, **codes):

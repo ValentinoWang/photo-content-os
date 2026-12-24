@@ -1,9 +1,16 @@
+export const isBlank = value => value == null || (typeof value === 'string' && value.trim() === '');
+export function formatTime(value, options = {}) {
+ const date = new Date(value);
+ if (value == null || value === '' || Number.isNaN(date.valueOf())) return '时间未知';
+ return date.toLocaleString('zh-CN', {hourCycle:'h23', ...options});
+}
 export const sec = n => Number(n || 0).toFixed(1);
 export function mediaSummary(piece, data = String) {
- return [piece.videos ? `${data(piece.videos)} 段视频` : '', piece.photos ? `${data(piece.photos)} 张照片` : ''].filter(Boolean).join(' · ') || '还没有素材';
+ return [piece?.videos ? `${data(piece.videos)} 段视频` : '', piece?.photos ? `${data(piece.photos)} 张照片` : ''].filter(Boolean).join(' · ') || '还没有素材';
 }
 export function deliveryLabel(value, log = console.warn) {
  const labels = {not_started:'还没开始',in_progress:'进行中',delivered:'已交付',done:'已交付',completed:'已交付',blocked:'受阻'};
+ if (isBlank(value)) return '暂无记录';
  if (Object.hasOwn(labels,value)) return labels[value];
  log('studio.delivery.unknown: '+String(value));return '状态未知';
 }
@@ -30,10 +37,19 @@ export function draftEditorNote(choice, checks, capability=null) {
  if(capability?.block_reason==='multi_source_unverified')return ({concat:'Concat',chatcut:'ChatCut',openchatcut:'OpenChatCut'}[choice?.editor]||'')+' 还出不了这件作品';
  return {concat:'用 Concat',otio_kdenlive:'用 Kdenlive',chatcut:'用 ChatCut',openfilm:'用 OpenFilm',openchatcut:'用 OpenChatCut'}[choice?.editor]||'无法读取本机记录';
 }
-export function checkedTime(iso, now=new Date()) {
- if(!iso)return '';
- const date=new Date(iso),today=date.toDateString()===now.toDateString();
- return (today?'今天':`${date.getMonth()+1}月${date.getDate()}日`)+' '+date.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
+export function checkedTime(iso, now=new Date(), format=formatTime) {
+ if (isBlank(iso)) return '';
+ if (typeof iso !== 'string' && typeof iso !== 'number' && !(iso instanceof Date)) return '时间未知';
+ const date = new Date(iso);
+ if (Number.isNaN(date.valueOf())) return '时间未知';
+ const ref = now instanceof Date ? now : new Date(now);
+ const validRef = !Number.isNaN(ref.valueOf());
+ const sameYear = validRef && date.getFullYear() === ref.getFullYear();
+ const today = sameYear && date.getMonth() === ref.getMonth() && date.getDate() === ref.getDate();
+ const clock = format(date, {hour:'2-digit',minute:'2-digit'});
+ if (today) return `今天 ${clock}`;
+ if (sameYear) return `${date.getMonth()+1}月${date.getDate()}日 ${clock}`;
+ return `${date.getFullYear()}年${date.getMonth()+1}月${date.getDate()}日 ${clock}`;
 }
 
 /* Shared public UI components (statusBadge, factStrip, stepEmpty, statTiles, stageTrack, mediaMeta). */
@@ -58,6 +74,8 @@ export const glyphs = {
  spark:'<path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/>',
  check:'<path d="m20 6-11 11-5-5"/>',
  alert:'<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
+ bot:'<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>',
+ file:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8"/>',
 };
 export const glyph = k => svgGlyph(glyphs[k] || '');
 const STATUS_TONE = {

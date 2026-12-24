@@ -52,8 +52,9 @@ _LOCAL_DRIVER = """import importlib.util, inspect, json, sys
 from pathlib import Path
 request = json.load(sys.stdin)
 sys.path.insert(0, str(Path(request['scripts_root']).parent))
-sys.path.insert(0, request['scripts_root'])
 sys.path.insert(0, str(Path(request['script']).parent))
+# Shared modules import top-level constants from scripts, never from an editor.
+sys.path.insert(0, request['scripts_root'])
 spec = importlib.util.spec_from_file_location(request['module'], request['script'])
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module

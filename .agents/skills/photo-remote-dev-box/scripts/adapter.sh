@@ -19,7 +19,8 @@ HARNESS_CORE=$(printf %q "$HARNESS_ROOT/Core") UI_COPY_QUALITY_CHECKER=$(printf 
 DIRECT_VIDEO_FONT=$CJK VIDEO_RENDER_TEST_FONT=$CJK; mkdir -p $RBOX_LOGDIR/tmp /root/media-root; photo_tools=$(printf %q "$TOOLS")"
 # Core evaluates this on the remote host, both before prep and for the actual job.
 RBOX_REMOTE_ENV+='
-unset VIDEO_RENDER_PLAYWRIGHT_MODULE PLAYWRIGHT_MODULE VIDEO_RENDER_BROWSER
+if [ -f "$PWD/.p1a-wheel/video-schemas.json" ]; then export PF_MC_OPENAPI="$PWD/.p1a-wheel/video-schemas.json"; fi
+unset VIDEO_RENDER_PLAYWRIGHT_MODULE PLAYWRIGHT_MODULE VIDEO_RENDER_BROWSER VIDEO_RENDER_TEST_BROWSER
 if [ "${RBOX_IMAGE_LEASE:-0}" = 1 ]; then
   photo_tools="$HOME/.local/share/photo-rbox/browser"
   photo_shell="$photo_tools/shell"
@@ -29,7 +30,8 @@ fi
 photo_pw="$photo_tools/browser-runtime/node_modules/playwright"
 if [ -x "$photo_tools/node/bin/node" ] && [ -f "$photo_pw/index.js" ] && [ -f "$photo_pw/index.mjs" ] && [ -f "$photo_shell" ] && [ -x "$photo_shell" ]; then
   if [ "${RBOX_IMAGE_LEASE:-0}" = 1 ]; then export PATH="$photo_tools/node/bin:$PATH"; fi
-  export VIDEO_RENDER_PLAYWRIGHT_MODULE="$photo_pw/index.js" PLAYWRIGHT_MODULE="$photo_pw/index.mjs" VIDEO_RENDER_BROWSER="$photo_shell"
+  export VIDEO_RENDER_PLAYWRIGHT_MODULE="$photo_pw/index.js" PLAYWRIGHT_MODULE="$photo_pw/index.mjs"
+  export VIDEO_RENDER_BROWSER="$photo_shell" VIDEO_RENDER_TEST_BROWSER="$photo_shell"
 fi
 unset photo_tools photo_pw photo_shell'
 task_tmp_dir() { if [ "$(printf %s "$1" | wc -c)" -le 40 ]; then echo "$LOGDIR/tmp/$1"; else echo "$LOGDIR/tmp/$(printf %s "$1" | LC_ALL=C cut -c1-24)-$(printf %s "$1" | cksum | cut -d' ' -f1)"; fi; }
@@ -103,6 +105,24 @@ rbox_after_sync() {
     exit 2
   else
     echo '[photo] ffmpeg 9.1 HIT' >&2
+  fi
+  # Only ship public video schemas from the committed planning-desk contract.
+  if [[ -d "$base/.p1a-wheel" || ${base##*/} == .suite-* ]]; then
+    local planning="${RBOX_PROJECT_ROOT%/*}/planning-desk"
+    local spec=apps/media/api/openclaw_app/contracts/media_web_business_pages.openapi.yaml
+    git -C "$planning" show "HEAD:$spec" | "$RBOX_PROJECT_ROOT/.venv/bin/python" -I -c '
+import json, sys, yaml
+schemas = yaml.safe_load(sys.stdin)["components"]["schemas"]
+video = {k: v for k, v in schemas.items() if k.startswith("CreationVideo") or k == "PublicId"}
+if not {"CreationVideoCandidate", "CreationVideoShotProgress", "PublicId"} <= video.keys():
+    sys.exit("策划台视频契约缺少必要定义")
+json.dump({"components": {"schemas": video}}, sys.stdout)
+' | rs "set -e; cd $(q "$base"); .venv/bin/python -c '
+import json, sys
+from pathlib import Path
+from scripts.atomic_write import write_json_atomic
+write_json_atomic(Path(sys.argv[1]), json.load(sys.stdin), random_temp=True)
+' .p1a-wheel/video-schemas.json" || { echo '策划台视频契约准备失败，请检查 planning-desk 主目录和本机依赖' >&2; exit 96; }
   fi
   # Core sync ships only the skill directory; the scaling tests also import this helper.
   local perf="$HARNESS_ROOT/Core/scripts/quality/perf_budget.py"

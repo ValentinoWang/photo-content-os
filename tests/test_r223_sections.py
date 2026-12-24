@@ -167,3 +167,31 @@ def test_equal_shortest_runs_are_processed_from_left_and_minimum_is_configurable
     specs = [('quiet', 4, 0), ('build', 1, .25), ('peak', 1, .75), ('quiet', 4, 1)]
     assert [(r['kind'], r['bars']) for r in merge_short_sections(make_runs(specs), 1)] == [(k, n) for k, n, _ in specs]
     assert [(r['kind'], r['bars']) for r in merge_short_sections(make_runs(specs), 4)] == [('quiet', 10)]
+
+
+def test_music_list_preserves_section_map_and_never_drops_unreadable_analysis():
+    from types import SimpleNamespace
+    from studio.settings.music_picker import music_list
+
+    downbeats = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0]
+    beats = [float(i) * 0.5 for i in range(32)]
+    sections = [{'start': 0.0, 'end': 4.0, 'kind': 'quiet'}, {'start': 4.0, 'end': 16.0, 'kind': 'peak'}]
+    assert_coverage(sections, downbeats, 16.0)
+    track = {
+        'file_sha256': 'c' * 64,
+        'title': '合成段落曲目',
+        'platform': 'local',
+        'duration_seconds': 16.0,
+        'beat': {'status': 'done', 'beats': beats, 'downbeats': downbeats, 'sections': sections, 'beat_energy': [0.5] * 32},
+        'tags': {'status': 'failed', 'failure': {'code': 'timeout'}},
+    }
+    app = SimpleNamespace(
+        media_review=SimpleNamespace(
+            music_payload=lambda: {'tracks': [track], 'registry_version': 1, 'taxonomy': {'sections': [], 'tag_categories': [], 'display': {}}},
+            tracks=lambda: [track],
+        ),
+        review_jobs=SimpleNamespace(music_settings=lambda: {'egress': {'state': 'configured'}, 'account': {'state': 'absent'}}),
+    )
+    payload = music_list(app)
+    assert payload['tracks'][0]['beat']['sections'] == sections
+    assert payload['tracks'][0]['tags']['status'] == 'failed'

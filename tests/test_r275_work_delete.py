@@ -250,13 +250,33 @@ def test_http_routes_csrf_deleted_reads_and_single_restore(env):
     app = StudioApplication(store, csrf_token='test-csrf')
     server = ThreadingHTTPServer(('127.0.0.1', 0), app.handler())
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
-    def request(method, path, body=None, csrf=True):
+    from studio.desk.sessions import issue_session
+
+    app.server = server
+    origin = f'http://127.0.0.1:{server.server_port}'
+    session = server.desk_sessions = issue_session(store.state_dir, origin)
+    cookie = session.exchange(session.link.split('#')[1]).split(';')[0]
+
+    def send(method, path, body=None, csrf=True, **extra):
         conn = http.client.HTTPConnection(*server.server_address)
-        headers = {'Content-Type': 'application/json'}
+        headers = {'Content-Type': 'application/json', **extra}
         if csrf: headers['X-Content-OS-CSRF'] = 'test-csrf'
         conn.request(method, path, json.dumps(body) if body is not None else None, headers)
         response = conn.getresponse(); value = json.loads(response.read()); conn.close()
         return response.status, value
+
+    def request(method, path, body=None, csrf=True):
+        status, value = send(method, path, body, csrf)
+        if status != 428:
+            return status, value
+        assert path == '/api/projects/delete' or path.endswith('/dismiss')
+        ask = {'askId': value['askId'], 'decision': 'approve'}
+        assert send('POST', '/api/desk/run/asks.decide', ask)[0] == 403
+        assert send('POST', '/api/desk/run/asks.decide', ask, Cookie=cookie, Origin=origin)[0] == 200
+        result = send(method, path, body, csrf)
+        assert send(method, path, body, csrf) == result
+        return result
+
     try:
         body = {'projectIds': [p['id']], 'expectedRevisions': {p['id']: p['revision']}, 'moveFolders': False}
         assert request('POST', '/api/projects/delete', body, False)[0] == 403

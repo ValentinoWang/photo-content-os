@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import patch
 
 
 SYSTEM_ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +93,86 @@ class DesktopUpstreamIdentityTests(unittest.TestCase):
                 "pairing_available",
             },
         )
+
+
+class DeviceIsolationTests(unittest.TestCase):
+    def test_failed_probe_keeps_binding_and_revoke_leaves_local_authorizations(self):
+        from studio.desk import device
+        from studio.desk.sessions import DeskError, issue_session
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sessions = issue_session(root, "http://localhost:8765")
+            cookie = sessions.exchange(sessions.link.split("#")[1]).split(";")[0]
+            headers = {"Cookie": cookie, "Origin": sessions.origin, "Host": sessions.host}
+            actor = sessions.browser(headers)
+            token = sessions.agent_token("local")
+            folders = []
+            target = "https://first.invalid"
+
+            def child(argv, **options):
+                self.assertNotIn("one-time", " ".join(argv))
+                self.assertGreater(options["timeout"], 0)
+                folder = Path(argv[argv.index("--agent-dir") + 1])
+                verb = argv[3]
+                if verb == "pair":
+                    self.assertEqual(options["input"], "one-time")
+                    folders.append(folder)
+                    if len(folders) > 1:
+                        return subprocess.CompletedProcess(argv, 1, "bad reply", "/private/one-time")
+                    (folder / "heartbeat.json").write_text(json.dumps(dict(
+                        deviceId="dev_first", lastContact="2026-01-01T00:00:00+00:00", pid=1,
+                        running=False, canReceive=False)))
+                else:
+                    self.assertEqual(folder, folders[0])
+                answer = {"deviceId": "dev_first", "destination": target, "refining": False,
+                          "revision": 2, "revoked": verb == "revoke", "status": "stopped"}
+                return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
+
+            with patch.object(device, "Launchd") as service, patch.object(subprocess, "run", child):
+                service.return_value.pid.return_value = None
+                opts = dict(workspace=root, isolatedState=root / "pairs")
+                with self.assertRaises(DeskError) as missing:
+                    device.pair_device(root, target=target, **opts)
+                self.assertEqual((missing.exception.status, missing.exception.code), (403, "grant_required"))
+                self.assertFalse(folders)
+                device.pair_device(root, target=target, deviceGrant="one-time", **opts)
+                initial = device.device_status(root)
+                self.assertEqual(initial["destination"], target)
+                with self.assertRaises(DeskError) as failed:
+                    device.pair_device(root, target="https://second.invalid", deviceGrant="one-time", **opts)
+                self.assertEqual((failed.exception.status, failed.exception.code), (503, "device_offline"))
+                self.assertNotIn("one-time", str(failed.exception))
+                self.assertNotEqual(folders[0], folders[1])
+                self.assertEqual(device.device_status(root), initial)
+                self.assertFalse(any(b"one-time" in f.read_bytes() for f in root.rglob("*") if f.is_file()))
+                stopped = device.control_agent(root, verb="stop")
+                self.assertFalse(stopped["running"] or stopped["canReceive"])
+                service.return_value.replace.assert_called_with(None)
+                service.return_value.pid.return_value = 12
+                started = device.control_agent(root, verb="start")
+                self.assertTrue(started["running"])
+                self.assertFalse(started["canReceive"])
+                self.assertIn(str(folders[0]), service.return_value.replace.call_args.args[0])
+                device.control_agent(root, verb="revoke")
+                self.assertIsNone(device.device_status(root)["destination"])
+                self.assertIs(sessions.browser(headers), actor)
+                self.assertTrue(sessions.verify_agent("local", token))
+
+    def test_corrupt_binding_is_not_an_invitation_to_pair(self):
+        from studio.desk import device
+        from studio.desk.sessions import DeskError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "device" / "binding.json"
+            path.parent.mkdir()
+            path.write_text("{")
+            with self.assertRaises(DeskError) as error:
+                device.device_status(root)
+            self.assertEqual((error.exception.status, error.exception.code), (503, "device_offline"))
+            self.assertNotIn(tmp, str(error.exception))
+            self.assertIsNotNone(error.exception.__cause__)
 
 
 if __name__ == "__main__":

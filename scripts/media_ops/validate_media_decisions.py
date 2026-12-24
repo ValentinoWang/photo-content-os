@@ -45,7 +45,9 @@ def collect_issues(manifest: dict[str, object]) -> list[tuple[dict[str, object],
         if "decision_issues" not in item:
             raise RuntimeError("manifest lacks decision_issues; rerun scan_media_manifest.py before validation.")
         for issue in item["decision_issues"]:
-            collected.append((item, issue))
+            # Older scans required a mutable reason in the filename.
+            if issue.get("code") != "raw_pending_without_reason_token":
+                collected.append((item, issue))
     return sorted(
         collected,
         key=lambda pair: (
@@ -75,9 +77,8 @@ def write_report(project: Path, issues: list[tuple[dict[str, object], dict[str, 
         "",
         "- “低清/低分辨率”只能在短边低于 720p 时使用；短边达到 720p 或以上不能叫低清。",
         "- 不使用“低质/画质差”这类不可复核判断，必须改成具体原因。",
-        "- 普通照片 / 普通视频进入 `raw-pending` 时，文件名必须写明不可直用原因，例如：录屏、模糊待选、待截取、待修复、待防抖、待降噪、待转码、待重构。",
-        "- DJI / Insta360 / Live Photo 原始关联组不强制改名，原因写入所在文件夹名或 readme。",
-        "- 有清楚画面、只是需要裁掉开头或结尾的素材，应放在 L3 根部并使用 `_待截取`。",
+        "- 名字按日期、地点或活动、画面和序号排列。待修、待截取等原因写进标签。",
+        "- 实况照片和视频同名。全景原始组只改目录名。",
         "",
     ]
 

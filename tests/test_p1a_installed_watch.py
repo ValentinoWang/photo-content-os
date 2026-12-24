@@ -25,6 +25,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
+from scripts.atomic_write import atomic_write_bytes
 import bridge.openclaw_product_contract as contract
 import media_ops.media_project_selection as selection
 import bridge.openclaw_video_execution as execution
@@ -623,9 +624,7 @@ def test_watch_without_a_local_confirmation_stays_pending_and_delivers_nothing(i
 
 def test_creating_a_project_needs_an_explicit_title_confirmation(installed, world):
     # Studio imports the source into the new project's folder before the formal job arrives.
-    folder = world.media / 'p1a-projects' / 'request_fixture'
-    folder.mkdir(parents=True)
-    (folder / 'source.mp4').write_bytes(b'synthetic source video created')
+    _stage_new_project_video(world)
     done = world.watch(installed, decision={'confirmed': True, 'selection_mode': 'created', 'title': '新建口播'})
     assert 'DRIVER-RC 0' in done.stdout, (done.stdout[-1500:], done.stderr[-1500:])
     confirmation = world.remote()['confirmations'][0]
@@ -697,7 +696,34 @@ def test_select_project_rejects_anything_but_an_explicit_confirmation(world, dec
     assert not (selection_root(world.media) / 'requests').exists()
 
 
+def _stage_new_project_video(world):
+    folder = world.media / 'p1a-projects' / world.request['request_id']
+    folder.mkdir(parents=True, exist_ok=True)
+    clip = subprocess.run(
+        ['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=96x64:r=10:d=1',
+         '-c:v', 'libx264', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'],
+        check=True, capture_output=True, timeout=30,
+    )
+    atomic_write_bytes(folder / 'source.mp4', clip.stdout)
+
+
+def test_create_without_video_retains_request_and_creates_no_project(world):
+    inbox = selection.StudioConfirmationStore(selection_root(world.media))
+    port = selection.StudioSelectionPort(world.store, device_id=DEVICE, workspace=world.workspace,
+                                         confirm=inbox.provider)
+    assert port.select_project(world.request) == {'status': 'pending'}
+    request_id = world.request['request_id']
+    inbox.submit(request_id, {'confirmed': True, 'selection_mode': 'created', 'title': '新建口播'})
+    before = {p['id'] for p in world.store.list_projects()}
+    with pytest.raises(selection.SelectionError, match='video_source_unavailable'):
+        port.select_project(world.request)
+    card, = inbox.list_cards()
+    assert card['requestId'] == request_id and 'projectId' not in card
+    assert {p['id'] for p in world.store.list_projects()} == before
+
+
 def test_confirmation_replays_the_same_selection_after_restart_and_create_is_once(world):
+    _stage_new_project_video(world)
     created = {'confirmed': True, 'selection_mode': 'created', 'title': '新建口播'}
     first = new_port(world, created).select_project(world.request)['local_selection']
     before = len(world.store.list_projects())

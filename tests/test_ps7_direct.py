@@ -89,7 +89,7 @@ class DirectStudioTests(unittest.TestCase):
         self.write(self.run / 'handoff_manifest.json', self.payload)
         (self.media / 'preview.mp4').write_bytes(b'bounded preview fixture')
         self.env = patch.dict(os.environ, {'LOCAL_MEDIA_ROOT': str(self.media), 'PHOTO_STUDIO_VIDEO_WORKSPACE': str(self.media),
-            'PHOTO_STUDIO_VIDEO_BINDING': str(self.binding), 'OPENCLAW_MEDIA_VIDEO_TOOLS_REPORT': ''})
+            'PHOTO_STUDIO_VIDEO_BINDING': str(self.binding), 'MEDIAPILOT_VIDEO_TOOLS_REPORT': '', 'OPENCLAW_MEDIA_VIDEO_TOOLS_REPORT': ''})
         self.env.start()
         self.addCleanup(self.env.stop)
 

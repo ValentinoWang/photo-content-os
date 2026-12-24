@@ -57,7 +57,7 @@ $R ai-check; $R exposure-check                                                 #
 | `~/Desktop/照片筛选`（素材根） | 软链到 `/root/media-root`：只有 `rbox studio-data r277` 推的文本素材目录和空目录占位，没有照片 |
 | — | `/root/.prbox`：日志、排队锁、`bin/`（ffmpeg、ffprobe、with-macos-cp）、`shims/`、每个任务自己的 TMPDIR |
 
-rbox 给每个命令设好的环境变量：`LOCAL_MEDIA_ROOT`、`HARNESS_CORE`、`UI_COPY_QUALITY_CHECKER`、`VIDEO_RENDER_PLAYWRIGHT_MODULE`、`PLAYWRIGHT_MODULE`、`VIDEO_RENDER_BROWSER`、`DIRECT_VIDEO_FONT`、`VIDEO_RENDER_TEST_FONT`。
+rbox 给每个命令设好的环境变量：`LOCAL_MEDIA_ROOT`、`HARNESS_CORE`、`UI_COPY_QUALITY_CHECKER`、`VIDEO_RENDER_PLAYWRIGHT_MODULE`、`PLAYWRIGHT_MODULE`、`VIDEO_RENDER_BROWSER`、`VIDEO_RENDER_TEST_BROWSER`、`DIRECT_VIDEO_FONT`、`VIDEO_RENDER_TEST_FONT`。
 
 ## 门禁
 
@@ -102,7 +102,7 @@ R277（以及 R276 `--real`）复制 Studio 状态时写死了 macOS 的 `/bin/c
 - `.venv` 按 `requirements-dev.txt` 用 uv 建，同一台机上没变就跳过（显示 `[photo] .venv HIT`）。机器上没有 uv 时先从同一个镜像装 0.9.5 到用户目录，只用 python3 标准库，核对 SHA256。默认不装 torch、torchvision、open_clip_torch、musicdl；要用就在命令前加 `PHOTO_FULL_DEPS=1`。
 - ffmpeg 9.1 从本机缓存 `~/.local/share/photo-rbox/ffmpeg-n9.1-linux64.xz` 上传，两头都核对 SHA256。缓存缺失或校验不符时直接失败，不会退回系统自带的 6.1（6.1 不支持 `-/filter_complex`）。缓存丢了：从 BtbN 的 9.1 Linux64 GPL 包取出 `ffmpeg` 单独压成 xz，新文件的 SHA256 写进 `scripts/adapter.sh`。
 - 浏览器工具按 `third_party/edit-tools.lock.json` 安装在 `~/.local/share/photo-rbox/`。Node 24.13.0 核对 SHA256，Playwright 1.61.1 通过仓库的 npm 锁文件安装，只下载 Chromium 1228 无头版。沿用 `RBOX_MIRROR_NODE`、`RBOX_MIRROR_NPM` 和 `RBOX_MIRROR_PLAYWRIGHT`，缺系统库时用免密 sudo 补齐。首次启动核对浏览器版本，锁文件没变且组件齐全时显示「浏览器 HIT」。
-- 安装失败时看 `[photo] 浏览器不可用` 后的原因。三个浏览器变量会一起清空，依赖它们的测试可明确跳过，其他测试继续跑。固定机仍用主目录的 `.tools`。
+- 安装失败时看 `[photo] 浏览器不可用` 后的原因。四个浏览器变量会一起清空，依赖它们的测试可明确跳过，其他测试继续跑。固定机仍用主目录的 `.tools`。
 - 一次要跑几条命令，用 `rbox hold -- bash <脚本>` 包起来，几条共用一台机，只准备一次。
 
 ## 换机器（到期、换线路）
@@ -137,6 +137,10 @@ R277（以及 R276 `--real`）复制 Studio 状态时写死了 macOS 的 `/bin/c
 | `$变量` 后面直接跟中文标点（Core E-86） | `rbox setup` 最后一行 `DEPLOY_LOG…: unbound variable`，退出码 1 | 写 `${变量}`；`scripts/lint_scripts.sh` 用 perl 按字节查，改脚本后必跑 |
 
 ## 已知的红（开发机全量）
+
+每 6 小时检查一次 `origin/dev`，有新提交才跑全量。用 `python3 scripts/tooling/full_suite.py photo status` 查看结果。
+全量先校验策划台真包的 SHA-256，再装进独立环境副本。免费机缺少思源黑体时会自动安装 `fonts-noto-cjk`。
+带真包的临时机任务会补装缺失的 `melt`，并从同级 `planning-desk` 已提交的 OpenAPI 取视频校验所需的定义，供 `PF_MC_OPENAPI` 使用。
 
 - 2026-10-27 第一次跑：1204 过、12 红、36 跳过。其中 9 项本机同样红，是代码的问题，已在「剪第一版时烧字幕在新版 ffmpeg 上恢复正常」（R312）里修掉：烧字幕的 `-filter_complex_script` 和场景抽帧的 `-vsync` 在 ffmpeg 9 里已删除，分别改成 `-/filter_complex <文件>`、`-fps_mode`；一项测试还查浅色界面之前的深色令牌。
 - 修完后（R312）：1214 过、3 红、36 跳过。剩下的 3 项都是开发机环境差异：`test_obsidian_doc_sync.py` 里用系统 python 跑同步检查的一项（开发机上没有 Obsidian 库）；`test_pf_video_pipeline.py::FrameMappingTests::test_every_frame_matches_retained_source_clock` 和 `test_pipeline_backends.py::MeltPipelineTests::test_overlay_and_subtitle_pixels_are_rendered`（melt 7.4 对本机 7.39）。

@@ -141,9 +141,32 @@ def concat_plan(backend,directory,output,suggestions,overlays=()):
             'project_id':kwargs['project_id'],'project_revision':kwargs['project_revision']}
 
 
+def _apply_route_checks(c, checks, plan):
+    """Cross-check multi-asset, spoken, or direct plan fields when supplied."""
+    from studio.roughcut.film_checks import evaluate_plan_tracks
+
+    source_kind = 'direct' if plan.get('kind') == 'direct' or 'shots' in plan else 'native'
+    route = evaluate_plan_tracks(
+        source_kind,
+        plan,
+        duration_seconds=c.get('durationSeconds'),
+        subtitle_text=c.get('subtitles'),
+    )
+    if not route:
+        return
+    checks['routeChecks'] = {k: v['status'] for k, v in route.items()}
+    if any(v['status'] == 'fail' for v in route.values()):
+        c['status'] = 'check_failed'
+
+
 def project_returned(ctx, video, output, inspected, checks, plan=None, *, exact_480=False):
-    stream=next(s for s in probe_media(video)['streams'] if s['codec_type']=='video')
-    duration=float(stream['duration']);fps=float(Fraction(stream['avg_frame_rate']))
+    stream=next((s for s in probe_media(video)['streams'] if s['codec_type']=='video'),None)
+    if stream is None:
+        raise BackendError('film_invalid')
+    duration=float(stream['duration'])
+    if duration<=0:
+        raise BackendError('film_invalid')
+    fps=float(Fraction(stream['avg_frame_rate']))
     source_info=probe_media(ctx['source'])
     source_stream=next(s for s in source_info['streams'] if s['codec_type']=='video')
     source_duration=float(source_stream.get('duration') or source_info['format']['duration'])
@@ -168,6 +191,7 @@ def project_returned(ctx, video, output, inspected, checks, plan=None, *, exact_
         c['animations']=animations
         black=subprocess.run(['ffmpeg','-nostdin','-v','info','-i',str(video),'-vf','blackframe=amount=98:threshold=32','-an','-f','null','-'],capture_output=True,text=True,check=True,timeout=1800)
         checks.update(subtitles='pass' if next((r['status'] for r in inspected['checks'] if r['check']=='subtitles'),None)=='passed' and plan['subtitle_burned_in'] and .8<=plan['subtitle_bottom_ratio']<=1 else 'fail',blackFrames='fail' if re.search(r'\bpblack:',black.stderr) else 'pass')
+        _apply_route_checks(c, checks, plan)
         if any(checks.get(k)!='pass' for k in ('playable','avSync','frameCount','sourceUnchanged','subtitles','blackFrames')):
             c['status']='check_failed'
     preview=output/'preview.mp4';c['preview']=preview_video(video,preview,exact_480=exact_480)

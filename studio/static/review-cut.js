@@ -1,4 +1,5 @@
 import {draftEditorNote} from './review-common.js';
+import {withApproval} from './ui/approval.js';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const D=v=>`<span data-design-data>${esc(v)}</span>`;
 const mmss=t=>{t=Math.max(0,Math.round(t));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0');};
@@ -264,9 +265,12 @@ function swapHTML(){
  'cut-failed-missing':['音乐库里找不到这首歌了','它可能被删掉了。换一首歌就能接着排。',['换一首歌']],
  'cut-failed-short':[`有 ${D(details.short_shot_count)} 个镜头太短，按这首歌的拍子排不进去`,'换一首慢一点的歌，或者回第 2 步换掉这几个镜头。',['换一首歌','回去挑镜头']]}[st.state];
  scr.innerHTML=ptabs()+flow('没排出来')+head('粗剪没排出来',`已经挑好的 ${D(data.source_summary.selected_shot_count)} 个精选都留着，不用重挑。`,'')+notices()+attention(st.state==='cut-failed'?'R226-FAILED':'R226-'+st.state.toUpperCase(),title,body,buttons.map(b=>`<button class="btn" data-failure-action="${b}">${b}</button>`).join(''));bind();}
- async function request(path,options={}){if(ctx.request)return ctx.request(path,options);const headers={Accept:'application/json',...options.headers};const init={credentials:'same-origin',...options,headers};
-  if(init.body){init.body=JSON.stringify(init.body);headers['Content-Type']='application/json';}if(init.method&&init.method!=='GET')headers['X-Content-OS-CSRF']=ctx.state.csrf;
-  const r=await fetch(path,init);let payload;try{payload=await r.json();}catch{throw Object.assign(new Error('roughcut response unreadable'),{code:'roughcut_state_unreadable'});}
+ async function request(path,{skipApproval=false,key,...options}={}){if(ctx.request)return ctx.request(path,{skipApproval,key,...options});const method=String(options.method||'GET').toUpperCase();const headers={Accept:'application/json',...options.headers};const init={credentials:'same-origin',...options,headers};
+  if(init.body){init.body=JSON.stringify(init.body);headers['Content-Type']='application/json';}if(method!=='GET'&&method!=='HEAD')headers['X-Content-OS-CSRF']=ctx.state.csrf;
+  const r=method!=='GET'&&method!=='HEAD'&&!skipApproval
+   ? await withApproval(idemKey=>fetch(path,{...init,headers:{...headers,'Idempotency-Key':idemKey}}),{csrf:ctx.state.csrf,key})
+   : await fetch(path,init);
+  let payload;try{payload=await r.json();}catch{throw Object.assign(new Error('roughcut response unreadable'),{code:'roughcut_state_unreadable'});}
   if(!r.ok||payload.ok!==true)throw Object.assign(new Error('roughcut request failed'),payload.error||{code:'roughcut_state_unreadable'});return payload;
  }
  const base=()=>`/api/review/pieces/${encodeURIComponent(piece.id)}`;
@@ -314,7 +318,7 @@ function swapHTML(){
  }
  async function perform(action){if(busy)return;busy=true;clearTimeout(poll);pollVersion++;lastAction=action;$$('button[data-sw],button[data-style],button[data-draft]').forEach(b=>{b.disabled=true;if(b.hasAttribute('data-draft'))b.setAttribute('aria-disabled','true');});const ticket=epoch,id=piece.id;
   try{await action();if(ticket!==epoch||!ctx.active(id))return;st.dismissed=false;progress=null;await reload();}
-  catch(e){if(ticket!==epoch||!ctx.active(id))return;if(['revision_conflict','roughcut_inputs_stale'].includes(e.code)){await reload();localNotice=noticeForFailure(e);repaint();}else handleError(e);}
+  catch(e){if(ticket!==epoch||!ctx.active(id))return;if(e?.code==='cancelled')return;if(['revision_conflict','roughcut_inputs_stale'].includes(e.code)){await reload();localNotice=noticeForFailure(e);repaint();}else handleError(e);}
   finally{if(ticket===epoch){busy=false;if(data&&caps&&library){repaint();schedule();}}}
  }
  async function sendCommand(c){

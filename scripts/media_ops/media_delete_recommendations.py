@@ -195,11 +195,19 @@ def generate_delete_recommendations(manifest: Mapping[str, Any]) -> list[dict[st
     """Generate deterministic review candidates for four machine-verifiable reasons."""
 
     items = list(_manifest_items(manifest))
+    # Older manifests did not carry group IDs. Protect both sides of a raw group.
+    paths = [PurePosixPath(str(row.get("relative_path") or "")) for row in items]
+    protected = {p.with_suffix("").as_posix().casefold() for p in paths
+                 if p.suffix.lower() in {".lrv", ".insv", ".osv"}}
     hashed_items: list[tuple[Mapping[str, Any], dict[str, Any]]] = []
-    for item in items:
+    for item, path in zip(items, paths):
         if item.get("sha256") is None:
             continue
-        hashed_items.append((item, _validate_evidence(item)))
+        evidence = _validate_evidence(item)
+        if (item.get("group_id") or item.get("live_group_id") or item.get("live_photo_status")
+                or item.get("content_identifier") or (path.name and path.with_suffix("").as_posix().casefold() in protected)):
+            continue
+        hashed_items.append((item, evidence))
 
     first_by_hash: dict[str, dict[str, Any]] = {}
     original_by_stem: dict[tuple[str, str], dict[str, Any]] = {}

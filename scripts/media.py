@@ -10,6 +10,7 @@ import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import uuid
@@ -234,11 +235,13 @@ def media_id(relative_path: str) -> str:
 # --- previously carried their own byte-identical streaming sha256_file.
 
 
-def file_sha256(path: Path, *, chunk_size: int = 1024 * 1024) -> str:
+def file_sha256(path: Path, *, chunk_size: int = 1024 * 1024, progress=None) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         while chunk := handle.read(chunk_size):
             digest.update(chunk)
+            if progress:
+                progress(handle.tell())
     return digest.hexdigest()
 
 
@@ -249,14 +252,14 @@ class MediaIdentityError(ValueError):
         self.code = code
 
 
-def media_identity(path: Path, source: str, priorId: str | None = None) -> dict[str, str]:
+def media_identity(path: Path, source: str, priorId: str | None = None, *, progress=None) -> dict[str, str]:
     """Allocate once on intake. Pass the persisted ID back for later versions."""
     if not isinstance(source, str) or not source.strip():
         raise MediaIdentityError(422, "invalid_metadata", "素材来源不完整。")
     if priorId is not None and (not isinstance(priorId, str) or not priorId.strip()):
         raise MediaIdentityError(409, "identity_ambiguous", "无法确定对应的原片。")
     try:
-        digest = file_sha256(Path(path))
+        digest = file_sha256(Path(path), progress=progress) if progress else file_sha256(Path(path))
     except (OSError, TypeError, ValueError) as exc:
         raise MediaIdentityError(422, "invalid_metadata", "无法读取素材。") from exc
     return {"source": source, "assetId": priorId or uuid.uuid4().hex, "sha256": digest}
@@ -558,25 +561,68 @@ def _exif_location(image: Any) -> dict[str, Any]:
     }
 
 
-def _exif_capture(image: Any) -> tuple[str | None, str | None]:
-    """Read DateTimeOriginal only with its own offset. Never infer the host zone."""
-    software = None
+def _apple_identifier(note: object) -> str | None:
+    """Apple MakerNote tag 17. Offsets are relative to the Apple header."""
+    if not isinstance(note, bytes) or not note.startswith(b"Apple iOS\0") or len(note) < 16:
+        return None
+    order = {b"MM": ">", b"II": "<"}.get(note[12:14])
+    if not order:
+        return None
+    count, = struct.unpack_from(order + "H", note, 14)
+    for index in range(min(count, (len(note) - 16) // 12)):
+        tag, kind, length, offset = struct.unpack_from(order + "HHII", note, 16 + index * 12)
+        if tag == 17 and kind == 2 and 4 < length <= 256 and offset + length <= len(note):
+            return _identifier(note[offset:offset+length].rstrip(b"\0").decode("ascii", "replace"))
+    return None
+
+
+def _identifier(value: object) -> str | None:
+    if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,255}", value.strip()):
+        return value.strip().casefold()
+    return None
+
+
+def _capture_fields(value: datetime, source: str) -> dict:
+    return {"captured_at": value.isoformat() if value.tzinfo else None,
+            "captured_local": value.replace(tzinfo=None).isoformat(), "timeSource": source}
+
+
+def _exif_capture(exif: Any) -> dict:
+    facts = {}
     try:
-        exif = image.getexif()
-        label = exif.get(305)  # Software (IFD0)
+        label = exif.get(305)
         if isinstance(label, str):
-            software = label.strip(" \x00") or None
-        details = exif.get_ifd(34665)  # Exif IFD; some writers use IFD0 instead.
+            facts["software"] = label.strip(" \x00") or None
+        details = exif.get_ifd(34665)
+        facts["content_identifier"] = _apple_identifier(details.get(37500, exif.get(37500)))
         date = details.get(36867, exif.get(36867))
-        offset = details.get(36881, exif.get(36881))  # OffsetTimeOriginal
-        if not isinstance(date, str) or not isinstance(offset, str):
-            return None, software
-        if not re.fullmatch(r"[+-][0-9]{2}:[0-5][0-9]", offset):
-            return None, software
-        captured = datetime.strptime(date + offset, "%Y:%m:%d %H:%M:%S%z")
-        return captured.isoformat(), software
-    except (AttributeError, KeyError, OSError, TypeError, ValueError):
-        return None, software
+        offset = details.get(36881, exif.get(36881))
+        if isinstance(date, str):
+            local = datetime.strptime(date, "%Y:%m:%d %H:%M:%S")
+            facts.update(_capture_fields(local, "exif_local"))
+            if isinstance(offset, str) and re.fullmatch(r"[+-][0-9]{2}:[0-5][0-9]", offset):
+                facts.update(_capture_fields(datetime.strptime(date + offset, "%Y:%m:%d %H:%M:%S%z"), "exif"))
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, struct.error):
+        pass
+    return facts
+
+
+def _heif_facts(path: Path) -> dict:
+    """Read a contiguous embedded EXIF block even without a HEIF pixel decoder."""
+    if path.suffix.lower() not in {".heic", ".heif"}:
+        return {}
+    from PIL import Image
+    with path.open("rb") as stream:
+        data = stream.read(4 * 1024 * 1024)
+    match = re.search(rb"MM\x00\x2a|II\x2a\x00", data)
+    if not match:
+        return {}
+    try:
+        tags = Image.Exif()
+        tags.load(data[match.start():])
+        return _exif_capture(tags)
+    except (OSError, ValueError, TypeError, struct.error):
+        return {}
 
 
 def _image_probe_result(
@@ -586,8 +632,7 @@ def _image_probe_result(
     width: int | None = None,
     height: int | None = None,
     exif_location: dict[str, Any] | None = None,
-    captured_at: str | None = None,
-    software: str | None = None,
+    facts: dict | None = None,
 ) -> dict[str, Any]:
     return {
         "width": width,
@@ -596,9 +641,11 @@ def _image_probe_result(
         "image_health": health,
         "image_health_reason": reason,
         "exif_location": exif_location or _unknown_exif_location(),
-        "captured_at": captured_at,
-        "timeSource": "exif" if captured_at else "unknown",
-        "software": software,
+        "captured_at": None,
+        "captured_local": None,
+        "timeSource": "unknown",
+        "software": None,
+        **(facts or {}),
     }
 
 
@@ -625,23 +672,23 @@ def image_info_for_image(path: Path) -> dict[str, Any]:
             image.verify()
         with Image.open(path) as image:
             exif_location = _exif_location(image)
-            captured_at, software = _exif_capture(image)
+            facts = _exif_capture(image.getexif())
         return _image_probe_result(
             "healthy",
             None,
             width=width,
             height=height,
             exif_location=exif_location,
-            captured_at=captured_at,
-            software=software,
+            facts=facts,
         )
     except (PermissionError, FileNotFoundError):
         return _image_probe_result("unreadable", "read_error")
     except UnidentifiedImageError:
+        facts = _heif_facts(path)
         width, height = media_dimensions_for_image(path)
         if width is not None and height is not None:
-            return _image_probe_result("healthy", "sips_probe", width=width, height=height)
-        return _image_probe_result("malformed", "malformed_image")
+            return _image_probe_result("healthy", "sips_probe", width=width, height=height, facts=facts)
+        return _image_probe_result("malformed", "malformed_image", facts=facts)
     except OSError as exc:
         if getattr(exc, "errno", None) in {errno.EACCES, errno.EPERM, errno.EIO, errno.ENOENT}:
             return _image_probe_result("unreadable", "read_error")
@@ -662,7 +709,18 @@ def video_info(path: Path) -> dict[str, object]:
     streams = info.get("streams", [])
     video_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
     has_audio = any(s.get("codec_type") == "audio" for s in streams)
-    tags = format_info.get("tags") or {}
+    tags = {**(video_stream.get("tags") or {}), **(format_info.get("tags") or {})}
+    clock = {"captured_at": None, "captured_local": None, "timeSource": "unknown"}
+    for key, source in (("com.apple.quicktime.creationdate", "quicktime"),
+                        ("date_time_original", "quicktime"), ("creation_time", "file_created")):
+        raw = tags.get(key)
+        if not isinstance(raw, str) or len(raw) < 16:
+            continue
+        try:
+            clock = _capture_fields(datetime.fromisoformat(raw.replace("Z", "+00:00")), source)
+            break
+        except ValueError:
+            continue
     location_raw = tags.get("com.apple.quicktime.location.ISO6709")
     latitude, longitude, altitude = parse_iso6709(location_raw)
     duration_raw = format_info.get("duration")
@@ -675,6 +733,9 @@ def video_info(path: Path) -> dict[str, object]:
         "avg_frame_rate": video_stream.get("avg_frame_rate"),
         "has_audio": has_audio,
         "created_at": tags.get("creation_time"),
+        **clock,
+        "content_identifier": _identifier(tags.get("com.apple.quicktime.content.identifier")),
+        "software": tags.get("com.apple.quicktime.software") or tags.get("encoder") or None,
         "location_raw": location_raw,
         "gps_latitude": latitude,
         "gps_longitude": longitude,

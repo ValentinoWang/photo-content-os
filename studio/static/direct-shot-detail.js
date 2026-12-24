@@ -1,5 +1,6 @@
 import { recipeBox, openRecipePicker, recipeRewriteBody, promoShotSeconds, promoShotTiming } from './direct-promo.js';
 import { failureMessage, safeText, shotSeconds, mmss, writingSeconds, jobUrl, posterUrl, shouldPoll } from './direct-view.js';
+import { withApproval } from './ui/approval.js';
 
 const views=new WeakMap();
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -124,12 +125,12 @@ export function renderShotDetail(container,{job,shot,projectId,api,onRewrite,loa
   container.querySelectorAll('[data-whole]').forEach(b=>b.onclick=()=>{const issue=b.dataset.whole,index=draft.items.findIndex(l=>l.issue===issue);if(index>=0)draft.items.splice(index,1);else draft.items.push({key:`whole:${issue}`,text:WHOLE.find(w=>w[0]===issue)[2],issue});redraw();});
   async function mutate(suffix,body={},method='POST'){
     if(locked)return;draft.busy=true;draft.error='';redraw();
-    try{const bootstrap=await api('/api/bootstrap');const response=await fetch(`${base}/${suffix}`,{method,credentials:'same-origin',headers:{'Content-Type':'application/json','X-Content-OS-CSRF':bootstrap.csrfToken},...(method==='DELETE'?{}:{body:JSON.stringify(body)})});const payload=await response.json();if(!response.ok||!payload.ok){draft.error=message(payload.error?.code);return;}
+    try{const bootstrap=await api('/api/bootstrap');const headers={'Content-Type':'application/json','X-Content-OS-CSRF':bootstrap.csrfToken};const init={method,credentials:'same-origin',headers,...(method==='DELETE'?{}:{body:JSON.stringify(body)})};const response=method==='GET'||method==='HEAD'?await fetch(`${base}/${suffix}`,init):await withApproval(key=>fetch(`${base}/${suffix}`,{...init,headers:{...headers,'Idempotency-Key':key}}),{csrf:bootstrap.csrfToken});const payload=await response.json();if(!response.ok||!payload.ok){draft.error=message(payload.error?.code);return;}
       if(suffix==='revise'){draft.sentCount=body.lines.length;draft.pick='';}
       if(suffix==='rewrite')draft.sentCount=null;
       if(payload.job){job=payload.job;shot=job.shots.find(s=>s.shotId===shot.shotId)||shot;}
       if(container.isConnected)onRewrite(shot.shotId);
-    }catch{draft.error=message();}finally{draft.busy=false;if(container.isConnected&&state.shotId===shot.shotId){state.key=null;renderShotDetail(container,{job,shot,projectId,api,onRewrite,loadPromo,pickerHost});}}
+    }catch(e){if(e?.code==='cancelled')return;draft.error=message();}finally{draft.busy=false;if(container.isConnected&&state.shotId===shot.shotId){state.key=null;renderShotDetail(container,{job,shot,projectId,api,onRewrite,loadPromo,pickerHost});}}
   }
   container.querySelector('[data-change-recipe]')?.addEventListener('click',async()=>{
     if(locked)return;

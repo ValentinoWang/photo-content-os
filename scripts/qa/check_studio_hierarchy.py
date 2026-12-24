@@ -18,8 +18,11 @@ for _path in (str(REPO_ROOT), str(SCRIPT_DIR)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from atomic_write import write_json_atomic  # noqa: E402
+from atomic_write import atomic_write_text, write_json_atomic  # noqa: E402
+from constants import NODE_STUDIO_VIEW_JS  # noqa: E402
 from qa.capture_nfd_gallery import (  # noqa: E402
+    _read_and_remove_session_link,
+    _redact_session,
     _resolve_browser_executable,
     _resolve_node_and_playwright,
     git_head_commit,
@@ -31,7 +34,8 @@ from qa.capture_nfd_gallery import (  # noqa: E402
 PROBE_JS_PATH = Path(__file__).resolve().with_name("hierarchy_probe.js")
 DEFAULT_CONTRACT_PATH = REPO_ROOT / "design/typography-contract.json"
 
-NODE_PROBE_DRIVER = r"""
+NODE_PROBE_DRIVER = NODE_STUDIO_VIEW_JS + r"""
+const waitViewReady = waitStudioView.bind(null, true);
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -43,6 +47,18 @@ const resultPath = process.env.NFD_RESULT_PATH;
 const widths = JSON.parse(process.env.NFD_AUDIT_WIDTHS || '[390, 768, 1440]');
 const minDesktopNavPx = Number(process.env.NFD_MIN_DESKTOP_NAV_PX || '14');
 const readingSelectors = JSON.parse(process.env.NFD_READING_SELECTORS || '[".prose",".reading","[data-role~=content]"]');
+const sessionLink = readFileSync(0, 'utf8').trim();
+const sessionPrefix = String(baseUrl || '').replace(/\/+$/, '') + '/_studio/session#';
+const sessionTicket = sessionLink.startsWith(sessionPrefix) ? sessionLink.slice(sessionPrefix.length) : '';
+if (!sessionTicket) {
+  throw new Error('这台制作台没有给网页会话');
+}
+const redactSession = (text) => {
+  let out = String(text ?? '').replace(/\/_studio\/session#[^\s"'`)]*/g, '/_studio/session#[redacted]');
+  if (sessionLink) out = out.split(sessionLink).join('[redacted]');
+  if (sessionTicket) out = out.split(sessionTicket).join('[redacted]');
+  return out;
+};
 
 const screenshotsDir = process.env.NFD_SCREENSHOTS_DIR || '';
 const screenshotWidths = new Set([390, 1440]);
@@ -65,30 +81,6 @@ const failedRequests = [];
 const checks = [];
 const allViolations = [];
 const capturedScreenshots = [];
-
-async function waitViewReady(page, prefix, selector) {
-  await page.waitForFunction(
-    ([expPrefix, sel]) => {
-      if (expPrefix) {
-        const main = document.querySelector('.main');
-        const state = main ? (main.dataset.designState || '') : '';
-        const root = document.querySelector('#review-screen');
-        if (!root || !state.startsWith(expPrefix)) return false;
-      }
-      const target = document.querySelector(sel);
-      if (!target) return false;
-      const st = getComputedStyle(target);
-      if (st.display === 'none' || st.visibility === 'hidden') return false;
-      const text = (target.textContent || '').trim();
-      return Boolean(text);
-    },
-    [prefix, selector],
-    { timeout: 15000 }
-  );
-  await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-  await page.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve()));
-  await page.waitForTimeout(100);
-}
 
 async function probeCurrent(page, state, width) {
   const alreadyLoaded = await page.evaluate(() => typeof window.typographyHierarchyProbe === 'function');
@@ -139,6 +131,35 @@ async function probeCurrent(page, state, width) {
 }
 
 try {
+  const bootstrapCtx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 1,
+    locale: 'zh-CN',
+    timezoneId: 'Asia/Shanghai',
+  });
+  const bootPage = await bootstrapCtx.newPage();
+  const bootErrors = [];
+  bootPage.on('response', (resp) => {
+    if (resp.status() >= 400 && resp.url().startsWith(baseUrl)) {
+      bootErrors.push(redactSession(`${resp.status()} ${resp.url()}`));
+    }
+  });
+  await bootPage.goto(sessionLink, { waitUntil: 'commit', timeout: 20000 });
+  await bootPage.waitForURL(baseUrl.replace(/\/+$/, '') + '/', { timeout: 20000 });
+  await bootPage.waitForLoadState('networkidle', { timeout: 20000 });
+  if (bootErrors.length) {
+    throw new Error('HTTP errors during session bootstrap: ' + bootErrors.join('; '));
+  }
+  const initialBody = await bootPage.evaluate(() => document.body?.innerText || '');
+  if (initialBody.includes('请先在这台电脑上允许访问')) {
+    throw new Error('Studio rendered error state: 请先在这台电脑上允许访问');
+  }
+  const sessionCookies = await bootstrapCtx.cookies(baseUrl);
+  await bootstrapCtx.close();
+  if (!sessionCookies.length) {
+    throw new Error('这台制作台没有给网页会话');
+  }
+
   for (const width of widths) {
     const height = width <= 480 ? 844 : 900;
     const context = await browser.newContext({
@@ -147,14 +168,15 @@ try {
       locale: 'zh-CN',
       timezoneId: 'Asia/Shanghai',
     });
+    await context.addCookies(sessionCookies);
     const page = await context.newPage();
     await page.route(baseUrl + '/__qa_hierarchy_probe.js', (route) =>
       route.fulfill({ status: 200, contentType: 'application/javascript; charset=utf-8', body: probeSource })
     );
-    page.on('pageerror', (err) => pageErrors.push(`${width}:${String(err)}`));
+    page.on('pageerror', (err) => pageErrors.push(redactSession(`${width}:${String(err)}`)));
     page.on('response', (resp) => {
       if (resp.status() >= 400 && resp.url().startsWith(baseUrl)) {
-        failedRequests.push(`${width}:${resp.status()} ${resp.url()}`);
+        failedRequests.push(redactSession(`${width}:${resp.status()} ${resp.url()}`));
       }
     });
 
@@ -168,14 +190,7 @@ try {
     await page.locator('#project-dialog [data-cancel-project]').first().click();
     await page.waitForFunction(() => !document.querySelector('#project-dialog[open]'), { timeout: 5000 });
 
-    const navTargets = [
-      ['studio-inbox', 'inbox', 'inbox', '[data-design-id="R208-INBOX-empty"]'],
-      ['studio-projects', 'projects', 'projects', '[data-design-id="R208-PROJECTS"]'],
-      ['studio-library', 'library', 'library', '[data-design-id^="R208-LIBRARY"]'],
-      ['studio-music', 'music', 'music', '[data-design-id="R208-MUSIC-import"]'],
-      ['studio-settings', 'settings', 'settings-', '[data-design-id="R208-SETTINGS"]'],
-    ];
-    for (const [stateId, navKey, prefix, selector] of navTargets) {
+    for (const [, stateId, navKey, , prefix, selector] of navTargets) {
       await page.locator(`.nav [data-nav="${navKey}"]`).click();
       await waitViewReady(page, prefix, selector);
       await probeCurrent(page, stateId, width);
@@ -201,7 +216,7 @@ try {
 
     await page.locator('.nav [data-nav="home"]').click();
     await waitViewReady(page, 'home', '[data-design-id="R208-HOME-recent"] [data-piece]');
-    await page.locator('[data-design-id="R208-HOME-recent"] [data-piece]').first().click();
+    await page.locator(':is(#desk-page, [data-design-id="R208-HOME-recent"]) [data-piece]:visible').first().click();
     await waitViewReady(page, 'piece-', '[data-design-id="R208-STEPS"]');
     await probeCurrent(page, 'studio-project-detail', width);
 
@@ -215,6 +230,8 @@ try {
 
     await context.close();
   }
+} catch (err) {
+  throw new Error(redactSession(err?.stack || err?.message || err));
 } finally {
   await browser.close();
 }
@@ -260,6 +277,7 @@ def run_studio_hierarchy_check(
         resolved_shots = str(shots_path)
 
     tmp_root = Path(tempfile.mkdtemp(prefix="pco-rh-probe-"))
+    session_file = tmp_root / "studio-session.link"
     server_proc: subprocess.Popen[str] | None = None
     try:
         media_root, state_dir, _ = prepare_demo_environment(tmp_root)
@@ -267,10 +285,12 @@ def run_studio_hierarchy_check(
             state_dir=state_dir,
             media_root=media_root,
             port=port,
+            session_file=session_file,
         )
+        session_link = _read_and_remove_session_link(session_file, base_url)
         driver_path = tmp_root / "probe_driver.mjs"
         result_path = tmp_root / "probe_result.json"
-        driver_path.write_text(NODE_PROBE_DRIVER, encoding="utf-8")
+        atomic_write_text(driver_path, NODE_PROBE_DRIVER)
 
         env = {
             **os.environ,
@@ -287,13 +307,17 @@ def run_studio_hierarchy_check(
         proc = subprocess.run(
             [node_bin, str(driver_path)],
             env=env,
+            input=session_link,
             capture_output=True,
             text=True,
             timeout=180,
             check=False,
         )
         if proc.returncode != 0 or not result_path.is_file():
-            raise RuntimeError(f"Playwright probe failed (rc={proc.returncode}): {(proc.stderr or proc.stdout).strip()}")
+            raise RuntimeError(
+                f"Playwright probe failed (rc={proc.returncode}): "
+                f"{_redact_session((proc.stderr or proc.stdout).strip(), session_link)}"
+            )
 
         raw = json.loads(result_path.read_text(encoding="utf-8"))
         if raw.get("pageErrors") or raw.get("failedRequests"):
@@ -321,6 +345,7 @@ def run_studio_hierarchy_check(
             write_json_atomic(resolved, report, ensure_ascii=False, indent=2)
         return report
     finally:
+        session_file.unlink(missing_ok=True)
         stop_process(server_proc)
         import shutil
 

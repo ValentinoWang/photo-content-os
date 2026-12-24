@@ -214,18 +214,34 @@ class FullChecklistHttpAcceptanceTests(unittest.TestCase):
         body: dict | None = None,
         csrf: str | None = None,
     ) -> tuple[int, dict]:
+        from tests._studio_page import approve_ask, session_cookie
+
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {"Accept": "application/json"}
         if body is not None:
             headers["Content-Type"] = "application/json"
         if csrf is not None:
             headers["X-Content-OS-CSRF"] = csrf
-        request = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(request) as response:
-                return response.status, json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            return exc.code, json.loads(exc.read().decode("utf-8"))
+        use_page = csrf is not None or path.startswith("/api/settings")
+        if use_page:
+            cookie, origin = session_cookie(self.server)
+            headers["Cookie"] = cookie
+            headers["Origin"] = origin
+
+        def send() -> tuple[int, dict]:
+            request = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(request) as response:
+                    return response.status, json.loads(response.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+
+        status, parsed = send()
+        if status == 428 and use_page and csrf is not None and isinstance(parsed, dict) and parsed.get("askId"):
+            d_status, d_body = approve_ask(self.server, parsed["askId"], csrf)
+            self.assertEqual(d_status, 200, d_body)
+            return send()
+        return status, parsed
 
     def test_settings_diagnostics_setup_and_upstream_are_real_readbacks(self) -> None:
         _, bootstrap = self.request("/api/bootstrap")

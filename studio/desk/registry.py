@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+import logging
 import re
 from typing import Any, Callable
 
@@ -25,6 +26,7 @@ class _Command:
     handler: Handler
     parameters: Draft202012Validator
     responses: dict[str, Draft202012Validator]
+    quote: Callable[[Any, dict], dict | None] | None = None
 
 
 class Registry:
@@ -53,9 +55,13 @@ class Registry:
             if not isinstance(schema, dict):
                 raise ValueError("操作格式无效")
             Draft202012Validator.check_schema(schema)
+        quote_fn = getattr(handler, "quote", None)
+        if quote_fn is not None and not callable(quote_fn):
+            raise ValueError("报价函数无效")
         self._commands[op] = _Command(
             command, handler, Draft202012Validator(command["parameters"]),
             {code: Draft202012Validator(schema) for code, schema in responses.items()},
+            quote=quote_fn,
         )
         if legacy:
             self._legacy[legacy] = op
@@ -68,14 +74,31 @@ class Registry:
         """Legacy names are canonical OpenAPI operation IDs, never arbitrary paths."""
         return self._legacy.get(operation_id)
 
-    def dispatch(self, ctx, op: str, value: dict) -> Result:
+    def specification(self, op: str) -> dict | None:
+        command = self._commands.get(op)
+        return deepcopy(command.spec) if command else None
+
+    def quote_handler(self, op: str) -> Callable[[Any, dict], dict | None] | None:
+        command = self._commands.get(op)
+        return command.quote if command else None
+
+    def validate(self, op: str, value: dict) -> Result | None:
         command = self._commands.get(op)
         if command is None:
             return _failure(404, "route_not_found", "接口不存在")
         if not command.parameters.is_valid(value):
             return _failure(400, "invalid_parameters", "请检查填写的内容")
+        return None
+
+    def dispatch(self, ctx, op: str, value: dict) -> Result:
+        failure = self.validate(op, value)
+        if failure:
+            return failure
+        command = self._commands[op]
         status, body = command.handler(ctx, op, value)
         response = command.responses.get(str(status))
+        if response is None:
+            logging.getLogger(__name__).error("Unregistered response op=%s status=%s", op, status)
         if response is None or not response.is_valid(body):
             return _failure(500, "invalid_response", "操作结果无法读取")
         return status, body

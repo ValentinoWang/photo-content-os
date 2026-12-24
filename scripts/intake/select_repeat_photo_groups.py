@@ -8,10 +8,11 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
-from atomic_write import atomic_write_text
+from atomic_write import atomic_write_text, atomic_write_stream
 import argparse
 import json
 import math
+import re
 import shutil
 from pathlib import Path
 
@@ -109,7 +110,8 @@ def generate_contact_sheets(files: list[Path], additions: Path, output_dir: Path
             except Exception as exc:
                 draw.text((x0 + 4, y0 + 10), f"{path.name}\n{exc}", fill=(180, 0, 0))
         output = contact_dir / f"sheet_{sheet_index + 1:02d}_{batch[0].stem}_{batch[-1].stem}.jpg"
-        canvas.save(output, quality=90)
+        with atomic_write_stream(output, binary=True) as stream:
+            canvas.save(stream, format="JPEG", quality=90)
         sheets.append(output)
     return sheets
 
@@ -142,7 +144,7 @@ def create_plan(project: Path, additions: Path, output_dir: Path) -> dict[str, o
         "project_dir": str(project),
         "additions_dir": str(additions),
         "contact-sheets": [relative_posix(sheet, project) for sheet in sheets],
-        "retention_policy": "项目素材库不做 AI 高光筛选；L3 项目归档层使用 补充01/补充02 和 未修/待修复 等状态；代表/情绪/封面候选只用于 80 或发布层。",
+        "retention_policy": "项目素材库不做 AI 高光筛选；连拍按组内顺序编号，修复状态记在标签里；代表/情绪/封面候选只用于 80 或发布层。",
         "instructions": "把每个 item 的 status 改成 pending，并填写 action/target_section/group_id/scene/role/reason。action 可选 merge、raw；L3 归档层 role 建议填写 补充01、补充02 等。",
         "items": items,
     }
@@ -168,10 +170,25 @@ def role_filename(item: dict[str, object], source: Path) -> str:
     scene = str(item.get("scene") or "").strip()
     group_id = str(item.get("group_id") or "").strip()
     role = str(item.get("role") or "").strip()
-    state = str(item.get("state") or "未修").strip()
-    if not scene or not group_id or not role:
-        raise RuntimeError(f"missing scene/group_id/role for {item.get('source_relative_path')}")
-    return f"{scene}_{group_id}_{role}_{state}{source.suffix.upper()}"
+    number = re.search(r"(\d+)$", role)
+    if not scene or not group_id or not number:
+        raise RuntimeError("请填写画面、组号和组内序号")
+    suffix = "_已修" if item.get("state") == "已修" else ""
+    return f"{scene}_{group_id}-{int(number[1]):02d}{suffix}{source.suffix.upper()}"
+
+
+def assign_tiers(rows):
+    """Rank one representative per shot. Never infer a deletion from similarity."""
+    limit = len(rows) // 10
+    for row in sorted(rows, key=lambda r: r["confidence"] != "high"):
+        tier = row.get("tier")
+        if row["uncertain"] or not row.get("tierReason") or tier not in {"特别好", "可能有用", "建议删"}:
+            row.update(tier="可能有用", tierReason="还拿不准，先留着。")
+        elif tier == "特别好":
+            if limit:
+                limit -= 1
+            else:
+                row.update(tier="可能有用", tierReason="这批特别好的已经选足一成，先留着。")
 
 
 def target_for_item(project: Path, additions: Path, item: dict[str, object]) -> Path:

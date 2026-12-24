@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-rename one media file in place after lightweight content analysis."""
+"""Draft inbox names without touching media, or explicitly rename one file via the CLI."""
 
 from __future__ import annotations
 
@@ -9,7 +9,13 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
-from atomic_write import atomic_write_text
+import base64
+import io
+import math
+import subprocess
+from collections import Counter
+from fractions import Fraction
+from atomic_write import atomic_write_text, write_json_atomic
 import json
 import re
 from dataclasses import dataclass, replace
@@ -17,6 +23,9 @@ from pathlib import Path
 
 from media import (
     ANALYSIS_DIR,
+    RAW360_SUFFIXES,
+    file_sha256,
+    stable_json_hash,
     MEDIA_EXTS,
     RENAME_PREVIEW_SAMPLING,
     VIDEO_EXTS,
@@ -41,6 +50,19 @@ if __package__ and "." in __package__:
         RENAME_MEDIA_FILE_GENERIC_NAME_RE as GENERIC_NAME_RE,
         RAW_STATUS_TOKENS,
         LIVE_SUFFIX_RE,
+        LONG_VIDEO_SEGMENT_MAX_MS,
+        LONG_VIDEO_SHEET_WINDOW_MS,
+        LONG_VIDEO_SHEET_CELLS,
+        LONG_VIDEO_SHEET_COLS,
+        LONG_VIDEO_SHEET_MAX_EDGE,
+        LONG_VIDEO_PAUSE_SNAP_MS,
+        LONG_VIDEO_TINY_SEGMENT_MS,
+        LONG_VIDEO_MAX_FRAMES_PER_CALL,
+        LONG_VIDEO_MAX_REASKS_PER_VIDEO,
+        LONG_VIDEO_TIME_SPLIT_TARGET_MS,
+        LONG_VIDEO_UNPARSED_REASON,
+        LONG_VIDEO_PENDING_SPLIT_REASON,
+        LONG_VIDEO_TIME_SPLIT_REASON,
     )
 else:
     import sys as _sys
@@ -55,6 +77,19 @@ else:
         RENAME_MEDIA_FILE_GENERIC_NAME_RE as GENERIC_NAME_RE,
         RAW_STATUS_TOKENS,
         LIVE_SUFFIX_RE,
+        LONG_VIDEO_SEGMENT_MAX_MS,
+        LONG_VIDEO_SHEET_WINDOW_MS,
+        LONG_VIDEO_SHEET_CELLS,
+        LONG_VIDEO_SHEET_COLS,
+        LONG_VIDEO_SHEET_MAX_EDGE,
+        LONG_VIDEO_PAUSE_SNAP_MS,
+        LONG_VIDEO_TINY_SEGMENT_MS,
+        LONG_VIDEO_MAX_FRAMES_PER_CALL,
+        LONG_VIDEO_MAX_REASKS_PER_VIDEO,
+        LONG_VIDEO_TIME_SPLIT_TARGET_MS,
+        LONG_VIDEO_UNPARSED_REASON,
+        LONG_VIDEO_PENDING_SPLIT_REASON,
+        LONG_VIDEO_TIME_SPLIT_REASON,
     )
 
 
@@ -170,7 +205,7 @@ def is_generic_or_status_name(stem: str) -> bool:
     return bool(GENERIC_NAME_RE.match(stem)) or any(token in lower or token in stem for token in RAW_STATUS_TOKENS)
 
 
-def content_decision(project: Path, source: Path, group: list[Path]) -> ContentDecision:
+def _single_file_decision(project: Path, source: Path, group: list[Path]) -> ContentDecision:
     representative = representative_media(group)
     frames = extract_content_frames(project, representative)
     sheet = contact_sheet(project, representative, frames)
@@ -361,6 +396,1662 @@ def print_plan(project: Path, decision: ContentDecision, operations: list[tuple[
         print("无需重命名：当前文件名已经等于推荐名称。")
 
 
+
+# Studio only drafts metadata. The single-file command below retains its own explicit apply step.
+def _video_duration_ms(row):
+    return max(0, round((row.get("duration_sec") or 0) * 1000))
+
+
+def _break_annotations(row):
+    return [a for a in row.get("annotations", []) if isinstance(a, dict)
+            and a.get("kind") in ("place", "topic", "pause") and type(a.get("startMs")) is int]
+
+
+def _nearest_pause(breaks, target_ms, low_ms, high_ms, max_distance=None):
+    candidates = [a for a in breaks if low_ms <= a["startMs"] <= high_ms
+                  and (max_distance is None or abs(a["startMs"] - target_ms) <= max_distance)]
+    if not candidates:
+        return None
+    return min(candidates, key=lambda a: (abs(a["startMs"] - target_ms), a.get("kind") != "pause"))
+
+
+def _transcript_for_window(row, start_ms, end_ms):
+    raw = row.get("transcript")
+    if not raw:
+        return None
+    if isinstance(raw, str):
+        text = raw.strip()
+        return text or None
+    entries = raw.get("segments") if isinstance(raw, dict) else raw
+    if not isinstance(entries, list):
+        return None
+    matched = []
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        text = item.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        if type(item.get("startMs")) is int and type(item.get("endMs")) is int:
+            s, e = item["startMs"], item["endMs"]
+        elif isinstance(item.get("start_sec"), (int, float)) and isinstance(item.get("end_sec"), (int, float)):
+            s, e = round(item["start_sec"] * 1000), round(item["end_sec"] * 1000)
+        else:
+            continue
+        if e > start_ms and s < end_ms:
+            matched.append(dict(startMs=s, endMs=e, text=text.strip()))
+    return matched or None
+
+
+def _sheet_windows(row):
+    """Build 2-minute contact-sheet windows covering the whole clip."""
+    duration = _video_duration_ms(row)
+    if duration <= LONG_VIDEO_SHEET_WINDOW_MS:
+        ranges = [(0, duration)]
+    else:
+        ranges = [(s, min(s + LONG_VIDEO_SHEET_WINDOW_MS, duration))
+                  for s in range(0, duration, LONG_VIDEO_SHEET_WINDOW_MS)]
+    windows = []
+    for index, (start, end) in enumerate(ranges, 1):
+        window = dict(no=index, startMs=start, endMs=end)
+        transcript = _transcript_for_window(row, start, end)
+        if transcript is not None:
+            window["transcript"] = transcript
+        windows.append(window)
+    return windows
+
+
+def _time_segments(row):
+    """Even time-based split only when the user skips vision and explicitly asks to split."""
+    duration = _video_duration_ms(row)
+    if duration <= LONG_VIDEO_SEGMENT_MAX_MS:
+        return []
+    breaks = _break_annotations(row)
+    count = max(math.ceil(duration / LONG_VIDEO_SEGMENT_MAX_MS),
+                round(duration / LONG_VIDEO_TIME_SPLIT_TARGET_MS))
+    sections = []
+    start = 0
+    for remaining in range(count - 1, -1, -1):
+        if remaining == 0:
+            end = duration
+            cut = None
+        else:
+            target = start + round((duration - start) / (remaining + 1))
+            low = max(start + 1, duration - remaining * LONG_VIDEO_SEGMENT_MAX_MS)
+            high = min(start + LONG_VIDEO_SEGMENT_MAX_MS, duration - remaining)
+            cut = _nearest_pause(breaks, target, low, high, max_distance=LONG_VIDEO_PAUSE_SNAP_MS)
+            end = cut["startMs"] if cut is not None else min(target, high)
+        segment = dict(no=len(sections) + 1, startMs=start, endMs=end, splitMode="time")
+        if cut is not None and "startFrame" in cut:
+            segment["endFrame"] = cut["startFrame"]
+        if sections and "endFrame" in sections[-1]:
+            segment["startFrame"] = sections[-1]["endFrame"]
+        sections.append(segment)
+        start = end
+    return sections
+
+
+def _segments(row, *, split_by_time=False):
+    """Only split >2 min clips: by time only when explicitly requested, otherwise wait for vision."""
+    if _video_duration_ms(row) <= LONG_VIDEO_SEGMENT_MAX_MS:
+        return []
+    if split_by_time:
+        return _time_segments(row)
+    return []
+
+
+def _parse_model_segments(raw_segments, range_start, range_end):
+    """Validate contiguity, non-overlap, non-gap, bounds and non-empty line text."""
+    if not isinstance(raw_segments, list) or not raw_segments:
+        return None
+    parsed = []
+    for item in raw_segments:
+        if not isinstance(item, dict):
+            return None
+        start, end = item.get("startMs"), item.get("endMs")
+        line = item.get("line")
+        if type(start) is not int or type(end) is not int:
+            return None
+        if not isinstance(line, str) or not line.strip():
+            return None
+        if start < range_start or end > range_end or start >= end:
+            return None
+        if parsed and start != parsed[-1]["endMs"]:
+            return None
+        parsed.append(dict(startMs=start, endMs=end, line=line.strip()))
+    if parsed[0]["startMs"] != range_start or parsed[-1]["endMs"] != range_end:
+        return None
+    return parsed
+
+
+def _merge_tiny_same_topic(segments):
+    """Only fold back a few-second segment when adjacent text describes the exact same thing."""
+    if len(segments) <= 1:
+        return segments
+    merged = [dict(segments[0])]
+    for seg in segments[1:]:
+        prev = merged[-1]
+        short = (seg["endMs"] - seg["startMs"] < LONG_VIDEO_TINY_SEGMENT_MS
+                 or prev["endMs"] - prev["startMs"] < LONG_VIDEO_TINY_SEGMENT_MS)
+        if short and seg["line"] == prev["line"] and seg["endMs"] - prev["startMs"] <= LONG_VIDEO_SEGMENT_MAX_MS:
+            prev["endMs"] = seg["endMs"]
+        else:
+            merged.append(dict(seg))
+    return merged
+
+
+def _snap_segment_cuts(segments, breaks):
+    """Snap interior cuts to a pause within 2s without creating >120s segments or losing frames."""
+    if not breaks or len(segments) <= 1:
+        return segments
+    snapped = [dict(s) for s in segments]
+    for i in range(len(snapped) - 1):
+        left, right = snapped[i], snapped[i + 1]
+        target = left["endMs"]
+        low = max(left["startMs"] + 1, right["endMs"] - LONG_VIDEO_SEGMENT_MAX_MS)
+        high = min(right["endMs"] - 1, left["startMs"] + LONG_VIDEO_SEGMENT_MAX_MS)
+        cut = _nearest_pause(breaks, target, low, high, max_distance=LONG_VIDEO_PAUSE_SNAP_MS)
+        if cut is not None:
+            left["endMs"] = right["startMs"] = cut["startMs"]
+            if "startFrame" in cut:
+                left["endFrame"] = right["startFrame"] = cut["startFrame"]
+    return snapped
+
+
+def _fallback_split_segment(seg, breaks):
+    """After a re-ask still exceeds 120s, split at nearest pause or midpoint."""
+    pieces = [dict(seg)]
+    output = []
+    while pieces:
+        current = pieces.pop(0)
+        start, end = current["startMs"], current["endMs"]
+        if end - start <= LONG_VIDEO_SEGMENT_MAX_MS:
+            output.append(current)
+            continue
+        mid = (start + end) // 2
+        low = max(start + 1, end - LONG_VIDEO_SEGMENT_MAX_MS)
+        high = min(end - 1, start + LONG_VIDEO_SEGMENT_MAX_MS)
+        if low <= high:
+            cut = _nearest_pause(breaks, mid, low, high)
+        else:
+            cut = _nearest_pause(breaks, mid, start + 1, end - 1)
+        split_at = cut["startMs"] if cut is not None else mid
+        mode = "pause" if cut is not None else "midpoint"
+        left = dict(current, endMs=split_at, splitMode=mode)
+        right = dict(current, startMs=split_at, splitMode=mode)
+        if cut is not None and "startFrame" in cut:
+            left["endFrame"] = right["startFrame"] = cut["startFrame"]
+        else:
+            left.pop("endFrame", None)
+            right.pop("startFrame", None)
+        pieces = [left, right] + pieces
+    return output
+
+
+def _resolve_video_segments(unit, raw_segments, reask_fn, *, max_reasks=LONG_VIDEO_MAX_REASKS_PER_VIDEO):
+    """Validate model segments, snap pauses, re-ask within budget for >120s, and never fake equal splits."""
+    row = unit["row"]
+    duration = _video_duration_ms(row)
+    if duration <= LONG_VIDEO_SEGMENT_MAX_MS:
+        return [], None, ""
+    parsed = _parse_model_segments(raw_segments, 0, duration)
+    if parsed is None:
+        return [], "unparsed", LONG_VIDEO_UNPARSED_REASON
+    breaks = _break_annotations(row)
+    parsed = _snap_segment_cuts(_merge_tiny_same_topic(parsed), breaks)
+    resolved = []
+    used_fallback = False
+    reasks_used = 0
+    for seg in parsed:
+        if seg["endMs"] - seg["startMs"] <= LONG_VIDEO_SEGMENT_MAX_MS:
+            resolved.append(seg)
+            continue
+        if reasks_used >= max_reasks:
+            used_fallback = True
+            resolved.extend(_fallback_split_segment(seg, breaks))
+            continue
+        reasks_used += 1
+        retry_raw = reask_fn(seg)
+        retry = _parse_model_segments(retry_raw, seg["startMs"], seg["endMs"])
+        if retry is not None:
+            retry = _snap_segment_cuts(_merge_tiny_same_topic(retry), breaks)
+            # Preserve boundary frames from parent segment.
+            if "startFrame" in seg:
+                retry[0]["startFrame"] = seg["startFrame"]
+            if "endFrame" in seg:
+                retry[-1]["endFrame"] = seg["endFrame"]
+            for sub in retry:
+                if sub["endMs"] - sub["startMs"] <= LONG_VIDEO_SEGMENT_MAX_MS:
+                    resolved.append(sub)
+                else:
+                    used_fallback = True
+                    resolved.extend(_fallback_split_segment(sub, breaks))
+        else:
+            used_fallback = True
+            resolved.extend(_fallback_split_segment(seg, breaks))
+    final = []
+    for index, seg in enumerate(resolved, 1):
+        item = dict(no=index, startMs=seg["startMs"], endMs=seg["endMs"], description=seg["line"])
+        if "startFrame" in seg:
+            item["startFrame"] = seg["startFrame"]
+        if "endFrame" in seg:
+            item["endFrame"] = seg["endFrame"]
+        if "splitMode" in seg:
+            item["splitMode"] = seg["splitMode"]
+        final.append(item)
+    return final, ("fallback" if used_fallback else "semantic"), ""
+
+
+def _motion(frames, fps):
+    import cv2
+    import numpy as np
+    from pipeline.shot_quality import motion_metrics
+
+    metrics = motion_metrics(frames, fps, {"shake_window": 3, "min_tracking_fraction": .5})
+    flow = sum(s["flow"] for s in metrics["samples"]) / 2
+    if flow < .001:
+        return "固定"
+    # shot_quality exposes displacement magnitude only. Use the radial component
+    # of the same adjacent pairs to distinguish zoom from lateral movement.
+    height, width = frames[0].shape[:2]
+    y, x = np.mgrid[:height, :width]
+    x, y = x - width / 2, y - height / 2
+    gray = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in frames]
+    vectors = np.mean([cv2.calcOpticalFlowFarneback(a, b, None, .5, 3, 15, 3, 5, 1.2, 0)
+                       for a, b in zip(gray, gray[1:])], axis=0)
+    zoom = np.sum(vectors[:,:,0]*x + vectors[:,:,1]*y) / np.sum(x*x + y*y)
+    if abs(zoom) > .003:
+        return "推" if zoom > 0 else "拉"
+    coherence = np.linalg.norm(vectors.mean(axis=(0, 1))) / (width * flow)
+    return "摇" if coherence > .8 else "移" if coherence > .2 else "未知"
+
+
+def _window_sample_times(start_ms, end_ms, fps):
+    """Return 16 timestamps inside the window, including 3 adjacent frames for motion."""
+    start_sec = max(0.0, start_ms / 1000.0)
+    end_sec = max(start_sec, end_ms / 1000.0)
+    span = max(0.0, end_sec - start_sec)
+    step_frame = 1.0 / fps if fps > 0 else 1.0 / 30.0
+    middle = (start_sec + end_sec) / 2.0
+    last_safe = max(start_sec, end_sec - step_frame)
+    adj_times = [min(max(start_sec, middle + (pos - 1) * step_frame), last_safe) for pos in range(3)]
+    uniform_count = LONG_VIDEO_SHEET_CELLS - 3
+    if span > 0:
+        uniform = [start_sec + (i + 0.5) * (span / uniform_count) for i in range(uniform_count)]
+    else:
+        uniform = [start_sec] * uniform_count
+    tagged = [(t, False) for t in uniform] + [(t, True) for t in adj_times]
+    tagged.sort(key=lambda pair: pair[0])
+    return tagged
+
+
+def _window_sheet(path, start_ms, end_ms, fps):
+    import cv2
+    from PIL import Image, ImageDraw
+    from pipeline.shot_quality import read_frame
+
+    columns = LONG_VIDEO_SHEET_COLS
+    side = LONG_VIDEO_SHEET_MAX_EDGE // columns
+    tagged = _window_sample_times(start_ms, end_ms, fps)
+    rows = math.ceil(len(tagged) / columns)
+    sheet = Image.new("RGB", (columns * side, rows * side))
+    draw = ImageDraw.Draw(sheet)
+    adj_frames = []
+    for pos, (second, is_adj) in enumerate(tagged):
+        frame = read_frame(path, second, {"measurement_max_edge": min(side, 512)})
+        if frame is None:
+            raise ValueError("画面读不到")
+        if is_adj:
+            adj_frames.append(frame)
+        y, x = divmod(pos, columns)
+        origin = x * side, y * side
+        sheet.paste(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)), origin)
+        draw.text((origin[0] + 4, origin[1] + 4), f"{second:.2f}s",
+                  fill="white", stroke_width=2, stroke_fill="black")
+    output = io.BytesIO()
+    sheet.save(output, "JPEG", quality=88)
+    return output.getvalue(), _motion(adj_frames, fps)
+
+
+def _preview_sheet(row, sections):
+    import cv2
+    from PIL import Image
+    from pipeline.shot_quality import read_photo
+
+    path = Path(row["absolute_path"])
+    if row["media_type"] == "image":
+        photo = read_photo(path)
+        if photo is None:
+            raise ValueError("照片读不到")
+        sheet = Image.fromarray(cv2.cvtColor(photo, cv2.COLOR_BGR2RGB))
+        sheet.thumbnail((LONG_VIDEO_SHEET_MAX_EDGE, LONG_VIDEO_SHEET_MAX_EDGE))
+        output = io.BytesIO()
+        sheet.save(output, "JPEG", quality=88)
+        return [output.getvalue()], []
+    fps = float(Fraction(row.get("avg_frame_rate") or "30")) or 30
+    windows = sections or _sheet_windows(row)
+    sheets, motion = [], []
+    for window in windows:
+        image_bytes, label = _window_sheet(path, window["startMs"], window["endMs"], fps)
+        sheets.append(image_bytes)
+        motion.append(label)
+    return sheets, motion
+
+
+def _review_payload(unit, note, *, window_slice=None, is_partial=False, part_index=0, part_count=1):
+    row = unit["row"]
+    if file_sha256(Path(row["absolute_path"])) != row["sha256"]:
+        from studio.desk.sessions import DeskError
+        raise DeskError(409, "stale_batch", "原片有变化，请重新读取。")
+    if row["media_type"] == "image":
+        sheets, motion = _preview_sheet(row, None)
+        return dict(assetId=row["assetId"], image=sheets[0], images=sheets, note=note,
+                    annotations=row.get("annotations", []), segments=[], motion=motion)
+    windows = window_slice if window_slice is not None else _sheet_windows(row)
+    sheets, motion = _preview_sheet(row, windows)
+    item = dict(assetId=row["assetId"], image=sheets[0], images=sheets, note=note,
+                annotations=row.get("annotations", []), durationMs=_video_duration_ms(row),
+                sheetWindows=windows, segments=windows, motion=motion)
+    if is_partial:
+        item["rangeMs"] = [windows[0]["startMs"], windows[-1]["endMs"]]
+        item["partIndex"] = part_index
+        item["partCount"] = part_count
+    return item
+
+
+def _plan_call_chunks(units, unit_windows, limit=LONG_VIDEO_MAX_FRAMES_PER_CALL):
+    """Pack assets into vision calls of at most `limit` images/sheets.
+
+    Keep a video's sheets together whenever they fit in one call; only split a
+    single video when its own sheet count exceeds `limit`, preserving time order.
+    """
+    chunks = []
+    current = []
+    current_count = 0
+    for unit in units:
+        asset_id = unit["row"]["assetId"]
+        windows = unit_windows[asset_id]
+        if windows is None:
+            if current and current_count + 1 > limit:
+                chunks.append(current)
+                current = []
+                current_count = 0
+            current.append((asset_id, None))
+            current_count += 1
+            continue
+        count = len(windows)
+        if count <= limit:
+            if current and current_count + count > limit:
+                chunks.append(current)
+                current = []
+                current_count = 0
+            current.append((asset_id, windows))
+            current_count += count
+        else:
+            if current:
+                chunks.append(current)
+                current = []
+                current_count = 0
+            for start in range(0, count, limit):
+                piece = windows[start:start + limit]
+                if start + limit < count:
+                    chunks.append([(asset_id, piece)])
+                else:
+                    current = [(asset_id, piece)]
+                    current_count = len(piece)
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _merge_chunk_decisions(parts):
+    """Stitch decisions returned across split calls for the same asset in time order."""
+    if len(parts) == 1:
+        decision, motion = parts[0]
+        merged = dict(decision)
+        merged["motion"] = list(motion)
+        return merged
+    merged = {}
+    all_motion = []
+    for _, motion in parts:
+        all_motion.extend(motion)
+    for key in ("picture", "facts", "story", "fit", "scene", "reason", "tierReason"):
+        values = [d.get(key) for d, _ in parts if isinstance(d.get(key), str)]
+        merged[key] = next((v for v in values if v.strip()), values[0] if values else "")
+    merged["tier"] = next((d.get("tier") for d, _ in parts if d.get("tier")), None)
+    tags = []
+    for d, _ in parts:
+        raw_tags = d.get("tags")
+        if isinstance(raw_tags, list):
+            for tag in raw_tags:
+                if isinstance(tag, str) and tag not in tags:
+                    tags.append(tag)
+    merged["tags"] = tags
+    confidences = [d.get("confidence") for d, _ in parts]
+    merged["confidence"] = "high" if all(c == "high" for c in confidences) else next(
+        (c for c in confidences if c != "high"), "low")
+    seg_lists = [d.get("segments") for d, _ in parts]
+    if all(isinstance(s, list) for s in seg_lists):
+        merged["segments"] = [s for segs in seg_lists for s in segs]
+    else:
+        merged["segments"] = None
+    merged["motion"] = all_motion
+    return merged
+
+
+REVIEW_CHARGE_UNKNOWN_MESSAGE = "上次断了，不知道扣没扣费，接着看可能多花一次"
+REVIEW_PROGRESS_CORRUPTED_MESSAGE = "上次断了，看到哪也读不出来，要从头看，可能多花一次"
+
+
+def _progress_error(message=REVIEW_PROGRESS_CORRUPTED_MESSAGE, *, is_symlink=False):
+    from studio.desk.sessions import DeskError
+
+    err = DeskError(409, "progress_unreadable", message)
+    err.is_symlink = is_symlink
+    return err
+
+
+def _read_review_progress(path, ask_id):
+    import errno
+    import os
+
+    if path.is_symlink():
+        raise _progress_error(is_symlink=True)
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        is_symlink = exc.errno == errno.ELOOP or path.is_symlink()
+        raise _progress_error(is_symlink=is_symlink) from exc
+    with os.fdopen(fd, "r", encoding="utf-8") as handle:
+        try:
+            raw = handle.read()
+        except (OSError, UnicodeError) as exc:
+            raise _progress_error() from exc
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        raise _progress_error() from exc
+    if (not isinstance(data, dict) or data.get("askId") != ask_id
+            or not isinstance(data.get("completedCalls"), dict)
+            or not isinstance(data.get("completedMotions"), dict)
+            or not all(isinstance(k, str) and k.isdigit() for k in data["completedCalls"])
+            or not set(data["completedCalls"]).issubset(data["completedMotions"])):
+        raise _progress_error()
+    return data
+
+
+def _unreadable_recovery(ask_id, total_calls, total_frames):
+    return {
+        "state": "charge_unknown",
+        "askId": ask_id,
+        "completedCalls": 0,
+        "totalCalls": total_calls,
+        "completedFrames": 0,
+        "totalFrames": total_frames,
+        "progressError": "progress_unreadable",
+        "message": REVIEW_PROGRESS_CORRUPTED_MESSAGE,
+    }
+
+
+def _quarantine_bad_progress(path):
+    import os
+
+    if path.is_symlink():
+        raise _progress_error(is_symlink=True)
+    bad_path = path.with_name(path.name + ".bad")
+    if bad_path.exists() or bad_path.is_symlink():
+        idx = 1
+        while True:
+            candidate = path.with_name(f"{path.name}.bad.{idx}")
+            if not candidate.exists() and not candidate.is_symlink():
+                bad_path = candidate
+                break
+            idx += 1
+    os.rename(path, bad_path)
+
+
+def _review_recovery(ask_id, progress_path, call_chunks, total_frames):
+    total_calls = len(call_chunks)
+    saved_progress = _read_review_progress(progress_path, ask_id)
+    completed_calls = 0
+    completed_frames = 0
+    if saved_progress is not None:
+        raw_keys = saved_progress["completedCalls"]
+        if any(int(k) >= total_calls for k in raw_keys):
+            raise _progress_error()
+        completed_keys = set(raw_keys)
+        completed_calls = len(completed_keys)
+        completed_frames = sum(
+            1 if window_slice is None else len(window_slice)
+            for idx, chunk in enumerate(call_chunks)
+            if str(idx) in completed_keys
+            for _, window_slice in chunk
+        )
+    recovery = {
+        "state": "charge_unknown",
+        "askId": ask_id,
+        "completedCalls": completed_calls,
+        "totalCalls": total_calls,
+        "completedFrames": completed_frames,
+        "totalFrames": total_frames,
+        "message": REVIEW_CHARGE_UNKNOWN_MESSAGE,
+    }
+    return recovery, saved_progress
+
+
+def _charge_unknown_error(recovery, message=None):
+    from studio.desk.sessions import DeskError
+
+    err = DeskError(409, "charge_unknown", message or recovery["message"])
+    err.review_recovery = recovery
+    return err
+
+
+def _build_review_plan(units, note, plan_id, revision, service):
+    unit_windows = {u["row"]["assetId"]: (None if u["row"]["media_type"] == "image" else _sheet_windows(u["row"]))
+                    for u in units}
+    frames = sum(1 if unit_windows[u["row"]["assetId"]] is None else len(unit_windows[u["row"]["assetId"]])
+                 for u in units)
+    call_chunks = _plan_call_chunks(units, unit_windows, LONG_VIDEO_MAX_FRAMES_PER_CALL)
+    total_calls = len(call_chunks)
+    long_video_count = sum(
+        1 for u in units
+        if u["row"]["media_type"] != "image" and _video_duration_ms(u["row"]) > LONG_VIDEO_SEGMENT_MAX_MS
+    )
+    reserved_reasks = long_video_count * LONG_VIDEO_MAX_REASKS_PER_VIDEO
+    targets = [u["row"]["assetId"] for u in units]
+    digest = stable_json_hash([plan_id, note, frames, [
+        [u["row"]["sha256"], unit_windows[u["row"]["assetId"]], u["row"].get("annotations")] for u in units]])
+    cap = service.price(frames + reserved_reasks)
+    current = dict(actor="browser", op="footage.draft", targets=targets, digest=digest,
+                   revision=revision, key=stable_json_hash([digest, revision, cap, total_calls]),
+                   calls=total_calls, cap=cap)
+    return dict(frames=frames, call_chunks=call_chunks, total_calls=total_calls,
+                targets=targets, cap=cap, digest=digest, current=current)
+
+
+def _vision_via(service):
+    for attr in ("via", "provider_label", "label"):
+        val = getattr(service, attr, None)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return "看图模型"
+
+
+def _find_interrupted_desk_job(state_dir, plan_id):
+    import logging
+    from studio.desk import jobs
+
+    folder = Path(state_dir) / "desk-jobs"
+    if not folder.is_dir():
+        return None
+    for path in sorted(folder.glob("*.json")):
+        try:
+            record = jobs._read(path)
+        except (jobs.JobError, OSError):
+            logging.getLogger(__name__).warning("无法读取任务记录 %s", path.stem, exc_info=True)
+            continue
+        if not record or record.get("state") != "failed" or record.get("charged") is not None:
+            continue
+        progress = record.get("progress")
+        if (isinstance(progress, dict) and progress.get("planId") == plan_id
+                and isinstance(progress.get("askId"), str)):
+            return progress["askId"], record["jobId"]
+    return None
+
+
+def _read_review_recovery(units, note, plan_id, revision, ctx):
+    from studio.desk.approvals import ask_identity, read_ask
+    from studio.desk.sessions import DeskError
+
+    if not units:
+        return None
+    desk = ctx.approval_session() if ctx else None
+    service = getattr(getattr(ctx, "app", None), "footage_vision", None)
+    if desk is None or service is None:
+        return None
+    plan = _build_review_plan(units, note, plan_id, revision, service)
+    ask_id = ask_identity(plan["current"]["actor"], plan["current"]["key"])
+    ask = read_ask(desk.state_dir, ask_id, creating=True)
+    target_ask_id = None
+    if ask is not None and ask["state"] == "charge_unknown":
+        target_ask_id = ask["askId"]
+    else:
+        found = _find_interrupted_desk_job(desk.state_dir, plan_id)
+        if found is not None:
+            target_ask_id = found[0]
+    if target_ask_id is None:
+        return None
+    progress_path = desk.state_dir / "asks" / f"{target_ask_id}.progress.json"
+    try:
+        recovery, _ = _review_recovery(target_ask_id, progress_path, plan["call_chunks"], plan["frames"])
+    except DeskError as exc:
+        if exc.code != "progress_unreadable":
+            raise
+        return _unreadable_recovery(target_ask_id, plan["total_calls"], plan["frames"])
+    return recovery
+
+
+def _save_review_progress(path, ask_id, execution_id, completed_calls, completed_motions, *, plan_id=None):
+    import os
+    windows = _sys.platform == "win32"
+    payload = dict(askId=ask_id, executionId=execution_id,
+                   completedCalls=completed_calls, completedMotions=completed_motions)
+    if plan_id is not None:
+        payload["planId"] = plan_id
+    write_json_atomic(path, payload, allow_nan=False, mode=None if windows else 0o600,
+                      fsync=True, random_temp=True, cleanup="always")
+    if windows:
+        return
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def _chunk_part_meta(call_chunks, by_asset):
+    part_counts = Counter(asset_id for chunk in call_chunks for asset_id, _ in chunk)
+    part_indices = {}
+    meta_all = []
+    for chunk in call_chunks:
+        meta = []
+        for asset_id, _ in chunk:
+            p_idx = part_indices.get(asset_id, 0)
+            part_indices[asset_id] = p_idx + 1
+            meta.append((asset_id, p_idx, part_counts[asset_id]))
+        meta_all.append(meta)
+    return meta_all
+
+
+def _chunk_frame_count(call_chunks, completed_keys):
+    return sum(
+        1 if window_slice is None else len(window_slice)
+        for idx, chunk in enumerate(call_chunks)
+        if str(idx) in completed_keys
+        for _, window_slice in chunk
+    )
+
+
+def _merge_completed_chunks(call_chunks, targets, completed_calls, completed_motions, *, complete_only=False):
+    parts_by_asset = {asset_id: [] for asset_id in targets}
+    for idx, chunk in enumerate(call_chunks):
+        key = str(idx)
+        if key not in completed_calls:
+            continue
+        chunk_result = completed_calls[key]
+        chunk_motion = completed_motions[key]
+        for asset_id, _ in chunk:
+            parts_by_asset[asset_id].append((chunk_result[asset_id], chunk_motion.get(asset_id, [])))
+    if complete_only:
+        expected = Counter(asset_id for chunk in call_chunks for asset_id, _ in chunk)
+        return {
+            asset_id: _merge_chunk_decisions(parts)
+            for asset_id, parts in parts_by_asset.items()
+            if len(parts) == expected[asset_id] and parts
+        }
+    return {asset_id: _merge_chunk_decisions(parts_by_asset[asset_id]) for asset_id in targets}
+
+
+def _execute_review_chunks(
+    units, call_chunks, chunk_meta, targets, note, service,
+    ask_id, execution_id, progress_path, total_frames, *,
+    plan_id=None, save_every_chunk=False, report_progress=None, should_stop=None,
+):
+    by_asset = {u["row"]["assetId"]: u for u in units}
+    total_calls = len(call_chunks)
+    progress = _read_review_progress(progress_path, ask_id)
+    completed_calls = dict(progress["completedCalls"]) if progress else {}
+    completed_motions = dict(progress["completedMotions"]) if progress else {}
+
+    def emit(step="正在看图"):
+        if report_progress is None:
+            return
+        done_frames = _chunk_frame_count(call_chunks, set(completed_calls))
+        extra = dict(
+            done=done_frames, total=total_frames,
+            completedCalls=len(completed_calls), totalCalls=total_calls,
+            askId=ask_id, step=step,
+        )
+        if plan_id is not None:
+            extra["planId"] = plan_id
+        report_progress(**extra)
+
+    emit()
+    for idx, chunk in enumerate(call_chunks):
+        key = str(idx)
+        if key in completed_calls:
+            continue
+        if should_stop is not None and should_stop():
+            partial = _merge_completed_chunks(call_chunks, targets, completed_calls, completed_motions,
+                                              complete_only=True)
+            for asset_id, decision in partial.items():
+                if by_asset[asset_id]["row"]["media_type"] != "image":
+                    decision.setdefault("segments", [])
+                    decision.setdefault("segmentMode", None)
+                    decision.setdefault("segmentReason", "")
+            done_frames = _chunk_frame_count(call_chunks, set(completed_calls))
+            return "stopped", dict(analysis=partial, done=done_frames,
+                                   completedCalls=len(completed_calls))
+        chunk_payload = []
+        chunk_targets = []
+        for (asset_id, window_slice), (_, p_idx, p_count) in zip(chunk, chunk_meta[idx]):
+            item = _review_payload(
+                by_asset[asset_id], note,
+                window_slice=window_slice,
+                is_partial=p_count > 1,
+                part_index=p_idx,
+                part_count=p_count,
+            )
+            chunk_payload.append(item)
+            chunk_targets.append(asset_id)
+        call_exec_id = f"{execution_id}-call-{idx}" if total_calls > 1 else execution_id
+        try:
+            chunk_result = service.analyze(chunk_payload, execution_id=call_exec_id)
+        except Exception:
+            return "charge_unknown", None
+        if not isinstance(chunk_result, dict) or set(chunk_result) != set(chunk_targets):
+            return "charge_unknown", None
+        for asset_id in chunk_targets:
+            decision = chunk_result[asset_id]
+            if not isinstance(decision, dict) or not isinstance(decision.get("picture"), str):
+                return "charge_unknown", None
+        completed_calls[key] = chunk_result
+        completed_motions[key] = {item["assetId"]: item["motion"] for item in chunk_payload}
+        if save_every_chunk or total_calls > 1:
+            _save_review_progress(progress_path, ask_id, execution_id,
+                                  completed_calls, completed_motions, plan_id=plan_id)
+        emit()
+
+    merged = _merge_completed_chunks(call_chunks, targets, completed_calls, completed_motions)
+    result = {}
+    for asset_id in targets:
+        decision = merged[asset_id]
+        unit = by_asset[asset_id]
+        row = unit["row"]
+        if row["media_type"] != "image" and _video_duration_ms(row) > LONG_VIDEO_SEGMENT_MAX_MS:
+            import logging
+            from studio.desk.sessions import DeskError
+
+            fps = float(Fraction(row.get("avg_frame_rate") or "30")) or 30
+            reask_failed = []
+
+            def reask(seg, _row=row, _fps=fps, _note=note, _failed=reask_failed):
+                win = dict(no=1, startMs=seg["startMs"], endMs=seg["endMs"])
+                transcript = _transcript_for_window(_row, seg["startMs"], seg["endMs"])
+                if transcript is not None:
+                    win["transcript"] = transcript
+                sheet_bytes, motion = _window_sheet(Path(_row["absolute_path"]),
+                                                    seg["startMs"], seg["endMs"], _fps)
+                reask_item = dict(
+                    assetId=_row["assetId"], image=sheet_bytes, images=[sheet_bytes],
+                    note=_note, annotations=_row.get("annotations", []),
+                    durationMs=_video_duration_ms(_row),
+                    sheetWindows=[win], segments=[win], motion=[motion],
+                    resplit=True, rangeMs=[seg["startMs"], seg["endMs"]],
+                )
+                try:
+                    retry_res = service.analyze(
+                        [reask_item],
+                        execution_id=f"{execution_id}-seg-{seg['startMs']}-{seg['endMs']}",
+                    )
+                except (DeskError, OSError, ValueError, TypeError, RuntimeError) as exc:
+                    logging.getLogger(__name__).warning(
+                        "long_video.reask_failed error=%s startMs=%s endMs=%s",
+                        type(exc).__name__,
+                        seg["startMs"],
+                        seg["endMs"],
+                    )
+                    _failed.append(True)
+                    return None
+                entry = retry_res.get(_row["assetId"]) if isinstance(retry_res, dict) else None
+                return entry.get("segments") if isinstance(entry, dict) else None
+
+            resolved, mode, reason = _resolve_video_segments(
+                unit, decision.get("segments"), reask,
+                max_reasks=LONG_VIDEO_MAX_REASKS_PER_VIDEO,
+            )
+            decision["segments"] = resolved
+            decision["segmentMode"] = mode
+            decision["segmentReason"] = reason or ("有一段没能再切细，先整段留着" if reask_failed else "")
+        elif row["media_type"] != "image":
+            decision["segments"] = []
+            decision["segmentMode"] = None
+            decision["segmentReason"] = ""
+        result[asset_id] = decision
+    return "done", result
+
+
+def _review(units, quote, note, plan_id, revision, ctx):
+    from studio.desk.approvals import request_ask, decide_once
+    from studio.desk.sessions import DeskError
+
+    if not units:
+        return {}, None
+    if not isinstance(quote, dict) or quote.get("action") not in ("request", "approve", "resume"):
+        raise DeskError(428, "approval_required", "请先确认看图费用。")
+    desk = ctx.approval_session() if ctx else None
+    if desk is None:
+        raise DeskError(428, "approval_required", "请在制作台确认看图费用。")
+    actor = desk.browser(ctx.headers)
+    service = getattr(ctx.app, "footage_vision", None)
+    if service is None:
+        raise DeskError(503, "vision_unavailable", "还没配好看图用的模型")
+    review_plan = _build_review_plan(units, note, plan_id, revision, service)
+    frames = review_plan["frames"]
+    call_chunks = review_plan["call_chunks"]
+    total_calls = review_plan["total_calls"]
+    targets = review_plan["targets"]
+    cap = review_plan["cap"]
+    current = review_plan["current"]
+    ask = request_ask(desk.state_dir, **current)
+    if quote["action"] == "request":
+        return {}, dict(askId=ask["askId"], frames=frames, calls=total_calls, cap=cap, via=_vision_via(service))
+    if quote.get("askId") != ask["askId"] or ask["state"] == "rejected":
+        raise DeskError(428, "approval_required", "看图范围或费用变了，请重新确认。")
+
+    if ask["state"] == "completed":
+        return ask["receipt"]["analysis"], None
+    progress_path = desk.state_dir / "asks" / f"{ask['askId']}.progress.json"
+    saved_progress = None
+    if ask["state"] == "charge_unknown":
+        ack_resume = quote["action"] == "resume" and quote.get("ackDoubleCharge") is True
+        try:
+            recovery, saved_progress = _review_recovery(ask["askId"], progress_path, call_chunks, frames)
+        except DeskError as exc:
+            if exc.code != "progress_unreadable":
+                raise
+            recovery = _unreadable_recovery(ask["askId"], total_calls, frames)
+            if not ack_resume or getattr(exc, "is_symlink", False) or progress_path.is_symlink():
+                err = DeskError(409, "progress_unreadable", recovery["message"])
+                err.review_recovery = recovery
+                raise err from exc
+            _quarantine_bad_progress(progress_path)
+            saved_progress = None
+        else:
+            if not ack_resume:
+                raise _charge_unknown_error(recovery)
+    elif ask["state"] != "pending":
+        raise DeskError(409, "charge_unknown", "上一次看图还没有结果，请先核对。")
+    elif quote["action"] == "resume":
+        raise DeskError(409, "ask_changed", "当前看图还没开始，请直接确认费用。")
+
+    by_asset = {u["row"]["assetId"]: u for u in units}
+    completed_seed = dict(saved_progress["completedCalls"]) if saved_progress else {}
+    checked_assets = set()
+    for idx, chunk in enumerate(call_chunks):
+        if str(idx) in completed_seed:
+            continue
+        for asset_id, _ in chunk:
+            if asset_id in checked_assets:
+                continue
+            checked_assets.add(asset_id)
+            row = by_asset[asset_id]["row"]
+            if file_sha256(Path(row["absolute_path"])) != row["sha256"]:
+                raise DeskError(409, "stale_batch", "原片有变化，请重新读取。")
+
+    chunk_meta = _chunk_part_meta(call_chunks, by_asset)
+
+    def run_pending(execution_id):
+        state, payload = _execute_review_chunks(
+            units, call_chunks, chunk_meta, targets, note, service,
+            ask["askId"], execution_id, progress_path, frames,
+            plan_id=plan_id, save_every_chunk=(total_calls > 1),
+        )
+        if state == "charge_unknown":
+            return {"state": "charge_unknown"}
+        return {"analysis": payload}
+
+    if ask["state"] == "charge_unknown":
+        saved = decide_once(desk, ask["askId"], actor=actor, decision="approve",
+                            current=lambda: current, reconcile=run_pending)
+    else:
+        saved = decide_once(desk, ask["askId"], actor=actor, decision="approve",
+                            current=lambda: current, execute=run_pending)
+    if saved["state"] != "completed":
+        recovery, _ = _review_recovery(ask["askId"], progress_path, call_chunks, frames)
+        raise _charge_unknown_error(recovery, message="上一次看图还没有结果，请先核对。")
+    progress_path.unlink(missing_ok=True)
+    return saved["receipt"]["analysis"], None
+
+
+def _photo_key(thumbnail):
+    if not thumbnail:
+        return None
+    from PIL import Image
+    with Image.open(io.BytesIO(base64.b64decode(thumbnail.split(",")[1]))) as image:
+        return image.convert("L").resize((12, 12)).tobytes()
+
+
+def _units(items, *, split_by_time=False):
+    """Do not show a live pair twice or send copies and near-identical bursts twice."""
+    from intake.plan_inbox_batches import item_captured_at, local_clock
+    from studio.inbox_manifest import _thumbnail
+
+    groups = {}
+    for row in items:
+        group = row.get("group_id") or row["assetId"]
+        if group.startswith("recording:"):
+            group += ":" + str(row["part"])
+        groups.setdefault(group, []).append(row)
+    units = []
+    seen = {}
+    previous = None
+    for rows in groups.values():
+        row = min(rows, key=lambda r: (r["media_type"] == "metadata", r.get("live_photo_role") != "still"))
+        stamp = next((item_captured_at(r) for r in rows if item_captured_at(r)), None)
+        raw = any(r["extension"] in RAW360_SUFFIXES for r in rows)
+        thumb = _thumbnail(row, False)
+        unit = dict(row=row, files=rows, stamp=stamp, raw=raw, thumbnail=thumb,
+                    sections=[] if raw else _segments(row, split_by_time=split_by_time),
+                    burst=row.get("burstId"))
+        leader = seen.setdefault(row.get("nearDuplicateId") or row["sha256"], row["assetId"])
+        if row["media_type"] == "image" and stamp and row.get("timeSource") != "manual":
+            key = _photo_key(thumb)
+            if previous:
+                older, prior_key = previous
+                gap = abs((local_clock(stamp) - local_clock(older["stamp"])).total_seconds())
+                if gap <= 2 and key and prior_key and sum(abs(a-b) for a,b in zip(key, prior_key)) < 6*len(key):
+                    leader = older["leader"]
+                    unit["burst"] = older["burst"] = older["burst"] or leader
+            previous = unit, key
+        unit["leader"] = leader
+        units.append(unit)
+    return units
+
+
+def _part(text):
+    # Preserve spaces within a description, but never allow a path component.
+    cleaned = re.sub(r"[^\w .-]+", "_", text).strip(" ._")
+    return cleaned[:28].rstrip(" ._")
+
+
+def _numbering(existing):
+    # Sequence is shared across extensions and all archive/project destinations.
+    counts = Counter()
+    for name in existing:
+        match = re.fullmatch(r"(?:(.+)_)?(G?)(\d+)(?:-\d+)?(?:_已修)?", Path(name).stem.casefold(), re.I)
+        if match:
+            key = (match[1] or "", bool(match[2]))
+            counts[key] = max(counts[key], int(match[3]))
+    return counts
+
+
+def _allocate(counts, base, burst=None, group_numbers=None):
+    key = (base.casefold(), bool(burst))
+    if burst:
+        burst = (burst, key)
+        if burst not in group_numbers:
+            counts[key] += 1
+            group_numbers[burst] = [counts[key], 0]
+        group_numbers[burst][1] += 1
+        group, index = group_numbers[burst]
+        number = f"G{group:02d}-{index:02d}"
+    else:
+        counts[key] += 1
+        number = f"{counts[key]:02d}"
+    return "_".join(filter(None, (base, number)))
+
+
+def content_decision(unit, manual, analysis, place, scene):
+    """Merge a representative’s visual evidence and per-field corrections."""
+    row = unit["row"]
+    auto = analysis.get(unit["leader"], {})
+    user = manual.get(row["assetId"], {})
+    picture = user.get("picture", auto.get("picture", ""))
+    location = user.get("place", place)
+    day = unit["stamp"].strftime("%Y%m%d") if unit["stamp"] else ""
+    tags = user.get("tags", auto.get("tags", []))
+    if not isinstance(picture, str) or not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+        raise ValueError("标签读不到")
+    tags = list(dict.fromkeys(t.strip() for t in tags if t.strip()))
+    for token in ("未修", "待修复", "待修", "待防抖", "待截取", "待降噪", "待转码", "待重构", "太暗", "模糊待选"):
+        if picture.endswith(token) or token in row["filename"]:
+            if token not in tags:
+                tags.append(token)
+            picture = picture.removesuffix(token).rstrip("_ ")
+    picture = re.sub(r"^第[零〇一二两三四五六七八九十百0-9]+期[_ ]*", "", picture).strip()
+    if not day:
+        tags.append("缺日期")
+    if not location:
+        tags.append("缺地点")
+    if not picture and not unit["raw"]:
+        tags.append("缺画面")
+    confidence = "high" if user.get("picture") or user.get("confirmed") else auto.get("confidence", "low")
+    uncertain = not unit["raw"] and (not picture or confidence != "high")
+    fields = {k:user.get(k, auto.get(k, "")) for k in ("facts", "story", "fit")}
+    if not all(isinstance(v, str) for v in (*fields.values(), picture, location, auto.get("scene", ""),
+                                           auto.get("reason", ""), auto.get("tierReason", ""))):
+        raise ValueError("画面信息读不到")
+    return dict(assetId=row["assetId"], original=row["filename"], picture=picture, date=day, place=location,
+                placeBy="manual" if "place" in user else "batch",
+                scene=user.get("scene", scene or auto.get("scene", "")), tags=list(dict.fromkeys(tags)),
+                confidence=confidence, uncertain=uncertain, reason=auto.get("reason") or "还没说画面是什么",
+                tier=auto.get("tier"), tierReason=auto.get("tierReason"), motion=auto.get("motion", []),
+                changedBy="manual" if user else "model" if auto else "metadata",
+                tagSource="manual" if "tags" in user else "model" if auto else "metadata", **fields)
+
+
+def _render_names(units, records, analysis, existing):
+    from studio.desk.sessions import DeskError
+    from intake.select_repeat_photo_groups import assign_tiers
+
+    counts = _numbering(existing)
+    numbers, used = {}, set()
+    names = []
+    assign_tiers(records)
+    for unit, record in zip(units, records):
+        day, location = record["date"], _part(record["place"])
+        folder = "_".join(filter(None, (day, location)))
+        directory = "/".join(filter(None, (day[:4], folder)))
+        burst = unit["burst"]
+        picture = record["picture"]
+        stem = _allocate(counts, "_".join(filter(None, (folder, _part(picture)))), burst, numbers)
+        if unit["raw"]:
+            directory = "/".join(filter(None, (directory, stem)))
+        auto = analysis.get(unit["leader"], {})
+        is_long = (not unit["raw"] and unit["row"]["media_type"] != "image"
+                   and _video_duration_ms(unit["row"]) > LONG_VIDEO_SEGMENT_MAX_MS)
+        segments = []
+        segment_reason = ""
+        split_mode = None
+        if is_long:
+            if unit["leader"] in analysis:
+                mode = auto.get("segmentMode")
+                if mode in ("semantic", "fallback", "unparsed"):
+                    raw_segs = auto.get("segments", [])
+                    segment_reason = auto.get("segmentReason", "")
+                    split_mode = mode
+                else:
+                    raw_segs, split_mode, segment_reason = _resolve_video_segments(
+                        unit, auto.get("segments"), lambda _s: None)
+                if not isinstance(raw_segs, list):
+                    raise ValueError("分段目录读不到")
+            elif unit["sections"]:
+                raw_segs = unit["sections"]
+                segment_reason = LONG_VIDEO_TIME_SPLIT_REASON
+                split_mode = "time"
+            else:
+                raw_segs = []
+                segment_reason = LONG_VIDEO_PENDING_SPLIT_REASON
+            for index, section in enumerate(raw_segs):
+                desc = section.get("description") or section.get("line") or picture or f"第 {index+1} 段，画面待核对"
+                base = "_".join(filter(None, (folder, _part(desc))))
+                seg_name = _allocate(counts, base) + unit["row"]["extension"]
+                seg_out = dict(no=index + 1, startMs=section["startMs"], endMs=section["endMs"],
+                               description=desc, name=seg_name)
+                if "startFrame" in section:
+                    seg_out["startFrame"] = section["startFrame"]
+                if "endFrame" in section:
+                    seg_out["endFrame"] = section["endFrame"]
+                if "splitMode" in section:
+                    seg_out["splitMode"] = section["splitMode"]
+                segments.append(seg_out)
+        for row in unit["files"]:
+            name = row["filename"] if unit["raw"] else stem + row["extension"]
+            key = (directory.casefold(), name.casefold())
+            if key in used:
+                raise DeskError(409, "name_collision", "有两个名字相同，请核对这一组。")
+            used.add(key)
+            names.append(dict(record, assetId=row["assetId"], sha256=row["sha256"], original=row["filename"],
+                              name=name, directory=directory, directoryOnly=unit["raw"], segments=segments,
+                              segmentReason=segment_reason, splitMode=split_mode,
+                              representative=record["assetId"], analysisRef=unit["leader"]))
+    return names
+
+
+def _existing_names(ctx):
+    from intake.asset_library_index import load_index
+    path = getattr(getattr(ctx, "app", None), "asset_index_path", None)
+    if path is not None:
+        for asset in load_index(path)["assets"]:
+            yield asset["source_relative_path"]
+            for version in asset["versions"]:
+                for location in version["locations"]:
+                    yield location["path"]
+
+
+def _batch_rows(scan, batch_id):
+    from intake.plan_inbox_batches import plan_batches
+    items = scan["items"]
+    if not batch_id:
+        return items
+    groups = plan_batches(scan, manifest_sha256=stable_json_hash(scan))
+    lookup = {r["media_id"]:r for r in items}
+    for group in groups["batches"] + groups["pending_items"]:
+        rows = [lookup[k] for k in group["media_ids"]]
+        if stable_json_hash(sorted(r["assetId"] for r in rows)) == batch_id:
+            return rows
+    from studio.desk.sessions import DeskError
+    raise DeskError(409, "stale_batch", "这一批有变化，请重新分批。")
+
+
+def load_name_plan(plan_id):
+    """Read a draft for archive or sentence edits without exposing source paths."""
+    from studio.inbox_manifest import _read
+    if not re.fullmatch("[a-f0-9]{64}", plan_id):
+        raise ValueError("改名计划编号无效")
+    return _read("names-" + plan_id + ".json")
+
+
+def _carry_forward(scan_id, rows, edits, analysis, *, save=False):
+    """A resumed scan may grow or regroup a batch. Reuse only exact members."""
+    from studio.desk.sessions import _locked
+    from studio.inbox_manifest import _cache, _read
+
+    name = "name-members-" + scan_id + ".json"
+    path = _cache(name)
+    with _locked(path):
+        saved = _read(name)
+        if saved is None:
+            saved = {}
+        for row in rows:
+            key = row["assetId"]
+            if save:
+                if key in edits or key in analysis:
+                    saved[key] = dict(sha256=row["sha256"], manual=edits.get(key), analysis=analysis.get(key))
+                continue
+            entry = saved.get(key)
+            if entry is not None and entry["sha256"] == row["sha256"]:
+                if entry["manual"]:
+                    edits.setdefault(key, entry["manual"])
+                if entry["analysis"]:
+                    analysis.setdefault(key, entry["analysis"])
+        if save and saved:
+            write_json_atomic(path, saved, random_temp=True, allow_nan=False)
+
+
+def draft_names(scanId, place=None, note=None, scene=None, manual=(), quote=None, *,
+                batchId=None, planRevision=None, splitByTime=False, ctx=None, existing=()):
+    """Preview only. Persist revisions and reviewed facts independently of the media."""
+    from studio.desk.sessions import DeskError, _locked
+    from studio.inbox_manifest import load_scan, _cache
+
+    scan = load_scan(scanId)
+    if scan is None:
+        raise DeskError(404, "scan_missing", "请先重新读取这一批。")
+    rows = _batch_rows(scan, batchId)
+    plan_id = stable_json_hash([scanId, batchId, sorted((r["assetId"], r["sha256"]) for r in rows)])
+    path = _cache("names-" + plan_id + ".json")
+    with _locked(path):
+        old = load_name_plan(plan_id)
+        if old is None:
+            old = dict(revision=0, manual={}, analysis={}, scene="")
+        revision = old["revision"]
+        if planRevision is not None and planRevision != revision:
+            raise DeskError(409, "stale_revision", "名字已改过，请重新核对。")
+        units = _units(rows, split_by_time=bool(splitByTime))
+        place = place if place is not None else old.get("place", next((r["place"] for r in rows if r.get("place")), ""))
+        note = note if note is not None else old.get("note", next((r["note"] for r in rows if r.get("note")), ""))
+        scene = scene if scene is not None else old["scene"]
+        edits = {k:dict(v) for k,v in old["manual"].items()}
+        analysis = dict(old["analysis"])
+        if not revision:
+            _carry_forward(scanId, rows, edits, analysis)
+        owners = {r["assetId"]:u["row"]["assetId"] for u in units for r in u["files"]}
+        for edit in manual:
+            if edit["assetId"] not in owners:
+                raise DeskError(409, "stale_batch", "这份素材不在当前这批里。")
+            target = edits.setdefault(owners[edit["assetId"]], {})
+            target.update({k:v for k,v in edit.items() if k != "assetId"})
+        pending = {}
+        for unit in units:
+            row = unit["row"]
+            if (not unit["raw"] and row["media_type"] != "metadata" and unit["leader"] not in analysis
+                    and not edits.get(row["assetId"], {}).get("picture")):
+                pending.setdefault(unit["leader"], unit)
+        # If a representative was filled manually, its copies inherit the human description.
+        by_id = {u["row"]["assetId"]:u for u in units}
+        pending = [by_id[k] for k in pending if not edits.get(k, {}).get("picture")]
+        offer = None
+        requesting = isinstance(quote, dict) and quote.get("action") == "request"
+        if quote is not None and not requesting:
+            reviewed, offer = _review(pending, quote, note, plan_id, revision, ctx)
+            analysis.update(reviewed)
+        effective = {k:{**edits.get(u["leader"], {}), **edits.get(k, {})} for k,u in by_id.items()}
+        records = [content_decision(u, effective, analysis, place, scene) for u in units]
+        pictures = {}
+        for unit, record in zip(units, records):
+            if unit["burst"] and record["picture"]:
+                pictures.setdefault(unit["burst"], record["picture"])
+        for unit, record in zip(units, records):
+            if unit["burst"] in pictures and not edits.get(record["assetId"], {}).get("picture"):
+                record["picture"] = pictures[unit["burst"]]
+        names = _render_names(units, records, analysis, [*existing, *_existing_names(ctx)])
+        plan = dict(planId=plan_id, scanId=scanId, batchId=batchId, members=list(owners),
+                    place=place, note=note, scene=scene, names=names, manual=edits, analysis=analysis,
+                    incomplete=bool(scan.get("incomplete")), uncertain=[r["assetId"] for r in records if r["uncertain"]],
+                    tags=list(dict.fromkeys(t for r in records for t in r["tags"])))
+        for key in ("facts", "story", "fit"):
+            plan[key] = {r["assetId"]:r[key] for r in records}
+        changed = any(plan[k] != old.get(k) for k in plan)
+        author = "model" if analysis != old["analysis"] else "manual" if (
+            manual or place or note or scene or revision) else "metadata"
+        plan.update(revision=revision + int(changed), changedBy=author if changed else old["changedBy"])
+        if changed and (manual or analysis != old["analysis"]):
+            _carry_forward(scanId, rows, edits, analysis, save=True)
+        if changed:
+            write_json_atomic(path, plan, random_temp=True, allow_nan=False)
+        recovery = None
+        if requesting:
+            _, offer = _review(pending, quote, note, plan_id, plan["revision"], ctx)
+        elif quote is None:
+            recovery = _read_review_recovery(pending, note, plan_id, plan["revision"], ctx)
+        public = {k:v for k,v in plan.items() if k not in ("analysis", "manual")}
+        thumbs = {u["row"]["assetId"]:u["thumbnail"] for u in units}
+        public["names"] = [dict(n, thumbnail=thumbs.get(n["assetId"])) for n in names]
+        public.update(quote=offer, reviewRecovery=recovery,
+                      canReview=bool(pending and not offer and any(u["leader"] not in analysis for u in pending))
+                      and getattr(getattr(ctx, "app", None), "footage_vision", None) is not None)
+        return public
+
+
+def _compute_draft_state(scan_id, batch_id, place=None, note=None, scene=None, manual=(),
+                         plan_revision=None, split_by_time=False):
+    from studio.desk.sessions import DeskError
+    from studio.inbox_manifest import load_scan, _cache
+
+    scan = load_scan(scan_id)
+    if scan is None:
+        raise DeskError(404, "scan_missing", "请先重新读取这一批。")
+    rows = _batch_rows(scan, batch_id)
+    plan_id = stable_json_hash([scan_id, batch_id, sorted((r["assetId"], r["sha256"]) for r in rows)])
+    path = _cache("names-" + plan_id + ".json")
+    old = load_name_plan(plan_id)
+    if old is None:
+        old = dict(revision=0, manual={}, analysis={}, scene="")
+    revision = old["revision"]
+    if plan_revision is not None and plan_revision != revision:
+        raise DeskError(409, "stale_revision", "名字已改过，请重新核对。")
+    units = _units(rows, split_by_time=bool(split_by_time))
+    place = place if place is not None else old.get("place", next((r["place"] for r in rows if r.get("place")), ""))
+    note = note if note is not None else old.get("note", next((r["note"] for r in rows if r.get("note")), ""))
+    scene = scene if scene is not None else old["scene"]
+    edits = {k: dict(v) for k, v in old["manual"].items()}
+    analysis = dict(old["analysis"])
+    if not revision:
+        _carry_forward(scan_id, rows, edits, analysis)
+    owners = {r["assetId"]: u["row"]["assetId"] for u in units for r in u["files"]}
+    for edit in manual:
+        if edit["assetId"] not in owners:
+            raise DeskError(409, "stale_batch", "这份素材不在当前这批里。")
+        target = edits.setdefault(owners[edit["assetId"]], {})
+        target.update({k: v for k, v in edit.items() if k != "assetId"})
+    pending = {}
+    for unit in units:
+        row = unit["row"]
+        if (not unit["raw"] and row["media_type"] != "metadata" and unit["leader"] not in analysis
+                and not edits.get(row["assetId"], {}).get("picture")):
+            pending.setdefault(unit["leader"], unit)
+    by_id = {u["row"]["assetId"]: u for u in units}
+    pending = [by_id[k] for k in pending if not edits.get(k, {}).get("picture")]
+    return dict(
+        scan=scan, rows=rows, plan_id=plan_id, path=path, old=old, revision=revision,
+        units=units, by_id=by_id, owners=owners, place=place, note=note, scene=scene,
+        edits=edits, analysis=analysis, pending=pending,
+    )
+
+
+def _persist_draft_plan(state, analysis_updates, *, manual, place, note, scene, existing, ctx):
+    analysis = dict(state["analysis"])
+    analysis.update(analysis_updates)
+    units, by_id, edits = state["units"], state["by_id"], state["edits"]
+    old, revision = state["old"], state["revision"]
+    effective = {k: {**edits.get(u["leader"], {}), **edits.get(k, {})} for k, u in by_id.items()}
+    records = [content_decision(u, effective, analysis, place, scene) for u in units]
+    pictures = {}
+    for unit, record in zip(units, records):
+        if unit["burst"] and record["picture"]:
+            pictures.setdefault(unit["burst"], record["picture"])
+    for unit, record in zip(units, records):
+        if unit["burst"] in pictures and not edits.get(record["assetId"], {}).get("picture"):
+            record["picture"] = pictures[unit["burst"]]
+    names = _render_names(units, records, analysis, [*existing, *_existing_names(ctx)])
+    plan = dict(
+        planId=state["plan_id"], scanId=state["old"].get("scanId", ""), batchId=state["old"].get("batchId"),
+        members=list(state["owners"]), place=place, note=note, scene=scene, names=names, manual=edits,
+        analysis=analysis, incomplete=bool(state["scan"].get("incomplete")),
+        uncertain=[r["assetId"] for r in records if r["uncertain"]],
+        tags=list(dict.fromkeys(t for r in records for t in r["tags"])),
+    )
+    for key in ("facts", "story", "fit"):
+        plan[key] = {r["assetId"]: r[key] for r in records}
+    changed = any(plan[k] != old.get(k) for k in plan)
+    author = "model" if analysis != old["analysis"] else "manual" if (
+        manual or place or note or scene or revision) else "metadata"
+    plan.update(revision=revision + int(changed), changedBy=author if changed else old["changedBy"])
+    if changed and (manual or analysis != old["analysis"]):
+        _carry_forward(plan["scanId"], state["rows"], edits, analysis, save=True)
+    if changed:
+        write_json_atomic(state["path"], plan, random_temp=True, allow_nan=False)
+    return plan, names
+
+
+def _quote_draft(app, value):
+    from studio.desk.sessions import DeskError
+
+    if not value.get("look"):
+        return None
+    state = _compute_draft_state(
+        value["scanId"], value.get("batchId"),
+        place=value.get("place"), note=value.get("note"), scene=value.get("scene"),
+        manual=value.get("manual", ()), plan_revision=value.get("planRevision"),
+        split_by_time=bool(value.get("splitByTime")),
+    )
+    pending = state["pending"]
+    if not pending:
+        return None
+    service = getattr(app, "footage_vision", None)
+    if service is None:
+        raise DeskError(503, "vision_unavailable", "还没配好看图用的模型")
+    plan_id, note, revision = state["plan_id"], state["note"], state["revision"]
+    interrupted = _find_interrupted_desk_job(app.store.state_dir, plan_id)
+    if interrupted is not None:
+        ask_id, _ = interrupted
+        review_plan = _build_review_plan(pending, note, plan_id, revision, service)
+        progress_path = Path(app.store.state_dir) / "asks" / f"{ask_id}.progress.json"
+        ack_resume = value.get("resume") is True and value.get("ackDoubleCharge") is True
+        try:
+            recovery, _ = _review_recovery(ask_id, progress_path, review_plan["call_chunks"], review_plan["frames"])
+        except DeskError as exc:
+            if exc.code != "progress_unreadable":
+                raise
+            recovery = _unreadable_recovery(ask_id, review_plan["total_calls"], review_plan["frames"])
+            if not ack_resume or getattr(exc, "is_symlink", False) or progress_path.is_symlink():
+                err = DeskError(409, "progress_unreadable", recovery["message"])
+                err.review_recovery = recovery
+                raise err from exc
+            return None
+        if ack_resume:
+            return None
+        raise _charge_unknown_error(recovery)
+    review_plan = _build_review_plan(pending, note, plan_id, revision, service)
+    return {
+        "calls": review_plan["total_calls"],
+        "cap": review_plan["cap"],
+        "frames": review_plan["frames"],
+        "via": _vision_via(service),
+        "targets": review_plan["targets"],
+        "digest": review_plan["digest"],
+        "revision": revision,
+    }
+
+
+def _run_look_draft(ctx, value, desk_exec):
+    from studio.desk import jobs
+    from studio.desk.sessions import DeskError, _locked
+
+    app = ctx.app
+    state_dir = Path(app.store.state_dir)
+    scan_id = value["scanId"]
+    batch_id = value.get("batchId")
+    manual = value.get("manual", ())
+    params_path = _compute_draft_state(
+        scan_id, batch_id,
+        place=value.get("place"), note=value.get("note"), scene=value.get("scene"),
+        manual=manual, plan_revision=value.get("planRevision"),
+        split_by_time=bool(value.get("splitByTime")),
+    )["path"]
+    with _locked(params_path):
+        state = _compute_draft_state(
+            scan_id, batch_id,
+            place=value.get("place"), note=value.get("note"), scene=value.get("scene"),
+            manual=manual, plan_revision=value.get("planRevision"),
+            split_by_time=bool(value.get("splitByTime")),
+        )
+        state["old"].setdefault("scanId", scan_id)
+        state["old"]["batchId"] = batch_id
+        pending = state["pending"]
+        if not pending:
+            plan, names = _persist_draft_plan(
+                state, {}, manual=manual, place=state["place"], note=state["note"],
+                scene=state["scene"], existing=(), ctx=ctx,
+            )
+            public = {k: v for k, v in plan.items() if k not in ("analysis", "manual")}
+            thumbs = {u["row"]["assetId"]: u["thumbnail"] for u in state["units"]}
+            public["names"] = [dict(n, thumbnail=thumbs.get(n["assetId"])) for n in names]
+            public.update(quote=None, reviewRecovery=None, canReview=False)
+            return 200, {"ok": True, "data": public}
+        service = getattr(app, "footage_vision", None)
+        if service is None:
+            raise DeskError(503, "vision_unavailable", "还没配好看图用的模型")
+        plan_id, note, revision = state["plan_id"], state["note"], state["revision"]
+        review_plan = _build_review_plan(pending, note, plan_id, revision, service)
+        call_chunks = review_plan["call_chunks"]
+        frames = review_plan["frames"]
+        total_calls = review_plan["total_calls"]
+        targets = review_plan["targets"]
+        ask_id = desk_exec["ask_id"]
+        execution_id = desk_exec["execution_id"]
+        job_id = desk_exec["job_id"]
+        progress_path = state_dir / "asks" / f"{ask_id}.progress.json"
+        by_asset = {u["row"]["assetId"]: u for u in pending}
+        saved_progress = _read_review_progress(progress_path, ask_id)
+        completed_seed = dict(saved_progress["completedCalls"]) if saved_progress else {}
+        checked_assets = set()
+        for idx, chunk in enumerate(call_chunks):
+            if str(idx) in completed_seed:
+                continue
+            for asset_id, _ in chunk:
+                if asset_id in checked_assets:
+                    continue
+                checked_assets.add(asset_id)
+                row = by_asset[asset_id]["row"]
+                if file_sha256(Path(row["absolute_path"])) != row["sha256"]:
+                    raise DeskError(409, "stale_batch", "原片有变化，请重新读取。")
+        chunk_meta = _chunk_part_meta(call_chunks, by_asset)
+        outcome, payload = _execute_review_chunks(
+            pending, call_chunks, chunk_meta, targets, note, service,
+            ask_id, execution_id, progress_path, frames,
+            plan_id=plan_id, save_every_chunk=True,
+            report_progress=desk_exec["report_progress"],
+            should_stop=desk_exec["should_stop"],
+        )
+        if outcome == "stopped":
+            partial = payload["analysis"]
+            if partial:
+                _persist_draft_plan(
+                    state, partial, manual=manual, place=state["place"], note=note,
+                    scene=state["scene"], existing=(), ctx=ctx,
+                )
+            progress_path.unlink(missing_ok=True)
+            jobs.start_job(
+                app, kind="desk", inputRevision=revision, key=execution_id, jobId=job_id,
+                stepReceipt={
+                    "state": "stopped",
+                    "step": "已停下",
+                    "charged": bool(partial),
+                    "progress": {
+                        "done": payload["done"],
+                        "total": frames,
+                        "completedCalls": payload["completedCalls"],
+                        "totalCalls": total_calls,
+                        "askId": ask_id,
+                        "planId": plan_id,
+                    },
+                },
+            )
+            return 200, {"ok": True, "data": {"jobId": job_id, "stopped": True}}
+        if outcome == "charge_unknown":
+            recovery, _ = _review_recovery(ask_id, progress_path, call_chunks, frames)
+            raise _charge_unknown_error(recovery)
+        plan, names = _persist_draft_plan(
+            state, payload, manual=manual, place=state["place"], note=note,
+            scene=state["scene"], existing=(), ctx=ctx,
+        )
+        progress_path.unlink(missing_ok=True)
+        public = {k: v for k, v in plan.items() if k not in ("analysis", "manual")}
+        thumbs = {u["row"]["assetId"]: u["thumbnail"] for u in state["units"]}
+        public["names"] = [dict(n, thumbnail=thumbs.get(n["assetId"])) for n in names]
+        public.update(quote=None, reviewRecovery=None, canReview=False)
+        return 200, {"ok": True, "data": public}
+
+
+def _resume_look_background(ctx, value):
+    import os
+    import threading
+    import uuid
+    from dataclasses import replace
+    from studio.desk import jobs
+    from studio.desk.policy import browser
+    from studio.desk.runtime import _EXECUTION
+    from studio.desk.sessions import DeskError
+
+    browser(ctx)
+    app = ctx.app
+    state = _compute_draft_state(
+        value["scanId"], value.get("batchId"),
+        place=value.get("place"), note=value.get("note"), scene=value.get("scene"),
+        manual=value.get("manual", ()), plan_revision=value.get("planRevision"),
+        split_by_time=bool(value.get("splitByTime")),
+    )
+    plan_id, note, revision, pending = state["plan_id"], state["note"], state["revision"], state["pending"]
+    service = getattr(app, "footage_vision", None)
+    if service is None:
+        raise DeskError(503, "vision_unavailable", "还没配好看图用的模型")
+    found = _find_interrupted_desk_job(app.store.state_dir, plan_id)
+    if found is None:
+        raise DeskError(409, "ask_changed", "没有需要接着看的看图任务。")
+    ask_id, _ = found
+    progress_path = Path(app.store.state_dir) / "asks" / f"{ask_id}.progress.json"
+    review_plan = _build_review_plan(pending, note, plan_id, revision, service)
+    try:
+        _review_recovery(ask_id, progress_path, review_plan["call_chunks"], review_plan["frames"])
+    except DeskError as exc:
+        if exc.code != "progress_unreadable":
+            raise
+        if getattr(exc, "is_symlink", False) or progress_path.is_symlink():
+            err = DeskError(409, "progress_unreadable", "上次断了，看到哪也读不出来，要从头看，可能多花一次")
+            err.review_recovery = _unreadable_recovery(ask_id, review_plan["total_calls"], review_plan["frames"])
+            raise err from exc
+        _quarantine_bad_progress(progress_path)
+
+    execution_id = uuid.uuid4().hex
+    job_id = "desk-" + execution_id
+    args = dict(kind="desk", inputRevision=revision, key=execution_id, jobId=job_id)
+    jobs.start_job(app, **args, owner={"pid": os.getpid()},
+                   stepReceipt={"state": "running", "step": "正在接着看图", "canStop": True})
+    request = replace(ctx, headers={}, path=getattr(ctx, "path", "/api/desk/run/footage.draft"),
+                      params={"op": "footage.draft"}, query="")
+    last_progress = {}
+
+    def report_progress(**progress):
+        step = progress.pop("step", "正在看图")
+        last_progress.clear()
+        last_progress.update(progress)
+        jobs.start_job(app, **args, stepReceipt={
+            "state": "running", "step": step, "progress": dict(progress), "canStop": True,
+        })
+
+    def run():
+        token = _EXECUTION.set({
+            "job_id": job_id,
+            "ask_id": ask_id,
+            "execution_id": execution_id,
+            "report_progress": report_progress,
+            "should_stop": lambda: jobs.is_stopping(app, job_id),
+        })
+        try:
+            status, body = _run_look_draft(request, value, _EXECUTION.get())
+            if status >= 400:
+                err = body.get("error") or {}
+                exc = DeskError(status, err.get("code", "operation_failed"), err.get("message") or "操作没有完成。")
+                if "reviewRecovery" in err:
+                    exc.review_recovery = err["reviewRecovery"]
+                raise exc
+            data = body.get("data", {})
+            if isinstance(data, dict) and data.get("stopped"):
+                return
+            if jobs.is_stopping(app, job_id):
+                return
+            receipt = dict(state="done", step="已完成", charged=True, result=data)
+            if last_progress:
+                receipt["progress"] = dict(last_progress)
+        except Exception as exc:
+            code = getattr(exc, "code", "operation_failed")
+            step_msg = str(exc) if isinstance(exc, DeskError) and code == "charge_unknown" else "操作没有完成，请核对记录。"
+            receipt = dict(state="failed", step=step_msg, charged=None, result={"code": code})
+            recovery = getattr(exc, "review_recovery", None)
+            if last_progress or recovery is not None:
+                merged = dict(last_progress)
+                if recovery is not None:
+                    merged["reviewRecovery"] = recovery
+                receipt["progress"] = merged
+        finally:
+            _EXECUTION.reset(token)
+        jobs.start_job(app, **args, stepReceipt=receipt)
+
+    threading.Thread(target=run, name=job_id, daemon=True).start()
+    return 200, {"ok": True, "data": {"jobId": job_id}}
+
+
+def _draft(ctx, op, value):
+    from studio.desk.runtime import current_execution
+    from studio.desk.sessions import DeskError
+    try:
+        params = {k: v for k, v in value.items() if k not in ("key", "revision", "look", "resume", "ackDoubleCharge")}
+        desk_exec = current_execution()
+        if value.get("look"):
+            if desk_exec is not None:
+                return _run_look_draft(ctx, value, desk_exec)
+            if value.get("resume") is True and value.get("ackDoubleCharge") is True:
+                return _resume_look_background(ctx, value)
+        return 200, {"ok": True, "data": draft_names(ctx=ctx, **params)}
+    except DeskError as exc:
+        status, code, message = exc.status, exc.code, str(exc)
+        error = {"code": code, "message": message}
+        recovery = getattr(exc, "review_recovery", None)
+        if recovery is not None:
+            error["reviewRecovery"] = recovery
+        return status, {"ok": False, "error": error}
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, ArithmeticError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, PermissionError) or isinstance(exc.__cause__, PermissionError):
+            status, code, message = 403, "folder_denied", "没有读取文件夹的权限。"
+        else:
+            status, code, message = 503, "names_unreadable", "名字没读到，原来的文件没有动。"
+    return status, {"ok": False, "error": {"code": code, "message": message}}
+
+
+_draft.quote = _quote_draft
+
+
+def footage_bindings():
+    text = {"type": "string", "maxLength": 1000}
+    manual = {"type": "object", "additionalProperties": False, "required": ["assetId"], "properties": {
+        **dict.fromkeys(("assetId", "place", "picture", "scene", "facts", "story", "fit"), text),
+        "tags": {"type": "array", "items": text}, "confirmed": {"type": "boolean"}}}
+    quote = {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["request", "approve", "resume"]},
+            "askId": text,
+            "ackDoubleCharge": {"type": "boolean"},
+        },
+    }
+    properties = {**dict.fromkeys(("scanId", "batchId", "key", "place", "note", "scene"), text),
+                  "manual": {"type": "array", "items": manual}, "quote": quote,
+                  "revision": {"type": ["string", "integer"]}, "planRevision": {"type": "integer"},
+                  "splitByTime": {"type": "boolean"},
+                  "look": {"type": "boolean"},
+                  "resume": {"type": "boolean"},
+                  "ackDoubleCharge": {"type": "boolean"}}
+    error = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
+    plan_data = {"type": "object", "required": ["planId", "names", "facts", "story", "fit",
+                                                "tags", "uncertain", "revision", "changedBy"]}
+    job_data = {"type": "object", "required": ["jobId"], "properties": {"jobId": {"type": "string"}}}
+    success = {"type": "object", "required": ["ok", "data"], "properties": {"ok": {"const": True},
+               "data": {"anyOf": [plan_data, job_data]}}}
+    yield {
+        "op": "footage.draft", "authorization": "agent", "cost": True, "stoppable": True, "resumable": False,
+        "parameters": {"type": "object", "required": ["scanId"], "additionalProperties": False,
+                       "properties": properties},
+        "responses": {"200": success, **dict.fromkeys(("403", "404", "409", "410", "422", "428", "503"), error)},
+    }, _draft
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="为单个素材生成命名证据，并按 LLM/人工给出的基名在项目内安全重命名")
     parser.add_argument("project_dir", help="正式项目目录")
@@ -377,7 +2068,7 @@ def main() -> None:
     project = project_path(args.project_dir)
     source = resolve_source(project, args.source_path)
     group = media_group_for(source) if not args.single else [source]
-    decision = content_decision(project, source, group)
+    decision = _single_file_decision(project, source, group)
     if args.override_stem:
         decision = replace(
             decision,

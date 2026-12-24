@@ -13,14 +13,18 @@ from pathlib import Path
 
 from intake.asset_library_index import (
     INDEX_NAME as STRUCTURED_INDEX_NAME,
+    AssetIndexError,
     get_asset,
+    index_update,
     load_index,
     normalize_values,
-    save_index,
     stable_asset_id,
     upsert_asset,
 )
-from media import file_sha256, path_inside, project_path, relative_posix, directory_slug, write_text_atomic
+from media import (
+    directory_slug, file_sha256, media_id, media_identity, path_inside,
+    project_path, relative_posix, write_text_atomic,
+)
 
 
 if __package__ and "." in __package__:
@@ -92,13 +96,13 @@ def build_card(
     public_status: str,
     icloud_copy: str,
     notes: str,
+    standalone: bool = False,
 ) -> str:
     rel_media = relative_posix(media, project)
     return f"""# {title}
 
-- 原始项目：{project.name}
+- 原始项目：{"未关联作品" if standalone else project.name}
 - 源文件位置：{rel_media}
-- 源文件绝对路径：{media}
 - 资产分类：{category}
 - 公开状态：{public_status}
 - iCloud 精选副本：{icloud_copy or "无 / 未登记"}
@@ -117,7 +121,7 @@ def build_card(
 
 ## 归档原则
 
-- 源文件只保留在项目目录，不复制到通用资产库。
+- 源文件保留在原处，不复制到通用资产库。
 - 这里保存的是复用索引；真正可直接剪辑的调色、裁切、Wink 成品副本再单独登记。
 - 多重价值通过标签和用途复用，不通过到处复制源文件解决。
 
@@ -167,7 +171,7 @@ def write_text_if_changed(path: Path, content: str) -> bool:
         if path.read_text(encoding="utf-8") == content:
             return False
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(path, content, hidden_temp=True, create_parent=False)
+    write_text_atomic(path, content, random_temp=True, cleanup="error", create_parent=False)
     return True
 
 
@@ -176,8 +180,14 @@ def upsert_index(index_path: Path, title: str, card_rel: str, tags: list[str], u
 
 
 def register_asset(args: argparse.Namespace, *, apply: bool = False) -> tuple[Path, Path]:
-    project = project_path(args.project_dir)
-    media = resolve_media(project, args.media_path)
+    standalone = not args.project_dir
+    if standalone:
+        location = Path(args.media_path).expanduser().resolve()
+        project = location.parent
+        media = resolve_media(project, location.name)
+    else:
+        project = project_path(args.project_dir)
+        media = resolve_media(project, args.media_path)
     library_root = find_library_root(project, args.library_root)
     category = (args.category or "").strip() or "Reusable_通用素材"
     title = args.title.strip() if args.title else media.stem
@@ -189,32 +199,48 @@ def register_asset(args: argparse.Namespace, *, apply: bool = False) -> tuple[Pa
     icloud_copy = args.icloud_copy.strip() if args.icloud_copy else None
 
     source_relative_path = relative_posix(media, project)
-    asset_key = stable_asset_id(project.name, source_relative_path)
     structured_index_path = library_root / STRUCTURED_INDEX_NAME
     structured_index = load_index(structured_index_path)
-    existing_asset = get_asset(structured_index, asset_key)
+    before = media.stat()
+    if standalone:
+        source = getattr(args, "source", None) or media_id(str(project))
+        existing_asset = next((a for a in structured_index["assets"]
+                               if a["source"] == source and a["source_project"] is None
+                               and a["source_relative_path"] == source_relative_path), None)
+        identity = media_identity(media, source, existing_asset["asset_id"] if existing_asset else None)
+        asset_key = identity["assetId"]
+        source_sha256 = identity["sha256"]
+    else:
+        source = project.name
+        asset_key = stable_asset_id(source, source_relative_path)
+        existing_asset = get_asset(structured_index, asset_key, source=source)
+        if existing_asset:
+            asset_key = existing_asset["asset_id"]
+        source_sha256 = file_sha256(media)
+    after = media.stat()
+    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        raise RuntimeError("读取时素材发生变化，请重试。")
 
     if existing_asset is None:
         card_rel = f"{directory_slug(category, 'category')}/asset-{asset_key}.asset.md"
     else:
         card_rel = existing_asset["card_path"]
-    card_path = (library_root / card_rel).resolve()
-    if not path_inside(card_path, library_root):
-        raise RuntimeError(f"asset card path escapes library root: {card_path}")
+    card_path = library_root / card_rel
+    if card_path.is_symlink() or not path_inside(card_path.resolve(), library_root):
+        raise AssetIndexError("invalid asset card path")
+    if card_path.exists() and not card_path.is_file():
+        raise AssetIndexError("asset card is not a file")
     index_path = library_root / DEFAULT_INDEX_NAME
-
-    before = media.stat()
-    source_sha256 = file_sha256(media)
-    after = media.stat()
-    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-        raise RuntimeError(f"media file changed while hashing: {media}")
+    if index_path.is_symlink():
+        raise AssetIndexError("invalid Markdown index link")
 
     asset = {
         "asset_id": asset_key,
         "title": title,
         "category": category,
         "card_path": card_rel,
-        "source_project": project.name,
+        "source_project": None if standalone else project.name,
+        "source": source,
         "source_relative_path": source_relative_path,
         "source_sha256": source_sha256,
         "source_size": after.st_size,
@@ -225,7 +251,8 @@ def register_asset(args: argparse.Namespace, *, apply: bool = False) -> tuple[Pa
         "icloud_copy": icloud_copy,
         "notes": notes,
     }
-    updated_index, structured_changed = upsert_asset(structured_index, asset)
+    updated_index, _ = upsert_asset(
+        structured_index, asset, expectedRevision=getattr(args, "expected_revision", None))
 
     card = build_card(
         title=title,
@@ -239,19 +266,21 @@ def register_asset(args: argparse.Namespace, *, apply: bool = False) -> tuple[Pa
         public_status=public_status,
         icloud_copy=icloud_copy or "",
         notes=notes,
+        standalone=standalone,
     )
     markdown_index = updated_markdown_index(index_path, title, card_rel, tags, uses)
     if apply:
-        write_text_if_changed(card_path, card)
-        write_text_if_changed(index_path, markdown_index)
-        if structured_changed:
-            save_index(structured_index_path, updated_index)
+        with index_update(structured_index_path, updated_index, expectedRevision=structured_index["revision"]):
+            write_text_if_changed(card_path, card)
+            write_text_if_changed(index_path, markdown_index)
     return index_path, card_path
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="登记多重价值素材到通用资产索引")
-    parser.add_argument("project_dir", help="素材所属项目目录")
+    parser.add_argument("project_dir", nargs="?", help="素材所属项目目录，单独归档时省略")
+    parser.add_argument("--source", help="单独归档时的来源编号")
+    parser.add_argument("--expected-revision", type=int, help="登记前读取的索引版本")
     parser.add_argument("media_path", help="项目内相对路径或绝对路径")
     parser.add_argument("--library-root", help="资产库目录，默认查找本地素材根下的 library")
     parser.add_argument("--category", default="Reusable_通用素材", help="资产分类目录，如 reusable-portraits")
@@ -267,11 +296,14 @@ def main() -> None:
     mode.add_argument("--dry-run", action="store_true", help="只校验并显示计划（默认）")
     args = parser.parse_args()
 
-    index_path, card_path = register_asset(args, apply=args.apply)
+    try:
+        register_asset(args, apply=args.apply)
+    except AssetIndexError as exc:
+        parser.error(exc.message)
+    except (OSError, ValueError, RuntimeError):
+        parser.error("素材登记失败，请检查文件和访问权限。")
     action = "已更新" if args.apply else "计划更新"
-    print(f"结构化素材索引{action}：{index_path.parent / STRUCTURED_INDEX_NAME}")
-    print(f"通用素材索引{action}：{index_path}")
-    print(f"资产卡片{action}：{card_path}")
+    print(f"素材索引和卡片{action}。")
 
 
 if __name__ == "__main__":

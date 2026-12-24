@@ -16,13 +16,13 @@ from unittest.mock import patch
 from _support import load_script
 adapter=load_script('bridge/openclaw_video_execution','pf_runtime_adapter',register=True)
 contract=load_script('bridge/openclaw_product_contract','pf_runtime_contract',register=True)
-AGENT_AVAILABLE=importlib.util.find_spec('openclaw_media') is not None
+AGENT_AVAILABLE=importlib.util.find_spec('mediapilot') is not None
 
 
-@unittest.skipUnless(AGENT_AVAILABLE and os.getenv('VIDEO_RENDER_PLAYWRIGHT_MODULE'),'Requires locked Agent and pinned Playwright environment')
+@unittest.skipUnless(AGENT_AVAILABLE and os.getenv('VIDEO_RENDER_PLAYWRIGHT_MODULE'),'Requires mediapilot 0.3.0 Agent and pinned Playwright environment')
 class NativeRuntimeTests(unittest.TestCase):
     def setUp(self):
-        InstalledCatalog=import_module("openclaw_media.catalog").InstalledCatalog
+        InstalledCatalog=import_module("mediapilot.catalog").InstalledCatalog
         from test_video_render import create_fixture
         self.temp=tempfile.TemporaryDirectory(prefix='pf-runtime-');self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name)

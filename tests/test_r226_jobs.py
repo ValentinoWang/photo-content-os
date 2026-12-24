@@ -673,6 +673,40 @@ def test_desk_stops_real_roughcut_and_reads_back_after_reopen(setup):
     assert blocked.value.http_status == 409
 
 
+def test_direct_revision_delivers_once_per_completion(tmp_path):
+    from studio.desk.jobs import _begin, on_done, start_job
+
+    seen = []
+    on_done(tmp_path, 'direct', 'publish', seen.append)
+    args = dict(kind='direct', inputRevision=1, key='one', stepReceipt={'state': 'done'})
+    first = start_job(tmp_path, **args)
+    _begin(tmp_path, first['jobId'], manual=True)
+    second = start_job(tmp_path, **args)
+    on_done(tmp_path, 'direct', 'publish', seen.append)
+    assert seen == [first, second]
+    replay = []
+    on_done(tmp_path, 'direct', 'after-restart', replay.append)
+    on_done(tmp_path, 'direct', 'after-restart', replay.append)
+    assert replay == [second]
+
+
+def test_reused_pid_is_interrupted_and_resumable(tmp_path, monkeypatch):
+    import os
+    from studio.desk import jobs
+
+    view = jobs.start_job(tmp_path, 'footage', 1, 'scan', owner={'pid': os.getpid()},
+                          stepReceipt={'state': 'running', 'resumable': True})
+    job_id = view['jobId']
+    assert jobs.show_job(tmp_path, job_id)['state'] == 'running'
+    saved = jobs._lookup(tmp_path, job_id)
+    assert saved['owner']['startedAt']
+    saved['owner']['startedAt'] = 'another-start'
+    jobs._atomic(jobs._path(tmp_path, job_id), saved)
+    assert jobs.show_job(tmp_path, job_id)['state'] == 'interrupted'
+    monkeypatch.setitem(jobs._resumers, 'footage', lambda ctx, record: record['jobId'])
+    assert jobs.resume_job(tmp_path, job_id) == job_id
+
+
 def test_done_replays_even_when_a_call_remains_unconfirmed(tmp_path):
     from studio.desk.jobs import start_job
 

@@ -22,6 +22,7 @@ RBOX = ROOT / ".agents/skills/photo-remote-dev-box/scripts/rbox"
 HARNESS = Path(os.environ.get("HARNESS_ROOT") or os.environ.get("HARNESS_ENGINEERING_HOME")
                or (ROOT / ".agents/skills/remote-dev-box").resolve().parents[2])
 CHECKER = "Core/skills/ui-copy-quality/scripts/check_ui_copy_quality.py"
+WHEELS = Path.home() / ".local/share/photo-rbox/wheels"
 PYTHON = ".venv/bin/python"
 CHECKS = {
     "compile": [PYTHON, "-m", "compileall", "-q", "scripts"],
@@ -80,9 +81,27 @@ def _archive_source(stage, target):
         raise ValueError("归档缺少 requirements-dev.txt")
 
 
+def _stage_wheel(stage):
+    from scripts.atomic_write import write_bytes_atomic
+
+    try:
+        candidates = (p for p in WHEELS.iterdir() if p.match("mediapilot-*.whl") and p.is_file())
+        wheel = max(candidates, key=lambda p: (p.stat().st_mtime_ns, p.name), default=None)
+        if wheel is None:
+            raise ValueError(f"找不到策划台安装包 {WHEELS}/mediapilot-*.whl")
+        if not re.fullmatch(r"mediapilot-[a-zA-Z0-9_.+!-]+\.whl", wheel.name):
+            raise ValueError(f"策划台安装包文件名无效 {wheel.name}")
+        content = wheel.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"读不到策划台安装包 {WHEELS}，{exc}") from exc
+    write_bytes_atomic(stage / wheel.name, content)
+    return wheel.name, hashlib.sha256(content).hexdigest()
+
+
 def prepare(stage, target):
     from scripts.atomic_write import write_text_atomic
 
+    wheel, digest = _stage_wheel(stage)
     # photo rbox installs dependencies at git --show-toplevel before invoking run.sh.
     # The empty local .git directory stays out of Schedule's files-only manifest.
     subprocess.run(["git", "init", "-q", "--template=", stage], check=True, timeout=30)
@@ -94,16 +113,32 @@ def prepare(stage, target):
                    cwd=HARNESS, check=True, timeout=60)
     # Give git ls-files and the safety guard a snapshot index without sending Git history.
     write_text_atomic(stage / "run.sh", f"""set -eu
+export P1A_AGENT_WHEEL="$PWD/{wheel}" P1A_AGENT_WHEEL_SHA256="{digest}"
+echo "$P1A_AGENT_WHEEL_SHA256  {wheel}" | sha256sum -c - || {{
+  echo '策划台安装包缺失或 SHA256 校验失败' >&2
+  exit 96
+}}
 mkdir source checker output
 tar -xzf source.tar.gz -C source
 tar -xzf checker.tar.gz -C checker
 export UI_COPY_QUALITY_CHECKER="$PWD/checker/{CHECKER}"
-export PATH="$PWD/.venv/bin:$PATH"
 cd source
 git init -q --template=
 git add -f .
 git -c user.name=CI -c user.email=ci@localhost commit -qm "$1"
-ln -s ../.venv .venv
+# Keep both pytest and the fixed Photo interpreter inside this run's private copy.
+if [ -e .venv ] || [ -L .venv ]; then echo '全量源码中已有 .venv，无法安全复制环境' >&2; exit 96; fi
+cp -a --reflink=auto "$(readlink -f ../.venv)" .venv
+export PATH="$PWD/.venv/bin:$HOME/.local/bin:$PATH"
+export UV_INDEX_URL="${{RBOX_MIRROR_PIP:-${{UV_INDEX_URL:-https://repo.huaweicloud.com/repository/pypi/simple}}}}"
+if command -v uv >/dev/null; then
+  timeout 300 uv pip install --python .venv/bin/python --reinstall-package mediapilot "$P1A_AGENT_WHEEL"
+else
+  PIP_INDEX_URL="$UV_INDEX_URL" timeout 300 .venv/bin/python -m pip install --disable-pip-version-check --force-reinstall "$P1A_AGENT_WHEEL"
+fi || {{ echo '策划台安装包安装失败' >&2; exit 96; }}
+.venv/bin/python -I -c 'import mediapilot, sys; from pathlib import Path
+if not Path(mediapilot.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()):
+    sys.exit("策划台安装包没有装进本次全量的独立环境")'
 exec .venv/bin/python scripts/tooling/full_suite.py --remote "$1"
 """)
 

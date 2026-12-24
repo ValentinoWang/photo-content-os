@@ -22,6 +22,23 @@ native = load("legacy_jianying/create_native_import_pack")
 
 
 class P2PhotoRegressionTests(unittest.TestCase):
+    def test_repeat_photo_name_does_not_follow_repair_queue(self):
+        from intake.select_repeat_photo_groups import role_filename
+        item = {"scene": "合影", "group_id": "G01", "role": "补充01"}
+        for state in ("未修", "待修复", "待防抖"):
+            self.assertEqual(role_filename(dict(item, state=state), Path("IMG_1.jpg")), "合影_G01-01.JPG")
+
+    def test_repair_queue_is_neither_a_destination_nor_a_required_suffix(self):
+        from intake.plan_additions_merge import classify_target
+        from media_ops.validate_media_decisions import collect_issues
+        sections = {"raw": "原始", "llm_pending": "待核对"}
+        self.assertEqual(classify_target("林子_待防抖", ".mov", sections, {})[0], "待核对")
+        self.assertEqual(classify_target("录屏", ".mov", sections, {})[0], "原始")
+        warning = {"code": "raw_pending_without_reason_token"}
+        other = {"code": "invalid_resolution"}
+        item = {"decision_issues": [warning, other]}
+        self.assertEqual(collect_issues({"items": [item]}), [(item, other)])
+
     def test_platform_aliases_and_unknown_platform_are_explicit(self):
         self.assertEqual(review.normalize_platforms("发布平台：B 站、快手、YouTube"), ["B站", "快手", "YouTube"])
         context = review.load_project_context(self._readme("发布平台：未知平台\n剪辑目标：旅行记录"))
@@ -47,7 +64,8 @@ class P2PhotoRegressionTests(unittest.TestCase):
     def _readme(self, text: str) -> Path:
         directory = Path(tempfile.mkdtemp())
         path = directory / "readme.md"
-        path.write_text(text, encoding="utf-8")
+        from atomic_write import write_text_atomic
+        write_text_atomic(path, text)
         self.addCleanup(lambda: directory.rmdir())
         self.addCleanup(lambda: path.unlink(missing_ok=True))
         return directory

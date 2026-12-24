@@ -3,10 +3,24 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 from pathlib import Path
 from typing import Any, Mapping
 from scripts.media import write_json_atomic
+
+_PATH_LOCKS_GUARD = threading.Lock()
+_PATH_LOCKS: dict[Path, threading.RLock] = {}
+
+
+def _path_lock(path: Path) -> threading.RLock:
+    resolved = path.expanduser().resolve()
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.RLock()
+            _PATH_LOCKS[resolved] = lock
+        return lock
 
 
 if __package__:
@@ -47,8 +61,8 @@ def validate_budget(value: object) -> dict[str, int | float]:
     for field in BUDGET_FIELDS:
         raw = value[field]
         if field == "max_audio_minutes":
-            if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw < 0:
-                raise AnalysisBudgetError("analysis_budget_invalid", "音频分钟预算必须是非负数字")
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw) or raw < 0:
+                raise AnalysisBudgetError("analysis_budget_invalid", "音频分钟预算必须是非负有限数字")
             result[field] = raw
             continue
         if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
@@ -61,7 +75,7 @@ class AnalysisBudgetStore:
     def __init__(self, settings_dir: Path) -> None:
         self.settings_dir = settings_dir.expanduser().resolve()
         self.path = self.settings_dir / FILE_NAME
-        self._lock = threading.RLock()
+        self._lock = _path_lock(self.path)
 
     def _initial(self) -> dict[str, Any]:
         return {"schema_version": SCHEMA_VERSION, "revision": 1, "budget": dict(DEFAULT_BUDGET)}

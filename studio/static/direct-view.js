@@ -3,6 +3,7 @@ import { renderShotDetail } from './direct-shot-detail.js';
 import {normalizeRows,handoffRows,rowSummary,storyboard,renderStoryboard} from './direct-storyboard.js';
 import {canGenerate,canDraft,stylePayload,sourceText,swatches,applySwatches,designLines,howFirst,generationText,renderStyle,draftBusy,styleTime} from './direct-style.js';
 import {anyOver} from './input-limit.js';
+import {withApproval} from './ui/approval.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const D = value => `<span data-design-data>${esc(value)}</span>`;
@@ -65,12 +66,17 @@ export function createDirectView(ctx) {
   function stop(){promoAudio?.pause();generation++;clearTimeout(timer);clearTimeout(draftTimer);timer=null;disposeStyle();disposeStyle=()=>{};editor?.dispose();editor=null;root().querySelectorAll('video').forEach(v=>v.pause());}
   // The Studio JSON helper stringifies files and discards error codes. Keep binary and
   // text requests here, using the same bootstrap token and same-origin credentials.
-  async function request(path,options={}) {
+  async function request(path,{skipApproval=false,key,...options}={}) {
+    const method=String(options.method||'GET').toUpperCase();
     const headers={...options.headers};
-    if(options.method==='POST') headers['X-Content-OS-CSRF']=(await ctx.api('/api/bootstrap')).csrfToken;
-    const response=await fetch(path,{credentials:'same-origin',...options,headers});
+    let csrf='';
+    if(method==='POST'){csrf=(await ctx.api('/api/bootstrap')).csrfToken;headers['X-Content-OS-CSRF']=csrf;}
+    const send=idemKey=>fetch(path,{credentials:'same-origin',...options,headers:{...headers,...(idemKey?{'Idempotency-Key':idemKey}:{})}});
+    const response=method!=='GET'&&method!=='HEAD'&&!skipApproval
+      ? await withApproval(send,{csrf,key,onReload:()=>refresh(generation)})
+      : await send(key);
     const payload=await response.json();
-    if(!response.ok || !payload.ok) {const e=new Error('direct request failed');e.code=payload.error?.code;throw e;}
+    if(!response.ok || !payload.ok) {const e=new Error('direct request failed');e.code=payload.error?.code;e.status=response.status;throw e;}
     return payload;
   }
   function attention(title,text,actions,id='DV-SHOTFAIL',bad=false) {
@@ -290,13 +296,13 @@ export function createDirectView(ctx) {
     if(anyOver(root())||unavailable||busy||(form.kind==='promo'?!!promoMissing({shots:form.promo.shots,track:form.promo.track,startBar:form.promo.startBar,style:form.base,recipes:promoData?.recipes||[]}):!canGenerate(form.rows,form,unavailable,busy)))return;
     const token=generation;busy=true;updateForm();
     try{const result=await request(jobUrl(project.id),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(form.kind==='promo'?{...promoPayload(form.promo),...stylePayload(form,project.id)}:{storyboard:storyboard(form.rows),...stylePayload(form,project.id),...(form.handoff?{handoff:{jobId:form.handoff.jobId,revision:form.handoff.revision}}:{})})});if(!active(token))return;job=result.job;if(form.kind==='promo')form.promo=promoDraftAfter(form.promo,'generated');form.editing=false;clearTimeout(draftTimer);editor?.dispose();editor=null;selected=undefined;userSelected=false;paint();if(pendingVoice&&job.kind!=='promo'){const file=pendingVoice;pendingVoice=null;await mutate('/narration',file,true);}schedule(token);}
-    catch(e){if(active(token)){unavailable=e.code==='claude_cli_unavailable';actionError=unavailable?'':failureMessage(e.code)||'没做成，可以重试';paint();}}
+    catch(e){if(e?.code==='cancelled')return;if(active(token)){unavailable=e.code==='claude_cli_unavailable';actionError=unavailable?'':failureMessage(e.code)||'没做成，可以重试';paint();}}
     finally{busy=false;if(active(token)&&(form.editing||!job))updateForm();}
   }
   async function mutate(suffix,body,binary=false){
     const token=generation,button=find(suffix==='/compose'?'[data-compose]':'[data-voice]');if(button)button.disabled=true;
-    try{const result=await request(jobUrl(project.id,job.jobId)+suffix,{method:'POST',headers:{'Content-Type':binary?'audio/wav':'application/json'},body:binary?body:JSON.stringify(body)});if(!active(token))return;job=result.job;actionError='';paint();schedule(token);}
-    catch(e){if(active(token)){actionError=failureMessage(e.code)||'没做成，可以重试';paintMessage();}}
+    try{const result=await request(jobUrl(project.id,job.jobId)+suffix,{method:'POST',skipApproval:binary,headers:{'Content-Type':binary?'audio/wav':'application/json'},body:binary?body:JSON.stringify(body)});if(!active(token))return;job=result.job;actionError='';paint();schedule(token);}
+    catch(e){if(e?.code==='cancelled')return;if(active(token)){actionError=failureMessage(e.code)||'没做成，可以重试';paintMessage();}}
     finally{if(button?.isConnected)button.disabled=false;}
   }
   function schedule(token){clearTimeout(timer);if(active(token)&&!form.editing&&(shouldPoll(job)||job&&!canRescript(job,readError)&&job.failureCode!=='claude_cli_unavailable'))timer=setTimeout(()=>refresh(token),2000);}

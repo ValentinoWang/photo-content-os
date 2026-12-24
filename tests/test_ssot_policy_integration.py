@@ -124,18 +124,34 @@ class StudioPolicyIntegrationTests(unittest.TestCase):
         self.temp.cleanup()
 
     def request(self, path: str, *, method: str = "GET", body: dict | None = None, csrf: str | None = None):
+        from tests._studio_page import approve_ask, session_cookie
+
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {"Accept": "application/json"}
         if body is not None:
             headers["Content-Type"] = "application/json"
         if csrf:
             headers["X-Content-OS-CSRF"] = csrf
-        request = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(request) as response:
-                return response.status, json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            return exc.code, json.loads(exc.read().decode("utf-8"))
+        use_page = csrf is not None or path.startswith("/api/settings")
+        if use_page:
+            cookie, origin = session_cookie(self.server)
+            headers["Cookie"] = cookie
+            headers["Origin"] = origin
+
+        def send():
+            request = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(request) as response:
+                    return response.status, json.loads(response.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+
+        status, parsed = send()
+        if status == 428 and use_page and csrf and isinstance(parsed, dict) and parsed.get("askId"):
+            d_status, d_body = approve_ask(self.server, parsed["askId"], csrf)
+            self.assertEqual(d_status, 200, d_body)
+            return send()
+        return status, parsed
 
     def bootstrap(self) -> tuple[str, dict[str, object]]:
         status, payload = self.request("/api/bootstrap")

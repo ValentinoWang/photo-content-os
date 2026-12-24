@@ -187,3 +187,37 @@ def test_json_callers_keep_direct_and_cache_behavior(tmp_path):
         cache_write(path, {'bad': float('nan')})
     assert json.loads(path.read_text(encoding='utf-8')) == {'中文': 3}
     assert not path.with_suffix('.tmp').exists()
+
+
+def test_budget_store_serializes_concurrent_updates_and_rejects_stale_or_nonfinite(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from studio.settings.analysis_budget import AnalysisBudgetError, AnalysisBudgetStore, DEFAULT_BUDGET
+
+    store_a = AnalysisBudgetStore(tmp_path)
+    store_b = AnalysisBudgetStore(tmp_path)
+    bad = dict(DEFAULT_BUDGET, max_audio_minutes=float('nan'))
+    with pytest.raises(AnalysisBudgetError) as exc:
+        store_a.update(bad, expected_revision=1)
+    assert exc.value.code == 'analysis_budget_invalid'
+    assert not store_a.path.exists()
+
+    def attempt(pair):
+        store, preview = pair
+        return store.update(dict(DEFAULT_BUDGET, max_preview_assets=preview), expected_revision=1)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(attempt, (store_a, 70)), pool.submit(attempt, (store_b, 80))]
+        outcomes = []
+        errors = []
+        for fut in futures:
+            try:
+                outcomes.append(fut.result())
+            except AnalysisBudgetError as err:
+                errors.append(err.code)
+
+    assert len(outcomes) == 1
+    assert errors == ['revision_conflict']
+    reloaded = AnalysisBudgetStore(tmp_path).load()
+    assert reloaded['revision'] == 2
+    assert reloaded['budget'] == outcomes[0]['budget']
+    assert list(tmp_path.iterdir()) == [store_a.path]

@@ -58,3 +58,143 @@ class MediaMigrationRollbackTests(unittest.TestCase):
                 self.assertEqual((new/'media').read_bytes(),b'original')
                 self.assertFalse(old.exists())
                 self.assertFalse((evidence/'rollback-result.json').exists())
+
+
+class ArchiveEvictionRollbackTests(unittest.TestCase):
+    def test_evict_restore_falls_back_to_external_volume_and_names_offline_disk(self):
+        import hashlib
+        import sys
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+
+        scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        from intake import archive_eviction as ae, asset_library_index
+        from test_media_trash_flow import FakeTrashBackend
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            state_dir = base / "state"
+            media_root = base / "media"
+            project_dir = base / "project"
+            ext1 = base / "ext1"
+            ext2 = base / "ext2"
+            for folder in (state_dir, media_root, project_dir, ext1, ext2):
+                folder.mkdir(parents=True)
+            content = b"rollback-verified-bytes"
+            sha = hashlib.sha256(content).hexdigest()
+            src = media_root / "clips" / "scene.mov"
+            src.parent.mkdir(parents=True)
+            src.write_bytes(content)
+            r1 = ext1 / "clips" / "scene.mov"
+            r2 = ext2 / "clips" / "scene.mov"
+            r1.parent.mkdir(parents=True)
+            r2.parent.mkdir(parents=True)
+            r1.write_bytes(content)
+            r2.write_bytes(content)
+
+            index_path = state_dir / "asset-library" / "index.json"
+            asset = {
+                "asset_id": "asset_rb",
+                "assetId": "asset_rb",
+                "version": 1,
+                "title": "回滚测试",
+                "category": "clip",
+                "public_status": "local",
+                "card_path": "cards/asset_rb.asset.md",
+                "icloud_copy": None,
+                "source_project": None,
+                "source": "library",
+                "source_relative_path": "clips/scene.mov",
+                "source_sha256": sha,
+                "sha256": sha,
+                "source_size": len(content),
+                "notes": "",
+                "tags": [],
+                "uses": [],
+                "cuts": [],
+                "versions": [{
+                    "version": 1, "sha256": sha, "size": len(content), "tags": [],
+                    "facts": "", "story": "", "fit": "", "annotations": [], "segments": [],
+                    "thumbnails": [], "locations": [], "processing": [], "speech": [],
+                    "usage": {"favorites": [], "added": [], "used": []},
+                    "tier": None, "tierBy": None, "tierReason": None,
+                    "livePhotoId": None, "originalAssetId": None, "part": None,
+                }],
+            }
+            idx = asset_library_index._build_index(asset_library_index.empty_index(), 1, [asset])
+            asset_library_index.save_index(index_path, idx)
+
+            backend = FakeTrashBackend(base / "trash")
+            app = SimpleNamespace(
+                store=SimpleNamespace(state_dir=state_dir),
+                asset_index_path=index_path,
+                media_root=media_root,
+                trash_backend_factory=lambda _p, _r: backend,
+            )
+
+            def resolver(path: Path):
+                resolved = path.resolve()
+                if resolved.is_relative_to(ext1.resolve()):
+                    return ("vol-1", "备份盘甲")
+                if resolved.is_relative_to(ext2.resolve()):
+                    return ("vol-2", "备份盘乙")
+                return ("vol-local", "本机")
+
+            now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+            reps = {
+                "asset_rb": [
+                    {"volumeId": "vol-1", "volumeName": "备份盘甲", "path": str(r1), "relativePath": "clips/scene.mov", "sha256": sha, "verified": True, "verifiedAt": "2026-12-20T00:00:00Z"},
+                    {"volumeId": "vol-2", "volumeName": "备份盘乙", "path": str(r2), "relativePath": "clips/scene.mov", "sha256": sha, "verified": True, "verifiedAt": "2026-12-20T00:00:00Z"},
+                ]
+            }
+            proof = {
+                "reopenProofs": [
+                    {"editor": "concat", "passed": True, "sha256": sha, "checkedAt": "2026-12-20T00:00:00Z"},
+                    {"editor": "kdenlive", "passed": True, "sha256": sha, "checkedAt": "2026-12-20T00:00:00Z"},
+                ]
+            }
+            evicted = ae.evict_copy(
+                app, ["asset_rb"], proof=proof, project_dir=project_dir,
+                replicas_by_asset=reps, volume_resolver=resolver, now=now,
+            )
+            self.assertFalse(src.exists())
+
+            # Simulate trash item gone & both external disks offline -> names disk in message
+            for item in (base / "trash").iterdir():
+                item.unlink()
+            r1.unlink()
+            r2.unlink()
+            with self.assertRaises(ae.ArchiveEvictionError) as ctx:
+                ae.restore_copy(app, evicted["receiptId"], now=now + timedelta(days=31))
+            self.assertEqual(ctx.exception.status, 409)
+            self.assertEqual(ctx.exception.code, "volume_offline")
+            self.assertIn("备份盘甲", ctx.exception.message)
+
+            # Reconnect external disk 2 -> restores exact bytes even after 30 days
+            r2.write_bytes(content)
+            restored = ae.restore_copy(app, evicted["receiptId"], now=now + timedelta(days=31))
+            self.assertEqual(restored["sha256"], sha)
+            self.assertEqual(src.read_bytes(), content)
+            self.assertEqual(restored["restored"][0]["restoredFrom"], "备份盘乙")
+
+    def test_corrupt_receipt_ledger_fails_closed_503(self):
+        import sys
+        from types import SimpleNamespace
+
+        scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        from intake import archive_eviction as ae
+
+        with tempfile.TemporaryDirectory() as directory:
+            state_dir = Path(directory) / "state"
+            ledger_path = state_dir / ae.RECEIPTS_SUBPATH
+            ledger_path.parent.mkdir(parents=True)
+            ledger_path.write_text("{broken-json", encoding="utf-8")
+            app = SimpleNamespace(store=SimpleNamespace(state_dir=state_dir))
+            with self.assertRaises(ae.ArchiveEvictionError) as ctx:
+                ae.list_recent_trashed(app)
+            self.assertEqual(ctx.exception.status, 503)
+            self.assertEqual(ctx.exception.code, "receipts_unreadable")

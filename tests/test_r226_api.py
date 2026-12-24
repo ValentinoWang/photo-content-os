@@ -308,15 +308,32 @@ def test_media_range_expiry_and_wrong_piece(setup):
 
 @pytest.fixture
 def http(setup):
+    import uuid
+    from tests._studio_page import approve_ask, session_cookie
+
     service,app,identity,root=setup
     server=ThreadingHTTPServer(('127.0.0.1',0),app.handler())
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-    def call(method,path,value=None,headers=None):
+    def send(method,path,value,hdrs):
         conn=http_client.HTTPConnection(*server.server_address,timeout=5)
         payload=json.dumps(value) if value is not None else None
-        conn.request(method,path,payload,headers or {})
+        conn.request(method,path,payload,hdrs)
         response=conn.getresponse();data=response.read();status=response.status;metadata=dict(response.getheaders());conn.close()
         return status,json.loads(data) if metadata.get('Content-Type','').startswith('application/json') else data,metadata
+    def call(method,path,value=None,headers=None):
+        supplied=dict(headers or {})
+        use_page=(method!='GET' and supplied.get('X-Content-OS-CSRF')==app.csrf_token and 'Origin' not in supplied and 'Host' not in supplied)
+        if use_page:
+            cookie,origin=session_cookie(server,app)
+            supplied.setdefault('Cookie',cookie)
+            supplied.setdefault('Origin',origin)
+            supplied.setdefault('Idempotency-Key',uuid.uuid4().hex)
+        status,parsed,metadata=send(method,path,value,supplied)
+        if status==428 and use_page and isinstance(parsed,dict) and parsed.get('askId'):
+            d_status,d_body=approve_ask(server,parsed['askId'],app.csrf_token,app=app)
+            assert d_status==200,d_body
+            return send(method,path,value,supplied)
+        return status,parsed,metadata
     yield call
     server.shutdown();server.server_close();thread.join()
 

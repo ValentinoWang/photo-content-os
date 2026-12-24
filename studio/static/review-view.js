@@ -3,7 +3,7 @@ import { createShotView, seconds } from '/review-shots.js';
 import { createDirectView } from '/direct-view.js';
 import { createCutView } from '/review-cut.js';
 import { createMusicView } from '/review-music.js';
-import {statusBadge, factStrip, stepEmpty, statTiles, stageTrack, mediaMeta, formatRepairNote} from '/components.js';
+import {statusBadge, factStrip, stepEmpty, statTiles, stageTrack, mediaMeta, formatRepairNote, formatTime} from '/components.js';
 import {mediaSummary, diagnosticGroups, checkedTime, sec} from '/review-common.js';
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -54,11 +54,9 @@ export function createStudio(ctx) {
  }
  function mark(name){$('.main').dataset.designState=name;const ids={home:'R208-HOME-recent',inbox:'R208-INBOX-empty',projects:'R208-PROJECTS',project:'R208-PROJECT-pieces',library:'R208-LIBRARY','library-empty':'R208-LIBRARY-empty'};$('.topbar').dataset.designId=ids[name]||(name.startsWith('settings-')?'R208-SETTINGS':name.startsWith('music')?'R208-MUSIC-import':'R208-REV-topbar');root().className='review-screen';}
  function nav() {
-  const count=pending().length+issues().length;
   $$('.nav [data-nav]').forEach(b=>b.setAttribute('aria-current', String(b.dataset.nav===(['piece','project','recent'].includes(route.view)?'projects':route.view))));
-  $('#home-count').textContent=count; $('#home-count').hidden=!count;
   const upstream=state.settings?.upstream;
-  $('#upstream-state').textContent=state.settingsError?state.settingsError:upstream?(upstream.upstream_features_available?'上游中台已连接':'上游中台未连接'):'无法读取本机记录';
+  $('#upstream-state').textContent=state.settingsError?state.settingsError:upstream?(upstream.upstream_features_available?'策划台已连接':'策划台未连接'):'无法读取本机记录';
  }
  function common() {
   $$('[data-go]').forEach(b=>b.onclick=()=>go({view:b.dataset.go}));
@@ -117,7 +115,7 @@ export function createStudio(ctx) {
   tab=['vlog','script','direct'].includes(tab)?tab:state.videoHandoff?'script':'vlog';
   route.ptab=tab;
   const workRevision = state.planningSource?.workRevision;
-  const source = Number.isInteger(workRevision) ? `来自策划台 · 第 ${workRevision} 版` : '';
+  const source = Number.isInteger(workRevision) ? `来自策划台 · 第 ${workRevision} 版` : (state.planningSource ? '来自策划台' : '');
   top(D(p.title),[p.date,source].filter(Boolean).map(D).join(' · '),p.versions?button('看已出的成片 '+D(p.outputs.map(o=>o.version).filter((v,i,a)=>a.indexOf(v)===i).join(' · ')),`data-versions="${esc(p.id)}"`):'',`<button data-go="projects">项目</button>›<button data-go-project="${esc(p.group_id)}" data-design-data>${esc(catalog.groups.find(g=>g.id===p.group_id)?.title)}</button>`);
   $('#screen-sub').classList.toggle('project-planning-source', Boolean(source));
   $('#crumb').parentElement.dataset.designId='R208-REV-topbar';
@@ -172,17 +170,17 @@ export function createStudio(ctx) {
   const known=['可用','没连上','已连接','未连接','已配置','没配置','没配置出口','已登录','没登录','没装好','暂不支持','读取失败'].includes(plain);
   return `<div class="setrow"><div><strong>${title}</strong>${note?`<small>${note}</small>`:''}</div><span class="val">${known?statusBadge(plain):value}</span></div>`;
  }
- const setTabs=[['places','存放位置'],['tools','剪辑软件'],['models','模型'],['music','音乐下载'],['account','上游账号'],['doctor','诊断']];
+ const setTabs=[['places','存放位置'],['tools','剪辑软件'],['models','模型'],['music','音乐下载'],['account','策划台账号'],['doctor','诊断']];
  async function settings() {
   await refreshCatalog();
   if(route.view!=='settings')return;
   const tab=setTabs.some(t=>t[0]===route.tab)?route.tab:'tools';route.tab=tab;mark('settings-'+tab);root().classList.add('single');top('设置与诊断','本机配置与可选连接');
-  if(state.settingsError)throw new Error(state.settingsError);
+  if(state.settingsError)throw Object.assign(new Error(state.settingsError),{state:state.settingsErrorState||'error'});
   const settings=state.settings||{},checks=state.diagnostics?.checks||[];const budget=state.analysisBudget?.budget||{};
   let body='';
   if(tab==='places')body=`<h3>存放位置</h3>${factStrip([['lock','都在本机目录'],['one','不自动上传']])}${statTiles([[catalog.groups.length,'个','项目'],[catalog.pieces.length,'件','作品'],[(await api('/api/review/music')).tracks.length,'首','音乐库'],[state.assetStatistics?.asset_count||0,'项','素材库']])}<h3 class="set-actions">归档生命周期与物理位置</h3><p>每个物理位置独立保留清单与回读状态。</p>${row('生命周期',D(settings.archive?.lifecycle||''))}${(settings.archive?.locations||[]).map(x=>row(D(x.label||x.name),D(x.status||''))).join('')}`;
   if(tab==='models')body=`<h3>模型</h3>${factStrip([['scissors','写脚本、挑镜头共用'],['lock','密钥只存本机']])}${row('创意和看图',(settings.model_providers||[]).map(p=>D(p.display_name||p.provider_id||p.model)).join(' · '),D((settings.model_providers||[]).length))}<div class="set-actions">${button('添加模型','data-add-provider')}</div>${row('音频转写','默认使用阿里云在线转写。音频会发送给阿里云；请求失败后才尝试已安装的本机 FunASR。','阿里云在线转写')}<h3 class="set-actions">分析预算</h3><p>分析档位和预算由本机配置读取，耗尽后应显示明确状态而非静默降级。</p>${[['preview_images_per_asset','每素材预览图'],['deep_images_per_asset','每素材深度图'],['max_preview_assets','预览素材上限'],['max_deep_assets','深度素材上限'],['max_audio_minutes','音频分钟上限']].map(([key,label])=>row(label,D(budget[key]||0),`<div class="segmented"><button data-budget="${key}" data-delta="-1" aria-label="减少 ${label}">−</button><button data-budget="${key}" data-delta="1" aria-label="增加 ${label}">+</button></div>`)).join('')}<div class="set-actions">${button('保存预算','data-save-budget',true)}</div>`;
-  if(tab==='account')body=`<h3>上游账号</h3>${factStrip([['link','连上可同步中台任务'],['one','不连也能完整创作']])}${row('上游中台',settings.upstream?.upstream_features_available?'这台 Mac 已配对':'',state.settingsError?D(state.settingsError):settings.upstream?.upstream_features_available?'已连接':'未连接')}<div class="set-actions">${button('上游账号','data-pair')}${button('解除配对','data-unpair')}${button('打开网页中台','data-cloud')}</div>`;
+  if(tab==='account')body=`<h3>策划台账号</h3>${factStrip([['link','连上可同步策划台任务'],['one','不连也能完整创作']])}${row('策划台',settings.upstream?.upstream_features_available?'这台 Mac 已配对':'',state.settingsError?D(state.settingsError):settings.upstream?.upstream_features_available?'已连接':'未连接')}<div class="set-actions">${button('策划台账号','data-pair')}${button('解除配对','data-unpair')}${button('打开策划台','data-cloud')}</div>`;
   if(tab==='music') {
    const info=await api('/api/review/music-settings');
    const label=(x,kind='account')=>x.state==='unreadable'?D(x.reason):x.state==='configured'?'已配置':kind==='egress'?'没配置':'没登录';
@@ -196,7 +194,8 @@ export function createStudio(ctx) {
   }
   if(tab==='doctor') {
    const {good,optional,issues:bad}=diagnosticGroups(checks,catalog.pieces,D),total=good.length+bad.length;
-   body=`<header class="dx-hero"><div class="dx-ring" data-design-data data-ratio="${total?good.length/total:0}" role="img" aria-label="${total} 项里 ${good.length} 项正常"><b>${good.length}<i>/${total}</i></b></div><div class="dx-hero-t"><h3>${bad.length?`有 ${D(bad.length)} 项需要处理`:'本机环境一切正常'}</h3><p>${bad.length?`其余 <em>${D(good.length)} 项正常</em> · `:''}${D(checkedTime(state.diagnostics.checked_at))} 检查</p></div></header>${bad.map(c=>`<section class="dx-issue" role="alert"><div class="dx-issue-top"><span class="dx-tile">${icon('tools')}</span><div><h4>${c.title}</h4><p>${c.id==='edit_tools'?'出草稿要用到它们，现在还没装在本仓库里。':c.note}</p></div></div>${c.id==='editor_choice'?'':`<ol class="dx-steps"><li><b>1</b><div>${c.id==='chatcut'?'在 ChatCut 里开启本机连接':`复制下面这条命令，在仓库目录的终端里运行${c.commands.map((command,i)=>`<div class="command"><code data-design-data>${esc(command)}</code>${button('复制',`data-copy-command="${i}"`)}</div>`).join('')}`}</div></li><li><b>2</b>回到这里点「重新检查」</li></ol>`}<div class="dx-issue-act">${button('重新检查','data-recheck',true)}${c.id==='chatcut'?button('剪辑软件设置','data-set="tools"'):''}</div></section>`).join('')}${optional.length?`<section class="dx-group"><h4>可选</h4><ul class="dx-list dx-optional">${optional.map(c=>`<li><i class="dot"></i><span data-design-data>${esc(c.summary)}${c.repair?' · '+esc(c.repair):''}</span></li>`).join('')}</ul></section>`:''}<section class="dx-group"><h4>运行正常 <span data-design-data>${good.length}</span></h4><ul class="dx-list">${good.map(c=>`<li><span class="dx-tile">${icon(c.id==='creative_provider'?'models':c.id==='jianying'||c.id==='kdenlive'?'tools':'doctor')}</span><div><b data-design-data>${esc(c.summary)}</b><small data-design-data>${esc(c.repair||'')}</small></div><span class="dx-ok" aria-label="正常"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m20 6-11 11-5-5"/></svg></span></li>`).join('')}</ul></section><footer class="dx-foot"><small>出问题时把报告复制给开发者。</small><div class="set-actions">${button('复制报告','data-copy-report')}${button('重新跑安装向导','data-wizard')}</div></footer>`;
+   const checked=checkedTime(state.diagnostics?.checked_at,new Date(),formatTime);
+   body=`<header class="dx-hero"><div class="dx-ring" data-design-data data-ratio="${total?good.length/total:0}" role="img" aria-label="${total} 项里 ${good.length} 项正常"><b>${good.length}<i>/${total}</i></b></div><div class="dx-hero-t"><h3>${bad.length?`有 ${D(bad.length)} 项需要处理`:'本机环境一切正常'}</h3><p>${bad.length?`其余 <em>${D(good.length)} 项正常</em> · `:''}${checked?`${D(checked)} 检查`:'暂无检查时间'}</p></div></header>${bad.map(c=>`<section class="dx-issue" role="alert"><div class="dx-issue-top"><span class="dx-tile">${icon('tools')}</span><div><h4>${c.title}</h4><p>${c.id==='edit_tools'?'出草稿要用到它们，现在还没装在本仓库里。':c.note}</p></div></div>${c.id==='editor_choice'?'':`<ol class="dx-steps"><li><b>1</b><div>${c.id==='chatcut'?'在 ChatCut 里开启本机连接':`复制下面这条命令，在仓库目录的终端里运行${c.commands.map((command,i)=>`<div class="command"><code data-design-data>${esc(command)}</code>${button('复制',`data-copy-command="${i}"`)}</div>`).join('')}`}</div></li><li><b>2</b>回到这里点「重新检查」</li></ol>`}<div class="dx-issue-act">${button('重新检查','data-recheck',true)}${c.id==='chatcut'?button('剪辑软件设置','data-set="tools"'):''}</div></section>`).join('')}${optional.length?`<section class="dx-group"><h4>可选</h4><ul class="dx-list dx-optional">${optional.map(c=>`<li><i class="dot"></i><span data-design-data>${esc(c.summary)}${c.repair?' · '+formatRepairNote(c.repair,esc):''}</span></li>`).join('')}</ul></section>`:''}<section class="dx-group"><h4>运行正常 <span data-design-data>${good.length}</span></h4><ul class="dx-list">${good.map(c=>`<li><span class="dx-tile">${icon(c.id==='creative_provider'?'models':c.id==='jianying'||c.id==='kdenlive'?'tools':'doctor')}</span><div><b data-design-data>${esc(c.summary)}</b><small>${formatRepairNote(c.repair||'',esc)}</small></div><span class="dx-ok" aria-label="正常"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m20 6-11 11-5-5"/></svg></span></li>`).join('')}</ul></section><footer class="dx-foot"><small>出问题时把报告复制给开发者。</small><div class="set-actions">${button('复制报告','data-copy-report')}${button('重新跑安装向导','data-wizard')}</div></footer>`;
   }
   if(route.view!=='settings'||route.tab!==tab)return;
   root().innerHTML=`<section class="settings" data-design-id="R208-SETTINGS"><nav class="set-nav" aria-label="设置分类"><span class="set-group">设置</span>${setTabs.map(([key,label],i)=>`${i===5?'<span class="set-group">检查</span>':''}<button data-set="${key}" aria-current="${tab===key}">${icon(key==='music'?'download':key)}${label}${['tools','doctor'].includes(key)&&issues().length?'<i class="dot dot--warn" aria-hidden="true"></i>':''}</button>`).join('')}</nav><div class="set-main">${body}</div></section>`;common();
@@ -246,9 +245,16 @@ export function createStudio(ctx) {
   state.screen=route.view==='piece'?'project':route.view;
   $$('[data-screen-panel]').forEach(p=>p.hidden=true);delete $('#crumb').parentElement.dataset.designId;
   root().hidden=false;root().innerHTML='';nav();
-  try {if(route.view==='home')await home();else if(route.view==='projects')await projects();else if(route.view==='project')project();else if(route.view==='recent')await deletion.recent();else if(route.view==='piece')await work();else if(route.view==='inbox')await inbox();else if(route.view==='settings')await settings();else if(route.view==='library')await library();else if(route.view==='music')await music.render();else projects();
+  try {
+   if(state.sessionExpired&&(route.view==='settings'||route.view==='music')){
+    throw Object.assign(new Error('这一页放太久了'),{state:'expired'});
+   }
+   if(route.view==='home')await home();else if(route.view==='projects')await projects();else if(route.view==='project')project();else if(route.view==='recent')await deletion.recent();else if(route.view==='piece')await work();else if(route.view==='inbox')await inbox();else if(route.view==='settings')await settings();else if(route.view==='library')await library();else if(route.view==='music')await music.render();else projects();
    if(generation!==request)return;common();
-  }catch(error){notice(error.message,true);root().innerHTML=`<p role="alert" data-design-data>${esc(error.message)}</p>`;}
+  }catch(error){
+   if(error?.state==='expired'&&ctx.onExpired){ctx.onExpired(error,render);return;}
+   notice(error.message,true);root().innerHTML=`<p role="alert" data-design-data>${esc(error.message)}</p>`;
+  }
  }
  async function loadDiagnostics(refresh=false){let d=(await api('/api/diagnostics'+(refresh?'?refresh=1':''))).diagnostics;while(d.checking){await new Promise(r=>setTimeout(r,150));d=(await api('/api/diagnostics')).diagnostics;}state.diagnostics=d;}
  async function refreshCatalog(){catalog=await api('/api/review/catalog');nav();}
