@@ -10,3 +10,8 @@ export {
  mediaMeta,
  formatRepairNote,
 } from '/review-common.js';
+
+export {
+  actionbar, asklist, formatTime, go, mountPage, mountSlots, openDialog,
+  request, run, sheet, signoff, stateBlock, stepbar,
+} from '/ui/desk.js';

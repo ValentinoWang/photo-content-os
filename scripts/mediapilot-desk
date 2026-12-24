@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+launcher=$0
+if [[ -L "$launcher" ]]; then
+  launcher=$(readlink "$launcher")
+fi
+root=$(cd "$(dirname "$launcher")/.." && pwd -P)
+python="$root/.venv/bin/python"
+if [[ ! -x "$python" ]]; then
+  printf '%s\n' '{"ok":false,"data":{},"next":[],"waiting":null,"cost":null,"error":{"code":"runtime_missing","say":"请先安装制作台的运行环境。","retry":"never"}}'
+  exit 5
+fi
+exec "$python" -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from studio.desk.cli import main; sys.exit(main())' "$root" "$@"

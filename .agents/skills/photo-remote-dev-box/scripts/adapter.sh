@@ -1,10 +1,13 @@
+# shellcheck shell=bash
 # Project settings and setup hooks for Core rbox.
 RBOX_PROJECT_ROOT=/Users/vsiyo/Desktop/创业项目/内容创作/production-desk
+# shellcheck disable=SC2034 # Core rbox reads HOST after sourcing this adapter.
 HOST="${RBOX_HOST:-auto}"
 RBOX_PROJECT_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 RBOX_REMOTE_ROOT=/root/pco
 RBOX_LOGDIR=/root/.prbox
 RBOX_DEPLOY_LOG="${RBOX_DEPLOY_LOG:-$HOME/.local/share/photo-rbox/devbox-deploy-times.tsv}"
+# shellcheck disable=SC2034 # Core rbox passes this array to filter_list.py.
 RBOX_EXCLUDES=('.git' node_modules '.venv*' .tools __pycache__ .pytest_cache private
   '.claude*' '.codex*' '.env*' '*.local.json' '*.local.env' '*.local.txt' '*.pyc'
   .DS_Store auth.json .credentials.json '*.pem' '*.key' evidence agents-results)
@@ -13,9 +16,22 @@ RBOX_WT=/root/pco-wt
 TOOLS="${RBOX_LOCAL_ROOT:-$RBOX_PROJECT_ROOT}/.tools"; CJK=/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc
 RBOX_REMOTE_ENV="export PHOTO_BIN=$RBOX_LOGDIR/bin PATH=$RBOX_LOGDIR/bin:$TOOLS/node/bin:/root/.local/bin:\$PATH CI=true LOCAL_MEDIA_ROOT=$(printf %q "$HOME/Desktop/照片筛选") PHOTO_CONTENT_OS_DEVBOX=1 \
 HARNESS_CORE=$(printf %q "$HARNESS_ROOT/Core") UI_COPY_QUALITY_CHECKER=$(printf %q "$HARNESS_ROOT/Core/skills/ui-copy-quality/scripts/check_ui_copy_quality.py") \
-VIDEO_RENDER_PLAYWRIGHT_MODULE=$(printf %q "$TOOLS/browser-runtime/node_modules/playwright/index.js") PLAYWRIGHT_MODULE=$(printf %q "$TOOLS/browser-runtime/node_modules/playwright/index.mjs") \
-VIDEO_RENDER_BROWSER=$(printf %q "$TOOLS/browsers/chromium_headless_shell-1228/chrome-headless-shell-linux64/chrome-headless-shell") \
-DIRECT_VIDEO_FONT=$CJK VIDEO_RENDER_TEST_FONT=$CJK; mkdir -p $RBOX_LOGDIR/tmp /root/media-root"
+DIRECT_VIDEO_FONT=$CJK VIDEO_RENDER_TEST_FONT=$CJK; mkdir -p $RBOX_LOGDIR/tmp /root/media-root; photo_tools=$(printf %q "$TOOLS")"
+# Core evaluates this on the remote host, both before prep and for the actual job.
+RBOX_REMOTE_ENV+='
+unset VIDEO_RENDER_PLAYWRIGHT_MODULE PLAYWRIGHT_MODULE VIDEO_RENDER_BROWSER
+if [ "${RBOX_IMAGE_LEASE:-0}" = 1 ]; then
+  photo_tools="$HOME/.local/share/photo-rbox/browser"
+  photo_shell="$photo_tools/shell"
+else
+  photo_shell="$photo_tools/browsers/chromium_headless_shell-1228/chrome-headless-shell-linux64/chrome-headless-shell"
+fi
+photo_pw="$photo_tools/browser-runtime/node_modules/playwright"
+if [ -x "$photo_tools/node/bin/node" ] && [ -f "$photo_pw/index.js" ] && [ -f "$photo_pw/index.mjs" ] && [ -f "$photo_shell" ] && [ -x "$photo_shell" ]; then
+  if [ "${RBOX_IMAGE_LEASE:-0}" = 1 ]; then export PATH="$photo_tools/node/bin:$PATH"; fi
+  export VIDEO_RENDER_PLAYWRIGHT_MODULE="$photo_pw/index.js" PLAYWRIGHT_MODULE="$photo_pw/index.mjs" VIDEO_RENDER_BROWSER="$photo_shell"
+fi
+unset photo_tools photo_pw photo_shell'
 task_tmp_dir() { if [ "$(printf %s "$1" | wc -c)" -le 40 ]; then echo "$LOGDIR/tmp/$1"; else echo "$LOGDIR/tmp/$(printf %s "$1" | LC_ALL=C cut -c1-24)-$(printf %s "$1" | cksum | cut -d' ' -f1)"; fi; }
 task_tmp() { local t; t="$(task_tmp_dir "$1")"; if [ "${RBOX_KEEP_TMP:-}" = 1 ]; then echo "export TMPDIR=$t; mkdir -p $t"; else echo "export TMPDIR=$t; rm -rf $t; mkdir -p $t; trap 'rm -rf $t' EXIT"; fi; }
 
@@ -61,7 +77,7 @@ rbox_after_sync() {
   case "$full" in 0|1) ;; *) echo 'PHOTO_FULL_DEPS 仅支持 0 或 1' >&2; exit 2 ;; esac
   base=$(git -C "$4" rev-parse --show-toplevel) || exit $?
   if [ ! -f "$cache" ]; then
-    echo "ffmpeg 缓存缺失，请将指定的 9.1 Linux64 单文件 xz 备份恢复到 $cache，SHA256 $sha" >&2
+    echo "ffmpeg 缓存缺失，请将指定的 9.1 Linux64 单文件 xz 备份恢复到 ${cache}，SHA256 $sha" >&2
     exit 2
   fi
   actual=$(shasum -a 256 < "$cache") || exit $?
@@ -69,7 +85,8 @@ rbox_after_sync() {
     echo "ffmpeg 缓存校验不符，请用 SHA256 为 $sha 的 9.1 单文件 xz 备份替换 $cache" >&2
     exit 3
   fi
-  local prep="set -e; $REMOTE_ENV; bash -s -- deps $(q "$base") \"\$PHOTO_BIN\" $sha $full"
+  local prep
+  prep="set -e; $REMOTE_ENV; bash -s -- deps $(q "$base") \"\$PHOTO_BIN\" $sha $full"
   ready=$(rs "$prep" < "$RBOX_PROJECT_SCRIPTS/prep_remote.sh") || exit $?
   if [ "$ready" = upload ]; then
     rs "set -e; $REMOTE_ENV; tmp=\$(mktemp -d \"\$PHOTO_BIN/.upload.XXXXXX\"); trap 'rm -rf -- \"\$tmp\"' EXIT

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -105,6 +106,36 @@ def add_overlay_clip(edl_path: Path, project: Path, *, end: float = 3.0) -> None
         }
     )
     edl_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+class EditingCliStartupTest(unittest.TestCase):
+    def test_help_from_another_directory_and_as_module(self) -> None:
+        scripts = ROOT / "scripts"
+        entries = (
+            (BACKEND, "validate"),
+            (scripts / "edit_backends/editors/otio_kdenlive.py", "generate-otio"),
+            (scripts / "direct_video/promo_plan.py", "--spec"),
+        )
+        with tempfile.TemporaryDirectory() as outside:
+            for script, option in entries:
+                module = ".".join(script.relative_to(ROOT).with_suffix("").parts)
+                # -E ignores PYTHONPATH. Also check scripts already present behind the script directory.
+                for cwd, args in (
+                    (outside, ["-E", str(script)]),
+                    (outside, [str(script)]),
+                    (ROOT, ["-E", "-m", module]),
+                ):
+                    with self.subTest(args=args):
+                        result = subprocess.run(
+                            [sys.executable, *args, "--help"],
+                            cwd=cwd,
+                            env={**os.environ, "PYTHONPATH": str(scripts)},
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn(option, result.stdout)
 
 
 class EditHandoffPackTest(unittest.TestCase):

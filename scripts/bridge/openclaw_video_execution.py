@@ -21,10 +21,12 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Any
-from importlib import import_module
+from bridge.mediapilot_port import _component
 
 from runtime_paths import local_media_root
-from bridge.openclaw_product_contract import ProductContractError, safe_workspace_ref, validate_video_handoff
+from bridge.openclaw_product_contract import (
+    ProductContractError, _catalog_error, assert_compatible, load_snapshot, safe_workspace_ref, validate_video_handoff,
+)
 
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -351,7 +353,7 @@ class PhotoNodeRegistry:
         return True
 
     def execute(self, node: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-        NodeExecutionError = import_module("openclaw_media.node_registry").NodeExecutionError
+        NodeExecutionError = _component("node_registry", "NodeExecutionError")
 
         if node.get("type") != "edit.handoff" or node.get("version") != "1.0.0" or node.get("outputs") != ["handoff_manifest"]:
             raise NodeExecutionError("unknown_node")
@@ -469,7 +471,8 @@ class PhotoNodeRegistry:
 
 def _runtime_builder(registry_for: Any, *, for_agent: bool):
     """Use the installed runtime's database, DAG and receipts unchanged."""
-    PipelineRuntime = import_module("openclaw_media.pipeline_runtime").PipelineRuntime
+    PipelineRuntime = _component("pipeline_runtime", "PipelineRuntime")
+    Outcome = _component("pipeline_runtime", "RuntimeOutcome")
 
     class PhotoRuntime(PipelineRuntime):
         def _inputs(self, inputs: dict[str, Any]) -> dict[str, Any]:
@@ -516,7 +519,6 @@ def _runtime_builder(registry_for: Any, *, for_agent: bool):
                     if run_ref != expected_ref:
                         raise ProductContractError("video_identity_rejected")
             except (ProductContractError, OSError, ValueError, TypeError, KeyError) as exc:
-                Outcome = import_module("openclaw_media.pipeline_runtime").RuntimeOutcome
                 return Outcome(status="pending_manual", code=getattr(exc, "code", "photo_binding_rejected"))
             return super().create_run(pipeline_id, version, digest, run_ref=run_ref, inputs=normalized)
 
@@ -564,13 +566,12 @@ def _runtime_builder(registry_for: Any, *, for_agent: bool):
                 inspect_jpeg(image)
                 return {'image_ref': str(image.relative_to(self.root)), 'shotId': task['shotId']}
             except (ProductContractError, OSError, ValueError, TypeError, KeyError) as exc:
-                RemoteError = import_module('openclaw_media.remote_client').RemoteError
+                RemoteError = _component("remote_client", "RemoteError")
                 raise RemoteError(getattr(exc, 'code', 'photo_image_action_rejected')) from exc
             finally:
                 registry.descriptor = None; registry.image_source = None; registry.image_manifest = None
 
         def render_video_revision(self, run_ref, *, shot_ids, previous_job_id, inputs):
-            Outcome = import_module('openclaw_media.pipeline_runtime').RuntimeOutcome
             try:
                 normalized = self._inputs(inputs)
                 handoff = json.loads(local_path(self.root, normalized['workspace_ref']).read_text())
@@ -625,7 +626,6 @@ def _runtime_builder(registry_for: Any, *, for_agent: bool):
                 return Outcome(status='pending_manual', code=getattr(exc, 'code', 'photo_shot_revision_rejected'))
 
         def retry_video_shot(self, run_ref, *, shot_id, inputs):
-            Outcome = import_module("openclaw_media.pipeline_runtime").RuntimeOutcome
             try:
                 normalized = self._inputs(inputs)
                 binding = self.node_registry._binding()
@@ -672,7 +672,6 @@ def _runtime_builder(registry_for: Any, *, for_agent: bool):
                 if run is not None and json.loads(run["inputs_json"]) != normalized:
                     raise ProductContractError("video_identity_rejected")
             except (ProductContractError, OSError, ValueError, TypeError, KeyError) as exc:
-                Outcome = import_module("openclaw_media.pipeline_runtime").RuntimeOutcome
                 return Outcome(status="pending_manual", code=getattr(exc, "code", "photo_binding_rejected"))
             return super().execute(run_ref, inputs=normalized)
 
@@ -683,6 +682,7 @@ def _runtime_builder(registry_for: Any, *, for_agent: bool):
 
 def runtime_factory(binding_path: Path, *, live: bool = False, for_agent: bool = False):
     """Explicit-tool entry: the caller names a local binding file."""
+    assert_compatible()
     return _runtime_builder(lambda catalog: PhotoNodeRegistry(catalog, binding_path, live=live), for_agent=for_agent)
 
 
@@ -697,9 +697,14 @@ def installed_runtime_factory(store: Any, *, device_id: str, provider: Any = Non
     from media_ops.media_project_selection import delivered_context, resolve_run_binding
 
     def create(workspace: Path, catalog: Any, *, run_binding: Any = None):
+        manifest = getattr(catalog, "manifest", None)
+        if not isinstance(manifest, dict) or _catalog_error(manifest, load_snapshot()):
+            raise ProductContractError("catalog_mismatch", "runtime_catalog_invalid")
+        # The factory is also called directly, without the watch CLI or Studio port.
+        assert_compatible()
         if run_binding is None:
-            runtime = import_module("openclaw_media.pipeline_runtime").PipelineRuntime
-            registry = import_module("openclaw_media.node_registry").NodeRegistry
+            runtime = _component("pipeline_runtime", "PipelineRuntime")
+            registry = _component("node_registry", "NodeRegistry")
             return runtime(workspace, catalog=catalog, node_registry=registry(catalog, provider=provider))
 
         def source() -> dict[str, Any]:

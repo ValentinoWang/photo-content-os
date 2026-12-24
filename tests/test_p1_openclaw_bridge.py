@@ -41,7 +41,7 @@ def direct_media_imports(repository_root: Path) -> list[str]:
                 names = [node.module or ""]
             else:
                 continue
-            if any(name == "openclaw_media" or name.startswith("openclaw_media.") for name in names):
+            if any(name.partition(".")[0] in {"openclaw_media", "mediapilot"} for name in names):
                 direct_imports.append(str(path.relative_to(repository_root)))
     return direct_imports
 
@@ -50,6 +50,8 @@ class OpenClawBridgeTests(unittest.TestCase):
     def test_core_has_no_mandatory_openclaw_media_dependency(self):
         requirements = (REPOSITORY_ROOT / "requirements-dev.txt").read_text(encoding="utf-8").lower()
         self.assertNotIn("openclaw-media", requirements)
+        self.assertNotIn("openclaw_media", requirements)
+        self.assertNotIn("mediapilot", requirements)
 
         direct_imports = direct_media_imports(REPOSITORY_ROOT)
         self.assertEqual(direct_imports, [])
@@ -68,19 +70,31 @@ class OpenClawBridgeTests(unittest.TestCase):
                 ast.parse(vendor.read_text(encoding='utf-8'))
             self.assertEqual(direct_media_imports(root), [])
             # The same guard still detects a prohibited import in tracked project code.
-            tracked.write_text('import openclaw_media\n', encoding='utf-8')
-            self.assertEqual(direct_media_imports(root), ['core.py'])
+            for statement in ('import openclaw_media', 'from mediapilot.agent import Agent'):
+                tracked.write_text(statement + '\n', encoding='utf-8')
+                self.assertEqual(direct_media_imports(root), ['core.py'])
             subprocess.run(['git', 'add', '--', 'core.py'], cwd=root, check=True)
             subprocess.run(['git', 'update-index', '--skip-worktree', 'core.py'], cwd=root, check=True)
             tracked.unlink()
             self.assertEqual(direct_media_imports(root), ['core.py'])
 
     def test_missing_optional_package_is_reported_without_breaking_core(self):
-        with patch.object(contract, "_installed_catalog", return_value=(None, None)):
+        with patch.object(contract.metadata, "distribution", side_effect=contract.metadata.PackageNotFoundError):
+            self.assertEqual(contract.pipeline_id("match"), "media.material.match.v1")
             result = contract.compatibility()
         self.assertFalse(result.available)
         self.assertFalse(result.compatible)
-        self.assertEqual(result.reason, "openclaw_media_not_installed")
+        self.assertEqual(result.reason, "mediapilot_not_installed")
+
+    def test_unreadable_wheel_is_distinct_from_absence(self):
+        with patch.object(contract.metadata, "distribution", side_effect=PermissionError("private path")):
+            result = contract.compatibility()
+            self.assertFalse(result.compatible)
+            self.assertEqual(result.reason, "wheel_unreadable_PermissionError")
+            with self.assertRaises(contract.ProductContractError) as caught:
+                contract.assert_compatible()
+        self.assertEqual((caught.exception.status, caught.exception.code), (503, "package_incompatible"))
+        self.assertNotIn("private path", str(caught.exception))
 
     def test_snapshot_has_valid_reviewed_commit_and_supported_identity(self):
         snapshot = contract.load_snapshot()
@@ -106,8 +120,10 @@ class OpenClawBridgeTests(unittest.TestCase):
         raw = json.dumps(pipelines, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
         digest = "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
         snapshot["catalog_digest"] = digest
-        catalog = {"catalog_digest": digest, "pipelines": pipelines}
-        with patch.object(contract, "load_snapshot", return_value=snapshot), patch.object(contract, "_installed_catalog", return_value=("0.1.0", catalog)), patch.object(contract, "platform_contract_name", return_value="windows"):
+        catalog = {"catalog_digest": digest, "pipeline_count": len(pipelines),
+                   "contract_id": snapshot["upstream_contract_id"], "contract_version": 1,
+                   "pipelines": [dict(item, catalog_digest=digest) for item in pipelines]}
+        with patch.object(contract, "load_snapshot", return_value=snapshot), patch.object(contract, "_installed_catalog", return_value=("0.3.0", catalog)), patch.object(contract, "platform_contract_name", return_value="windows"):
             self.assertTrue(contract.compatibility(require_cloud_platform=False).compatible)
             result = contract.compatibility(require_cloud_platform=True)
             self.assertFalse(result.compatible)

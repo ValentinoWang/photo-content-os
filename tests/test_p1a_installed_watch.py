@@ -1,12 +1,13 @@
 """Installed Agent ``watch`` lands every formal handoff in the project the operator confirmed.
 
-The U13 wheel (``P1A_AGENT_WHEEL``) is installed non-editable into an isolated venv; the shared
+The MediaPilot 0.3.0 wheel (``P1A_AGENT_WHEEL``) is installed non-editable into an isolated venv; the shared
 ``.venv`` is only read for third-party dependencies. Media's server, Studio's confirmation UI and
 rendering are doubles. No hand-written binding, ``PHOTO_STUDIO_VIDEO_BINDING`` or root ``video.json``
 takes part in the delivered path.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib.metadata
 import json
@@ -15,8 +16,10 @@ import subprocess
 import sys
 import sysconfig
 import zipfile
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -69,6 +72,151 @@ def build_package(project_id, project_revision, *, job_id=JOB, generation=3, dev
     return descriptor, data, meta, job
 
 
+@pytest.fixture
+def agent_install(tmp_path, monkeypatch):
+    """Isolated distribution with RECORD and only the public device surface used here."""
+    site = tmp_path / 'site'
+    pkg = site / 'mediapilot'
+    info = site / 'mediapilot-0.3.0.dist-info'
+    info.mkdir(parents=True)
+    (pkg / 'data').mkdir(parents=True)
+    (info / 'METADATA').write_text('Name: mediapilot\nVersion: 0.3.0\n')
+    (info / 'WHEEL').write_text('Wheel-Version: 1.0\n')
+    snapshot = contract.load_snapshot()
+    definitions = [dict(pipeline_id=p, version='1.0.0') for p in sorted(snapshot['pipelines'].values())]
+    digest = 'sha256:' + hashlib.sha256(canonical(definitions)).hexdigest()
+    snapshot['catalog_digest'] = digest
+    # Both the contract and the runtime's imported loader must validate the same pin.
+    snapshot_path = tmp_path / 'snapshot.json'
+    snapshot_path.write_bytes(canonical(snapshot))
+    monkeypatch.setattr(contract, 'SNAPSHOT_PATH', snapshot_path)
+    catalog = dict(catalog_digest=digest, contract_id=snapshot['upstream_contract_id'], contract_version=1,
+                   pipeline_count=len(definitions), pipelines=[dict(d, catalog_digest=digest) for d in definitions])
+    (pkg / 'data/pipelines.json').write_bytes(canonical(catalog))
+    (pkg / '__init__.py').write_text('')
+    (pkg / 'photo_project_selection.py').write_text("CAPABILITY = 'video_project_selection_v1'\n")
+    (pkg / 'photo_refine_resume.py').write_text("""
+class RefinePort:
+    def refine_status(self, job_identity): ...
+    def read_refined_candidate(self, job_identity): ...
+""")
+    (pkg / 'agent.py').write_text("""
+class Agent:
+    def __init__(self, remote, state_store, credential_store, workspace, *, provider, studio_port, runtime_factory):
+        self.remote = remote
+        self.studio_port = studio_port
+        self.runtime_factory = runtime_factory
+    def run_once(self):
+        self.remote.claim(self.studio_port, self.runtime_factory)
+    def state(self):
+        return self.remote.state
+""")
+    (pkg / 'node_registry.py').write_text("""
+class NodeRegistry:
+    def __init__(self, catalog, provider): self.provider = provider
+class NodeExecutionError(Exception): pass
+""")
+    (pkg / 'pipeline_runtime.py').write_text("""
+class PipelineRuntime:
+    def __init__(self, workspace, catalog, node_registry): self.node_registry = node_registry
+class RuntimeOutcome: pass
+""")
+    (pkg / 'remote_client.py').write_text("class RemoteError(Exception): pass\n")
+    (pkg / 'cli.py').write_text('')
+    rows = []
+    for path in site.rglob('*'):
+        if path.is_file():
+            data = path.read_bytes()
+            sha = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('=')
+            rows.append(f'{path.relative_to(site)},sha256={sha},{len(data)}')
+    (info / 'RECORD').write_text('\n'.join(rows) + '\n')
+    monkeypatch.syspath_prepend(str(site))
+    with patch.dict(sys.modules):
+        for name in list(sys.modules):
+            if name.split('.')[0] == 'mediapilot':
+                del sys.modules[name]
+        yield SimpleNamespace(pkg=pkg, info=info, catalog=catalog)
+
+
+def test_public_ports_deliver_the_confirmed_job_and_read_authorized_receipt(agent_install, world):
+    from bridge.mediapilot_port import installed_port
+    callbacks = {'confirm': lambda request: world.decision(),
+                 'read_refined_candidate': lambda identity: {'identity': identity, 'candidate_ref': 'approved.json'}}
+    port = installed_port(world.store, device_id=DEVICE, workspace=world.workspace, callbacks=callbacks,
+                          wheel_metadata=importlib.metadata.distribution('mediapilot'))
+    assert port['version'] == '0.3.0' and 'video_project_selection_v1' in port['capabilities']
+    studio, selected = confirmed(world, port['selectionPort'])
+    descriptor, ref = package(world, selected)
+    staged = studio.stage_handoff(descriptor, ref, selected)
+    # Keep the claimed digest but change a definition only in the runtime catalog.
+    changed = [dict(item) for item in agent_install.catalog['pipelines']]
+    changed[0]['version'] = '2.0.0'
+    with pytest.raises(contract.ProductContractError) as caught:
+        port['runtime'](world.workspace, SimpleNamespace(manifest=dict(agent_install.catalog, pipelines=changed)),
+                        run_binding=staged)
+    assert (caught.value.status, caught.value.code) == (409, 'catalog_mismatch')
+    runtime = port['runtime'](world.workspace, SimpleNamespace(manifest=agent_install.catalog),
+                              run_binding=staged)
+    assert runtime.node_registry._binding()['identity']['job_id'] == JOB
+    assert studio.read_refined_candidate(descriptor['identity'])['candidate_ref'] == 'approved.json'
+    assert_delivered(world, world.project)
+
+
+def test_once_connects_both_hooks_and_closes_the_fake_device(agent_install, world):
+    from dataclasses import dataclass
+    from bridge import openclaw_media_agent as wrapper
+
+    @dataclass
+    class State:
+        status: str = 'stopped'
+        device_id: str = DEVICE
+        remote_base_url: str = 'https://fixture.invalid'
+        workspace: str = str(world.workspace)
+
+    received = []
+    def claim(studio, runtime_factory):
+        _, selected = confirmed(world, studio)
+        descriptor, ref = package(world, selected)
+        binding = studio.stage_handoff(descriptor, ref, selected)
+        runtime = runtime_factory(world.workspace, SimpleNamespace(manifest=agent_install.catalog), run_binding=binding)
+        received.append(runtime.node_registry._binding()['identity']['job_id'])
+
+    cli = import_module('mediapilot.cli')
+    cli._agent_store = lambda directory: SimpleNamespace(load=State)
+    cli._workspace = lambda explicit, saved: Path(saved)
+    cli._provider = lambda: None
+    cli.DeviceCredentialStore = object
+    cli.RemoteClient = lambda *a, **kw: SimpleNamespace(claim=claim, state=State(), close=lambda: received.append('closed'))
+    assert wrapper._base_command() == [sys.executable, '-m', 'mediapilot.cli']
+    assert wrapper.main(['once', '--state-dir', str(world.state_dir)], confirmation_provider=lambda r: world.decision()) == 0
+    assert received == [JOB, 'closed']
+    assert_delivered(world, world.project)
+
+
+@pytest.mark.parametrize('damage', ['old', 'record', 'shadow', 'capability', 'catalog'])
+def test_rejects_unverified_agent_before_selecting_a_project(agent_install, world, damage):
+    from bridge.mediapilot_port import installed_port
+    if damage == 'old':
+        (agent_install.info / 'METADATA').write_text('Name: mediapilot\nVersion: 0.2.0\n')
+    elif damage == 'record':
+        (agent_install.pkg / 'agent.py').write_text('raise AssertionError("unverified code ran")')
+    elif damage == 'shadow':
+        shadow = world.root / 'shadow/mediapilot'
+        shadow.mkdir(parents=True)
+        (shadow / '__init__.py').write_text('raise AssertionError("shadow ran")')
+        sys.path.insert(0, str(shadow.parent))
+    elif damage == 'capability':
+        import_module('mediapilot.agent').Agent = lambda studio_port: None
+    elif damage == 'catalog':
+        agent_install.catalog['pipelines'][0]['version'] = '2.0.0'
+        (agent_install.pkg / 'data/pipelines.json').write_bytes(canonical(agent_install.catalog))
+    with pytest.raises(contract.ProductContractError) as caught:
+        installed_port(world.store, device_id=DEVICE, workspace=world.workspace)
+    expected = (409, 'catalog_mismatch') if damage == 'catalog' else (503, 'package_incompatible')
+    assert (caught.value.status, caught.value.code) == expected
+    assert not (selection_root(world.media) / 'requests').exists()
+
+
 # ---------------------------------------------------------------- installed wheel
 
 def _sha(path):
@@ -76,11 +224,14 @@ def _sha(path):
 
 
 _PROBE = r'''
-import importlib.metadata as m, json, openclaw_media
-from openclaw_media.agent import Agent
-names = [r.split(";")[0].split("=")[0].strip() for r in (m.requires("openclaw-media") or [])]
-print(json.dumps({"file": openclaw_media.__file__, "version": m.version("openclaw-media"),
+import importlib.metadata as m, json
+from importlib import import_module
+package = import_module("mediapilot")
+Agent = import_module("mediapilot.agent").Agent
+names = [r.split(";")[0].split("=")[0].strip() for r in (m.requires("mediapilot") or [])]
+print(json.dumps({"file": package.__file__, "version": m.version("mediapilot"),
     "studio_port": "studio_port" in Agent.__dataclass_fields__,
+    "runtime_factory": "runtime_factory" in Agent.__dataclass_fields__,
     "dependencies": {n: [m.version(n), str(m.distribution(n).locate_file(""))] for n in names}}))
 '''
 
@@ -90,7 +241,7 @@ def installed(tmp_path_factory):
     value = os.environ.get('P1A_AGENT_WHEEL', '')
     wheel = Path(value)
     if not wheel.is_absolute() or not wheel.is_file():
-        pytest.fail('P1A_AGENT_WHEEL must be the absolute path of the wheel built from the U13 commit')
+        pytest.fail('P1A_AGENT_WHEEL must be the absolute path of the MediaPilot 0.3.0 wheel')
     expected = os.environ.get('P1A_AGENT_WHEEL_SHA256')
     wheel_sha = _sha(wheel)
     assert expected in (None, '', wheel_sha), 'wheel hash differs from P1A_AGENT_WHEEL_SHA256'
@@ -105,13 +256,20 @@ def installed(tmp_path_factory):
     (site / 'zz_existing_dependencies.pth').write_text(str(shared) + '\n')
     probe = json.loads(subprocess.check_output([str(python), '-c', _PROBE], text=True))
     assert Path(probe['file']).resolve().is_relative_to(venv.resolve()), probe['file']
-    assert probe['studio_port'] is True
+    assert probe['version'] == '0.3.0'
+    assert probe['studio_port'] is True and probe['runtime_factory'] is True
     members = {}
     with zipfile.ZipFile(wheel) as archive:
         for name in archive.namelist():
-            if name.startswith('openclaw_media/') and name.endswith('.py'):
+            if name.startswith('mediapilot/') and not name.endswith('/'):
                 members[name] = hashlib.sha256(archive.read(name)).hexdigest()
-    assert 'openclaw_media/photo_project_selection.py' in members
+    assert {'mediapilot/' + name for name in (
+        '__init__.py', 'agent.py', 'cli.py', 'node_registry.py', 'pipeline_runtime.py', 'photo_project_selection.py',
+        'photo_refine_resume.py', 'remote_client.py', 'device_credentials.py', 'catalog.py', 'data/pipelines.json',
+    )} <= members.keys()
+    installed_files = {path.relative_to(site).as_posix() for path in (site / 'mediapilot').rglob('*')
+                       if path.is_file() and '__pycache__' not in path.parts}
+    assert installed_files == members.keys()
     assert {name: _sha(site / name) for name in members} == members, 'installed files differ from the wheel'
     for name, (version, location) in probe['dependencies'].items():
         assert Path(location).resolve() == shared, f'{name} not taken from the existing environment'
@@ -135,10 +293,12 @@ sys.path[:0] = [cfg['repo'], cfg['scripts'], cfg['tests']]
 import bridge.openclaw_media_agent as wrapper
 import bridge.openclaw_product_contract as contract
 import bridge.openclaw_video_execution as execution
-from openclaw_media import cli
-from openclaw_media.agent import Agent, AgentState, AgentStateStore
-from openclaw_media.device_credentials import DeviceCredentialStore
-from openclaw_media.remote_client import RemoteError
+from importlib import import_module
+cli = import_module('mediapilot.cli')
+agent = import_module('mediapilot.agent')
+Agent, AgentState, AgentStateStore = agent.Agent, agent.AgentState, agent.AgentStateStore
+DeviceCredentialStore = import_module('mediapilot.device_credentials').DeviceCredentialStore
+RemoteError = import_module('mediapilot.remote_client').RemoteError
 from test_p1a_installed_watch import build_package, canonical, DEVICE
 
 REMOTE = Path(cfg['remote_file'])
@@ -167,6 +327,7 @@ class FileRemote:
     def close(self): pass
 
     def heartbeat(self, **request):
+        assert request['capabilities'] == ['video_project_selection_v1']
         s = load(); s['device_revision'] += 1; s['heartbeats'] = s.get('heartbeats', 0) + 1
         job = s['job']
         claim = {'job_id': job['job_id'], 'state': 'queued'} if job and job['state'] == 'queued' else None
@@ -296,7 +457,7 @@ cli.DeviceCredentialStore = credentials
 
 state_path = Path(cfg['agent_dir']) / 'state.json'
 if not state_path.exists():
-    from openclaw_media.catalog import InstalledCatalog
+    InstalledCatalog = import_module('mediapilot.catalog').InstalledCatalog
     AgentStateStore(state_path).save(AgentState(remote_base_url='https://fixture.invalid', device_id=DEVICE,
         catalog_digest=InstalledCatalog().manifest['catalog_digest'], workspace=cfg['workspace']))
 
@@ -398,6 +559,7 @@ def assert_delivered(world, project, *, job=JOB):
 # ---------------------------------------------------------------- the ordinary watch with the installed wheel
 
 def test_installed_wheel_is_the_u13_build(installed):
+    assert installed.evidence['version'] == '0.3.0'
     assert installed.evidence['installed_files_checked'] > 10
     assert len(installed.evidence['wheel_sha256']) == 64
 

@@ -57,6 +57,7 @@ def test_ready_exchanges_link_once_without_logging(tmp_path, monkeypatch, caplog
             with pytest.raises(DeskError):
                 server.desk_sessions.browser({**headers, "Origin": origin + "0"})
             logs = caplog.text + "".join(capsys.readouterr())
+            assert f"Local state: {tmp_path}" in logs
             assert url.fragment not in logs and headers["Cookie"].split("=")[1] not in logs
         finally:
             server.shutdown()
@@ -66,7 +67,7 @@ def test_ready_exchanges_link_once_without_logging(tmp_path, monkeypatch, caplog
     monkeypatch.setattr(server, "serve_forever", run)
     monkeypatch.setattr(launch_studio, "serve", serve)
     monkeypatch.setattr(launch_studio, "configure_logging", lambda: None)
-    monkeypatch.setattr(launch_studio.webbrowser, "open", links.append)
+    monkeypatch.setattr(launch_studio, "_open_local", links.append)
     monkeypatch.setattr(sys, "argv", ["studio", "--state-dir", str(tmp_path)])
     assert launch_studio.main() == 0
 
@@ -89,7 +90,9 @@ def test_only_browser_can_sign_and_agent_files_are_private(tmp_path, desk):
     assert not desk.verify_agent("agent-b", credentials[0])
     assert not desk.verify_agent("unregistered", credentials[0])
     files = list(tmp_path.rglob("*.token"))
-    assert len(files) == 2 and all(path.stat().st_mode & 0o777 == 0o600 for path in files)
+    assert len(files) == 2
+    if sys.platform != "win32":
+        assert all(path.stat().st_mode & 0o777 == 0o600 for path in files)
     assert desk.agent_token("agent-a") == credentials[0]
     ask = request_ask(tmp_path, **QUOTE, confirmed=True)
     assert ask["state"] == "pending"
@@ -199,3 +202,58 @@ def test_uncertain_charge_only_reconciles_after_restart(tmp_path, desk, failure)
     receipt = {"charged": 1.2}
     result = decide_once(restarted, ask["askId"], reconcile={calls[0]: receipt}.__getitem__, **args)
     assert result == request_ask(tmp_path, **QUOTE) == dict(pending, state="completed", receipt=receipt)
+
+
+def test_reconnect_keeps_four_independent_grants(tmp_path, monkeypatch):
+    from studio.desk import sessions
+    now = 0
+    monkeypatch.setattr(sessions, "monotonic", lambda: now)
+    desk = issue_session(tmp_path, "http://127.0.0.1:8765")
+    opened, grants = [], []
+    for now in range(5):
+        desk.open_browser(opened.append)
+        desk.open_browser(opened.append)
+        assert len(opened) == now + 1
+        ticket = urlsplit(opened[-1]).fragment
+        cookie = desk.exchange(ticket)
+        with pytest.raises(DeskError):
+            desk.exchange(ticket)
+        headers = {"Host": desk.host, "Origin": desk.origin, "Cookie": cookie.split(";")[0]}
+        grants.append((headers, desk.browser(headers)))
+        for before, grant in grants[-4:]:
+            assert desk.browser(before) is grant
+    with pytest.raises(DeskError):
+        desk.require_browser(grants[0][1])
+    now = 86401
+    with pytest.raises(DeskError):
+        desk.browser(grants[1][0])
+    desk.require_browser(grants[-1][1])
+
+
+def test_windows_persists_ask_and_reads_agent_without_posix_modes(tmp_path, desk, monkeypatch):
+    import os
+    original = os.open
+
+    def files_only(path, *args, **kwargs):
+        if os.path.isdir(path):
+            raise PermissionError
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os, "open", files_only)
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    token = desk.agent_token("local")
+    next(tmp_path.rglob("*.token")).chmod(0o666)
+    assert desk.verify_agent("local", token)
+    ask = request_ask(tmp_path, **QUOTE)
+    assert request_ask(tmp_path, **QUOTE) == ask
+
+
+def test_macos_opener_keeps_ticket_off_process_arguments(monkeypatch, desk):
+    calls = []
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(launch_studio.subprocess, "run", lambda argv, **kw: calls.append((argv, kw)))
+    desk.open_browser(launch_studio._open_local)
+    argv, kwargs = calls[0]
+    assert "/_studio/session#" in kwargs["input"]
+    assert argv == ["/usr/bin/osascript", "-"]

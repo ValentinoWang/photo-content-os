@@ -59,11 +59,22 @@ class VideoExecutionContractTests(unittest.TestCase):
         pipelines = [{"pipeline_id": "media.fixture.v1", "version": "1.0.0"}]
         digest = "sha256:" + hashlib.sha256(json.dumps(pipelines, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         snapshot = contract.load_snapshot(); snapshot["catalog_digest"] = digest
-        catalog = {"catalog_digest": digest, "pipelines": pipelines}
-        with patch.object(contract, "load_snapshot", return_value=snapshot), patch.object(contract, "_installed_catalog", return_value=("0.2.0", catalog)):
+        pipelines[0]["catalog_digest"] = digest
+        catalog = {"catalog_digest": digest, "pipelines": pipelines, "pipeline_count": 1,
+                   "contract_id": snapshot["upstream_contract_id"], "contract_version": 1}
+        with patch.object(contract, "load_snapshot", return_value=snapshot), patch.object(contract, "_installed_catalog", return_value=("0.3.0", catalog)):
             self.assertTrue(contract.compatibility().compatible)
             pipelines[0]["version"] = "2.0.0"
             self.assertEqual(contract.compatibility().reason, "catalog_definitions_mismatch")
+            with self.assertRaises(contract.ProductContractError) as caught:
+                contract.assert_compatible()
+            self.assertEqual((caught.exception.status, caught.exception.code), (409, "catalog_mismatch"))
+
+    def test_runtime_refuses_a_different_catalog_before_reading_a_binding(self):
+        factory = adapter.installed_runtime_factory(SimpleNamespace(), device_id="dev_fixture")
+        with self.assertRaises(adapter.ProductContractError) as caught:
+            factory(Path("."), SimpleNamespace(manifest={"catalog_digest": "changed"}), run_binding={})
+        self.assertEqual((caught.exception.status, caught.exception.code), (409, "catalog_mismatch"))
 
     def test_whitelist_executes_real_local_function_and_rejects_unknowns(self):
         with tempfile.TemporaryDirectory() as directory:

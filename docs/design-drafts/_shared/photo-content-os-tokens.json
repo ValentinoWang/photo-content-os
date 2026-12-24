@@ -72,6 +72,15 @@
       "tone": "primary"
     },
     {
+      "role": "readingBody",
+      "className": "ty-reading-body",
+      "fontSize": 17.0,
+      "fontWeight": 400,
+      "height": 1.75,
+      "lineHeightPx": 29.75,
+      "tone": "primary"
+    },
+    {
       "role": "body",
       "className": "ty-body",
       "fontSize": 14.0,

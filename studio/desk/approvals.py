@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import sys
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -88,8 +89,11 @@ def _read(path, *, creating=False):
 
 
 def _save(path, record):
-    write_json_atomic(path, record, allow_nan=False, mode=0o600, fsync=True,
+    windows = sys.platform == "win32"
+    write_json_atomic(path, record, allow_nan=False, mode=None if windows else 0o600, fsync=True,
                       random_temp=True, cleanup="always")
+    if windows:
+        return
     directory = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(directory)

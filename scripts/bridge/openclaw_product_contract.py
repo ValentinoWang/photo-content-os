@@ -8,13 +8,14 @@ from pathlib import Path as _Path
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+import base64
 import json
 import hashlib
 import copy
 import re
 import sys
 from dataclasses import dataclass
-from importlib import metadata, resources
+from importlib import metadata, util
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -47,6 +48,7 @@ class ProductContractError(RuntimeError):
     def __init__(self, code: str, detail: str = "") -> None:
         self.code = code
         self.detail = detail
+        self.status = {"package_incompatible": 503, "catalog_mismatch": 409}.get(code)
         super().__init__(f"{code}: {detail}" if detail else code)
 
 
@@ -291,55 +293,110 @@ def validate_video_handoff(payload: dict[str, Any], current_identity: dict[str, 
     return copy.deepcopy(payload)
 
 
-def _installed_catalog() -> tuple[str | None, dict[str, Any] | None]:
+def _wheel_catalog(dist: metadata.Distribution) -> dict[str, Any]:
+    """Check the wheel's RECORD and import location before executing package code."""
+    if dist.metadata.get("Name") != "mediapilot" or not dist.read_text("WHEEL"):
+        raise ProductContractError("package_incompatible", "wheel_metadata_invalid")
+    members = {str(item): item for item in dist.files or () if str(item).startswith("mediapilot/")}
+    catalog_name = "mediapilot/data/pipelines.json"
+    required = {catalog_name, *(f"mediapilot/{name}.py" for name in (
+        "__init__", "cli", "agent", "node_registry", "pipeline_runtime", "remote_client",
+        "photo_project_selection", "photo_refine_resume",
+    ))}
+    if not required.issubset(members):
+        raise ProductContractError("package_incompatible", "wheel_files_missing")
+    root = Path(dist.locate_file("mediapilot")).resolve()
+    spec = util.find_spec("mediapilot")
+    if not spec or not spec.origin or Path(spec.origin).resolve() != root / "__init__.py":
+        raise ProductContractError("package_incompatible", "wheel_source_mismatch")
+    for name, item in members.items():
+        if not name.endswith((".py", ".json")):
+            continue
+        path = Path(item.locate()).resolve()
+        if not path.is_relative_to(root) or not item.hash or item.hash.mode != "sha256":
+            raise ProductContractError("package_incompatible", "wheel_record_invalid")
+        data = path.read_bytes()
+        actual = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+        if actual != item.hash.value or len(data) != item.size:
+            if name == catalog_name:
+                raise ProductContractError("catalog_mismatch", "catalog_record_mismatch")
+            raise ProductContractError("package_incompatible", "wheel_record_mismatch")
+        if name == catalog_name:
+            catalog_bytes = data
     try:
-        version = metadata.version("openclaw-media")
+        catalog = json.loads(catalog_bytes)
+    except ValueError as exc:
+        raise ProductContractError("catalog_mismatch", "catalog_invalid") from exc
+    if not isinstance(catalog, dict):
+        raise ProductContractError("catalog_mismatch", "catalog_invalid")
+    return catalog
+
+
+def _installed_catalog(wheel_metadata: metadata.Distribution | None = None) -> tuple[str | None, dict[str, Any] | None]:
+    try:
+        dist = wheel_metadata if wheel_metadata is not None else metadata.distribution("mediapilot")
     except metadata.PackageNotFoundError:
         return None, None
-    try:
-        resource = resources.files("openclaw_media").joinpath("data/pipelines.json")
-        data = json.loads(resource.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ModuleNotFoundError, json.JSONDecodeError, TypeError):
+    version = dist.version
+    if not version:
+        raise ProductContractError("package_incompatible", "wheel_metadata_invalid")
+    if version != "0.3.0":
         return version, None
-    return version, data if isinstance(data, dict) else None
+    return version, _wheel_catalog(dist)
 
 
-def compatibility(*, require_cloud_platform: bool = False) -> Compatibility:
+def _catalog_error(catalog: dict[str, Any], snapshot: dict[str, Any]) -> str | None:
+    expected = snapshot["catalog_digest"]
+    if catalog.get("catalog_digest") != expected:
+        return "catalog_digest_mismatch"
+    if (catalog.get("contract_id") != snapshot["upstream_contract_id"]
+            or catalog.get("contract_version") != snapshot["upstream_contract_version"]):
+        return "catalog_contract_mismatch"
+    try:
+        definitions = [dict(item) for item in catalog["pipelines"]]
+        if catalog.get("pipeline_count") != len(definitions):
+            return "catalog_definitions_mismatch"
+        for item in definitions:
+            if item.pop("catalog_digest", None) != expected:
+                return "catalog_definitions_mismatch"
+        definitions.sort(key=lambda item: (item["pipeline_id"], item["version"]))
+        raw = json.dumps(definitions, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+        if expected != "sha256:" + hashlib.sha256(raw.encode()).hexdigest():
+            return "catalog_definitions_mismatch"
+    except (KeyError, TypeError, ValueError):
+        return "catalog_definitions_mismatch"
+    return None
+
+
+def compatibility(*, require_cloud_platform: bool = False,
+                  wheel_metadata: metadata.Distribution | None = None) -> Compatibility:
     snapshot = load_snapshot()
-    version, catalog = _installed_catalog()
     platform = platform_contract_name()
-    expected = str(snapshot["catalog_digest"])
-    actual = str(catalog.get("catalog_digest")) if catalog else None
-    reason = None
-    compatible = bool(catalog and actual == expected)
-    if compatible:
-        try:
-            definitions = [copy.deepcopy(item) for item in catalog["pipelines"]]
-            for item in definitions:
-                item.pop("catalog_digest", None)
-            definitions.sort(key=lambda item: (item["pipeline_id"], item["version"]))
-            raw = json.dumps(definitions, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
-            compatible = actual == "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
-        except (KeyError, TypeError, AttributeError):
-            compatible = False
-    if version is None:
-        reason = "openclaw_media_not_installed"
-    elif catalog is None:
-        reason = "openclaw_media_catalog_unavailable"
-    elif actual != expected:
-        reason = "catalog_digest_mismatch"
-    elif not compatible:
-        reason = "catalog_definitions_mismatch"
-    elif require_cloud_platform and platform not in set(snapshot.get("supported_device_platforms") or []):
-        compatible = False
+    version = catalog = reason = None
+    try:
+        version, catalog = _installed_catalog(wheel_metadata)
+    except ProductContractError as exc:
+        reason = exc.detail
+    except (OSError, ValueError, TypeError, ImportError) as exc:
+        reason = f"wheel_unreadable_{type(exc).__name__}"
+    if not reason:
+        if version is None:
+            reason = "mediapilot_not_installed"
+        elif version != "0.3.0":
+            reason = "wheel_version_unsupported"
+        elif catalog is None:
+            reason = "wheel_catalog_unavailable"
+        else:
+            reason = _catalog_error(catalog, snapshot)
+    if not reason and require_cloud_platform and platform not in set(snapshot.get("supported_device_platforms") or []):
         reason = "upstream_platform_unsupported"
     return Compatibility(
-        available=version is not None,
-        compatible=compatible,
+        available=reason != "mediapilot_not_installed",
+        compatible=reason is None,
         platform=platform,
         package_version=version,
-        expected_digest=expected,
-        actual_digest=actual,
+        expected_digest=snapshot["catalog_digest"],
+        actual_digest=catalog.get("catalog_digest") if catalog else None,
         upstream_commit=str(snapshot["upstream_commit"]),
         reason=reason,
     )
@@ -355,10 +412,15 @@ def pipeline_id(alias_or_id: str) -> str:
     return resolved
 
 
-def assert_compatible(*, require_cloud_platform: bool = False) -> Compatibility:
-    result = compatibility(require_cloud_platform=require_cloud_platform)
+def assert_compatible(*, require_cloud_platform: bool = False,
+                      wheel_metadata: metadata.Distribution | None = None) -> Compatibility:
+    result = compatibility(require_cloud_platform=require_cloud_platform, wheel_metadata=wheel_metadata)
     if not result.compatible:
-        raise ProductContractError(result.reason or "incompatible", json.dumps(result.to_dict(), ensure_ascii=False))
+        reason = result.reason or "incompatible"
+        if reason == "upstream_platform_unsupported":
+            raise ProductContractError(reason)
+        code = "catalog_mismatch" if reason.startswith("catalog_") else "package_incompatible"
+        raise ProductContractError(code, reason)
     return result
 
 

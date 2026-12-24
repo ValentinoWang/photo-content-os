@@ -60,6 +60,113 @@ PY
   }
   printf '%s\n' "$key" > "$stamp"
 fi
+# Keep stdout reserved for the ffmpeg handshake. Only a complete, smoke-tested
+# install is visible to jobs, even when two worktrees prepare the same host.
+prepare_browser() (
+  set -euo pipefail
+  cache="$HOME/.local/share/photo-rbox"
+  mkdir -p "$cache"
+  exec 7<"$cache"
+  flock -w 80 7
+  mirrors=${RBOX_MIRRORS_ENV:-${bin%/*}/mirrors.env}
+  if [[ -r $mirrors ]]; then
+    # shellcheck source=/dev/null
+    source "$mirrors"
+  fi
+  lock=third_party/edit-tools.lock.json
+  read -r nv archive sha256 pw revision version < <(python3 - "$lock" <<'PY'
+import json, sys
+from pathlib import Path
+lock = json.loads(Path(sys.argv[1]).read_text())
+node, browser = lock["node"], lock["browser"]
+artifact = node["artifacts"]["linux-x64"]
+print(node["version"], artifact["file"], artifact["sha256"],
+      browser["package_version"], browser["revision"], browser["version"])
+PY
+  )
+  digest=$(sha256sum "$lock" third_party/browser-runtime/package-lock.json | sha256sum)
+  target="$cache/runtime-${digest%% *}"
+  shell="browsers/chromium_headless_shell-$revision/chrome-headless-shell-linux64/chrome-headless-shell"
+  if [[ -x $target/node/bin/node && -x $target/shell && -f $target/browser-runtime/node_modules/playwright/index.mjs &&
+        -f $target/browser-runtime/node_modules/playwright/index.js ]]; then
+    ln -sfnT "$target" "$cache/browser"
+    echo "浏览器 HIT $revision"
+    exit 0
+  fi
+
+  staging=$(mktemp -d "$cache/.install.XXXXXX")
+  trap 'rm -rf -- "$staging"' EXIT
+  timeout -k 3 30 python3 - "${RBOX_MIRROR_NODE:-https://cdn.npmmirror.com/binaries/node}/v$nv/$archive" "$staging/node.tgz" "$sha256" <<'PY'
+import hashlib, sys
+from pathlib import Path
+from urllib.request import Request, urlopen
+from scripts.atomic_write import atomic_write_stream
+
+url, dest, expected = sys.argv[1:]
+digest = hashlib.sha256()
+with urlopen(Request(url, headers={"User-Agent": "node-fetch/1.0"}), timeout=15) as response, \
+        atomic_write_stream(Path(dest), binary=True) as output:
+    while chunk := response.read(1024 * 1024):
+        digest.update(chunk)
+        output.write(chunk)
+    if digest.hexdigest() != expected:
+        sys.exit("Node SHA256 校验不符")
+PY
+  mkdir "$staging/node"
+  tar -xzf "$staging/node.tgz" --strip-components=1 -C "$staging/node"
+  rm "$staging/node.tgz"
+  mkdir "$staging/browser-runtime"
+  cp third_party/browser-runtime/package{,-lock}.json "$staging/browser-runtime/"
+  cd "$staging"
+  export PATH="$staging/node/bin:$PATH" PLAYWRIGHT_BROWSERS_PATH="$staging/browsers"
+  [[ $(node -v) == "v$nv" ]] || { echo 'Node 版本不符'; exit 1; }
+  export npm_config_registry="${RBOX_MIRROR_NPM:-https://registry.npmmirror.com}"
+  timeout -k 3 25 npm ci --prefix browser-runtime --ignore-scripts --no-audit --no-fund --fetch-retries=1
+  cli=browser-runtime/node_modules/.bin/playwright
+  [[ $("$cli" --version) == "Version $pw" ]] || { echo 'Playwright 版本不符'; exit 1; }
+  PLAYWRIGHT_DOWNLOAD_HOST="${RBOX_MIRROR_PLAYWRIGHT:-https://cdn.npmmirror.com/binaries/playwright}" \
+    timeout -k 3 45 "$cli" install chromium --only-shell || timeout -k 3 45 "$cli" install chromium --only-shell
+  [[ -x $shell ]] || { echo "未找到 Chromium 修订 $revision"; exit 1; }
+  libs=$(ldd "$shell")
+  if [[ $libs == *"not found"* ]]; then
+    apt=(apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10)
+    if (( EUID != 0 )); then apt=(sudo -n "${apt[@]}"); fi
+    timeout -k 3 30 "${apt[@]}" update -qq
+    sound=libasound2
+    if apt-cache show libasound2t64 >/dev/null 2>&1; then sound=libasound2t64; fi
+    timeout -k 3 50 "${apt[@]}" install -y --no-install-recommends "$sound" libnss3 libnspr4 libatk1.0-0 \
+      libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+      libgbm1 libpango-1.0-0 libcairo2 libatspi2.0-0 libxshmfence1 libglib2.0-0
+  fi
+  timeout -k 3 10 node - "$version" <<'JS'
+const {chromium} = require('./browser-runtime/node_modules/playwright');
+chromium.launch().then(async browser => {
+  const actual = browser.version();
+  await browser.close();
+  if (actual !== process.argv[2]) throw Error('Chromium 版本不符 ' + actual);
+}).catch(error => { console.error(error.message); process.exit(1); });
+JS
+  ln -s "$shell" shell
+  if [[ -d $target ]]; then rm -rf -- "$target"; fi
+  mv -T "$staging" "$target"
+  ln -sfnT "$target" "$cache/browser"
+  echo "Node $nv Playwright $pw Chromium $revision"
+)
+
+started=$SECONDS
+set +e
+browser_log=$(prepare_browser 2>&1)
+browser_rc=$?
+set -e
+if (( browser_rc == 0 )); then
+  echo "[photo] ${browser_log##*$'\n'} ($((SECONDS - started))s)" >&2
+else
+  if [[ -L $HOME/.local/share/photo-rbox/browser ]]; then unlink "$HOME/.local/share/photo-rbox/browser"; fi
+  reason=$(printf '%s\n' "$browser_log" | grep -Ei 'error|失败|not found|不符|未找到|sudo:|^E:' | head -n 1 || true)
+  reason=${reason:-${browser_log##*$'\n'}}
+  if (( browser_rc == 124 )); then reason="准备超时 $reason"; fi
+  echo "[photo] 浏览器不可用，跳过相关测试 (rc=$browser_rc) ${reason:0:220}" >&2
+fi
 cd "$bin"
 if [[ -x ffmpeg && -f $sha.sum ]] && sha256sum --status -c "$sha.sum"; then
   echo hit

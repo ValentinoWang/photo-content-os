@@ -1,29 +1,7 @@
 name: Review capability registry
 
 on:
-  pull_request:
-    paths:
-      - "review-capabilities.registry.json"
-      - "scripts/tooling/validate_review_capability_registry.py"
-      - "scripts/creative/review_output_video.py"
-      - "scripts/bridge/mac_openclaw_runner.py"
-      - "tests/test_review_capability_registry.py"
-      - "tests/test_output_video_review.py"
-      - "tests/test_mac_openclaw_runner.py"
-      - "docs/usage-guides/**"
-      - ".github/workflows/review-capabilities.yml"
-  push:
-    branches:
-      - main
-    paths:
-      - "review-capabilities.registry.json"
-      - "scripts/tooling/validate_review_capability_registry.py"
-      - "scripts/creative/review_output_video.py"
-      - "scripts/bridge/mac_openclaw_runner.py"
-      - "tests/test_review_capability_registry.py"
-      - "tests/test_output_video_review.py"
-      - "tests/test_mac_openclaw_runner.py"
-      - "docs/usage-guides/**"
+  workflow_dispatch:
 
 jobs:
   validate-review-capabilities:

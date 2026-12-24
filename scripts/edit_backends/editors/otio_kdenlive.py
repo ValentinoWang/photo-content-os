@@ -23,8 +23,10 @@ from typing import Any
 from urllib.parse import quote
 
 _SCRIPTS_DIR = Path(__file__).resolve().parents[2]
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
+# Shared modules import scripts/constants.py by its top-level name.
+if str(_SCRIPTS_DIR) in sys.path:
+    sys.path.remove(str(_SCRIPTS_DIR))
+sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from atomic_write import atomic_write_text
 from edl_contract import EDLContractError  # noqa: E402
@@ -53,26 +55,15 @@ if __package__:
         KDENLIVE_SHUTDOWN_TIMEOUT_SECONDS,
     )
 else:
-    try:
-        from scripts.edit_backends.constants import (
-            FPS,
-            LAYER_STACK,
-            DEFAULT_LAYER,
-            EXCLUSIVE_LAYERS,
-            LAYER_TRACK_NAMES,
-            KDENLIVE_REOPEN_PROBE_SECONDS,
-            KDENLIVE_SHUTDOWN_TIMEOUT_SECONDS,
-        )
-    except ImportError:
-        from constants import (
-            FPS,
-            LAYER_STACK,
-            DEFAULT_LAYER,
-            EXCLUSIVE_LAYERS,
-            LAYER_TRACK_NAMES,
-            KDENLIVE_REOPEN_PROBE_SECONDS,
-            KDENLIVE_SHUTDOWN_TIMEOUT_SECONDS,
-        )
+    from edit_backends.constants import (
+        FPS,
+        LAYER_STACK,
+        DEFAULT_LAYER,
+        EXCLUSIVE_LAYERS,
+        LAYER_TRACK_NAMES,
+        KDENLIVE_REOPEN_PROBE_SECONDS,
+        KDENLIVE_SHUTDOWN_TIMEOUT_SECONDS,
+    )
 
 # Composition stack, bottom first.  A background bed sits under the main cut and
 # overlays composite on top of it, so this order is also the MLT track order.

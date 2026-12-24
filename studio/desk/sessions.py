@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import secrets
 import stat
+import sys
 from contextlib import contextmanager
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
@@ -47,24 +48,54 @@ class _Sessions:
         self.host = parsed.netloc
         self._name = f"studio_{parsed.port or 80}"
         self._lock = Lock()
-        self._ticket = secrets.token_urlsafe(32)
-        self._deadline = monotonic() + 120
-        self._cookie = None
-        self._grant = object()
+        self._tickets = {}
+        self._grants = {}
+        self._last_open = None
+        self._ticket = None
+
+    def _issue(self):
+        now = monotonic()
+        self._tickets = {key: end for key, end in self._tickets.items() if end > now}
+        ticket = secrets.token_urlsafe(32)
+        self._tickets[ticket] = now + 120
+        return ticket
 
     @property
     def link(self):
-        return self.origin + "/_studio/session#" + (self._ticket or "")
+        with self._lock:
+            if self._ticket is None:
+                self._ticket = self._issue()
+            ticket = self._ticket if self._ticket in self._tickets else ""
+            return self.origin + "/_studio/session#" + ticket
+
+    def open_browser(self, opener):
+        """Only the Studio process receives the URL. Coalesce concurrent requests."""
+        with self._lock:
+            now = monotonic()
+            if self._last_open is not None and now - self._last_open < 1:
+                return
+            self._last_open = now
+            ticket = self._issue()
+            link = self.origin + "/_studio/session#" + ticket
+        try:
+            opener(link)
+        except (OSError, RuntimeError):
+            with self._lock:
+                self._tickets.pop(ticket, None)
+                if self._last_open == now:
+                    self._last_open = None
+            raise DeskError(503, "browser_unavailable", "无法打开本机浏览器。") from None
 
     def exchange(self, ticket: str) -> str:
         with self._lock:
-            if (not self._ticket or monotonic() >= self._deadline or not ticket.isascii()
-                    or not secrets.compare_digest(self._ticket, ticket)):
+            now = monotonic()
+            if not isinstance(ticket, str) or self._tickets.pop(ticket, 0) <= now:
                 raise _denied()
-            self._ticket = None
-            self._cookie = secrets.token_urlsafe(32)
-            self._deadline = monotonic() + 86400
-            return f"{self._name}={self._cookie}; Path=/; HttpOnly; SameSite=Strict"
+            cookie = secrets.token_urlsafe(32)
+            if len(self._grants) >= 4:
+                del self._grants[next(iter(self._grants))]
+            self._grants[cookie] = (object(), now + 86400)
+            return f"{self._name}={cookie}; Path=/; HttpOnly; SameSite=Strict"
 
     def browser(self, headers):
         """Resolve each decision from server request headers, never a JSON actor."""
@@ -74,14 +105,16 @@ class _Sessions:
             cookie = SimpleCookie(headers.get("Cookie", ""))[self._name].value
         except (CookieError, KeyError):
             raise _denied() from None
-        if not cookie.isascii() or not self._cookie or not secrets.compare_digest(cookie, self._cookie):
-            raise _denied()
-        self.require_browser(self._grant)
-        return self._grant
+        with self._lock:
+            grant = self._grants.get(cookie)
+            if not grant or monotonic() >= grant[1]:
+                raise _denied()
+            return grant[0]
 
     def require_browser(self, actor):
-        if actor is not self._grant or self._cookie is None or monotonic() >= self._deadline:
-            raise _denied()
+        with self._lock:
+            if not any(actor is grant and monotonic() < end for grant, end in self._grants.values()):
+                raise _denied()
 
     def verify_agent(self, identity: str, token: str) -> bool:
         """Check an existing identity without provisioning a new one on a miss."""
@@ -91,29 +124,33 @@ class _Sessions:
         return bool(stored) and secrets.compare_digest(stored, token)
 
     def agent_token(self, identity: str, *, provision=True) -> str:
-        """Provision a local agent explicitly. Never rotate on a read failure."""
-        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", identity):
-            raise ValueError("无法识别请求方。")
-        path = self.state_dir / "agents" / (identity + ".token")
-        try:
-            with _locked(path):
-                try:
-                    info = path.lstat()
-                except FileNotFoundError:
-                    if not provision:
-                        return ""
-                    token = secrets.token_urlsafe(32)
-                    write_text_atomic(path, token, mode=0o600, random_temp=True,
-                                      cleanup="always", fsync=True)
-                    return token
-                if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
-                    raise PermissionError("凭据权限异常。")
-                token = path.read_text(encoding="ascii")
-                if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
-                    raise ValueError("凭据内容损坏。")
+        return agent_token(self.state_dir, identity, provision=provision)
+
+
+def agent_token(state_dir: Path, identity: str, *, provision=True) -> str:
+    """Provision a local agent explicitly. Never rotate on a read failure."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", identity):
+        raise ValueError("无法识别请求方。")
+    path = state_dir / "agents" / (identity + ".token")
+    try:
+        with _locked(path):
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                if not provision:
+                    return ""
+                token = secrets.token_urlsafe(32)
+                write_text_atomic(path, token, mode=None if sys.platform == "win32" else 0o600, random_temp=True,
+                                  cleanup="always", fsync=True)
                 return token
-        except (OSError, ValueError) as exc:
-            raise DeskError(503, "credential_unreadable", "无法读取本机凭据。") from exc
+            if not stat.S_ISREG(info.st_mode) or (sys.platform != "win32" and stat.S_IMODE(info.st_mode) != 0o600):
+                raise PermissionError("凭据权限异常。")
+            token = path.read_text(encoding="ascii")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+                raise ValueError("凭据内容损坏。")
+            return token
+    except (OSError, ValueError) as exc:
+        raise DeskError(503, "credential_unreadable", "无法读取本机凭据。") from exc
 
 
 def issue_session(state_dir: Path, url: str) -> _Sessions:

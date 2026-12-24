@@ -127,6 +127,40 @@ class FullChecklistStaticAcceptanceTests(unittest.TestCase):
             self.assertIn(status, app)
 
 
+class ShellContextAcceptanceTests(unittest.TestCase):
+    def test_context_requires_browser_and_reads_current_job(self):
+        from types import SimpleNamespace
+        from studio.desk.jobs import start_job
+        from studio.desk.registry import Registry
+        from studio.desk.sessions import issue_session
+        from studio.routes import DeskHooks, RequestContext, register, shell
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            origin = "http://127.0.0.1:8765"
+            sessions = issue_session(folder, origin)
+            hooks = DeskHooks(approval_session=lambda ctx: sessions)
+            store = SimpleNamespace(state_dir=folder, get_project=lambda pid: {"id": pid, "revision": 7})
+            app = SimpleNamespace(desk_hooks=hooks, store=store)
+            registry = Registry()
+            register(registry, [shell.register])
+            spec = registry.catalog()["operations"][0]
+            self.assertEqual((spec["line"], spec["op"]), ("shell", "shell.context"))
+            with self.assertRaisesRegex(ValueError, "duplicate_operation"):
+                shell.register(registry)
+            headers = {"Host": "127.0.0.1:8765", "Origin": origin}
+            ctx = RequestContext(app, headers, "POST", spec["path"], {}, "")
+            job = start_job(app, "test", 7, "test-job")
+            args = {"jobId": job["jobId"], "projectId": "p"}
+            self.assertEqual(registry.dispatch(ctx, spec["op"], args)[0], 403)
+            headers["Cookie"] = sessions.exchange(sessions.link.split("#")[1]).split(";")[0]
+            status, body = registry.dispatch(ctx, spec["op"], args)
+            self.assertEqual(status, 200)
+            self.assertEqual(body["data"], {"browser": True, "projectId": "p", "revision": 7, "job": job})
+            self.assertEqual(registry.dispatch(ctx, spec["op"], {"jobId": "missing"})[0], 404)
+            self.assertEqual(registry.dispatch(ctx, spec["op"], {"actor": "browser"})[0], 400)
+
+
 class FullChecklistHttpAcceptanceTests(unittest.TestCase):
     def setUp(self) -> None:
         server_module = importlib.import_module("studio.server")

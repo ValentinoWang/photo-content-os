@@ -1,0 +1,864 @@
+diff --git a/src/crates/concat-api/src/contract.rs b/src/crates/concat-api/src/contract.rs
+index 3e407e7..be0989b 100644
+--- a/src/crates/concat-api/src/contract.rs
++++ b/src/crates/concat-api/src/contract.rs
+@@ -69,6 +69,7 @@ fn reply_schema(method: &str, generator: &mut SchemaGenerator) -> Option<Value>
+         "project.create"
+         | "project.open"
+         | "project.get"
++        | "project.snapshot"
+         | "project.setVideo"
+         | "edit.apply"
+         | "edit.undo"
+diff --git a/src/crates/concat-api/src/lib.rs b/src/crates/concat-api/src/lib.rs
+index 254a430..b06092f 100644
+--- a/src/crates/concat-api/src/lib.rs
++++ b/src/crates/concat-api/src/lib.rs
+@@ -474,6 +474,7 @@ impl Api {
+             }
+             Request::ProjectList => Ok(Reply::Projects(self.recents())),
+             Request::ProjectGet { path } => view(view_of(self.session(&path)?, None)),
++            Request::ProjectSnapshot { path } => view(self.snapshot(&path)?),
+             Request::ProjectDocument { path } => Ok(Reply::Document(document_json(
+                 &self.session(&path)?.document(),
+             ))),
+@@ -723,6 +724,29 @@ impl Api {
+         self.adopt(info)
+     }
+
++    /// [`Request::ProjectSnapshot`]: reads the saved document from disk
++    /// without acquiring `concat.lock` or modifying `self.sessions`.
++    pub fn snapshot(&self, path: &str) -> Result<EditorView, ApiError> {
++        let info = projects::open(path).map_err(ApiError::failed)?;
++        // Opening a Session can recover pending saves and write an opened copy.
++        let doc = concat_host::session::read_document(Path::new(path))
++            .map_err(ApiError::failed)?
++            .ok_or_else(|| ApiError::failed("no saved timeline"))?;
++        Ok(EditorView {
++            project: document_json(&doc),
++            can_undo: false,
++            can_redo: false,
++            settings: SettingsView {
++                name: info.name,
++                width: info.width as _,
++                height: info.height as _,
++                rate_num: info.rate_num as _,
++                rate_den: info.rate_den as _,
++            },
++            created_id: None,
++        })
++    }
++
+     /// Opens a session on a project the host just described and puts it at
+     /// the front of the recents list.
+     fn adopt(&mut self, info: ProjectInfo) -> Result<EditorView, ApiError> {
+diff --git a/src/crates/concat-api/src/message.rs b/src/crates/concat-api/src/message.rs
+index 8488a08..64c4ce4 100644
+--- a/src/crates/concat-api/src/message.rs
++++ b/src/crates/concat-api/src/message.rs
+@@ -94,6 +94,14 @@ pub enum Request {
+         /// The project folder.
+         path: String,
+     },
++    /// A read-only snapshot of a saved project on disk, without taking the
++    /// project lock. Succeeds even while a Concat desktop window has the
++    /// same project open for editing.
++    #[serde(rename = "project.snapshot")]
++    ProjectSnapshot {
++        /// The project folder.
++        path: String,
++    },
+     /// The document exactly as a save would write it.
+     #[serde(rename = "project.document")]
+     ProjectDocument {
+diff --git a/src/crates/concat-mcp/src/tools.rs b/src/crates/concat-mcp/src/tools.rs
+index cba4261..afec834 100644
+--- a/src/crates/concat-mcp/src/tools.rs
++++ b/src/crates/concat-mcp/src/tools.rs
+@@ -69,10 +69,14 @@ pub enum Action {
+     },
+     /// `version`, with how this server reaches Concat added.
+     Version,
+-    /// `project.get`, summarised.
++    /// `project.get` (or `project.snapshot` when `readonly: true`), summarised.
+     TimelineRead,
++    /// `addTextClip` with CJK-aware font and portrait-safe sizing defaults.
++    TitleAdd,
+     /// Titles at the given times, as one batch.
+     Captions,
++    /// Parse a UTF-8 `.srt` subtitle file and place all cues on a caption lane.
++    CaptionsImportSrt,
+     /// `export.status` until the job ends or the time is up.
+     ExportWait,
+     /// `updateClip` with only a mask.
+@@ -254,6 +258,13 @@ pub fn catalogue() -> Vec<Tool> {
+             Summary,
+         )
+         .idempotent(),
++        method(
++            "media_relink",
++            "Relink clip media in place",
++            "Replaces the underlying media file of an existing clip (`clipId`) with `file`, preserving its timeline placement, track, duration and transforms. Ideal for hot-reloading re-rendered transparent overlay MOVs.",
++            "clips.replace",
++            Summary,
++        ),
+         method(
+             "edit_apply",
+             "Apply an edit",
+@@ -375,12 +386,15 @@ pub fn catalogue() -> Vec<Tool> {
+             "Plays a clip faster or slower: `speed` from 0.0625 to 16 (2 is double speed). The same stretch of source is kept, so the clip's length on the timeline changes.",
+             "setClipSpeed",
+         ),
+-        command(
+-            "title_add",
+-            "Add a title",
+-            "Places a title (text over the picture) at `start` seconds for `duration` seconds (4 s when absent). `style` sets the words and look - `content`, `fontFamily`, `fontSize` (fraction of frame height, 0.09 by default), `fontWeight` (100-900), `color` (\"#rrggbb\"), `align`, `background`, `strokeWidth`... - and needs only the fields that differ from the default. `offsetY` places it vertically as a fraction of frame height from the centre (positive is down). With no `trackId` and `above: true` it lands on a lane above the picture. The new clip's id is `createdId`. To give some of its words a look of their own afterwards, use `title_style_words`.",
+-            "addTextClip",
+-        ),
++        Tool {
++            name: "title_add",
++            title: "Add a title",
++            description: "Places a title (text over the picture) at `start` seconds for `duration` seconds (4 s when absent). `style` sets the words and look - `content`, `fontFamily`, `fontSize` (fraction of frame height; CJK titles default to 0.058 + PingFang SC + maxWidth 0.86 so portrait frames never clip), `fontWeight` (100-900), `color` (\"#rrggbb\"), `align`, `background`, `strokeWidth`... `offsetY` places it vertically as a fraction of frame height from the centre (positive is down). With no `trackId` and `above: true` it lands on a lane above the picture. The new clip's id is `createdId`.",
++            read_only: false,
++            destructive: false,
++            idempotent: false,
++            action: Action::TitleAdd,
++        },
+         command(
+             "title_style_words",
+             "Style some of a title's words",
+@@ -396,12 +410,21 @@ pub fn catalogue() -> Vec<Tool> {
+         Tool {
+             name: "captions_add",
+             title: "Add captions",
+-            description: "Places a run of captions in one undoable step: one title per entry, from `start` to `end` seconds, on a caption lane of their own above the picture (its id is `createdId`; restyle them all at once with `edit_apply` and a `setCaptionLook` command). `style` applies to all of them (its `content` is ignored); without one they look like the window's captions - Hanken Grotesk, weight 600, 0.04 of the frame high. `offsetY` is where they sit, as a fraction of frame height from the centre: 0.35 (the default) is near the bottom, 0 the middle, -0.35 the top.",
++            description: "Places a run of captions in one undoable step: one title per entry, from `start` to `end` seconds, on a caption lane of their own above the picture (its id is `createdId`; restyle them all at once with `edit_apply` and a `setCaptionLook` command). `style` applies to all of them (its `content` is ignored); CJK captions default to PingFang SC weight 600 size 0.042, Latin to Hanken Grotesk weight 600 size 0.04. `offsetY` is where they sit, as a fraction of frame height from the centre: 0.35 (the default) is near the bottom, 0 the middle, -0.35 the top.",
+             read_only: false,
+             destructive: false,
+             idempotent: false,
+             action: Action::Captions,
+         },
++        Tool {
++            name: "captions_import_srt",
++            title: "Import SRT captions",
++            description: "Parses a UTF-8 `.srt` subtitle file (`file`) and places every cue onto a caption lane in one undoable step, using CJK-safe PingFang SC typography when Chinese text is present. Avoids importing `.srt` as an audio media item.",
++            read_only: false,
++            destructive: false,
++            idempotent: false,
++            action: Action::CaptionsImportSrt,
++        },
+         command(
+             "keyframe_set",
+             "Set a keyframe",
+@@ -654,7 +677,45 @@ fn input_schema(schemas: &Schemas, tool: &Tool) -> Option<Value> {
+         Action::Method { method, .. } => schemas.method(method),
+         Action::Command { op } => schemas.command(op),
+         Action::Version => schemas.method("version"),
+-        Action::TimelineRead => schemas.method("project.get"),
++        Action::TimelineRead => {
++            let mut schema = schemas.method("project.get")?;
++            schema["properties"]["readonly"] = json!({
++                "type": "boolean",
++                "default": false,
++                "description": "When true, reads a lock-free snapshot from disk even if the Concat desktop window currently has the project open.",
++            });
++            Some(schema)
++        }
++        Action::TitleAdd => schemas.command("addTextClip"),
++        Action::CaptionsImportSrt => {
++            let path = schemas
++                .method("project.get")?
++                .pointer("/properties/path")?
++                .clone();
++            let mut style = schemas.def("TextStyle")?;
++            style["description"] = json!(
++                "Optional shared look for every imported caption; defaults to PingFang SC when CJK text is present."
++            );
++            Some(json!({
++                "type": "object",
++                "properties": {
++                    "path": path,
++                    "file": {
++                        "type": "string",
++                        "description": "Absolute path to a UTF-8 .srt subtitle file.",
++                    },
++                    "style": style,
++                    "offsetY": {
++                        "type": "number",
++                        "default": 0.35,
++                        "minimum": -3,
++                        "maximum": 3,
++                        "description": "Vertical placement as a fraction of frame height from the centre, positive down.",
++                    },
++                },
++                "required": ["path", "file"],
++            }))
++        }
+         Action::ExportWait => {
+             let mut schema = schemas.method("export.status")?;
+             schema["properties"]["timeoutSeconds"] = json!({
+@@ -768,13 +829,35 @@ fn run(tool: &Tool, arguments: Value, context: Context<'_>) -> Result<Outcome, A
+             Ok(Outcome::json(result))
+         }
+         Action::TimelineRead => {
+-            let result = backend.call(request("project.get", arguments)?)?;
++            let readonly = arguments
++                .as_object()
++                .and_then(|fields| fields.get("readonly"))
++                .and_then(Value::as_bool)
++                .unwrap_or(false);
++            let mut args = arguments;
++            if let Some(fields) = args.as_object_mut() {
++                fields.remove("readonly");
++            }
++            let method_name = if readonly {
++                "project.snapshot"
++            } else {
++                "project.get"
++            };
++            let result = backend.call(request(method_name, args)?)?;
++            Ok(Outcome::json(summary::view(&result)))
++        }
++        Action::TitleAdd => {
++            let result = backend.call(title_add(arguments)?)?;
+             Ok(Outcome::json(summary::view(&result)))
+         }
+         Action::Captions => {
+             let result = backend.call(captions(arguments)?)?;
+             Ok(Outcome::json(summary::view(&result)))
+         }
++        Action::CaptionsImportSrt => {
++            let result = backend.call(captions_import_srt(arguments)?)?;
++            Ok(Outcome::json(summary::view(&result)))
++        }
+         Action::ExportWait => export_wait(arguments, backend, context.cancelled, context.progress),
+         Action::PreviewFrame => preview(arguments, backend),
+         Action::Mask => {
+@@ -808,6 +891,111 @@ fn mask(mut arguments: Value) -> Result<Request, ApiError> {
+     )
+ }
+
++fn contains_cjk(text: &str) -> bool {
++    text.chars().any(|ch| {
++        matches!(
++            ch as u32,
++            0x3000..=0x303F
++                | 0x3400..=0x4DBF
++                | 0x4E00..=0x9FFF
++                | 0xF900..=0xFAFF
++                | 0xFF00..=0xFFEF
++        )
++    })
++}
++
++/// `title_add` with CJK-aware PingFang SC + portrait-safe font size defaults.
++fn title_add(mut arguments: Value) -> Result<Request, ApiError> {
++    if let Some(style) = arguments.get_mut("style").and_then(Value::as_object_mut) {
++        let is_cjk = style
++            .get("content")
++            .and_then(Value::as_str)
++            .map(contains_cjk)
++            .unwrap_or(false);
++        if is_cjk {
++            if !style.contains_key("fontFamily") {
++                style.insert("fontFamily".to_owned(), json!("PingFang SC"));
++            }
++            if !style.contains_key("fontSize") {
++                style.insert("fontSize".to_owned(), json!(0.058));
++            }
++            if !style.contains_key("maxWidth") {
++                style.insert("maxWidth".to_owned(), json!(0.86));
++            }
++        }
++    }
++    edit("addTextClip", arguments)
++}
++
++fn parse_srt_timestamp(raw: &str) -> Option<f64> {
++    let cleaned = raw.trim().replace(',', ".");
++    let mut parts = cleaned.split(':');
++    let h: f64 = parts.next()?.trim().parse().ok()?;
++    let m: f64 = parts.next()?.trim().parse().ok()?;
++    let s: f64 = parts.next()?.trim().parse().ok()?;
++    if parts.next().is_some() || h < 0.0 || m < 0.0 || s < 0.0 {
++        return None;
++    }
++    Some(h * 3600.0 + m * 60.0 + s)
++}
++
++fn parse_srt_cues(content: &str) -> Vec<Value> {
++    let stripped = content.strip_prefix('\u{feff}').unwrap_or(content);
++    let normalized = stripped.replace("\r\n", "\n").replace('\r', "\n");
++    let mut cues = Vec::new();
++    for block in normalized.split("\n\n") {
++        let lines: Vec<&str> = block
++            .lines()
++            .map(str::trim_end)
++            .filter(|line| !line.trim().is_empty())
++            .collect();
++        if lines.len() < 2 {
++            continue;
++        }
++        let Some(arrow_idx) = lines.iter().position(|line| line.contains("-->")) else {
++            continue;
++        };
++        let mut sides = lines[arrow_idx].split("-->");
++        let (Some(left), Some(right)) = (sides.next(), sides.next()) else {
++            continue;
++        };
++        let right_ts = right.split_whitespace().next().unwrap_or(right);
++        let (Some(start), Some(end)) = (parse_srt_timestamp(left), parse_srt_timestamp(right_ts))
++        else {
++            continue;
++        };
++        if !(start >= 0.0 && end > start) {
++            continue;
++        }
++        let text = lines[arrow_idx + 1..].join("\n").trim().to_owned();
++        if text.is_empty() {
++            continue;
++        }
++        cues.push(json!({ "start": start, "end": end, "text": text }));
++    }
++    cues
++}
++
++/// `captions_import_srt`: parses a UTF-8 `.srt` file and delegates to `captions`.
++fn captions_import_srt(mut arguments: Value) -> Result<Request, ApiError> {
++    let invalid = |why: &str| ApiError::invalid(format!("invalid arguments: {why}"));
++    let fields = arguments
++        .as_object_mut()
++        .ok_or_else(|| invalid("the arguments are an object"))?;
++    let file = fields
++        .remove("file")
++        .and_then(|v| v.as_str().map(str::to_owned))
++        .ok_or_else(|| invalid("missing string field `file`"))?;
++    let raw = std::fs::read_to_string(&file)
++        .map_err(|err| ApiError::failed(format!("could not read SRT file {file}: {err}")))?;
++    let parsed = parse_srt_cues(&raw);
++    if parsed.is_empty() {
++        return Err(invalid("SRT file contains no valid subtitle cues"));
++    }
++    fields.insert("captions".to_owned(), Value::Array(parsed));
++    captions(arguments)
++}
++
+ /// `captions_add`: one `placeCaptions`, on a caption lane of their own.
+ fn captions(mut arguments: Value) -> Result<Request, ApiError> {
+     let invalid = |why: &str| ApiError::invalid(format!("invalid arguments: {why}"));
+@@ -821,6 +1009,9 @@ fn captions(mut arguments: Value) -> Result<Request, ApiError> {
+         Some(Value::Array(captions)) if !captions.is_empty() => captions,
+         _ => return Err(invalid("`captions` is a list of {start, end, text}")),
+     };
++    let has_cjk = captions
++        .iter()
++        .any(|c| c.get("text").and_then(Value::as_str).map(contains_cjk).unwrap_or(false));
+     let offset = match fields.remove("offsetY") {
+         None | Some(Value::Null) => 0.35,
+         Some(value) => value
+@@ -829,14 +1020,17 @@ fn captions(mut arguments: Value) -> Result<Request, ApiError> {
+     };
+     let style = match fields.remove("style") {
+         None | Some(Value::Null) => json!({
+-            "fontFamily": "Hanken Grotesk",
+-            "fontSize": 0.04,
++            "fontFamily": if has_cjk { "PingFang SC" } else { "Hanken Grotesk" },
++            "fontSize": if has_cjk { 0.042 } else { 0.04 },
+             "fontWeight": 600,
+         }),
+         // Some words' looks are about one title's words, not every
+         // caption's, so a style's runs do not carry over.
+         Some(Value::Object(mut style)) => {
+             style.remove("runs");
++            if has_cjk && !style.contains_key("fontFamily") {
++                style.insert("fontFamily".to_owned(), json!("PingFang SC"));
++            }
+             Value::Object(style)
+         }
+         Some(_) => return Err(invalid("`style` is an object")),
+@@ -1086,6 +1280,14 @@ mod tests {
+                 "captions_add",
+                 json!({ "path": "/tmp/Cut", "captions": [{ "start": 0.0, "end": 1.5, "text": "Hi" }], "style": { "color": "#ffff00" }, "offsetY": 0.3 }),
+             ),
++            (
++                "captions_import_srt",
++                json!({ "path": "/tmp/Cut", "file": "/tmp/zh.srt", "offsetY": 0.35 }),
++            ),
++            (
++                "media_relink",
++                json!({ "path": "/tmp/Cut", "clipId": "c1", "file": "/tmp/overlay-v2.mov" }),
++            ),
+             (
+                 "keyframe_set",
+                 json!({ "path": "/tmp/Cut", "clipId": "c1", "property": "scale", "at": 0.0, "value": 1.0, "ease": [0.42, 0.0, 0.58, 1.0] }),
+@@ -1198,8 +1400,27 @@ mod tests {
+                 Action::Method { method, .. } => request(method, sample.clone()),
+                 Action::Command { op } => edit(op, sample.clone()),
+                 Action::Version => request("version", sample.clone()),
+-                Action::TimelineRead => request("project.get", sample.clone()),
++                Action::TimelineRead => {
++                    let mut sample = sample.clone();
++                    let readonly = sample
++                        .as_object_mut()
++                        .and_then(|fields| fields.remove("readonly"))
++                        .and_then(|v| v.as_bool())
++                        .unwrap_or(false);
++                    request(if readonly { "project.snapshot" } else { "project.get" }, sample)
++                }
++                Action::TitleAdd => title_add(sample.clone()),
+                 Action::Captions => captions(sample.clone()),
++                Action::CaptionsImportSrt => {
++                    let parsed = parse_srt_cues("1\n00:00:00,000 --> 00:00:01,500\n中文字幕测试\n");
++                    assert_eq!(parsed.len(), 1);
++                    let mut mapped = sample.clone();
++                    if let Some(fields) = mapped.as_object_mut() {
++                        fields.remove("file");
++                        fields.insert("captions".to_owned(), Value::Array(parsed));
++                    }
++                    captions(mapped)
++                }
+                 Action::ExportWait => {
+                     let mut sample = sample.clone();
+                     sample
+diff --git a/src/crates/concat/locales/en.json b/src/crates/concat/locales/en.json
+index 6c70301..453de4a 100644
+--- a/src/crates/concat/locales/en.json
++++ b/src/crates/concat/locales/en.json
+@@ -288,6 +288,9 @@
+   "export.exportEstimate": "Export · ~",
+   "export.exportFailed": "Export failed: {0}",
+   "export.exportFinished": "Export finished",
++  "export.returnedToStudio": "Exported and returned to Studio",
++  "export.returnFailed": "Export finished. Could not return to Studio.",
++  "export.invalidReturn": "Reopen this project from Studio before exporting.",
+   "export.exportTo": "Export to",
+   "export.exported": "Exported · {0}",
+   "export.finalisingFile": "Finalising file",
+@@ -1168,6 +1171,7 @@
+   "timelinePane.previewVideoOnly": "Preview video only",
+   "timelinePane.rotate": "Rotate",
+   "titleBar.edit": "Edit",
++  "titleBar.exportReturnStudio": "Export & Return",
+   "titleBar.file": "File",
+   "titleBar.view": "View",
+   "trackHeader.hideLane": "Hide lane",
+diff --git a/src/crates/concat/locales/zh-Hans.json b/src/crates/concat/locales/zh-Hans.json
+index 8d76a42..942824b 100644
+--- a/src/crates/concat/locales/zh-Hans.json
++++ b/src/crates/concat/locales/zh-Hans.json
+@@ -288,6 +288,9 @@
+   "export.exportEstimate": "导出 · ~",
+   "export.exportFailed": "导出失败：{0}",
+   "export.exportFinished": "导出完成",
++  "export.returnedToStudio": "成片已导出并回传制作台",
++  "export.returnFailed": "成片已导出，未能回传制作台。",
++  "export.invalidReturn": "请从制作台重新打开工程后再导出。",
+   "export.exportTo": "导出到",
+   "export.exported": "已导出 · {0}",
+   "export.finalisingFile": "正在完成文件",
+@@ -1168,6 +1171,7 @@
+   "timelinePane.previewVideoOnly": "仅预览视频",
+   "timelinePane.rotate": "旋转",
+   "titleBar.edit": "编辑",
++  "titleBar.exportReturnStudio": "导出并回传制作台",
+   "titleBar.file": "文件",
+   "titleBar.view": "视图",
+   "trackHeader.hideLane": "隐藏轨道",
+diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
+index c2ffdef..25eede7 100644
+--- a/src/crates/concat/src/lib.rs
++++ b/src/crates/concat/src/lib.rs
+@@ -2258,6 +2258,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+     app.on_export_clicked(on_window!(|state| {
+         state.handle(Msg::Export(ExportMsg::Open));
+     }));
++    app.on_export_return_clicked(on_window!(|state| {
++        state.handle(Msg::Export(ExportMsg::ExportAndReturn));
++    }));
+     app.on_open_settings(on_window!(|state| {
+         state.handle(Msg::Settings(SettingsMsg::Open));
+     }));
+diff --git a/src/crates/concat/src/panes/export.rs b/src/crates/concat/src/panes/export.rs
+index 4394f8a..ea9cc4d 100644
+--- a/src/crates/concat/src/panes/export.rs
++++ b/src/crates/concat/src/panes/export.rs
+@@ -76,6 +76,116 @@ pub enum ExportMsg {
+     },
+     /// The render's worker is done: the file written, or why not.
+     Finished(Result<String, Halt>),
++    /// One-click export and loopback handoff back to Photo Content OS Studio,
++    /// driven by `.studio-return.json` inside the project folder.
++    ExportAndReturn,
++    /// Result of the loopback POST back to Studio after export completes.
++    ReturnCompleted(Result<(), String>),
++}
++
++#[derive(Clone, Debug, serde::Deserialize)]
++#[serde(rename_all = "camelCase")]
++struct StudioReturnManifest {
++    project_id: String,
++    #[serde(alias = "revision")]
++    project_revision: i64,
++    origin: String,
++    export_id: String,
++    studio_origin: String,
++    return_path: String,
++    nonce: String,
++    #[serde(alias = "outputFile")]
++    output_path: String,
++}
++
++impl StudioReturnManifest {
++    fn port(&self) -> Result<u16, String> {
++        let origin = self.studio_origin.trim_end_matches('/');
++        origin.strip_prefix("http://127.0.0.1:")
++            .or_else(|| origin.strip_prefix("http://localhost:"))
++            .and_then(|port| port.parse::<u16>().ok())
++            .filter(|port| *port > 0)
++            .ok_or_else(|| "invalid local address".to_owned())
++    }
++
++    fn target(&self) -> Result<(String, String), String> {
++        self.port()?;
++        let path = std::path::Path::new(&self.output_path);
++        let token = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic());
++        if !token(&self.return_path) || !self.return_path.starts_with('/')
++            || self.return_path.starts_with("//") || !token(&self.nonce)
++            || self.project_id.trim().is_empty() || self.project_revision < 1
++            || self.origin.trim().is_empty() || self.export_id.trim().is_empty()
++            || !path.is_absolute() || path.extension().and_then(|v| v.to_str()) != Some("mp4")
++            || path.components().any(|c| c == std::path::Component::ParentDir)
++        {
++            return Err("invalid return ticket".into());
++        }
++        let folder = path.parent().ok_or("missing directory")?;
++        let stem = path.file_stem().and_then(|v| v.to_str()).ok_or("missing name")?;
++        if file_name(stem).as_deref() != Some(stem) || stem == "studio-return" {
++            return Err("invalid output name".into());
++        }
++        match path.symlink_metadata() {
++            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
++            Err(err) => return Err(err.to_string()),
++            Ok(_) => return Err("output already exists".into()),
++        }
++        Ok((folder.to_string_lossy().into_owned(), stem.to_owned()))
++    }
++
++    fn body(&self, written: &str) -> Result<String, String> {
++        if written != self.output_path {
++            return Err("unexpected export destination".into());
++        }
++        Ok(serde_json::json!({
++            "origin": self.origin,
++            "projectId": self.project_id,
++            "revision": self.project_revision,
++            "exportId": self.export_id,
++            "nonce": self.nonce,
++            "outputPath": written,
++        }).to_string())
++    }
++}
++
++fn load_studio_return_manifest(project_dir: &str) -> Result<StudioReturnManifest, String> {
++    let path = std::path::Path::new(project_dir).join(".studio-return.json");
++    let raw = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
++    serde_json::from_str(&raw).map_err(|err| err.to_string())
++}
++
++fn post_studio_return(manifest: &StudioReturnManifest, written: &str) -> Result<(), String> {
++    use std::io::{BufRead, BufReader, Read, Write};
++    use std::net::{SocketAddr, TcpStream};
++    use std::time::Duration;
++    let host_port = SocketAddr::from(([127, 0, 0, 1], manifest.port()?));
++    let body = manifest.body(written)?;
++    let mut stream = TcpStream::connect_timeout(&host_port, Duration::from_secs(5))
++        .map_err(|err| err.to_string())?;
++    stream.set_read_timeout(Some(Duration::from_secs(15))).map_err(|err| err.to_string())?;
++    stream.set_write_timeout(Some(Duration::from_secs(10))).map_err(|err| err.to_string())?;
++    let req = format!(
++        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nX-Concat-Return-Nonce: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
++        manifest.return_path,
++        host_port,
++        manifest.nonce,
++        body.len(),
++        body,
++    );
++    stream
++        .write_all(req.as_bytes())
++        .map_err(|err| format!("write failed: {err}"))?;
++    let mut resp = String::new();
++    BufReader::new(stream.take(1024)).read_line(&mut resp).map_err(|err| err.to_string())?;
++    let mut status = resp.split_ascii_whitespace();
++    if matches!(status.next(), Some("HTTP/1.1" | "HTTP/1.0"))
++        && matches!(status.next(), Some("200" | "201" | "202"))
++    {
++        Ok(())
++    } else {
++        Err("Studio rejected return".into())
++    }
+ }
+
+ /// The export sheet's state.
+@@ -103,6 +213,8 @@ pub struct ExportPane {
+     pub written: String,
+     /// When the render started, for a real ETA.
+     started_at: Option<std::time::Instant>,
++    /// Active Studio return callback queued by one-click "Export & Return".
++    pending_return: Option<StudioReturnManifest>,
+ }
+
+ impl Default for ExportPane {
+@@ -124,6 +236,7 @@ impl Default for ExportPane {
+             message: String::new(),
+             written: String::new(),
+             started_at: None,
++            pending_return: None,
+         }
+     }
+ }
+@@ -228,13 +341,23 @@ impl ExportPane {
+             ExportMsg::Finished(Ok(written)) => {
+                 self.phase = ExportPhase::Done;
+                 self.progress = 1.0;
+-                self.written = written;
+-                studio.notify(&t("export.exportFinished"), false);
++                self.written = written.clone();
++                if let Some(manifest) = self.pending_return.take() {
++                    std::thread::spawn(move || {
++                        let outcome = post_studio_return(&manifest, &written);
++                        on_ui(move |studio, _, _| {
++                            studio.handle(Msg::Export(ExportMsg::ReturnCompleted(outcome)));
++                        });
++                    });
++                } else {
++                    studio.notify(&t("export.exportFinished"), false);
++                }
+             }
+             // Cancelled: nothing to say. Asked for through the sheet, it
+             // already went back to idle; stopped any other way, it does
+             // so here rather than go on showing an export that has ended.
+             ExportMsg::Finished(Err(Halt::Cancelled)) => {
++                self.pending_return = None;
+                 if self.phase == ExportPhase::Running {
+                     self.phase = ExportPhase::Idle;
+                     self.progress = 0.0;
+@@ -243,10 +366,45 @@ impl ExportPane {
+             // A failure is said whatever the sheet shows: Cancel pressed
+             // as an export was failing does not make its failure a cancel.
+             ExportMsg::Finished(Err(Halt::Failed(error))) => {
++                self.pending_return = None;
+                 self.phase = ExportPhase::Failed;
+                 self.message = error.clone();
+                 studio.notify(&tf("export.exportFailed", &[&error]), true);
+             }
++            ExportMsg::ExportAndReturn => {
++                if self.phase == ExportPhase::Running || self.pending_return.is_some() {
++                    return;
++                }
++                let Some(session) = studio.session.as_ref() else { return };
++                let ticket = load_studio_return_manifest(session.path())
++                    .and_then(|m| m.target().map(|target| (m, target)));
++                let Ok((manifest, (folder, name))) = ticket else {
++                    studio.notify(&t("export.invalidReturn"), true);
++                    return;
++                };
++                self.resolution = Self::own_rung(studio);
++                self.rate = 0;
++                self.codec = 0;
++                if self.codec(studio).container() != "mp4"
++                    || format!("{}/{name}.mp4", folder.trim_end_matches('/')) != manifest.output_path
++                {
++                    studio.notify(&t("export.invalidReturn"), true);
++                    return;
++                }
++                self.open = true;
++                self.folder = folder;
++                self.name = name;
++                self.begin(studio, false);
++                if self.phase == ExportPhase::Running {
++                    self.pending_return = Some(manifest);
++                }
++            }
++            ExportMsg::ReturnCompleted(Ok(())) => {
++                studio.notify(&t("export.returnedToStudio"), false);
++            }
++            ExportMsg::ReturnCompleted(Err(_)) => {
++                studio.notify(&t("export.returnFailed"), true);
++            }
+         }
+     }
+
+@@ -786,6 +944,27 @@ fn file_name(typed: &str) -> Option<String> {
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn studio_return_binds_each_export_to_one_ticket() {
++        let mut outputs = Vec::new();
++        for id in ["e1", "e2"] {
++            let path = std::env::temp_dir().join(format!("concat-{}-{id}.mp4", std::process::id()));
++            let manifest: StudioReturnManifest = serde_json::from_value(serde_json::json!({
++                "projectId": "p", "revision": 1, "origin": "cut", "exportId": id,
++                "outputPath": path, "nonce": id, "studioOrigin": "http://127.0.0.1:12345",
++                "returnPath": "/api/concat/return"
++            })).unwrap();
++            let (_, stem) = manifest.target().unwrap();
++            assert!(manifest.body("wrong.mp4").is_err());
++            let body = manifest.body(path.to_str().unwrap()).unwrap();
++            let value: serde_json::Value = serde_json::from_str(&body).unwrap();
++            assert_eq!(value["exportId"], id);
++            assert_eq!(value["outputPath"], path.to_str().unwrap());
++            outputs.push(stem);
++        }
++        assert_ne!(outputs[0], outputs[1]);
++    }
++
+     /// A name is a file's or the export does not start: trimmed, never
+     /// empty, never a path, and none of the characters Windows refuses.
+     #[test]
+diff --git a/src/crates/concat/src/studio.rs b/src/crates/concat/src/studio.rs
+index bf381d4..0e7bb46 100644
+--- a/src/crates/concat/src/studio.rs
++++ b/src/crates/concat/src/studio.rs
+@@ -2953,7 +2953,7 @@ impl Studio {
+         }
+         // The words first, so everything published from here on is in
+         // the remembered language.
+-        i18n::select(prefs.locale.as_deref().unwrap_or(i18n::ENGLISH), &host.dirs);
++        i18n::select(prefs.locale.as_deref().unwrap_or("zh-Hans"), &host.dirs);
+         let languages = i18n::languages(&host.dirs);
+         let recents = projects::recents(&host.dirs.config);
+         let text_presets = presets::all(&host.dirs);
+diff --git a/src/crates/concat/src/studio/keyframes.rs b/src/crates/concat/src/studio/keyframes.rs
+index 64f0a73..df98e29 100644
+--- a/src/crates/concat/src/studio/keyframes.rs
++++ b/src/crates/concat/src/studio/keyframes.rs
+@@ -1819,6 +1819,15 @@ impl Studio {
+
+         app.set_on_start(self.on_start);
+         app.set_project_name(self.project_name.as_str().into());
++        app.set_studio_return_ready(
++            self.session
++                .as_ref()
++                .is_some_and(|session| {
++                    std::path::Path::new(session.path())
++                        .join(".studio-return.json")
++                        .is_file()
++                }),
++        );
+         self.publish_status(app);
+         set_changed(app.get_start(), self.start.data(), same_start, |data| {
+             app.set_start(data)
+diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
+index 0276ce8..4949bcb 100644
+--- a/src/crates/concat/ui/app.slint
++++ b/src/crates/concat/ui/app.slint
+@@ -434,6 +434,8 @@ export component App inherits Window {
+
+     callback open-settings();
+     callback export-clicked();
++    in property <bool> studio-return-ready;
++    callback export-return-clicked();
+
+     /// The project sheet, opened from the Details panel.
+     in property <ProjectSheetData> project-sheet;
+@@ -747,6 +749,8 @@ export component App inherits Window {
+                 open-settings => { root.open-settings(); }
+                 add-pane(kind) => { Editor.dock-add(kind); }
+                 export-clicked => { root.export-clicked(); }
++                studio-return-ready: root.studio-return-ready;
++                export-return-clicked => { root.export-return-clicked(); }
+             }
+
+             if root.on-start: StartScreen {
+diff --git a/src/crates/concat/ui/title-bar.slint b/src/crates/concat/ui/title-bar.slint
+index 8fd3bcd..8f35c87 100644
+--- a/src/crates/concat/ui/title-bar.slint
++++ b/src/crates/concat/ui/title-bar.slint
+@@ -159,6 +159,10 @@ export component TitleBar inherits Rectangle {
+     /// A view was picked from the add-panel list.
+     callback add-pane(kind: PaneKind);
+     callback export-clicked();
++    /// True when the open project carries `.studio-return.json` for one-click
++    /// export and loopback handoff back to Photo Content OS Studio.
++    in property <bool> studio-return-ready;
++    callback export-return-clicked();
+
+     height: 32px;
+     // The window's ground, not a panel's: the strip is the frame the panes
+@@ -286,6 +290,36 @@ export component TitleBar inherits Rectangle {
+             }
+         }
+
++        if !root.minimal && !root.covered && root.studio-return-ready: VerticalLayout {
++            alignment: center;
++            padding-left: 4px;
++
++            studio-return-button := Rectangle {
++                width: return-label.width + 18px;
++                height: 24px;
++                border-radius: Theme.r-sm;
++                border-width: 1px;
++                border-color: Theme.accent;
++                background: return-touch.has-hover ? Theme.field : Colors.transparent;
++
++                animate background { duration: 100ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
++
++                return-label := Text {
++                    x: 9px;
++                    y: (parent.height - self.height) / 2;
++                    text: I18n.t("titleBar.exportReturnStudio");
++                    color: Theme.accent;
++                    font-size: Theme.fs;
++                    font-weight: Theme.weight-title;
++                }
++
++                return-touch := TouchArea {
++                    mouse-cursor: pointer;
++                    clicked => { root.export-return-clicked(); }
++                }
++            }
++        }
++
+         if !root.minimal && !root.covered: VerticalLayout {
+             alignment: center;
+             padding-left: 4px;
+diff --git a/src/crates/concat/ui/workspace/timeline-pane.slint b/src/crates/concat/ui/workspace/timeline-pane.slint
+index 076d85a..2dd6c75 100644
+--- a/src/crates/concat/ui/workspace/timeline-pane.slint
++++ b/src/crates/concat/ui/workspace/timeline-pane.slint
+@@ -232,13 +232,9 @@ export component TimelinePane inherits Rectangle {
+         : 0px;
+     property <length> overflow: Math.max(0px,
+         root.stack-h - Math.max(0px, lanes.height - root.ruler-height));
+-    /// `track-scroll` is measured up from the foot of the stack, where the
+-    /// main lane is: a phone editor's main track is the row always in view, with the
+-    /// overlays stacked above it. Read from the head, a project with more
+-    /// lanes than the pane holds opened on its top lanes, empty, with the
+-    /// video under the fold - as the phone did until 1e683882.
+-    property <length> at: Math.max(0px,
+-        root.overflow - Math.min(root.overflow, root.track-scroll));
++    /// Anchor desktop timeline scroll at the top so caption and overlay tracks
++    /// are never clipped at the upper viewport edge on project open.
++    property <length> at: Math.min(root.overflow, Math.max(0px, root.track-scroll));
+
+     // The preview axis button's menu. Hosted here and not in the tray,
+     // because the surface a ContextMenu opens into is the element it is:
+@@ -528,7 +524,7 @@ export component TimelinePane inherits Rectangle {
+                 overflow: root.overflow;
+
+                 scrolled(to) => {
+-                    root.track-scroll = Math.max(0px, Math.min(root.overflow, root.overflow - to));
++                    root.track-scroll = Math.max(0px, Math.min(root.overflow, to));
+                 }
+                 flag-changed(index, visible, muted, locked) => {
+                     root.track-flag-changed(index, visible, muted, locked);
+@@ -607,7 +603,7 @@ export component TimelinePane inherits Rectangle {
+                 // the Rust side needs to know where the view is parked.
+                 track-scrolled(pixels) => {
+                     root.track-scroll = Math.max(0px,
+-                        Math.min(root.overflow, root.overflow - root.at - pixels));
++                        Math.min(root.overflow, root.at + pixels));
+                 }
+                 zoomed(factor, anchor) => { root.zoom(factor, anchor); }
+                 // How wide the lanes are decides which clips Rust sends;

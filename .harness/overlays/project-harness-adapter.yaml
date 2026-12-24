@@ -5,6 +5,12 @@ project:
 branches:
   integration: dev
   release: main
+full_suite:
+  interval_hours: 6
+  start_cmd: "python3 scripts/tooling/full_suite.py photo start {commit}"
+  publish: "python3 scripts/tooling/full_suite.py photo publish {commit}"
+  collect: "python3 scripts/tooling/full_suite.py photo collect"
+  status: "python3 scripts/tooling/full_suite.py photo status"
 acceptance:
   delivery_gate_by_branch:
     main: warn

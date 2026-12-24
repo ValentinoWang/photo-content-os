@@ -9,28 +9,23 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-for _path in (ROOT, ROOT / 'scripts', ROOT / 'scripts/video_render'):
-    if str(_path) not in sys.path:
-        sys.path.insert(0, str(_path))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+_SCRIPTS_DIR = ROOT / 'scripts'
+if str(_SCRIPTS_DIR) in sys.path:
+    sys.path.remove(str(_SCRIPTS_DIR))
+sys.path.insert(0, str(_SCRIPTS_DIR))
+
 from scripts.atomic_write import atomic_write_text
 from studio.music_analysis import BeatMapUnavailable, load_beat_map
-from animation_duration import declared_duration
+from video_render.animation_duration import declared_duration
 
 
 # Leave 1 dB of headroom under full scale so later mixing never clips.
 if __package__:
-    from .constants import (
-        PEAK_LIMIT,
-    )
+    from .constants import PEAK_LIMIT
 else:
-    try:
-        from scripts.direct_video.constants import (
-            PEAK_LIMIT,
-        )
-    except ImportError:
-        from constants import (
-            PEAK_LIMIT,
-        )
+    from direct_video.constants import PEAK_LIMIT
 
 
 class PlanError(Exception):

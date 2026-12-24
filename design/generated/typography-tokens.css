@@ -26,6 +26,10 @@
   --ty-field-label-weight: 600;
   --ty-field-label-height: 1.35;
   --ty-field-label-lh: 20.25px;
+  --ty-reading-body-size: 17px;
+  --ty-reading-body-weight: 400;
+  --ty-reading-body-height: 1.75;
+  --ty-reading-body-lh: 29.75px;
   --ty-body-size: 14px;
   --ty-body-weight: 400;
   --ty-body-height: 1.5;
@@ -46,6 +50,7 @@
 .ty-section-title { font-size: var(--ty-section-title-size); font-weight: var(--ty-section-title-weight); line-height: var(--ty-section-title-lh); }
 .ty-row-title { font-size: var(--ty-row-title-size); font-weight: var(--ty-row-title-weight); line-height: var(--ty-row-title-lh); }
 .ty-field-label { font-size: var(--ty-field-label-size); font-weight: var(--ty-field-label-weight); line-height: var(--ty-field-label-lh); }
+.ty-reading-body { font-size: var(--ty-reading-body-size); font-weight: var(--ty-reading-body-weight); line-height: var(--ty-reading-body-lh); }
 .ty-body { font-size: var(--ty-body-size); font-weight: var(--ty-body-weight); line-height: var(--ty-body-lh); }
 .ty-note { font-size: var(--ty-note-size); font-weight: var(--ty-note-weight); line-height: var(--ty-note-lh); }
 .ty-label { font-size: var(--ty-label-size); font-weight: var(--ty-label-weight); line-height: var(--ty-label-lh); }

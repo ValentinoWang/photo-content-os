@@ -1,0 +1,178 @@
+"""Existing renderer scheduling tests do not exercise the CI adapter or its receipts."""
+from datetime import datetime, timezone
+import importlib.util
+import json
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tarfile
+from unittest.mock import Mock
+
+import pytest
+import yaml
+
+from scripts.tooling import full_suite as suite
+
+SHA = "a" * 40
+ROOT = suite.ROOT
+GREEN = '<testsuites><testsuite><testcase name="ok"/></testsuite></testsuites>'
+
+
+def test_registration_and_manual_workflows():
+    config = yaml.safe_load((ROOT / ".harness/overlays/project-harness-adapter.yaml").read_text())
+    commands = config["full_suite"]
+    assert commands["interval_hours"] == 6
+    for key, action in (("start_cmd", "start {commit}"), ("publish", "publish {commit}"),
+                        ("collect", "collect"), ("status", "status")):
+        assert commands[key] == f"python3 scripts/tooling/full_suite.py photo {action}"
+    for file in ("ci.yml", "review-capabilities.yml"):
+        workflow = ROOT / ".github/workflows" / file
+        data = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)
+        assert list(data["on"]) == ["workflow_dispatch"]
+        assert data["jobs"]
+
+
+def test_timer_only_previews(tmp_path):
+    proc = subprocess.run([sys.executable, ROOT / "scripts/tooling/install_full_suite_timer.py"],
+                          cwd=tmp_path, env=dict(os.environ, HOME=str(tmp_path)), check=True,
+                          capture_output=True, timeout=15)
+    path, xml = proc.stdout.split(b"\n", 1)
+    config = plistlib.loads(xml)
+    assert path.decode() == str(tmp_path / "Library/LaunchAgents" / (config["Label"] + ".plist"))
+    assert config["WorkingDirectory"] == str(ROOT)
+    assert config["ProgramArguments"][1:] == ["scripts/tooling/full_suite.py", "photo", "tick"]
+    assert config["StartCalendarInterval"] == [{"Minute": 0}, {"Minute": 30}]
+    assert not list(tmp_path.iterdir())
+
+
+def test_engine_collects_only_new_head(tmp_path, monkeypatch):
+    # Exercise Schedule's real slot and lock handling, with a fake ref, clock and worker.
+    core = Path(os.environ.get("HARNESS_CORE", suite.HARNESS / "Core"))
+    path = core / "skills/remote-dev-box/scripts/scheduled_suite.py"
+    if not path.is_file():
+        pytest.skip("Harness scheduler is supplied by rbox")
+    spec = importlib.util.spec_from_file_location("scheduled_suite", path)
+    engine = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(engine)
+    monkeypatch.setitem(sys.modules, "scheduled_suite", engine)
+    monkeypatch.setattr(suite, "STATE", tmp_path)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    at = datetime(2026, 12, 24, 6, tzinfo=timezone.utc)
+    monkeypatch.setattr(engine, "now", lambda: at)
+    current = SHA
+
+    def fake_head(self, fetch=False):
+        assert self.ref == "origin/dev" and fetch
+        assert self.prepare is suite.prepare and self.result is suite.result
+        return current
+
+    monkeypatch.setattr(engine.Schedule, "head", fake_head)
+    start = Mock()
+    monkeypatch.setattr(engine.subprocess, "Popen", start)
+    state = tmp_path / "photo.json"
+    engine.save(state, dict(commit=SHA, started_at=at.replace(hour=0).isoformat(), state="completed"))
+    suite._main(["photo", "tick"])
+    start.assert_not_called()
+    current = "b" * 40
+    suite._main(["photo", "tick"])
+    suite._main(["photo", "collect"])
+    start.assert_called_once()
+    assert start.call_args.args[0][2:5] == ["photo", "worker", current]
+    assert engine.read(state)["state"] == "running"
+
+
+def test_prepare_uses_only_committed_inputs(tmp_path, monkeypatch):
+    repo, stage = tmp_path / "repo", tmp_path / "stage"
+    repo.mkdir()
+    stage.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, timeout=15).decode().strip()
+
+    git("init", "-q", "--template=")
+    blocked = ["private/x", "dir/private/y", ".env", "dir/.env.local", "secret.key",
+               "dir/id.p12", "token.pem", "camera.mov", "dir/secret.KEY", "auth.json"]
+    checker = [suite.CHECKER, "tools/console/atomic_io.py",
+               "Core/skills/ui-copy-quality/assets/ui-copy-lexicon.default.json",
+               "Core/skills/ui-copy-quality/references/placeholder-entities.json"]
+    for name in blocked + checker + ["requirements-dev.txt", "scripts/tooling/full_suite.py"]:
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("committed")
+    (repo / "scripts/repository-safety-media-allowlist.json").write_text('{"files":{}}')
+    git("add", "-f", ".")
+    git("-c", "user.name=CI", "-c", "user.email=ci@localhost", "commit", "-qm", "snapshot")
+    sha = git("rev-parse", "HEAD")
+    (repo / "requirements-dev.txt").write_text("changed")
+    (repo / "untracked").touch()
+    monkeypatch.setattr(suite, "ROOT", repo)
+    monkeypatch.setattr(suite, "HARNESS", repo)
+    suite.prepare(stage, sha)
+    assert (stage / "requirements-dev.txt").read_text() == "committed"
+    with tarfile.open(stage / "source.tar.gz") as source:
+        assert not set(source.getnames()).intersection(blocked + ["untracked"])
+        assert source.extractfile("scripts/tooling/full_suite.py").read() == b"committed"
+    with tarfile.open(stage / "checker.tar.gz") as tools:
+        assert {p.name for p in tools if p.isfile()} == set(checker)
+    assert git("-C", str(stage), "rev-parse", "--show-toplevel") == str(stage.resolve())
+    subprocess.run(["bash", "-n", stage / "run.sh"], check=True, timeout=10)
+
+
+def _receipt(folder, xml=GREEN, **codes):
+    steps = [dict(name=name, exit_code=codes.get(name, 0), tail="log") for name in suite.CHECKS]
+    (folder / "steps.json").write_text(json.dumps(dict(commit=SHA, steps=steps)))
+    (folder / "finished_at").write_text("2026-12-24T06:10:00+08:00")
+    if xml is not None:
+        (folder / "junit.xml").write_text(xml)
+
+
+def test_steps_continue_after_failure_report_real_exit_and_nodeids(tmp_path, monkeypatch):
+    xml = """<testsuite failures="1" errors="1" skipped="1">
+      <testcase name="ok"/><testcase name="skip"><skipped/></testcase>
+      <testcase classname="tests.test_api.Case" file="tests/test_api.py" name="test_one[1]">
+        <failure message="failed assertion">trace</failure></testcase>
+      <testcase classname="tests.test_jobs" name="test_two">
+        <error message="failed on setup with fixture"/></testcase></testsuite>"""
+    (tmp_path / "junit.xml").write_text(xml)
+    assert set(suite.CHECKS) >= {"compile", "pytest", "outline", "review", "safety", "demo", "runtime", "music"}
+    assert "--skip-obsidian-sync" in suite.CHECKS["outline"]
+    assert "tests" in suite.CHECKS["pytest"]
+    commands = {name: [sys.executable, "-c", f"print('end {name}'); exit({rc})"]
+                for name, rc in (("compile", 7), ("pytest", 1), ("music", 0))}
+    monkeypatch.setattr(suite, "CHECKS", commands)
+    suite._run_checks(tmp_path, SHA)
+    result = suite.result(tmp_path, SHA)
+    assert result["state"] == "completed"
+    assert [row["exit_code"] for row in result["steps"]] == [7, 1, 0]
+    assert result["steps"][-1]["tail"] == "end music"
+    assert (result["passed"], result["failed"], result["skipped"]) == (2, 3, 1)
+    assert [row["nodeid"] for row in result["failures"]] == [
+        "tests/test_api.py::Case::test_one[1]", "tests/test_jobs.py::test_two", "qa::compile"]
+    assert result["failures"][1]["phase"] == "setup"
+
+
+@pytest.mark.parametrize("xml,rc", [(None, 0), ("<broken", 1), ("<testsuite/>", 0), (GREEN, 1),
+                                    ('<testsuite failures="1"><testcase name="ok"/></testsuite>', 0)])
+def test_unreadable_junit_never_completes(tmp_path, xml, rc):
+    _receipt(tmp_path, xml, pytest=rc)
+    result = suite.result(tmp_path, SHA)
+    assert result["state"] == "collection_error" and "JUnit" in result["reason"]
+
+
+@pytest.mark.parametrize("codes", [{"compile": -15}, {"pytest": 2}, {"runtime": 137}, {"demo": 124}])
+def test_interrupted_steps_never_pass(tmp_path, codes):
+    _receipt(tmp_path, **codes)
+    result = suite.result(tmp_path, SHA)
+    assert result["state"] == "incomplete" and "没跑完" in result["reason"]
+
+
+def test_receipt_requires_matching_commit_and_completion(tmp_path):
+    _receipt(tmp_path)
+    assert suite.result(tmp_path, SHA)["state"] == "completed"
+    assert suite.result(tmp_path, "d" * 40)["state"] == "incomplete"
+    (tmp_path / "finished_at").unlink()
+    assert suite.result(tmp_path, SHA)["state"] == "incomplete"
+    (tmp_path / "steps.json").write_text("{")
+    assert suite.result(tmp_path, SHA)["state"] == "incomplete"

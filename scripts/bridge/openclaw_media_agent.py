@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Thin bridge to the canonical OpenClaw Media outbound agent.
+"""Thin bridge to the canonical MediaPilot outbound agent.
 
 This module deliberately does not reimplement pairing, leasing, acknowledgement,
 execution, result reporting, archive receipts or credential storage.  Those
-state machines remain owned by the installed ``openclaw-media`` package.  The
+state machines remain owned by the installed ``mediapilot`` package.  The
 bridge only validates the frozen catalog contract and forwards safe commands.
 """
 
@@ -17,7 +17,6 @@ if _SCRIPTS_ROOT_DIR not in _sys.path:
 import argparse
 import json
 from dataclasses import asdict
-from importlib import import_module
 import subprocess
 import sys
 from pathlib import Path
@@ -33,7 +32,7 @@ from bridge.openclaw_product_contract import (
 
 
 def _base_command() -> list[str]:
-    return [sys.executable, "-m", "openclaw_media.cli"]
+    return [sys.executable, "-m", "mediapilot.cli"]
 
 
 def run_cli(args: Sequence[str], *, stdin_text: str | None = None) -> int:
@@ -61,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     contract = commands.add_parser("contract", help="show compatibility with the frozen upstream catalog")
     contract.add_argument("--cloud", action="store_true", help="also require the current OS to be pairable upstream")
 
-    pair = commands.add_parser("pair", help="pair through the canonical OpenClaw Media CLI")
+    pair = commands.add_parser("pair", help="pair through the canonical MediaPilot CLI")
     pair.add_argument("--base-url", required=True)
     pair.add_argument("--pair-code", required=True)
     pair.add_argument("--device-label", required=True)
@@ -103,24 +102,12 @@ def _run_installed_agent(opts: argparse.Namespace, confirmation_provider: Callab
     its two injection points are filled: the Studio selection/staging port and a
     runtime factory that reads each job's binding from the project it was staged to.
     """
-    cli = import_module("openclaw_media.cli")
-    from media_ops.media_project_selection import DEFAULT_STATE_DIR, StudioConfirmationStore, StudioSelectionPort
-    from bridge.openclaw_video_execution import installed_runtime_factory
+    from bridge.mediapilot_port import _installed_agent
+    from media_ops.media_project_selection import DEFAULT_STATE_DIR
     from studio.project_store import ProjectStore
 
-    agent_store = cli._agent_store(opts.agent_dir)
-    state = agent_store.load()
-    if not state.remote_base_url or not state.device_id:
-        print("photo-content-os: error: agent_not_paired", file=sys.stderr)
-        return 2
-    workspace = cli._workspace(opts.workspace, state.workspace)
     store = ProjectStore(opts.state_dir or DEFAULT_STATE_DIR)
-    port = StudioSelectionPort(store, device_id=state.device_id, workspace=workspace, confirm=confirmation_provider)
-    if confirmation_provider is None:
-        port.confirm = StudioConfirmationStore(port.root).provider
-    factory = installed_runtime_factory(store, device_id=state.device_id, provider=cli._provider(), live=opts.live)
-    agent, remote = cli._agent_from_state(agent_store, workspace=str(workspace), local_endpoint=opts.local_endpoint,
-                                          studio_port=port, runtime_factory=factory)
+    agent, remote = _installed_agent(opts, store, confirmation_provider)
     try:
         if opts.command == "watch":
             agent.run_forever(interval=max(1.0, opts.interval))
@@ -141,12 +128,10 @@ def main(argv: Sequence[str] | None = None, *, confirmation_provider: Callable[[
             print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
             return 0 if result.compatible else 2
 
-        require_cloud = opts.command == "pair"
-        assert_compatible(require_cloud_platform=require_cloud)
-
         if opts.command in {"once", "watch"}:
             return _run_installed_agent(opts, confirmation_provider)
 
+        assert_compatible(require_cloud_platform=opts.command == "pair")
         if opts.command == "pair":
             args = [
                 "pair",
@@ -191,7 +176,13 @@ def main(argv: Sequence[str] | None = None, *, confirmation_provider: Callable[[
             )
     except (ProductContractError, json.JSONDecodeError) as exc:
         code = getattr(exc, "code", "descriptor_invalid")
-        print(f"photo-content-os: error: {code}", file=sys.stderr)
+        message = {
+            "package_incompatible": "策划台组件未安装或版本不兼容，请安装匹配的版本。",
+            "catalog_mismatch": "策划台的流程目录与本机不一致，请更新组件。",
+            "agent_not_paired": "这台电脑尚未配对，请先连接策划台。",
+            "upstream_platform_unsupported": "这台电脑暂不支持配对。",
+        }.get(code, "无法执行，请检查任务内容。")
+        print(message, file=sys.stderr)
         return 2
     return 2
 

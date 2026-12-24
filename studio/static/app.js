@@ -1,4 +1,5 @@
-import {flowSteps, deliveryLabel} from '/review-common.js';
+import {configureDesk, delayedLoading, formatTime, go, mountPage, openDialog, request, run, stateBlock} from '/ui/desk.js';
+import {flowSteps, deliveryLabel, diagnosticGroups} from '/review-common.js';
 import { createStudio } from '/review-view.js';
 import { renderHandoff, formatDuration } from '/handoff.js';
 import { videoActions } from '/video-actions.js';
@@ -21,18 +22,27 @@ function confirmDelete(count) {
   dialog.returnValue = '';
   return new Promise(resolve => {
     dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
-    dialog.showModal();
+    openDialog(dialog);
   });
 }
 
 async function api(path, options = {}) {
-  const init = { credentials: 'same-origin', ...options, headers: { Accept: 'application/json', ...(options.headers || {}) } };
-  if (init.body && typeof init.body !== 'string') { init.body = JSON.stringify(init.body); init.headers['Content-Type'] = 'application/json'; }
-  if (init.method && init.method !== 'GET') init.headers['X-Content-OS-CSRF'] = state.csrf;
-  const response = await fetch(path, init);
-  const payload = await response.json().catch(() => ({ ok: false, error: { message: '服务返回无法读取的内容' } }));
-  if (!response.ok || !payload.ok) throw new Error(payload.error?.message || '请求失败');
-  return payload;
+  try {
+    const payload = await request(path, {revision:state.project?.revision, ...options});
+    if (path === '/api/review/music-settings') state.musicSettings = payload;
+    if (path === '/api/review/catalog') {
+      if (!Array.isArray(payload.pieces) || !Array.isArray(payload.groups)) throw new Error('项目没读到');
+      state.pieces = payload.pieces;
+    }
+    if (path.startsWith('/api/diagnostics')) state.diagnostics = payload.diagnostics;
+    return payload;
+  } catch (error) {
+    if (path === '/api/upstream/tasks' && error.status===503) {
+      throw new Error('策划台连不上，这台电脑上的功能照常');
+    }
+    if (error.state === 'offline') offline(error);
+    throw error;
+  }
 }
 
 function stage(project) {
@@ -48,7 +58,7 @@ function projectCard(project) {
 }
 
 const selectionPath = '/api/project-selections';
-const projectEditTime = new Intl.DateTimeFormat('zh-TW', {
+const projectEditTime = value => formatTime(value, {
   timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 
@@ -75,7 +85,7 @@ function mountProjectSelections(host) {
           <legend>已有项目</legend>
           ${projects.map(project => `<label>
             <input type="radio" name="project_id" value="${esc(project.id)}" required>
-            <span>${esc(project.title)}${Number.isFinite(Date.parse(project.updatedAt)) ? ` <span class="project-pick-edited">· 最近修改 ${esc(projectEditTime.format(new Date(project.updatedAt)))}</span>` : ''}</span>
+            <span>${esc(project.title)}${Number.isFinite(Date.parse(project.updatedAt)) ? ` <span class="project-pick-edited">· 最近修改 ${esc(projectEditTime(project.updatedAt))}</span>` : ''}</span>
           </label>`).join('')}
         </fieldset>
         <button class="btn btn--pri">用这个项目</button>
@@ -166,7 +176,7 @@ function renderHome() {
   const projects = state.projects.length ? state.projects.map(projectCard).join('') : '<div class="empty"><h2>还没有内容项目</h2><p>从一个项目开始，再连接本地照片和视频。</p><button class="btn btn--pri" data-create>新建项目</button></div>';
   const providers = state.settings?.model_providers || [];
   const upstream = state.settings?.upstream || {};
-  target.innerHTML = `<div class="screen-head"><div><p class="eyebrow">本地工作台</p><h2>最近项目</h2></div><button class="btn" data-refresh>刷新</button></div><div class="dashboard-grid"><section class="project-grid">${projects}</section><aside class="rail"><p class="eyebrow">能力状态</p><div class="engine"><span class="dot ${upstream.upstream_features_available ? 'dot--ok' : ''}"></span><div><strong>数据中台</strong><small>${upstream.upstream_features_available ? '已连接上游身份' : '未连接，不影响本地能力'}</small></div></div><div class="engine"><span class="dot dot--ok"></span><div><strong>本机创作能力</strong><small>${providers.length ? `${providers.length} 个模型配置` : '尚未配置模型'}</small></div></div><div class="engine"><span class="dot"></span><div><strong>ChatCut Desktop MCP</strong><small>${state.settings?.chatcut?.available ? '已连接' : '可选连接，未启用'}</small></div></div><button class="btn btn--full" data-screen="settings">管理设置</button></aside></div>`;
+  target.innerHTML = `<div class="screen-head"><div><p class="eyebrow">本地工作台</p><h2>最近项目</h2></div><button class="btn" data-refresh>刷新</button></div><div class="dashboard-grid"><section class="project-grid">${projects}</section><aside class="rail"><p class="eyebrow">能力状态</p><div class="engine"><span class="dot ${upstream.upstream_features_available ? 'dot--ok' : ''}"></span><div><strong>策划台</strong><small>${upstream.upstream_features_available ? '已连接策划台身份' : '未连接，不影响本地能力'}</small></div></div><div class="engine"><span class="dot dot--ok"></span><div><strong>本机创作能力</strong><small>${providers.length ? `${providers.length} 个模型配置` : '尚未配置模型'}</small></div></div><div class="engine"><span class="dot"></span><div><strong>ChatCut Desktop MCP</strong><small>${state.settings?.chatcut?.available ? '已连接' : '可选连接，未启用'}</small></div></div><button class="btn btn--full" data-screen="settings">管理设置</button></aside></div>`;
   target.querySelectorAll('[data-project-id]').forEach(button => button.onclick = () => selectProject(button.dataset.projectId));
   target.querySelectorAll('[data-create]').forEach(button => button.onclick = openProjectDialog);
   target.querySelector('[data-refresh]').onclick = bootstrap;
@@ -233,7 +243,7 @@ function renderProject() {
     $('#screen-title').textContent = '剪这件作品';
     $('#screen-sub').setAttribute('data-design-data','project.title/sourceDuration');
     const workRevision = state.planningSource?.workRevision;
-    const source = Number.isInteger(workRevision) ? `来自策划台 · 第 ${workRevision} 版` : '来自 MediaClaw 作品';
+    const source = Number.isInteger(workRevision) ? `来自策划台 · 第 ${workRevision} 版` : '来自策划台';
     $('#screen-sub').textContent = `${project.title}${Number.isFinite(state.videoHandoff.sourceDuration) ? ` · ${state.videoHandoff.line === 'direct' ? '配音' : '原片'} ${formatDuration(state.videoHandoff.sourceDuration)}` : ''} · ${source}`;
     }
     renderHandoff(target, state.videoHandoff, videoActions({projectId:project.id,csrf:state.csrf,getData:()=>state.videoHandoff}));
@@ -254,7 +264,7 @@ function renderSettings() {
   const budget = state.analysisBudget?.budget || {}; const budgetFields = [['preview_images_per_asset', '每素材预览图'], ['deep_images_per_asset', '每素材深度图'], ['max_preview_assets', '预览素材上限'], ['max_deep_assets', '深度素材上限'], ['max_audio_minutes', '音频分钟上限']];
   const budgetBody = budgetFields.map(([name, label]) => `<div class="setrow"><div><strong>${label}</strong><small>${Number(budget[name] || 0)}</small></div><div class="segmented"><button data-budget-adjust="-1" data-budget-field="${name}" aria-label="减少 ${label}">−</button><button data-budget-adjust="1" data-budget-field="${name}" aria-label="增加 ${label}">+</button></div></div>`).join('') + '<button class="btn btn--pri" id="save-budget">保存预算</button>';
   const doctorBody = (state.diagnostics?.checks || []).map(check => `<div class="diagnostic"><span class="dot ${check.status === 'ready' ? 'dot--ok' : ''}"></span><div><strong>${esc(check.summary)}</strong><small>${esc(check.repair || check.status)}</small></div></div>`).join('') + '<button class="btn" id="copy-report" data-copy-report="diagnostics">复制报告</button>';
-  target.innerHTML = `<div class="screen-head"><div><p class="eyebrow">设置与诊断</p><h2>本机配置</h2><p class="muted">账号连接是可选项，未连接上游不限制本地创作。</p></div></div><div class="settings-layout"><aside class="set-nav"><button data-set-nav="paths" aria-current="true">存放位置</button><button data-set-nav="agent">创意模型</button><button data-set-nav="asr">音频转写</button><button data-set-nav="budget">分析预算</button><button data-set-nav="account">上游账号</button><hr><button data-set-nav="doctor">诊断</button></aside><main>${settingsPane('paths', '归档生命周期与物理位置', '每个物理位置独立保留清单与回读状态。', `<div class="setrow"><div><strong>生命周期</strong><small>${esc(archive.lifecycle || 'active')}</small></div><span class="chip">${archive.locations?.length || 0} 个位置</span></div><button class="btn" id="save-location">登记位置</button>`)}${settingsPane('agent', '创意模型', '可配置 Codex、Claude、DeepSeek 或兼容 API；密钥仅用本机引用保存。', `<div class="history">${providers.length ? providers.map(provider => `<div><strong>${esc(provider.provider)} · ${esc(provider.model)}</strong><small>${esc(provider.capability?.reason_code || '未探测')}</small></div>`).join('') : '<p>尚未配置模型。</p>'}</div><button class="btn" id="add-provider">添加模型</button>`)}${settingsPane('asr', '音频转写', '默认使用阿里云在线转写。音频会发送给阿里云；请求失败后才尝试已安装的本机 FunASR。', '<span class="chip chip--ai">DashScope 默认</span>')} ${settingsPane('budget', '分析预算', '分析档位和预算由本机配置读取，耗尽后应显示明确状态而非静默降级。', budgetBody)} ${settingsPane('account', '上游中台账号', upstream.upstream_features_available ? '已连接上游身份。本地功能始终可用。' : '尚未连接上游。本地功能保持完整。', `<button class="btn" data-surface="login">${upstream.upstream_features_available ? '管理连接' : '连接上游'}</button>`)} ${settingsPane('doctor', '诊断', '诊断将区分“本机不支持”和“配置错误”，不会把不支持的上游能力误报为本地流水线故障。', doctorBody)}</main></div>`;
+  target.innerHTML = `<div class="screen-head"><div><p class="eyebrow">设置与诊断</p><h2>本机配置</h2><p class="muted">账号连接是可选项，未连接策划台不限制本地创作。</p></div></div><div class="settings-layout"><aside class="set-nav"><button data-set-nav="paths" aria-current="true">存放位置</button><button data-set-nav="agent">创意模型</button><button data-set-nav="asr">音频转写</button><button data-set-nav="budget">分析预算</button><button data-set-nav="account">策划台账号</button><hr><button data-set-nav="doctor">诊断</button></aside><main>${settingsPane('paths', '归档生命周期与物理位置', '每个物理位置独立保留清单与回读状态。', `<div class="setrow"><div><strong>生命周期</strong><small>${esc(archive.lifecycle || 'active')}</small></div><span class="chip">${archive.locations?.length || 0} 个位置</span></div><button class="btn" id="save-location">登记位置</button>`)}${settingsPane('agent', '创意模型', '可配置 Codex、Claude、DeepSeek 或兼容 API；密钥仅用本机引用保存。', `<div class="history">${providers.length ? providers.map(provider => `<div><strong>${esc(provider.provider)} · ${esc(provider.model)}</strong><small>${esc(provider.capability?.reason_code || '未探测')}</small></div>`).join('') : '<p>尚未配置模型。</p>'}</div><button class="btn" id="add-provider">添加模型</button>`)}${settingsPane('asr', '音频转写', '默认使用阿里云在线转写。音频会发送给阿里云；请求失败后才尝试已安装的本机 FunASR。', '<span class="chip chip--ai">DashScope 默认</span>')} ${settingsPane('budget', '分析预算', '分析档位和预算由本机配置读取，耗尽后应显示明确状态而非静默降级。', budgetBody)} ${settingsPane('account', '策划台账号', upstream.upstream_features_available ? '已连接策划台身份。本地功能始终可用。' : '尚未连接策划台。本地功能保持完整。', `<button class="btn" data-surface="login">${upstream.upstream_features_available ? '管理连接' : '连接策划台'}</button>`)} ${settingsPane('doctor', '诊断', '诊断将区分“本机不支持”和“配置错误”，不会把不支持的策划台能力误报为本地流水线故障。', doctorBody)}</main></div>`;
   target.querySelectorAll('[data-set-nav]').forEach(button => button.onclick = () => { const name = button.dataset.setNav; target.querySelectorAll('[data-set-pane]').forEach(pane => pane.hidden = pane.dataset.setPane !== name); target.querySelectorAll('[data-set-nav]').forEach(item => item.setAttribute('aria-current', String(item === button))); });
   target.querySelectorAll('[data-surface="login"]').forEach(button => button.onclick = () => openSurface('login'));
   target.querySelector('#copy-report').onclick = async () => { await navigator.clipboard?.writeText(JSON.stringify(state.diagnostics, null, 2)); notice('诊断报告已复制。'); };
@@ -263,30 +273,25 @@ function renderSettings() {
   target.querySelector('#save-location').onclick = () => notice('请填写受控的位置引用和媒体清单后登记。'); target.querySelector('#add-provider').onclick = () => notice('模型配置需要提供方、模型、端点和本机密钥引用。');
 }
 
-function render() { studio.render(); }
-function showScreen(name) { studio.go({view:name==='project'?'piece':name,...(name==='project'?{piece:state.project?.id}:{})}); }
+function render() { updateFrame(); studio?.render(); }
+function showScreen(name) {
+  if (name === 'project') location.hash = new URLSearchParams({view:'piece',piece:state.project.id});
+  else go(name);
+}
 function openSurface(name) { document.querySelectorAll('[data-surface-panel]').forEach(panel => panel.hidden = panel.dataset.surfacePanel !== name); if (name === 'cloud') renderCloud(); if (name === 'setup') renderWizard(); }
 function closeSurface() { document.querySelectorAll('[data-surface-panel]').forEach(panel => panel.hidden = true); }
-function renderWizard() { const copy = [['存放位置', '状态目录可重新进入；不要求上传原始媒体。'], ['运行环境', '检查本机工具链并给出可执行修复建议。'], ['剪辑器', '选择标准剪辑交接，或在本机条件满足时选择可编辑时间线。'], ['账号与设备', '连接上游是可选项；跳过不会关闭本地工作台。']][state.wizard - 1]; $('#wizard-panel').innerHTML = `<p class="eyebrow">第 ${state.wizard} 步</p><h2>${copy[0]}</h2><p>${copy[1]}</p>`; document.querySelectorAll('[data-wizard-step]').forEach(node => node.classList.toggle('active', Number(node.dataset.wizardStep) === state.wizard)); $('#wizard-prev').disabled = state.wizard === 1; $('#wizard-next').textContent = state.wizard === 4 ? '完成' : '下一步'; }
-function renderCloud() { const stateMap = { queued: '排队中', running: '处理中', completed: '已完成', failed: '失败', expired: '已过期', cancelled: '已取消' }; const tasks = state.upstreamTasks || []; $('#cloud-content').innerHTML = tasks.length ? tasks.map(task => `<article class="cloud-task"><span class="chip ${task.status === 'completed' ? 'chip--ok' : 'chip--warn'}">${stateMap[task.status]}</span><h2>${esc(task.title || task.taskId)}</h2><p>${esc(task.taskId)}</p></article>`).join('') : '<div class="cloud-task"><span class="chip">无任务</span><h2>当前没有可回读的上游任务</h2><p>本地创作功能保持可用。</p></div>'; }
-async function loadLibrary(category = '', tags = '') { try { const query = new URLSearchParams(); if (category) query.set('category', category); if (tags) query.append('tags', tags); const suffix = query.toString() ? `?${query}` : ''; const [assets, statistics] = await Promise.all([api(`/api/assets${suffix}`), api('/api/assets/statistics')]); state.assets = assets.assets || []; state.assetStatistics = statistics.statistics; state.assetError = ''; } catch (error) { state.assets = []; state.assetStatistics = null; state.assetError = error.message; } }
+function renderWizard() { const copy = [['存放位置', '状态目录可重新进入；不要求上传原始媒体。'], ['运行环境', '检查本机工具链并给出可执行修复建议。'], ['剪辑器', '选择标准剪辑交接，或在本机条件满足时选择可编辑时间线。'], ['账号与设备', '连接策划台是可选项；跳过不会关闭本地工作台。']][state.wizard - 1]; $('#wizard-panel').innerHTML = `<p class="eyebrow">第 ${state.wizard} 步</p><h2>${copy[0]}</h2><p>${copy[1]}</p>`; document.querySelectorAll('[data-wizard-step]').forEach(node => node.classList.toggle('active', Number(node.dataset.wizardStep) === state.wizard)); $('#wizard-prev').disabled = state.wizard === 1; $('#wizard-next').textContent = state.wizard === 4 ? '完成' : '下一步'; }
+function renderCloud() { const stateMap = { queued: '排队中', running: '处理中', completed: '已完成', failed: '失败', expired: '已过期', cancelled: '已取消' }; const tasks = state.upstreamTasks;
+  if (state.taskError || !Array.isArray(tasks)) {
+    $('#cloud-content').innerHTML = stateBlock('upstream');
+    return;
+  }
+  $('#cloud-content').innerHTML = tasks.length ? tasks.map(task => `<article class="cloud-task"><span class="chip ${task.status === 'completed' ? 'chip--ok' : 'chip--warn'}">${stateMap[task.status] || '状态未知'}</span><h2>${esc(task.title || '策划台任务')}</h2></article>`).join('') : '<div class="cloud-task"><span class="chip">无任务</span><h2>当前没有可回读的策划台任务</h2><p>本地创作功能保持可用。</p></div>'; }
+async function loadLibrary(category = '', tags = '') { try { const query = new URLSearchParams(); if (category) query.set('category', category); if (tags) query.append('tags', tags); const suffix = query.toString() ? `?${query}` : ''; const [assets, statistics] = await Promise.all([api(`/api/assets${suffix}`), api('/api/assets/statistics')]); if (!Array.isArray(assets.assets)) throw new Error('素材没读到'); state.assets = assets.assets; state.assetStatistics = statistics.statistics; state.assetError = ''; } catch (error) { state.assetError = error.message; } }
 async function loadInboxPlan() { if (!state.project?.id) { state.inboxPlan = null; state.inboxPlanError = '先选择并连接一个项目，才能读取它的媒体清单。'; return; } try { const response = await api(`/api/projects/${encodeURIComponent(state.project.id)}/inbox-plan`, { method: 'POST', body: {} }); state.inboxPlan = response.plan; state.inboxPlanError = ''; } catch (error) { state.inboxPlan = null; state.inboxPlanError = error.message; } }
 async function loadDeleteRecommendations() { state.deleteResultError = ''; if (!state.project?.id) { state.deleteCandidates = []; state.selectedDeleteNumbers = []; state.deleteError = '先选择并连接一个项目，才能读取删除建议。'; return; } try { const response = await api(`/api/projects/${encodeURIComponent(state.project.id)}/media-delete/recommendations`, { method: 'POST', body: {} }); state.deleteCandidates = response.candidates || []; state.selectedDeleteNumbers = []; state.deleteError = ''; } catch (error) { state.deleteCandidates = []; state.selectedDeleteNumbers = []; state.deleteError = error.message; } }
 async function selectProject(id) { try { const response = await api(`/api/projects/${encodeURIComponent(id)}`); state.project = response.project; state.videoHandoff = response.videoHandoff || null; await Promise.all([loadInboxPlan(), loadDeleteRecommendations()]); showScreen('project'); renderProject(); } catch (error) { notice(error.message, true); } }
-function openProjectDialog() { $('#project-dialog').showModal(); }
-async function bootstrap() {
- try {
-  const response=await api('/api/bootstrap');state.csrf=response.csrfToken;state.projects=response.projects||[];
-  const results=await Promise.allSettled([api('/api/settings'),api('/api/diagnostics'),api('/api/settings/analysis-budget'),api('/api/setup/state'),api('/api/upstream/tasks'),loadLibrary()]);
-  const fields=['settings','diagnostics','analysisBudget','setup','upstreamTasks'];
-  results.slice(0,5).forEach((r,i)=>{if(r.status==='fulfilled')state[fields[i]]=r.value[i===4?'tasks':fields[i]];else if(i===0)state.settingsError=r.reason.message;else notice(r.reason.message,true);});
-  const order=['storage_location','runtime_environment','editor','account_device'];state.wizard=Math.max(1,order.indexOf(state.setup?.current_step)+1);
-  await studio.start();
- }catch(error){notice(error.message,true);}
-}
-const studio=createStudio({state,api,notice,openProjectDialog,openSurface,renderProject,renderInbox,loadLibrary,loadInboxPlan,loadDeleteRecommendations,mountProjectSelections});
-
-
+function openProjectDialog() { openDialog($('#project-dialog')); }
 document.querySelectorAll('[data-surface]').forEach(button => button.onclick = () => openSurface(button.dataset.surface));
 document.querySelectorAll('[data-close-surface]').forEach(button => button.onclick = closeSurface);
 document.querySelectorAll('[data-cancel-project]').forEach(b=>b.onclick=()=>$('#project-dialog').close());
@@ -295,8 +300,220 @@ const projectForm = $('#project-form');
 const pairForm = $('#pair-form');
 bindFormLimits(projectForm);
 bindFormLimits(pairForm);
-projectForm.onsubmit = async event => { event.preventDefault(); if (anyOver(event.currentTarget)) return; try { const value = Object.fromEntries(new FormData(event.currentTarget)); const response = await api('/api/projects', { method: 'POST', body: value }); state.projects.unshift(response.project); state.project = response.project; $('#project-dialog').close(); await studio.refreshCatalog(); showScreen('project'); } catch (error) { notice(error.message, true); } };
-pairForm.onsubmit = async event => { event.preventDefault(); if (anyOver(event.currentTarget)) return; try { const value = Object.fromEntries(new FormData(event.currentTarget)); const response = await api('/api/settings/upstream/pair', { method: 'POST', body: value }); state.settings = { ...state.settings, upstream: response.upstream }; closeSurface(); render(); notice(response.upstream.upstream_features_available ? '已连接上游。' : '上游当前不可用，本地工作台仍可使用。'); } catch (error) { notice(error.message, true); } };
-$('#logout-upstream').onclick = async () => { try { const response = await api('/api/settings/upstream/logout', { method: 'POST', body: {} }); state.settings = { ...state.settings, upstream: response.upstream }; closeSurface(); render(); notice('已解除配对，本地功能保持可用。'); } catch (error) { notice(error.message, true); } };
+projectForm.onsubmit = async event => { event.preventDefault(); if (anyOver(event.currentTarget)) return; try { const value = Object.fromEntries(new FormData(event.currentTarget)); const response = await api('/api/projects', { method: 'POST', body: value }); state.projects.unshift(response.project); state.project = response.project; $('#project-dialog').close(); await studio?.refreshCatalog(); showScreen('project'); } catch (error) { notice(error.message, true); } };
+pairForm.onsubmit = async event => { event.preventDefault(); if (anyOver(event.currentTarget)) return; try { const value = Object.fromEntries(new FormData(event.currentTarget)); const response = await api('/api/settings/upstream/pair', { method: 'POST', body: value }); state.settings = { ...state.settings, upstream: response.upstream }; state.settingsError = ''; state.agent = null; closeSurface(); render(); notice(response.upstream.upstream_features_available ? '已连接策划台。' : '策划台当前不可用，本地工作台仍可使用。'); } catch (error) { notice(error.message, true); } };
+$('#logout-upstream').onclick = async () => { try { const response = await api('/api/settings/upstream/logout', { method: 'POST', body: {} }); state.settings = { ...state.settings, upstream: response.upstream }; state.settingsError = ''; state.agent = null; closeSurface(); render(); notice('已解除配对，本地功能保持可用。'); } catch (error) { notice(error.message, true); } };
 $('#wizard-prev').onclick = () => { state.wizard = Math.max(1, state.wizard - 1); renderWizard(); }; $('#wizard-next').onclick = async () => { try { if (!state.setup?.current_step) { closeSurface(); return; } const accountOptional = state.setup.current_step === 'account_device' && !state.settings?.upstream?.upstream_features_available; const response = await api('/api/setup/state', { method: 'POST', body: { expectedRevision: state.setup.revision, step: state.setup.current_step, status: accountOptional ? 'skipped' : 'ready', ...(accountOptional ? { reasonCode: 'user_skipped' } : {}) } }); state.setup = response.setup; const setupOrder = ['storage_location', 'runtime_environment', 'editor', 'account_device']; state.wizard = Math.max(1, setupOrder.indexOf(state.setup.current_step) + 1); if (state.setup.completed) { closeSurface(); notice('本机向导已完成。'); } else renderWizard(); } catch (error) { notice(error.message, true); } };
+
+let studio;
+let activePage;
+const account = $('.acct');
+const statusRegion = $('#desk-status');
+const offlineBanner = $('#offline');
+const nav = [...document.querySelectorAll('.nav [data-nav]')];
+
+let reconnect;
+function offline(error) {
+  if (!reconnect) reconnect = setInterval(async () => {
+    try {
+      const session = await request('/api/bootstrap',{timeout:3000});
+      if (!activePage) return bootstrap();
+      configureDesk(session.csrfToken,state.operations);
+      state.csrf = session.csrfToken;
+      recover();
+      if (activePage.state === 'offline') navigate();
+    } catch (failure) {
+      if (failure.state !== 'offline' && failure.state !== 'timeout') notice(failure.message,true);
+    }
+  },5000);
+  offlineBanner.textContent = error.message;
+  offlineBanner.hidden = false;
+  for (const button of document.querySelectorAll('button:enabled')) {
+    button.dataset.offline = '';
+    button.disabled = true;
+  }
+}
+function recover() {
+  clearInterval(reconnect);
+  reconnect = null;
+  offlineBanner.hidden = true;
+  for (const button of document.querySelectorAll('[data-offline]')) {
+    delete button.dataset.offline;
+    button.disabled = false;
+  }
+}
+
+function updateFrame({askCount, needsAttention} = {}) {
+  const upstream = state.settings?.upstream;
+  const connected = state.settingsError ? undefined : state.agent?.online ?? upstream?.upstream_features_available;
+  const paused = state.agent?.running === false;
+  const name = upstream?.accountLabel || '策划台';
+  account.hidden = false;
+  account.dataset.designId = connected ? 'frame-desk' : 'frame-desk-off';
+  account.classList.toggle('off', !connected);
+  $('[data-deskstate]').textContent = connected ? '策划台已连上' :
+    connected === false ? '没连上' : '无法读取本机记录';
+  $('[data-deskline]').textContent = connected ? (paused ? '已暂停' : '在等新稿') :
+    connected === false ? '点这里重连' : '再试一次';
+  $('[data-account]').textContent = name;
+  $('.acct .av').textContent = name.slice(0,1);
+  $('[data-agent="stop"]').disabled = paused || !state.operations.some(item => item.op==='agent.stop');
+  const issues = diagnosticGroups(state.diagnostics?.checks || [],state.pieces || []).issues;
+  $('#desk-todo').hidden = !(needsAttention ?? (issues.length || state.settingsError ||
+    state.musicSettings?.egress?.state !== 'configured'));
+  if (Number.isInteger(askCount)) {
+    $('#home-count').textContent = askCount;
+    $('#home-count').hidden = !askCount;
+  }
+}
+
+account.querySelector('summary').onclick = event => {
+  if (account.classList.contains('off')) {
+    event.preventDefault();
+    if (!state.settingsError && (state.settings?.upstream || state.agent)) openSurface('login');
+    else refreshAccount();
+  }
+};
+document.addEventListener('click', event => {
+  if (!account.contains(event.target)) account.open = false;
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && account.open) {
+    account.open = false;
+    account.querySelector('summary').focus();
+  }
+});
+async function refreshAccount() {
+  try {
+    const settings = (await api('/api/settings')).settings;
+    if (typeof settings?.upstream?.upstream_features_available !== 'boolean') throw new Error('无法读取本机记录');
+    state.settings = settings;
+    state.settingsError = '';
+    if (state.operations.some(item => item.op === 'agent.show')) state.agent = (await run('agent.show')).data;
+  } catch (error) {
+    state.settingsError = error.message;
+    notice(error.message,true);
+  }
+  updateFrame();
+}
+account.querySelector('.account-menu').onclick = async event => {
+  const action = event.target.closest('button')?.dataset.agent;
+  if (!action) return;
+  account.open = false;
+  account.querySelector('summary').focus();
+  if (action === 'logout') {
+    state.agent = null;
+    return $('#logout-upstream').click();
+  }
+  if (!state.operations.some(item => item.op === 'agent.' + action)) return openSurface('cloud');
+  try {
+    await run('agent.' + action);
+    await refreshAccount();
+  } catch (error) { notice(error.message,true); }
+};
+
+function routeFromLocation() {
+  const hash = location.hash.slice(1);
+  const params = Object.fromEntries(new URLSearchParams(hash));
+  if (params.view) return params;
+  if (location.pathname.startsWith('/app/project/')) {
+    return {view:'piece',piece:decodeURIComponent(location.pathname.slice(13))};
+  }
+  const path = location.pathname.slice(5);
+  return {view:hash || (['inbox','library','settings'].includes(path) ? path : 'home')};
+}
+
+async function legacy(route) {
+  $('#desk-page').hidden = true;
+  $('.topbar').hidden = false;
+  const {view,projectId} = route;
+  if (['files','mend','shots','cut','edit','film','script','board','plan','relay','direct'].includes(view)) {
+    const ptab = ['script','board','plan'].includes(view) ? 'script' : ['direct','relay'].includes(view) ? 'direct' : 'vlog';
+    route = projectId ? {view:'piece',piece:projectId,ptab,...(view==='cut'?{step:'cut'}:{})} : {view:'projects'};
+  }
+  const hash = new URLSearchParams(route).toString();
+  if (location.hash.slice(1) !== hash) history.replaceState(null,'','#'+hash);
+  if (!studio) {
+    studio = createStudio({state,api,notice,openProjectDialog,openSurface,renderProject,renderInbox,
+      loadLibrary,loadInboxPlan,loadDeleteRecommendations,mountProjectSelections});
+    bindNavigation();
+  }
+  if (!state.legacyStarted) {
+    await studio.start();
+    state.legacyStarted = true;
+  } else studio.go(route);
+  updateFrame();
+}
+
+function showFailure(error, retry) {
+  if (error.state === 'offline') return offline(error);
+  statusRegion.innerHTML = stateBlock(error.state || 'error');
+  const button = statusRegion.querySelector('button');
+  if (button) button.onclick = error.state==='denied' ? () => go('settings') : retry;
+}
+
+function navigate(event) {
+  // The legacy renderer also listens for hashchange. Only one renderer owns a route.
+  event?.stopImmediatePropagation();
+  activePage?.dispose();
+  const route = routeFromLocation();
+  const screen = route.view;
+  const projectId = route.projectId ?? route.piece;
+  const project = state.projects.find(item => item.id === projectId);
+  const current = ['home','inbox','library','music','settings'].includes(screen) ? screen : 'projects';
+  for (const button of nav) button.setAttribute('aria-current',button.dataset.nav===current?'page':'false');
+  const root = $('#desk-page').cloneNode(false);
+  $('#desk-page').replaceWith(root);
+  activePage = mountPage(screen, {
+    root, status:statusRegion, projectId, project, revision:project?.revision,
+    jobId:route.jobId, draftKey:route.draftKey, tab:route.tab, updateFrame,
+    fallback:() => legacy(route), onFailure:error => showFailure(error, navigate),
+    activate() {
+      // Old views own private timers and a global router with no dispose method.
+      // A document boundary releases them when returning to a modular screen.
+      if (studio) { location.reload(); return false; }
+      $('.topbar').hidden = true;
+      $('#review-screen').hidden = true;
+      root.hidden = false;
+      return true;
+    },
+  });
+}
+function bindNavigation() {
+  for (const button of nav) button.onclick = () => go(button.dataset.nav);
+}
+
+async function bootstrap() {
+  statusRegion.replaceChildren();
+  const stopLoading = delayedLoading(statusRegion,new AbortController().signal);
+  try {
+    // launch_studio exchanges the one-time link for a same-origin HttpOnly cookie.
+    const [session, catalog] = await Promise.all([request('/api/bootstrap'),request('/api/desk/catalog')]);
+    configureDesk(session.csrfToken,catalog.operations);
+    if (!Array.isArray(session.projects)) throw new Error();
+    state.csrf = session.csrfToken;
+    state.projects = session.projects;
+    state.operations = catalog.operations;
+    recover();
+    bindNavigation();
+    window.addEventListener('hashchange',navigate,true);
+    const results = await Promise.allSettled([refreshAccount(),api('/api/diagnostics'),
+      api('/api/settings/analysis-budget'),api('/api/setup/state'),api('/api/upstream/tasks'),
+      api('/api/review/music-settings')]);
+    for (const [index,field] of [[2,'analysisBudget'],[3,'setup'],[4,'tasks']]) {
+      const result = results[index];
+      if (field==='tasks') state.taskError = result.status==='rejected';
+      if (result.status==='fulfilled') state[field==='tasks'?'upstreamTasks':field] = result.value[field];
+      else notice(result.reason.message,true);
+    }
+    const order = ['storage_location','runtime_environment','editor','account_device'];
+    state.wizard = Math.max(1,order.indexOf(state.setup?.current_step)+1);
+    updateFrame();
+    stopLoading();
+    navigate();
+  } catch (error) {
+    stopLoading();
+    showFailure(error, bootstrap);
+  }
+}
 bootstrap();

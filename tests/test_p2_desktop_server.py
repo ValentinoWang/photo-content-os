@@ -96,7 +96,7 @@ class DesktopServerTests(unittest.TestCase):
             html = response.read().decode("utf-8")
         with urllib.request.urlopen(self.base + "/app.js") as response:
             app = response.read().decode("utf-8")
-        self.assertIn("Photo Content OS Studio", html)
+        self.assertIn("制作台", html)
         self.assertIn('data-screen="project"', html)
         self.assertIn("发布与复盘", app)
 

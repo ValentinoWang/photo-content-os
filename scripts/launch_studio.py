@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
+import subprocess
 import sys
-import webbrowser
 from pathlib import Path
 
 SYSTEM_ROOT = Path(__file__).resolve().parent.parent
@@ -23,9 +24,25 @@ LOGGER = logging.getLogger(__name__)
 _BOOTSTRAP = b"""<!doctype html><meta charset="utf-8"><script>
 const ticket = location.hash.slice(1);
 history.replaceState(null, "", location.pathname);
-fetch(location.pathname, {method: "POST", body: ticket})
+fetch(location.pathname, {method: "POST", referrerPolicy: "same-origin", body: ticket})
   .then(() => location.replace("/"));
 </script>"""
+
+
+def _open_local(link):
+    """Dispatch via the desktop shell. Never put a bearer URL in argv."""
+    if sys.platform == "win32":
+        os.startfile(link)
+    elif sys.platform == "darwin":
+        # The URL consists solely of the checked loopback origin and a URL-safe ticket.
+        try:
+            subprocess.run(["/usr/bin/osascript", "-"], input=f'open location "{link}"',
+                           text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=True, timeout=5)
+        except subprocess.SubprocessError:
+            raise RuntimeError("无法打开本机浏览器。") from None
+    else:
+        raise OSError("当前系统无法安全打开浏览器。")
 
 
 def _session_handler(base, sessions):
@@ -52,6 +69,16 @@ def _session_handler(base, sessions):
             self._reply(200, _BOOTSTRAP)
 
         def do_POST(self):  # noqa: N802
+            if self.path == "/_studio/open":
+                self.close_connection = True
+                if (self.headers.get("Host") != sessions.host
+                        or self.headers.get("Origin") != sessions.origin):
+                    return self._reply(403)
+                try:
+                    sessions.open_browser(_open_local)
+                except DeskError as exc:
+                    return self._reply(exc.status)
+                return self._reply(204)
             if self.path != "/_studio/session":
                 return super().do_POST()
             self.close_connection = True
@@ -84,13 +111,17 @@ def main() -> int:
         sessions = issue_session(args.state_dir, url)
         LOGGER.info("Photo Content OS Studio ready at %s", url)
         print(f"Photo Content OS Studio: {url}")
+        print(f"Local state: {args.state_dir}")
 
     server = serve(state_dir=args.state_dir, host=args.host, port=args.port, on_ready=ready, prepare_caches=True)
     try:
         server.desk_sessions = sessions
         server.RequestHandlerClass = _session_handler(server.RequestHandlerClass, sessions)
         if not args.no_browser:
-            webbrowser.open(sessions.link)
+            try:
+                sessions.open_browser(_open_local)
+            except DeskError as exc:
+                LOGGER.warning("%s", exc)
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         print("\nStudio stopped.")

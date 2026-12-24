@@ -25,8 +25,10 @@ from pathlib import Path
 from typing import Any
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
+# Shared modules import scripts/constants.py by its top-level name.
+if str(_SCRIPTS_DIR) in sys.path:
+    sys.path.remove(str(_SCRIPTS_DIR))
+sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from atomic_write import atomic_write_text, atomic_write_stream
 from edl_contract import AUDIO_CLIP_FIELDS, EDLContractError, normalise_edl  # noqa: E402
@@ -55,36 +57,20 @@ if __package__:
         CONTIGUOUS_LAYER,
     )
 else:
-    try:
-        from scripts.edit_backends.constants import (
-            SPEC_VERSION,
-            BACKEND,
-            MANIFEST_TYPE,
-            RESULT_TYPE,
-            VALIDATION_TYPE,
-            TIMING_TOLERANCE,
-            CSV_FIELDS,
-            AUDIO_CSV_FIELDS,
-            LEGACY_CSV_FIELDS,
-            LAYER_STACK,
-            DEFAULT_LAYER,
-            CONTIGUOUS_LAYER,
-        )
-    except ImportError:
-        from constants import (
-            SPEC_VERSION,
-            BACKEND,
-            MANIFEST_TYPE,
-            RESULT_TYPE,
-            VALIDATION_TYPE,
-            TIMING_TOLERANCE,
-            CSV_FIELDS,
-            AUDIO_CSV_FIELDS,
-            LEGACY_CSV_FIELDS,
-            LAYER_STACK,
-            DEFAULT_LAYER,
-            CONTIGUOUS_LAYER,
-        )
+    from edit_backends.constants import (
+        SPEC_VERSION,
+        BACKEND,
+        MANIFEST_TYPE,
+        RESULT_TYPE,
+        VALIDATION_TYPE,
+        TIMING_TOLERANCE,
+        CSV_FIELDS,
+        AUDIO_CSV_FIELDS,
+        LEGACY_CSV_FIELDS,
+        LAYER_STACK,
+        DEFAULT_LAYER,
+        CONTIGUOUS_LAYER,
+    )
 CSV_FIELDS += AUDIO_CSV_FIELDS
 
 # Composition stack, bottom first.  Rows are grouped in this order so a reader

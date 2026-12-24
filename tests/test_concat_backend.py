@@ -1,4 +1,5 @@
 """Concat contract tests with a real stdio child and synthetic tool responses."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import sys
 import time
 
 import pytest
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from edit_backends.editors.concat_mcp import ConcatMCP
@@ -401,3 +403,322 @@ def test_caption_merge_gap_and_duration_boundaries(tmp_path, monkeypatch):
         (3.567, 4.0, "两帧间隔不合并。"),
         (5.1, 5.4, "刚好零点三秒留。"),
     ]
+
+
+def test_build_refuses_missing_source_and_unpinned_inputs(tmp_path):
+    from edit_backends.editors import concat_build as build
+
+    checkout = tmp_path / "source"
+    root = tmp_path / "build"
+    digest = hashlib.sha256(Path(build.__file__).with_name("concat-0.2.14.patch").read_bytes()).hexdigest()
+    assert digest == build.PATCH_DIGEST
+    assert build.COMMIT == "ef21b1520bb72fd49f6db26191f80784f0ab491f"
+    for tag, patch, reason in [
+        ("v0.2.13", digest, "tag"), ("v0.2.14", "0" * 64, "patch_digest"),
+        ("v0.2.14", digest, "source_missing"),
+    ]:
+        with pytest.raises(BackendError, match=f"^build_failed:{reason}$"):
+            build.build_concat(checkout, tag, patch, root)
+    checkout.mkdir()
+    with pytest.raises(BackendError, match="build_failed:overlap"):
+        build.build_concat(checkout, "v0.2.14", digest, checkout / "out")
+    assert not root.exists() and not list(checkout.iterdir())
+
+
+def test_build_patches_only_the_pinned_copy(tmp_path, monkeypatch):
+    from edit_backends.editors import concat_build as build
+
+    checkout = tmp_path / "source"
+    checkout.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=checkout, check=True, timeout=15,
+                              capture_output=True, text=True).stdout.strip()
+
+    git("init")
+    original = checkout / "example"
+    original.write_text("before\n")
+    git("add", "example")
+    git("-c", "user.name=fixture", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture")
+    git("tag", "v0.2.14")
+    original.write_text("after\n")
+    patch = tmp_path / "fixture.patch"
+    patch.write_text(git("diff") + "\n")
+    original.write_text("local edits\n")
+    digest = hashlib.sha256(patch.read_bytes()).hexdigest()
+    monkeypatch.setattr(build, "PATCH", patch)
+    monkeypatch.setattr(build, "PATCH_DIGEST", digest)
+    with pytest.raises(BackendError, match="build_failed:commit"):
+        build.build_concat(checkout, "v0.2.14", digest, tmp_path / "wrong")
+    monkeypatch.setattr(build, "COMMIT", git("rev-parse", "HEAD"))
+    root = tmp_path / "build"
+
+    def compile_copy(source, app):
+        assert source.is_relative_to(root) and app.is_relative_to(root)
+        assert (source / "example").read_text() == "after\n"
+        raise subprocess.CalledProcessError(101, "cargo")
+
+    monkeypatch.setattr(build, "_compile", compile_copy)
+    with pytest.raises(BackendError, match="build_failed:compile") as failure:
+        build.build_concat(checkout, "v0.2.14", digest, root)
+    assert failure.value.__cause__.returncode == 101
+
+    def compile_fixture(source, app):
+        assert (source / "example").read_text() == "after\n"
+        binary = app / "Contents/MacOS/concat"
+        (binary.parent / "portable").mkdir(parents=True)
+        binary.write_text(f"#!{sys.executable}\n" + BUILD_SERVER)
+        binary.chmod(0o755)
+
+    monkeypatch.setattr(build, "_compile", compile_fixture)
+    monkeypatch.setattr(build, "_architectures", lambda path: ["arm64"])
+    proof = build.build_concat(checkout, "v0.2.14", digest, root)
+    assert proof["commit"] == git("rev-parse", "HEAD")
+    assert proof["patchDigest"] == digest
+    assert proof == build.verify_build(Path(proof["app"]))
+    assert original.read_text() == "local edits\n"
+    assert git("status", "--porcelain") == "M example"
+
+    # The public branch must be reproducible from the tag, even with a dirty source.
+    heads = []
+    for name in ("one", "two"):
+        dest = tmp_path / name
+        heads.append(build.prepare_studio_branch(checkout, dest))
+        assert git("-C", str(dest), "branch", "--show-current") == "studio/v0.2.14"
+        assert git("-C", str(dest), "rev-parse", "--is-shallow-repository") == "true"
+        assert git("-C", str(dest), "rev-parse", "HEAD^") == build.COMMIT
+        assert git("-C", str(dest), "rev-parse", "HEAD") == heads[-1]
+        assert git("-C", str(dest), "log", "-1", "--format=%ae %ce").count("@users.noreply.github.com") == 2
+        assert (dest / "example").read_text() == "after\n"
+        assert (dest / ".github/workflows/studio-build.yml").read_bytes() == build.WORKFLOW.read_bytes()
+    assert heads[0] == heads[1] and original.read_text() == "local edits\n"
+    with pytest.raises(BackendError, match="build_failed:destination"):
+        build.prepare_studio_branch(checkout, dest)
+
+
+def test_studio_workflow_and_local_compiler_split(tmp_path, monkeypatch):
+    from edit_backends.editors import concat_build as build
+
+    workflow = yaml.load(build.WORKFLOW.read_bytes(), Loader=yaml.BaseLoader)
+    assert workflow["on"] == {"push": {"branches": ["studio/**"]}}
+    assert workflow["permissions"] == {"contents": "read"}
+    job, = workflow["jobs"].values()
+    assert job["runs-on"] == "macos-15"
+    commands = [step["run"] for step in job["steps"] if "run" in step]
+    for command in commands:
+        subprocess.run(["bash", "-n", "-c", command], check=True, timeout=5)
+    script = "\n".join(commands)
+    assert script.index("studio_return_binds_each_export_to_one_ticket") < script.index("cargo build")
+    assert build.PATCH_DIGEST in script and build.COMMIT in script
+    assert job["steps"][-1]["with"]["name"] == build.ARTIFACT
+    assert all(len(step["uses"].split("@")[1]) == 40 for step in job["steps"] if "uses" in step)
+
+    def fake_cargo(*args, **kwargs):
+        assert args[:2] == ("cargo", "build")
+        binary = tmp_path / "target/debug/concat"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"fixture")
+
+    monkeypatch.setattr(build.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(build.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(build, "_run", fake_cargo)
+    build._compile(tmp_path, tmp_path / "Concat.app")
+    assert (tmp_path / "Concat.app/Contents/MacOS/concat").read_bytes() == b"fixture"
+
+
+def test_fetch_build_only_runs_the_verified_studio_artifact(tmp_path, monkeypatch):
+    from edit_backends.editors import concat_build as build
+
+    artifact = tmp_path / "artifact"
+    binary = artifact / "Concat.app/Contents/MacOS/concat"
+    binary.parent.mkdir(parents=True)
+    binary.write_text(f"#!{sys.executable}\n" + BUILD_SERVER)
+    binary.chmod(0o644)
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    receipt = {"commit": build.STUDIO_COMMIT, "patchDigest": build.PATCH_DIGEST,
+               "binaryDigest": digest, "runId": 314}
+    run = {"databaseId": 314, "status": "completed", "conclusion": "success",
+           "headSha": build.STUDIO_COMMIT, "headBranch": "studio/v0.2.14",
+           "event": "push", "workflowName": "Studio macOS arm64"}
+    metadata = tmp_path / "run.json"
+    gh = tmp_path / "gh"
+    gh.write_text(f"#!{sys.executable}\n" + r"""
+import os, shutil, sys
+from pathlib import Path
+args = sys.argv[1:]
+base = Path(__file__).parent
+assert args[0] == "run" and args[2] == "314"
+assert args[args.index("--repo")+1] == "ValentinoWang/Concat"
+if args[1] == "view":
+    print((base / "run.json").read_text())
+else:
+    assert args[1] == "download" and args[args.index("--name")+1] == "Concat-macos-arm64"
+    (base / "requested").touch()
+    if os.getenv("DOWNLOAD_FAIL"):
+        sys.exit(1)
+    shutil.copytree(base / "artifact", args[args.index("--dir")+1], dirs_exist_ok=True)
+""")
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    root = tmp_path / "downloads"
+
+    def rejected(reason):
+        with pytest.raises(BackendError, match=f"^build_failed:{reason}$"):
+            build.fetch_build(314, root)
+
+    with pytest.raises(BackendError, match="build_failed:run_id"):
+        build.fetch_build("--help", root)
+    rejected("run_unavailable")
+    metadata.write_text("broken")
+    rejected("run_unreadable")
+    for changes, reason in [
+        ({"status": "in_progress", "conclusion": None}, "run_pending"),
+        ({"conclusion": "failure"}, "run_failed"),
+        ({"status": "unknown"}, "run_unreadable"),
+        ({"headBranch": "main"}, "run_mismatch"),
+        ({"headSha": build.COMMIT}, "run_mismatch"),
+        ({"databaseId": 315}, "run_mismatch"),
+        ({"workflowName": "Other"}, "run_mismatch"),
+    ]:
+        metadata.write_text(json.dumps({**run, **changes}))
+        rejected(reason)
+    assert not (tmp_path / "requested").exists()
+    metadata.write_text(json.dumps(run))
+    monkeypatch.setenv("DOWNLOAD_FAIL", "1")
+    rejected("download")
+    monkeypatch.delenv("DOWNLOAD_FAIL")
+    rejected("receipt_missing")
+    manifest = artifact / "build.json"
+    manifest.write_text("broken")
+    rejected("receipt_unreadable")
+    for key, bad in [("commit", build.COMMIT), ("patchDigest", "a" * 64),
+                     ("binaryDigest", "b" * 64), ("runId", 315)]:
+        manifest.write_text(json.dumps({**receipt, key: bad}))
+        rejected("artifact_mismatch")
+    manifest.write_text(json.dumps(receipt))
+    monkeypatch.setattr(build, "_architectures", lambda path: ["arm64"])
+    monkeypatch.setenv("BUILD_DEFECT", "stale")
+    with pytest.raises(BackendError, match="missing_capability:relink_readback"):
+        build.fetch_build("314", root)
+    monkeypatch.delenv("BUILD_DEFECT")
+    assert not list(root.iterdir())
+    result = build.fetch_build("314", root)
+    app = Path(result["app"])
+    assert app.is_relative_to(root) and (app / "Contents/MacOS/portable").is_dir()
+    assert result == build.verify_build(app)
+    assert all(result[key] == value for key, value in receipt.items())
+    assert "project.snapshot" in result["capabilities"]
+    (app / "Contents/MacOS/concat").write_bytes(b"changed")
+    with pytest.raises(BackendError, match="build_failed:artifact_mismatch"):
+        build.verify_build(app)
+
+
+def test_verify_build_probes_the_compiled_executable(fake_app, tmp_path, monkeypatch):
+    from edit_backends.editors import concat_build as build
+
+    binary = fake_app / "Contents/MacOS/concat"
+    binary.write_text(f"#!{sys.executable}\n" + BUILD_SERVER)
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    with pytest.raises(BackendError, match="build_failed:provenance"):
+        build.verify_build(fake_app)
+    (fake_app / "Contents/MacOS/portable").mkdir()
+    (fake_app / "Contents/build.json").write_text(json.dumps({
+        "commit": build.COMMIT, "patchDigest": build.PATCH_DIGEST, "binaryDigest": digest,
+    }))
+    monkeypatch.setattr(build, "_architectures", lambda path: ["x86_64"])
+    with pytest.raises(BackendError, match="build_failed:architecture"):
+        build.verify_build(fake_app)
+    monkeypatch.setattr(build, "_architectures", lambda path: ["arm64"])
+    for defect, expected in (
+        ("version", "build_failed:version"),
+        ("schema", "missing_capability:project.snapshot"),
+        ("readonly", "missing_capability:timeline_read"),
+        ("media_relink", "missing_capability:media_relink"),
+        ("stale", "missing_capability:relink_readback"),
+        ("empty", "missing_capability:caption_readback"),
+        ("write", "missing_capability:readonly"),
+    ):
+        monkeypatch.setenv("BUILD_DEFECT", defect)
+        with pytest.raises(BackendError, match=expected):
+            build.verify_build(fake_app)
+    monkeypatch.delenv("BUILD_DEFECT")
+    result = build.verify_build(fake_app)
+    assert result["commit"] == build.COMMIT
+    assert result["binaryDigest"] == digest
+    assert {"captions_import_srt", "media_relink", "project.snapshot", "timeline_read"} <= set(result["capabilities"])
+    assert not list(tmp_path.rglob("*.srt"))
+    binary.write_text("changed")
+    with pytest.raises(BackendError, match="build_failed:provenance"):
+        build.verify_build(fake_app)
+
+
+BUILD_SERVER = r'''
+import json
+import os
+from pathlib import Path
+import sys
+
+defect = os.environ.get("BUILD_DEFECT")
+if sys.argv[1:] == ["--version"]:
+    print("concat 0.2.13" if defect == "version" else "concat 0.2.14")
+    sys.exit()
+if sys.argv[1:] == ["--schema"]:
+    replies = {"project.get": {"$ref": "#/$defs/EditorView"}}
+    if defect != "schema":
+        replies["project.snapshot"] = replies["project.get"]
+    print(json.dumps({"concat": "0.2.14", "replies": replies}))
+    sys.exit()
+assert sys.argv[1:] == ["--mcp", "headless"]
+root = Path(os.environ["CONCAT_MCP_ROOTS"])
+closed = False
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg["method"]
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}}
+    elif method == "tools/list":
+        props = {"path": {"type": "string"}, "file": {}, "clipId": {}, "style": {}, "captions": {}}
+        if defect != "readonly":
+            props["readonly"] = {"type": "boolean"}
+        result = {"tools": [{"name": name, "inputSchema": {"properties": props}} for name in
+                  ("timeline_read", "title_add", "captions_add", "captions_import_srt", "media_relink")
+                  if name != defect]}
+    else:
+        name, args = msg["params"]["name"], msg["params"]["arguments"]
+        data = {}
+        if name == "project_create":
+            project = Path(args["location"]) / args["name"]
+            assert project.parent == root
+            project.mkdir()
+            data = {"timeline": {"tracks": [{"id": "t"}]}}
+        elif name == "media_import":
+            source = args["file"]
+            assert Path(source).is_file()
+            data = {"createdId": "m1"}
+        elif name == "clip_add":
+            assert args["mediaId"] == "m1"
+            data = {"createdId": "c1"}
+        elif name == "media_relink":
+            assert args["clipId"] == "c1" and Path(args["file"]).is_file()
+            target = source if defect == "stale" else args["file"]
+        elif name == "captions_import_srt":
+            caption = Path(args["file"]).read_text().strip().splitlines()[-1]
+        elif name == "project_save":
+            (project / "concat.json").write_text("{}")
+            (project / "project.concat").write_text("{}")
+        elif name == "project_close":
+            closed = True
+        elif name == "timeline_read":
+            assert closed and args["readonly"] is True and Path(args["path"]) == project
+            if defect == "write":
+                (project / "project.concat").write_text("changed")
+            data = {"timeline": {"clips": [{"id": "c1", "media": "m2"},
+                                           {"text": "" if defect == "empty" else caption}]},
+                    "media": [{"id": "m2", "path": target}]}
+        else:
+            raise AssertionError(name)
+        result = {"structuredContent": data}
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+'''
