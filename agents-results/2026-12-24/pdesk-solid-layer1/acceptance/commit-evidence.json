@@ -1,0 +1,42 @@
+{
+  "source_commit": "34a4ff967bbdcb93b3b32f75268db9194747632c",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-24/pdesk-solid-layer1/acceptance/unit/result.md",
+      "result_sha256": "7a83102b88654e7df3dd3371167c8aeb7a4746ba4062786d407084503cebb89f",
+      "source_identity": "34a4ff967bbdcb93b3b32f75268db9194747632c",
+      "layer": "machine/unit",
+      "run_id": "layer1-34a4ff9"
+    }
+  ],
+  "patch_id": "ea35362104fc33a2e606578d4c13695e2b44a46a",
+  "preimage": {
+    "schemas/media-manifest.schema.json": "db793a6befabcfe5557ebb5182629d383b047983",
+    "schemas/studio-openapi.json": "86bddae553502dc0f28ad14e182dc0597a580114",
+    "scripts/constants.py": "23f9dd048085d82e47c7aa98806196cce565443f",
+    "scripts/direct_video/generate.py": "bfdcdf3306e78db70e835ca7b2a3d4be38a9d4b3",
+    "scripts/direct_video/revisions.py": "bbd4a9b747f4c5a55429350ef75b5b609113dd9e",
+    "scripts/direct_video/styles.py": "0391eb738232ef21ac94e5120d9a31258bb3cf73",
+    "scripts/launch_studio.py": "7ea5102643fe46b153f6fd960c2e77f10a71106f",
+    "scripts/media.py": "f3a282714611fd49bebf938bfd01ec5511e1d82a",
+    "studio/api_contract.py": "9e7a20cb482860ca0fffceb97a3b8e26e34061be",
+    "studio/desk/approvals.py": "",
+    "studio/desk/jobs.py": "",
+    "studio/desk/registry.py": "",
+    "studio/desk/sessions.py": "",
+    "studio/review_jobs.py": "2ef25ffdefaee82aadd0ea038b8601f4340f1fcc",
+    "studio/roughcut/application.py": "0308131a307eb55d6b662696f1447a1fe5dbfe75",
+    "studio/roughcut/jobs.py": "d8d3fec732359d6792933b8611cce6db3ca42ad3",
+    "studio/routes/__init__.py": "",
+    "studio/server.py": "14f57b4b9810278355c6465be8d4968590ccbda5",
+    "tests/test_backend_hotspots_direct_dispatch.py": "1644a090defb58c88e6e003c236a3fd35f23e685",
+    "tests/test_backend_hotspots_shot_selection.py": "e178bbf916cbbb2bc7cd8f572303c752ba9f0db6",
+    "tests/test_backend_hotspots_studio_transport.py": "aa82706cbd51a5e7375ff87dacb2ea4382fb53a6",
+    "tests/test_desk_approvals.py": "",
+    "tests/test_desktop_openapi_route_sync.py": "1366c78cf6c702a0ade0b80dcce735a0cefb20b3",
+    "tests/test_media_manifest_contract.py": "dc67e068d0899eee771eb114126dfe458ad4852a",
+    "tests/test_r226_jobs.py": "4095984ab9bf99e447bac83a6e3afd65eb5b8bbf",
+    "tests/test_r278_style_base.py": "6f9146e1faf9746a0a84ff4dbb9f3ddbd1ea1423",
+    "tests/test_scripts_import_modes.py": "031f1e0a3d557f85a067c209b933fa91715a801f"
+  }
+}
