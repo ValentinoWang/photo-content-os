@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import unquote
 
+from studio import routes as desk_routes
+from studio.desk.registry import CATALOG_PATH, RUN_PATH, Registry
 from studio.direct.revision_contract import SHOT_PROPERTIES, operation_contract, routes
 from studio.direct.job_schema import _direct_job_schema
 from studio.direct import handoff_contract as direct_handoff_contract, style_contract as direct_style_contract
@@ -28,6 +31,10 @@ else:
 
 
 ROUTE_SPECS: tuple[dict[str, object], ...] = routes() + direct_style_contract.routes() + direct_handoff_contract.routes() + ROUGH_CUT_ROUTE_SPECS + (
+    {"method": "GET", "path": CATALOG_PATH, "operation_id": "getDeskCatalog",
+     "summary": "List available Studio operations and their contracts"},
+    {"method": "POST", "path": RUN_PATH, "operation_id": "runDeskOperation",
+     "summary": "Run a registered Studio operation", "write": True},
     {"method": "GET", "path": "/api/project-selections", "operation_id": "listStudioProjectSelections",
      "summary": "Read pending work requests and available Studio projects"},
     {"method": "POST", "path": "/api/project-selections/{requestId}/confirm", "operation_id": "confirmStudioProjectSelection",
@@ -118,23 +125,33 @@ def route_inventory() -> list[dict[str, str]]:
 
 
 def _route_pattern(spec: dict[str, object]) -> str:
-    return re.sub(r"\{[A-Za-z][A-Za-z0-9]*\}", r"[^/]+", str(spec["path"]))
+    parts = str(spec["path"]).split("/")
+    return "/".join(f"(?P<{part[1:-1]}>[^/]+)" if part.startswith("{") else re.escape(part)
+                    for part in parts)
 
 
-_ROUGHCUT_ROUTE_PATTERNS = tuple(re.compile(_route_pattern(spec)) for spec in ROUGH_CUT_ROUTE_SPECS)
+_ROUTES = tuple((spec, re.compile(_route_pattern(spec))) for spec in ROUTE_SPECS)
+MEDIA_OPERATIONS = frozenset(
+    spec["operation_id"] for spec in ROUTE_SPECS
+    if spec.get("binary") or spec.get("response_media") or spec["operation_id"] == "uploadDirectNarration"
+)
+_ROUGHCUT_ROUTE_PATTERNS = tuple(pattern for spec, pattern in _ROUTES if spec in ROUGH_CUT_ROUTE_SPECS)
 
 
 def is_roughcut_route(path: str) -> bool:
     return any(pattern.fullmatch(path) for pattern in _ROUGHCUT_ROUTE_PATTERNS)
 
 
+def match_route(method: str, path: str) -> tuple[str, dict[str, str]] | None:
+    method = method.upper()
+    for spec, pattern in _ROUTES:
+        if spec["method"] == method and (match := pattern.fullmatch(path)):
+            return str(spec["operation_id"]), {k: unquote(v) for k, v in match.groupdict().items()}
+    return None
+
+
 def is_registered_route(method: str, path: str) -> bool:
-    for spec in ROUTE_SPECS:
-        if spec["method"] != method.upper():
-            continue
-        if re.fullmatch(_route_pattern(spec), path):
-            return True
-    return False
+    return match_route(method, path) is not None
 
 
 def _response(description: str = "Successful local response") -> dict[str, Any]:
@@ -144,7 +161,49 @@ def _response(description: str = "Successful local response") -> dict[str, Any]:
     }
 
 
-def _operation(spec: dict[str, object]) -> dict[str, Any]:
+def _desk_contract(operation, commands):
+    responses = operation["responses"]
+    responses["403"] = _response("Local access or authorization denied")
+    if operation["operationId"] == "getDeskCatalog":
+        properties = {
+            "line": {"type": "string"}, "op": {"type": "string"}, "method": {"const": "POST"},
+            "path": {"type": "string"}, "parameters": {"type": "object"},
+            "authorization": {"type": "string"}, "cost": {"type": "boolean"},
+            "stoppable": {"type": "boolean"}, "resumable": {"type": "boolean"},
+            "responses": {"type": "object", "additionalProperties": {"type": "object"}},
+        }
+        item = {"type": "object", "required": list(properties), "properties": properties}
+        responses["200"]["content"]["application/json"]["schema"] = {
+            "type": "object", "required": ["ok", "operations"],
+            "properties": {"ok": {"const": True}, "operations": {"type": "array", "items": item}},
+        }
+        return
+
+    operation["x-operations"] = commands
+    responses["404"] = _response("Unknown operation")
+    responses["409"] = _response("Duplicate operation or revision conflict")
+    responses["500"] = _response("Invalid operation response")
+    if not commands:
+        return
+    # Schemas can overlap. The path parameter selects one command at runtime.
+    def alternatives(schemas):
+        return schemas[0] if len(schemas) == 1 else {"anyOf": schemas}
+
+    operation["requestBody"]["content"]["application/json"]["schema"] = alternatives(
+        [cmd["parameters"] for cmd in commands])
+    responses.pop("200")
+    by_status = {}
+    for cmd in commands:
+        for status, schema in cmd["responses"].items():
+            by_status.setdefault(status, []).append(schema)
+    for status, schemas in by_status.items():
+        if status in responses:
+            schemas.append(responses[status]["content"]["application/json"]["schema"])
+        responses[status] = _response("Registered operation response")
+        responses[status]["content"]["application/json"]["schema"] = alternatives(schemas)
+
+
+def _operation(spec: dict[str, object], commands=()) -> dict[str, Any]:
     operation: dict[str, Any] = {
         "operationId": spec["operation_id"],
         "summary": spec["summary"],
@@ -170,6 +229,12 @@ def _operation(spec: dict[str, object]) -> dict[str, Any]:
             operation['requestBody'] = {'required': True, 'content': {'video/mp4': {'schema': {'type': 'string', 'format': 'binary'}}}}
             operation['parameters'].append({'name': 'X-Video-Identity', 'in': 'header', 'required': True, 'schema': {'type': 'string'}})
         operation["responses"]["409"] = _response("Revision conflict")
+    if spec["path"] in (CATALOG_PATH, RUN_PATH):
+        _desk_contract(operation, commands)
+    if spec["operation_id"] in {"commandRoughcut", "stopRoughcutJob", "transcribeRoughcutShots", "createRoughcutDraft"}:
+        operation["responses"]["202"] = operation["responses"].pop("200")
+    elif spec["operation_id"] == "saveEditingPreset":
+        operation["responses"]["201"] = operation["responses"].pop("200")
     if '/direct/jobs' in str(spec['path']) and not spec.get('response_media'):
         job_schema = {'$ref': '#/components/schemas/DirectJob'}
         if spec['operation_id'] == 'getLatestDirectJob':
@@ -302,7 +367,11 @@ def _path_parameters(path: str) -> list[dict[str, Any]]:
     ]
 
 
-def build_openapi() -> dict[str, Any]:
+def build_openapi(registry: Registry | None = None) -> dict[str, Any]:
+    if registry is None:
+        registry = Registry()
+        desk_routes.register(registry)
+    commands = registry.catalog()["operations"]
     paths: dict[str, Any] = {}
     for spec in ROUTE_SPECS:
         path = str(spec["path"])
@@ -310,7 +379,9 @@ def build_openapi() -> dict[str, Any]:
         parameters = _path_parameters(path)
         if parameters:
             item["parameters"] = parameters
-        item[str(spec["method"]).lower()] = _operation(spec)
+        if path == RUN_PATH and commands:
+            parameters[0]["schema"]["enum"] = [cmd["op"] for cmd in commands]
+        item[str(spec["method"]).lower()] = _operation(spec, commands)
     return {
         "openapi": "3.1.0",
         "info": {

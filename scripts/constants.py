@@ -12,7 +12,8 @@ from typing import Literal
 import uuid
 
 # --- media.py ---
-MEDIA_VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".insv", ".osv", ".lrf"}
+RAW360_SUFFIXES = {".osv", ".lrf", ".insv", ".lrv"}
+MEDIA_VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".avi", ".mkv"} | RAW360_SUFFIXES
 MEDIA_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff", ".webp"}
 METADATA_EXTS = {".xmp"}
 MEDIA_MEDIA_EXTS = MEDIA_VIDEO_EXTS | MEDIA_IMAGE_EXTS | METADATA_EXTS
@@ -30,7 +31,6 @@ ANALYSIS_PLAN_NAME = "analysis-plan.json"
 PROMPT_GLOB = "asset-*-prompt.md"
 SUMMARY_GLOB = "*.summary.md"
 LIVE_GROUP_EXTS = {".heic", ".heif", ".jpg", ".jpeg", ".mov", ".xmp"}
-RAW360_SUFFIXES = {".osv", ".lrf", ".insv"}
 RAW360_PATH_TOKENS = (
     "00_rawvault_不可直用",
     "360原始组",
@@ -109,6 +109,7 @@ REQUIRED_DIRS = {"draft-project", "output", "sync-ready"}
 
 # --- asset_library_index.py ---
 ASSET_LIBRARY_INDEX_SCHEMA_VERSION = "asset_library_index_v1"
+ASSET_LIBRARY_INDEX_SCHEMA_VERSION_V2 = "asset_library_index_v2"
 INDEX_NAME = "index.json"
 ASSET_ID_PATTERN = re.compile(r"^[0-9a-f]{12}$")
 ASSET_LIBRARY_INDEX_SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
@@ -370,7 +371,7 @@ EXTERNAL_PREFIXES = ("http://", "https://", "mailto:", "tel:", "obsidian:", "dat
 REQUIRED_SCRIPTS = [
     "media_ops/scan_media_manifest.py",
     "pipeline/extract_keyframes.py",
-    "pipeline.extract_audio.sh",
+    "extract_audio.sh",
     "creative/generate_ai_prompt.py",
     "pipeline/write_content_summary.py",
     "media_ops/validate_media_decisions.py",
@@ -531,6 +532,7 @@ PROHIBITED_SUFFIXES = {
     ".jpeg",
     ".jpg",
     ".lrf",
+    ".lrv",
     ".m2ts",
     ".m4a",
     ".m4v",
@@ -1151,7 +1153,7 @@ DEFAULT_INDEX_NAME = "reusable-assets.md"
 
 # --- rename_media_file.py ---
 LIVE_EXTS = {".heic", ".heif", ".jpg", ".jpeg", ".mov", ".xmp"}
-RAW_ASSOCIATED_EXTS = {".osv", ".lrf", ".insv"}
+RAW_ASSOCIATED_EXTS = RAW360_SUFFIXES.copy()
 IMAGE_EXTS_FOR_PREVIEW = {".heic", ".heif", ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
 RENAME_MEDIA_FILE_GENERIC_NAME_RE = re.compile(r"^(IMG|VID|DJI|GX|GP|PXL|MVIMG|DSC|ScreenRecording|2084|待命名)[_\-\s]?[A-Za-z0-9_]*", re.IGNORECASE)
 RAW_STATUS_TOKENS = ("raw", "原始", "待确认", "待命名", "低清", "低质")

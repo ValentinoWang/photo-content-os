@@ -242,6 +242,7 @@ class StyleMixin:
                 raise DirectVideoError('draft_busy')
             root = self.path(project_id, draft_id)
             job['_baseDesign'] = read_json(root / 'design.json', None)
+            self._manual_action(draft_id)
             job.update(status='designing', failureCode=None, style=instruction.strip(), startedAt=now())
             job['design']['status'] = 'pending'
             job['revisions'].append({'instruction': instruction.strip(), 'at': job['startedAt']})

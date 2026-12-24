@@ -429,3 +429,62 @@ def test_invalid_page_does_not_resume_as_a_valid_answer(tmp_path, monkeypatch):
     selector.model_selection(document, tmp_path, tmp_path, config, 'offline', 'offline')
     assert calls == ['select-001', 'select-002', 'select-002', 'hooks']
     assert len(document['hook_candidates']) == 3
+
+
+@pytest.mark.parametrize('phase', ['local', 'model'])
+def test_desk_shot_progress_and_stop_are_bound_to_one_run(tmp_path, phase):
+    import threading
+    from studio.desk.jobs import show_job, stop_job
+    from studio.review_jobs import ReviewJobs
+
+    class Process:
+        finished = threading.Event()
+
+        def poll(self):
+            return -15 if self.finished.is_set() else None
+
+        def wait(self, timeout=5):
+            assert self.finished.wait(timeout)
+            return self.poll()
+
+        def terminate(self):
+            self.finished.set()
+
+    store = types.SimpleNamespace(state_dir=tmp_path / 'state')
+    review = types.SimpleNamespace(store=store, workspace=lambda _: tmp_path)
+    commands = []
+
+    def spawn(args, **kwargs):
+        commands.append(args)
+        return Process()
+
+    app = types.SimpleNamespace(store=store, review_jobs=ReviewJobs(review, spawn=spawn))
+    try:
+        job = app.review_jobs.shots('piece', 'start', inputRevision=4, key='pick')
+        job_id = job['jobId']
+        assert app.review_jobs.shots('piece', 'start', inputRevision=4, key='pick')['jobId'] == job_id
+        folder = tmp_path / 'ai-analysis/shots'
+        if phase == 'model':
+            (folder / 'shots.json').write_text(json.dumps(dict(sheets=[dict(ids=['a'])])))
+            (folder / 'model-calls.json').write_text('[{"status":"running"}]')
+        selector.progress(folder, phase, 2, 3)
+        assert show_job(app, job_id)['step'] == phase
+        stop_job(app, job_id)
+        assert Process.finished.is_set()
+    finally:
+        app.review_jobs.close()
+    view = show_job(store.state_dir, job_id)
+    if phase == 'model':
+        from studio.desk.jobs import JobError, resume_job, settle_job
+        assert view['state'] == 'stopped' and view['charged'] is None
+        with pytest.raises(JobError, match='charge_unknown'):
+            resume_job(app, job_id)
+        assert settle_job(app, job_id)['resumable']
+        try:
+            assert resume_job(app, job_id)['jobId'] == job_id
+            assert len(commands) == 2 and commands[-1][-1] == '--resume'
+        finally:
+            app.review_jobs.close()
+        return
+    assert view['state'] == 'stopped' and view['restartOnly']
+    assert not view['charged']

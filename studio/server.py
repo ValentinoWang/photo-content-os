@@ -70,7 +70,9 @@ from music_library.errors import MusicError
 from studio.ai_patch import AIPatchError, generate_patch  # type: ignore  # noqa: E402
 from studio.logging_setup import ensure_logging_configured  # type: ignore  # noqa: E402
 from studio.settings.analysis_budget import AnalysisBudgetError, AnalysisBudgetStore  # type: ignore  # noqa: E402
-from studio.api_contract import is_registered_route, is_roughcut_route, route_inventory  # type: ignore  # noqa: E402
+from studio import routes
+from studio.api_contract import MEDIA_OPERATIONS, is_registered_route, is_roughcut_route, match_route, route_inventory
+from studio.desk.registry import Registry
 from studio.settings.archive_location_config import (  # type: ignore  # noqa: E402
     ArchiveLocationConfig,
     ArchiveLocationConfigError,
@@ -218,6 +220,7 @@ class StudioApplication:
         trash_backend_factory: CollectionCallable[[str, Path], object] | None = None,
         asset_index_path: Path | None = None,
         upstream_task_reader: CollectionCallable[[], list[Mapping[str, object]]] | None = None,
+        desk_hooks: routes.DeskHooks | None = None,
     ) -> None:
         self.store = store
         self.media_review = MediaReview(store)
@@ -246,6 +249,11 @@ class StudioApplication:
         self.video_workflow = VideoWorkflow(self)
         from studio.direct.video import DirectVideo
         self.direct_video = DirectVideo(self.store)
+        self.desk_hooks = desk_hooks or routes.DeskHooks()
+        self.registry = Registry()
+        routes.register(self.registry)
+        if self.desk_hooks.startup:
+            self.desk_hooks.startup(self)
 
     @staticmethod
     def _default_trash_backend(platform_name: str, registry_path: Path) -> object:
@@ -273,6 +281,8 @@ class StudioApplication:
         return self._video_editor_choice(project_id, value)
 
     def _video_editor_choice(self, project_id: str, value: dict | None = None) -> dict:
+        if self.desk_hooks.editor_choice:
+            return self.desk_hooks.editor_choice(project_id, value)
         name = hashlib.sha256(project_id.encode()).hexdigest() + ".json"
         path = self.settings_dir / "video-editors" / name
         with self.video_choice_lock:
@@ -379,7 +389,8 @@ class StudioApplication:
             deep_link = None
         installed = probe_app(Path("/Applications/ChatCut.app"))
         kdenlive = probe_app(Path("/Applications/kdenlive.app"))
-        report_ref = os.environ.get("OPENCLAW_MEDIA_VIDEO_TOOLS_REPORT")
+        report_ref = os.environ.get("MEDIAPILOT_VIDEO_TOOLS_REPORT",
+                                    os.environ.get("OPENCLAW_MEDIA_VIDEO_TOOLS_REPORT"))
         report = {}
         if report_ref:
             report_path = Path(report_ref).expanduser().resolve()
@@ -880,16 +891,66 @@ class StudioApplication:
                 self.send_header('Content-Length', '0')
                 self.end_headers()
 
-            def do_GET(self) -> None:  # noqa: N802
-                if self._roughcut_request('GET'):
-                    return
+            def _route_request(self, method, parsed) -> bool:
+                """Authorize metadata before choosing a handler. Leave streams untouched."""
+                match = match_route(method, parsed.path)
+                if match is None:
+                    self._json(404, _error("route_not_found", "接口不存在"))
+                    return True
+                operation, params = match
+                callback = operation == "returnFromConcatDesktop"
+                roughcut = is_roughcut_route(parsed.path)
                 try:
-                    self._assert_local()
+                    if method == "GET" or callback:
+                        self._assert_local()
+                    else:
+                        self._assert_write()
+                        origin = self.headers.get("Origin")
+                        if app.video_workflow.allowed_origin(origin):
+                            self._validated_response_origin = origin
+                except ProjectStoreError as exc:
+                    if not roughcut:
+                        raise
+                    from studio.roughcut.store import RoughcutError
+                    error = RoughcutError(exc.code)
+                    self._json(error.http_status, error.response())
+                    return True
+
+                ctx = routes.RequestContext(app, self.headers, method, parsed.path, params, parsed.query)
+                # Callback nonces and media transports stay with their original readers.
+                op = params["op"] if operation == "runDeskOperation" else None
+                if operation not in {"getDeskCatalog", "runDeskOperation"} and not callback and operation not in MEDIA_OPERATIONS:
+                    op = app.registry.replacement(operation)
+                if op and method != "GET":
+                    self._assert_direct_origin()
+                if app.desk_hooks.authorize:
+                    denial = app.desk_hooks.authorize(ctx, op or operation)
+                    if denial is not None:
+                        self._json(*denial)
+                        return True
+                if operation == "getDeskCatalog":
+                    self._json(200, app.registry.catalog())
+                    return True
+                if op:
+                    if roughcut and parsed.query:
+                        raise ProjectStoreError("body_invalid", "请求内容无效")
+                    value = {} if method == "GET" else self._body()
+                    self._json(*app.registry.dispatch(ctx, op, value))
+                    return True
+                if callback:
+                    return self._concat_return_request(method)
+                return roughcut and self._roughcut_request(method)
+
+            def do_GET(self) -> None:  # noqa: N802
+                try:
                     parsed = urllib.parse.urlparse(self.path)
-                    segments = self._segments(parsed.path)
-                    if parsed.path.startswith("/api/") and not is_registered_route("GET", parsed.path):
-                        self._json(HTTPStatus.NOT_FOUND, _error("route_not_found", "接口不存在"))
+                    if not parsed.path.startswith("/api/"):
+                        self._assert_local()
+                        self._static(parsed.path)
                         return
+                    if self._route_request("GET", parsed):
+                        return
+                    segments = self._segments(parsed.path)
                     if parsed.path == "/api/project-selections":
                         try:
                             requests = app.project_selection.list_pending()
@@ -1141,10 +1202,7 @@ class StudioApplication:
                         diff = app.store.document_diff(segments[2], segments[4], from_version, to_version)
                         self._json(HTTPStatus.OK, {"ok": True, "diff": diff})
                         return
-                    if parsed.path.startswith("/api/"):
-                        self._json(HTTPStatus.NOT_FOUND, _error("route_not_found", "接口不存在"))
-                        return
-                    self._static(parsed.path)
+                    self._json(HTTPStatus.NOT_FOUND, _error("route_not_found", "接口不存在"))
                 except (ProjectStoreError, DirectVideoError, ValueError, MusicError) as exc:
                     self._handle_error(exc)
 
@@ -1233,21 +1291,11 @@ class StudioApplication:
                 return True
 
             def _write_request(self, method: str) -> None:
-                if self._concat_return_request(method):
-                    return
-                if self._roughcut_request(method):
-                    return
                 try:
-                    self._assert_write()
-                    # Reopening the native engine rotates its origin during this
-                    # request. Preserve only the origin validated at entry.
-                    origin = self.headers.get('Origin')
-                    self._validated_response_origin = origin if app.video_workflow.allowed_origin(origin) else None
                     parsed = urllib.parse.urlparse(self.path)
-                    segments = self._segments(parsed.path)
-                    if not is_registered_route(method, parsed.path):
-                        self._json(HTTPStatus.NOT_FOUND, _error("route_not_found", "接口不存在"))
+                    if self._route_request(method, parsed):
                         return
+                    segments = self._segments(parsed.path)
                     if (method == "POST" and len(segments) == 4
                             and segments[:2] == ["api", "project-selections"] and segments[3] == "confirm"):
                         self._assert_direct_origin()
@@ -1313,7 +1361,6 @@ class StudioApplication:
                             return
                         self._json(200, {'ok': True, **result})
                         return
-                    segments = self._segments(urllib.parse.urlparse(self.path).path)
                     if method == 'POST' and len(segments) == 4 and segments[:2] == ['api', 'projects'] and segments[3] == 'video-return':
                         try:
                             identity = json.loads(self.headers.get('X-Video-Identity', ''))
@@ -1419,7 +1466,9 @@ class StudioApplication:
                         self._json(HTTPStatus.OK, {"ok": True, "archive": updated.to_dict(), "settings": app.settings_projection()})
                         return
                     if method == "POST" and segments == ["api", "settings", "upstream", "pair"]:
-                        if app.upstream_client is None:
+                        if app.desk_hooks.pairing:
+                            snapshot = app.desk_hooks.pairing(body)
+                        elif app.upstream_client is None:
                             snapshot = app.upstream_session.consume(_unavailable_pairing())
                         else:
                             request = PairingRequest(
@@ -1809,6 +1858,10 @@ class StudioApplication:
                 self._json(status, _error(code, message))
 
             def _static(self, request_path: str) -> None:
+                request_path = urllib.parse.unquote(request_path)
+                if "\x00" in request_path or ".." in request_path.split("/"):
+                    self._send(HTTPStatus.NOT_FOUND, b"not found\n", "text/plain; charset=utf-8")
+                    return
                 relative = "index.html" if request_path in {"", "/"} else request_path.lstrip("/")
                 if relative == "typography-tokens.css":
                     tokens_candidate = (SYSTEM_ROOT / "design/generated/typography-tokens.css").resolve()
@@ -1817,14 +1870,15 @@ class StudioApplication:
                         return
                     self._send(HTTPStatus.OK, tokens_candidate.read_bytes(), "text/css; charset=utf-8")
                     return
-                candidate = (STATIC_ROOT / relative).resolve()
+                candidate = STATIC_ROOT / relative
+                if not candidate.is_file():
+                    candidate = STATIC_ROOT / "index.html"
+                candidate = candidate.resolve()
                 try:
                     candidate.relative_to(STATIC_ROOT.resolve())
                 except ValueError:
                     self._send(HTTPStatus.NOT_FOUND, b"not found\n", "text/plain; charset=utf-8")
                     return
-                if not candidate.is_file():
-                    candidate = STATIC_ROOT / "index.html"
                 body = candidate.read_bytes()
                 content_type = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
                 if content_type.startswith("text/") or content_type in {"application/javascript", "application/json"}:
@@ -1851,6 +1905,7 @@ def serve(
     trash_backend_factory: CollectionCallable[[str, Path], object] | None = None,
     asset_index_path: Path | None = None,
     upstream_task_reader: CollectionCallable[[], list[Mapping[str, object]]] | None = None,
+    desk_hooks: routes.DeskHooks | None = None,
 ) -> ThreadingHTTPServer:
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("Photo Content OS Studio only supports loopback hosts")
@@ -1867,6 +1922,7 @@ def serve(
         trash_backend_factory=trash_backend_factory,
         asset_index_path=asset_index_path,
         upstream_task_reader=upstream_task_reader,
+        desk_hooks=desk_hooks,
     )
     server = ThreadingHTTPServer((host, port), application.handler())
     application.media_review.analysis_queue.start(server)

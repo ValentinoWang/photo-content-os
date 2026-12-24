@@ -19,6 +19,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 from scripts.atomic_write import atomic_write_stream
+from scripts.media import stable_json_hash
+from studio.desk.jobs import JobError, _begin, show_job, start_job
 import re
 import shutil
 import threading
@@ -288,10 +290,33 @@ class Generator(StyleMixin, RevisionMixin):
                 self.save(root, job, touch_updated_at=False)
             return job
 
+    def _checkpoint(self, root, job, *, call_id=None, charged=None):
+        step = job['status']
+        state = {'ready': 'done', 'failed': 'failed', 'done': 'done'}.get(step, 'running')
+        receipt = dict(step=step, state=state, resumable=job['design']['status'] == 'done')
+        if call_id is not None:
+            receipt.update(callId=call_id, charged=charged)
+        return start_job(root.parents[2], 'direct', job.get('_inputRevision', job['createdAt']),
+                         job['jobId'], jobId=job['jobId'], stepReceipt=receipt, owner=job['projectId'])
+
+    @staticmethod
+    def _stopped(root):
+        try:
+            return show_job(root.parents[2], root.name)['state'] == 'stopped'
+        except JobError as exc:
+            if exc.code != 'job_missing':
+                raise
+            return False
+
     def save(self, root: Path, job: dict, *, touch_updated_at=True) -> None:
+        if self._stopped(root):
+            job.update(status='failed', failureCode='process_interrupted')
+            if job['output']['status'] in ('composing', 'ready'):
+                job['output'].update(status='failed', composedAt=None)
         if touch_updated_at:
             job['updatedAt'] = now()
         dump(root / 'job.json', job)
+        self._checkpoint(root, job)
 
     def recover(self) -> None:
         for path in (*self.root.glob('*/*/job.json'), *self.draft_root.glob('*/*/job.json')):
@@ -408,8 +433,26 @@ class Generator(StyleMixin, RevisionMixin):
         base = self.resolve_style_base(body)
         if base is None and not body.get('style', '').strip():
             raise DirectVideoError('style_required')
-        job_id = ('ds_' if draft else 'dv_') + uuid.uuid4().hex[:24]
+        key = body.get('key')
+        if key is not None and (not isinstance(key, str) or not key.strip()):
+            raise DirectVideoError('script_invalid')
+        token = stable_json_hash([project_id, key]) if key else uuid.uuid4().hex
+        job_id = ('ds_' if draft else 'dv_') + token[:24]
         root = self.path(project_id, job_id)
+        revision = body.get('inputRevision', stable_json_hash(body))
+        from contextlib import nullcontext
+        from studio.desk.jobs import _locked
+        with self.lock, (_locked(root) if key else nullcontext()):
+            if key and (root / 'job.json').is_file():
+                return self._replay(project_id, job_id, revision)
+            job = self._create_record(root, project_id, job_id, body, rows, promo, beat if promo else None,
+                                      base, draft, narration_path, revision)
+        if background:
+            self.start(project_id, job_id, self.generate)
+        return copy.deepcopy(job)
+
+    def _create_record(self, root, project_id, job_id, body, rows, promo, beat, base, draft, narration_path, revision):
+        kind = body.get('kind', 'talk')
         timestamp = now()
         job = {'jobId': job_id, 'projectId': project_id, 'model': MODEL, 'style': body.get('style', ''), '_projectTitle': body.get('_projectTitle', project_id),
                'status': 'designing', 'createdAt': timestamp, 'updatedAt': timestamp, 'failureCode': None,
@@ -428,6 +471,7 @@ class Generator(StyleMixin, RevisionMixin):
                 shot['barSeconds'] = round(240 / beat['bpm'], 6)
                 shot['estimatedSeconds'] = round(shot['bars'] * shot['barSeconds'], 1) if isinstance(shot['bars'], int) else round(2 * shot['barSeconds'], 1)
             job['output']['kind'] = 'music'
+        job['_inputRevision'] = revision
         job['handoff'] = copy.deepcopy(body.get('handoff'))
         if narration_path is not None:
             with narration_path.open('rb') as stream:
@@ -440,9 +484,16 @@ class Generator(StyleMixin, RevisionMixin):
             self.bind_style_base(root, job, base, body)
         with self.lock:
             self.save(root, job)
-        if background:
-            self.start(project_id, job_id, self.generate)
-        return copy.deepcopy(job)
+        return job
+
+    def _replay(self, project_id, job_id, revision):
+        job = self.read(project_id, job_id)
+        if job.get('_inputRevision') != revision:
+            raise JobError('version_changed', 409)
+        receipt = show_job(self.root.parent, job_id)
+        if receipt['state'] != 'done' and receipt['charged'] is None:
+            raise JobError('charge_unknown', 409)
+        return job
 
     def call(self, system: str, user: dict, *, image_paths=None):
         options = {'image_paths': image_paths} if image_paths else {}
@@ -466,15 +517,29 @@ class Generator(StyleMixin, RevisionMixin):
         status, code = 'passed', None
         probe = None
         call_started = False
+        call_id = uuid.uuid4().hex
         try:
             if phase in {'write', 'choose_recipe'}:
                 probe = self._channel_enter('claude_cli')
+            with self.lock:
+                current = self.read(root.parent.name, root.name)
+                if self._checkpoint(root, current, call_id=call_id)['state'] == 'stopped':
+                    raise DirectVideoError('process_interrupted')
             call_started = True
             result = self.call(system, user, image_paths=image_paths)
+            with self.lock:
+                settled = self._checkpoint(root, self.read(root.parent.name, root.name),
+                                           call_id=call_id, charged=True)
+                if settled['state'] == 'stopped':
+                    raise DirectVideoError('process_interrupted')
             if probe is not None:
                 self._channel_success('claude_cli', probe)
             return result
         except llm.LLMStartupError as exc:
+            if call_started:
+                with self.lock:
+                    self._checkpoint(root, self.read(root.parent.name, root.name),
+                                     call_id=call_id, charged=False)
             if not getattr(exc, '_circuit_blocked', False):
                 self._channel_failure('claude_cli')
             else:
@@ -482,6 +547,10 @@ class Generator(StyleMixin, RevisionMixin):
             status, code = 'failed', failure_code(exc)
             raise
         except Exception as exc:
+            if isinstance(exc, DirectVideoError) and exc.code == 'model_json_invalid':
+                with self.lock:
+                    self._checkpoint(root, self.read(root.parent.name, root.name),
+                                     call_id=call_id, charged=True)
             if probe is not None:
                 # A timeout or bad response proves the executable started.
                 self._channel_success('claude_cli', probe)
@@ -538,6 +607,8 @@ class Generator(StyleMixin, RevisionMixin):
         with ThreadPoolExecutor(max_workers=self.workers) as pool:
             running = {}
             while remaining or running:
+                if self._stopped(root):
+                    remaining.clear()
                 while remaining and len(running) < self._channel_capacity('claude_cli'):
                     sid = remaining.popleft()
                     queued = time.perf_counter()
@@ -633,8 +704,23 @@ class Generator(StyleMixin, RevisionMixin):
         checks['warnings'] = [warning for warning in checks['warnings'] if warning['code'] != 'layout_bottom_gap'] + result['warnings']
         dump(root / 'checks' / (shot['shotId'] + '.json'), checks)
 
+    def _manual_action(self, job_id):
+        _begin(self.root.parent, job_id, manual=True)
+
+    def resume(self, project_id, job_id):
+        with self.lock:
+            job = self.read(project_id, job_id)
+            if (project_id, job_id) in self.active or process_alive(job.get('_workerPid')):
+                raise DirectVideoError('job_busy')
+            _begin(self.root.parent, job_id)
+            job.update(status='writing', failureCode=None)
+            self.save(self.path(project_id, job_id), job)
+            self.start(project_id, job_id, self.generate)
+
     def generate(self, project_id: str, job_id: str) -> None:
         root = self.path(project_id, job_id)
+        if self._stopped(root):
+            return
         if self.read(project_id, job_id).get('_retiming'):
             self._align(project_id, job_id)
             return
@@ -661,6 +747,8 @@ class Generator(StyleMixin, RevisionMixin):
         self.dispatch_shots(project_id, job_id,
                             [s['shotId'] for s in job['shots'] if not s.get('fromDraft') and s['status'] != 'rendered'])
         self.finish_shots(project_id, job_id)
+        if self._stopped(root):
+            return
         job = self.read(project_id, job_id)
         if job['status'] == 'ready' and job.pop('_awaitingInitialAlignment', False):
             job['narration']['status'] = 'aligning'
@@ -900,6 +988,7 @@ class Generator(StyleMixin, RevisionMixin):
                 raise DirectVideoError('design_not_ready')
             if (project_id, job_id) in self.active or process_alive(job.get('_workerPid')) or job['output']['status'] == 'composing':
                 raise DirectVideoError('job_busy')
+            self._manual_action(job_id)
             job['status'] = 'writing'
             target.update(status='writing', lastInstruction=effective, writingStartedAt=now())
             self.invalidate_output(self.path(project_id, job_id), job)
@@ -1057,6 +1146,7 @@ class Generator(StyleMixin, RevisionMixin):
                 raise DirectVideoError('shots_not_ready')
             if (project_id, job_id) in self.active or process_alive(job.get('_workerPid')):
                 raise DirectVideoError('job_busy')
+            self._manual_action(job_id)
             job['status'] = 'composing'
             job['output'].update(status='composing', composedAt=None, kind='music' if job.get('kind') == 'promo' else 'narrated' if job['narration']['status'] == 'ready' else 'silent')
             self.save(self.path(project_id, job_id), job)
@@ -1104,6 +1194,8 @@ class Generator(StyleMixin, RevisionMixin):
                 if shot.get('_cacheVersion') != shot.get('currentVersion'):
                     self.render(root, shot)
                     shot['_cacheVersion'] = shot['currentVersion']
+            if self._stopped(root):
+                raise DirectVideoError('process_interrupted')
             result = self.media.compose(root, job)
             if job.get('kind') == 'promo':
                 origin = plan['shots'][0]['start_seconds']

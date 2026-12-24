@@ -14,7 +14,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
 import llm
 from direct_video.generate import Generator, failure_code
 from direct_video.media import FPS
-from test_r276_direct_video import FakeMedia, FakeModel
+from test_r276_direct_video import FakeMedia, FakeModel, wait
 
 
 def test_missing_claude_is_a_structured_startup_failure():
@@ -149,6 +149,23 @@ def test_single_shot_failure_does_not_stop_other_shots(tmp_path, failure):
     assert result['shots'][0]['failureCode'] == ('lint_failed_after_retry' if failure == 'lint' else 'model_timeout')
     assert [shot['status'] for shot in result['shots'][1:]] == ['rendered', 'rendered']
     assert {'02', '03'} <= set(model.write_ids)
+    if failure == 'timeout':
+        from types import SimpleNamespace
+        from studio.desk.jobs import JobError, resume_job, settle_job, show_job
+        assert show_job(tmp_path, job['jobId'])['charged'] is None
+        resumed = Generator(tmp_path, workers=1, model_call=model, media=FakeMedia())
+        app = SimpleNamespace(store=SimpleNamespace(state_dir=tmp_path),
+                              direct_video=SimpleNamespace(generator=resumed))
+        before = list(model.write_ids)
+        with pytest.raises(JobError, match='charge_unknown'):
+            resume_job(app, job['jobId'])
+        assert model.write_ids == before
+        model.timeout_id = None
+        assert settle_job(app, job['jobId'])['resumable']
+        resume_job(app, job['jobId'])
+        wait(resumed, job)
+        assert model.write_ids == before + ['01']
+        assert show_job(app, job['jobId'])['state'] == 'done'
 
 
 def test_retiming_restart_keeps_completed_version_and_render_receipt(tmp_path):
@@ -295,3 +312,65 @@ def test_draft_origin_and_completed_versions_are_skipped_on_resume(tmp_path):
     assert state['shots'][0]['fromDraft']
     assert state['shots'][0]['currentVersion'] == versions[0]
     assert state['shots'][2]['currentVersion'] == versions[2]
+
+
+def test_desk_stop_during_dispatch_does_not_start_next_shot(tmp_path):
+    from studio.desk.jobs import show_job, stop_job
+
+    class StopAfterFirst(SwitchingModel):
+        def __call__(self, **kwargs):
+            result = super().__call__(**kwargs)
+            if self.write_ids == ['01']:
+                stop_job(tmp_path, job['jobId'])
+            return result
+
+    model = StopAfterFirst()
+    gen, job = make_job(tmp_path, model)
+    gen.generate('project1', job['jobId'])
+    assert model.write_ids == ['01']
+    view = show_job(tmp_path, job['jobId'])
+    assert view['state'] == 'stopped'
+    assert gen.read('project1', job['jobId'])['status'] != 'ready'
+    assert stop_job(tmp_path, job['jobId']) == view
+    assert view['charged'] is True
+    request = dict(script='一句话。', style='浅底', inputRevision=3, key='one')
+    created = gen.create('project1', request, background=False)
+    assert gen.create('project1', request)['jobId'] == created['jobId']
+    assert not gen.active
+
+
+def test_invalid_json_answer_is_charged(tmp_path):
+    from direct_video.generate import DirectVideoError
+    from studio.desk.jobs import show_job
+
+    gen, job = make_job(tmp_path, lambda **kwargs: '{')
+    with pytest.raises(DirectVideoError, match='model_json_invalid'):
+        gen.generate('project1', job['jobId'])
+    assert show_job(tmp_path, job['jobId'])['charged'] is True
+
+
+@pytest.mark.parametrize('action', ['rewrite', 'resume'])
+def test_manual_rewrite_or_resume_clears_stop(tmp_path, action):
+    from types import SimpleNamespace
+    from studio.desk.jobs import resume_job, show_job, stop_job
+
+    model = SwitchingModel()
+    gen, job = make_job(tmp_path, model)
+    job_id = job['jobId']
+    gen.generate('project1', job_id)
+    root = gen.path('project1', job_id)
+    current = gen.read('project1', job_id)
+    current.update(status='writing')
+    current['shots'][0].update(status='interrupted')
+    gen.save(root, current)
+    assert stop_job(tmp_path, job_id)['state'] == 'stopped'
+    if action == 'resume':
+        gen = Generator(tmp_path, workers=1, model_call=model, media=FakeMedia())
+        app = SimpleNamespace(store=SimpleNamespace(state_dir=tmp_path),
+                              direct_video=SimpleNamespace(generator=gen))
+        resume_job(app, job_id)
+    else:
+        gen.rewrite('project1', job_id, '01')
+    wait(gen, job)
+    assert model.write_ids == ['01', '02', '03', '01']
+    assert show_job(tmp_path, job_id)['state'] == 'done'

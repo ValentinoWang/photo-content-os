@@ -153,6 +153,7 @@ class RevisionMixin:
             shot['_revisionRequest'] = request
             instruction = '\n'.join(row['text'] for row in lines)
             retry_errors = copy.deepcopy(shot['checks']['errors']) if shot['status'] in {'interrupted', 'failed'} else None
+            self._manual_action(job_id)
             shot.update(status='writing', lastInstruction=instruction, writingStartedAt=now())
             job['status'] = 'writing'
             self.invalidate_output(self.path(project_id, job_id), job)

@@ -454,9 +454,13 @@ def test_transcription_dedupes_media_and_only_explicit_post(setup):
     service.transcriber=Local()
     service.state(identity);service.presets();assert calls==[]
     accepted=service.transcribe(identity,dict(expectedRevision=value['revision'],selectionDigest=value['source_summary']['selection_digest'],shot_ids=missing));check('transcription_response',accepted)
+    from studio.desk.jobs import on_done, show_job
+    finished = []
+    on_done(app, 'transcribe', 'draft', finished.append)
     service.jobs.run(accepted['job_id'])
     result=service.job(accepted['job_id']);check('job_response',result)
     assert result['status']=='done' and len(calls)==1
+    assert finished == [show_job(app, accepted['job_id'])]
     assert len(calls[0])==len(set(accepted['media_ids']))
     follow=result['result']['transcription']['rearrange_job_id'];assert follow
     service.jobs.run(follow)
@@ -606,3 +610,103 @@ def test_local_model_cache_is_explicit_and_not_an_implicit_download(setup,monkey
     provider=worker._provider()
     assert calls==[str(model)] and provider is worker._provider()
     assert provider.model==transcribe_audio.DEFAULT_FUNASR_MODEL
+
+
+def test_desk_replay_preserves_receipts_and_blocks_uncertain_charge(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from studio.desk.jobs import JobError, show_job, start_job, stop_job
+
+    request = dict(kind='speech', inputRevision='take-2', key='speech-request')
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = list(pool.map(lambda _: start_job(tmp_path, **request), range(4)))
+    job_id = jobs[0]['jobId']
+    assert all(job['jobId'] == job_id for job in jobs)
+    receipt = dict(step='transcribed', charged=True, resumable=True)
+    start_job(tmp_path, **request, jobId=job_id, stepReceipt=receipt)
+    replay = start_job(tmp_path, **request)
+    assert replay == show_job(tmp_path, job_id)
+    assert replay['charged'] is True and replay['step'] == 'transcribed'
+    assert replay['resumable'] and not replay['restartOnly']
+    with pytest.raises(JobError, match='version_changed'):
+        start_job(tmp_path, **dict(request, inputRevision='take-3'))
+    stopped = stop_job(tmp_path, job_id)
+    assert stopped['state'] == 'stopped' and stopped['charged']
+    assert stop_job(tmp_path, job_id) == stopped
+    assert start_job(tmp_path, **request, jobId=job_id,
+                     stepReceipt=dict(step='late', state='done')) == stopped
+    with pytest.raises(JobError) as missing:
+        show_job(tmp_path, '../unknown')
+    assert (missing.value.http_status, missing.value.code) == (404, 'job_missing')
+
+    pending = start_job(tmp_path, **dict(request, key='another-request'),
+                        stepReceipt=dict(step='sent', charged=None))
+    with pytest.raises(JobError) as blocked:
+        start_job(tmp_path, **dict(request, key='another-request'))
+    assert (blocked.value.http_status, blocked.value.code) == (409, 'charge_unknown')
+    assert show_job(tmp_path, pending['jobId'])['charged'] is None
+    assert not stop_job(tmp_path, pending['jobId'])['resumable']
+    from studio.desk.jobs import settle_job
+    settled = settle_job(tmp_path, pending['jobId'])
+    assert settled['charged'] is True and settled['state'] == 'stopped'
+    assert start_job(tmp_path, **dict(request, key='another-request')) == settled
+    next(tmp_path.rglob(job_id + '.json')).write_text('{')
+    with pytest.raises(JobError, match='job_unreadable'):
+        start_job(tmp_path, **request)
+
+
+def test_desk_stops_real_roughcut_and_reads_back_after_reopen(setup):
+    from studio.desk.jobs import show_job, stop_job
+
+    service, app, identity, _ = setup
+    accepted = service.command(identity, body(service, identity, dict(type='select_music', track_ids=['song-a'])))
+    job_id = accepted['job_id']
+    view = show_job(app.store.state_dir, job_id)
+    assert view['state'] == 'queued' and view['inputRevision'] == accepted['revision']
+    assert view['restartOnly'] and not view['resumable']
+    assert stop_job(app, job_id)['state'] == 'stopped'
+    service.jobs.run(job_id)
+    assert show_job(app.store.state_dir, job_id)['state'] == service.job(job_id)['status'] == 'stopped'
+
+    from studio.desk.jobs import JobError, resume_job
+    with pytest.raises(JobError, match='not_resumable') as blocked:
+        resume_job(app, job_id)
+    assert blocked.value.http_status == 409
+
+
+def test_done_replays_even_when_a_call_remains_unconfirmed(tmp_path):
+    from studio.desk.jobs import start_job
+
+    request = dict(kind='speech', inputRevision=1, key='take')
+    start_job(tmp_path, **request, stepReceipt=dict(callId='one', charged=None))
+    done = start_job(tmp_path, **request, stepReceipt=dict(state='done', step='saved'))
+    assert done['charged'] is None
+    assert start_job(tmp_path, **request) == done
+
+
+def test_done_handlers_reenter_and_only_failed_delivery_replays(tmp_path, caplog):
+    from studio.desk.jobs import on_done, start_job
+
+    request = dict(kind='speech', inputRevision=2, key='source')
+    received = []
+
+    def first(receipt):
+        # Re-enter the same ledger while the completion callback is running.
+        received.append(start_job(tmp_path, **request))
+
+    def broken(receipt):
+        raise RuntimeError('delivery failed')
+
+    on_done(tmp_path, 'speech', 'draft', first)
+    on_done(tmp_path, 'speech', 'history', broken)
+    start_job(tmp_path, **request)
+    assert not received
+    done = start_job(tmp_path, **request, stepReceipt=dict(state='done'))
+    assert received == [done] and 'delivery failed' in caplog.text
+    caplog.clear()
+    start_job(tmp_path, **request, stepReceipt=dict(state='done'))
+    assert 'delivery failed' not in caplog.text
+    on_done(tmp_path, 'speech', 'draft', received.append)
+    assert received == [done]
+    on_done(tmp_path, 'speech', 'history', received.append)
+    on_done(tmp_path, 'speech', 'history', received.append)
+    assert received == [done, done]

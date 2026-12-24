@@ -1,0 +1,81 @@
+"""Per-application command definitions shared by HTTP, CLI and OpenAPI."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass
+import re
+from typing import Any, Callable
+
+from jsonschema import Draft202012Validator
+
+Result = tuple[int, dict[str, Any]]
+Handler = Callable[[Any, str, dict], Result]
+RUN_PATH = "/api/desk/run/{op}"
+CATALOG_PATH = "/api/desk/catalog"
+
+
+def _failure(status: int, code: str, message: str) -> Result:
+    return status, {"ok": False, "error": {"code": code, "message": message}}
+
+
+@dataclass(frozen=True)
+class _Command:
+    spec: dict
+    handler: Handler
+    parameters: Draft202012Validator
+    responses: dict[str, Draft202012Validator]
+
+
+class Registry:
+    """Register during startup. Handlers receive the context and validated input."""
+
+    def __init__(self):
+        self._commands: dict[str, _Command] = {}
+        self._legacy: dict[str, str] = {}
+
+    def register(self, line: str, spec: dict, handler: Handler) -> Result:
+        op = spec["op"]
+        legacy = spec.get("legacy")
+        if op in self._commands or legacy in self._legacy:
+            return _failure(409, "duplicate_operation", "这项操作已登记")
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", op) or not callable(handler):
+            raise ValueError("操作登记无效")
+        command = dict(deepcopy(spec), line=line, method="POST", path=RUN_PATH.format(op=op))
+        for key in ("authorization", "cost", "stoppable", "resumable"):
+            expected = str if key == "authorization" else bool
+            if not isinstance(command.get(key), expected):
+                raise ValueError("操作说明不完整")
+        responses = command["responses"]
+        if not responses or any(not re.fullmatch(r"[2-5][0-9]{2}", code) for code in responses):
+            raise ValueError("响应说明无效")
+        for schema in (command["parameters"], *responses.values()):
+            if not isinstance(schema, dict):
+                raise ValueError("操作格式无效")
+            Draft202012Validator.check_schema(schema)
+        self._commands[op] = _Command(
+            command, handler, Draft202012Validator(command["parameters"]),
+            {code: Draft202012Validator(schema) for code, schema in responses.items()},
+        )
+        if legacy:
+            self._legacy[legacy] = op
+        return 200, {"ok": True}
+
+    def catalog(self) -> dict:
+        return {"ok": True, "operations": [deepcopy(c.spec) for c in self._commands.values()]}
+
+    def replacement(self, operation_id: str) -> str | None:
+        """Legacy names are canonical OpenAPI operation IDs, never arbitrary paths."""
+        return self._legacy.get(operation_id)
+
+    def dispatch(self, ctx, op: str, value: dict) -> Result:
+        command = self._commands.get(op)
+        if command is None:
+            return _failure(404, "route_not_found", "接口不存在")
+        if not command.parameters.is_valid(value):
+            return _failure(400, "invalid_parameters", "请检查填写的内容")
+        status, body = command.handler(ctx, op, value)
+        response = command.responses.get(str(status))
+        if response is None or not response.is_valid(body):
+            return _failure(500, "invalid_response", "操作结果无法读取")
+        return status, body

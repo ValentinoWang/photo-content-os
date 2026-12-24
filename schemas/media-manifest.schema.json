@@ -207,6 +207,25 @@
           "type": "string",
           "pattern": "^[0-9a-f]{12}$"
         },
+        "assetId": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "captured_at": {
+          "type": ["string", "null"],
+          "format": "date-time"
+        },
+        "timeSource": {
+          "enum": ["exif", "unknown"]
+        },
+        "software": {
+          "type": ["string", "null"],
+          "minLength": 1
+        },
         "filename": {
           "type": "string",
           "minLength": 1
@@ -400,6 +419,26 @@
       },
       "allOf": [
         {
+          "if": { "required": ["timeSource"] },
+          "then": {
+            "oneOf": [
+              {
+                "required": ["captured_at"],
+                "properties": {
+                  "timeSource": { "const": "exif" },
+                  "captured_at": { "type": "string" }
+                }
+              },
+              {
+                "properties": {
+                  "timeSource": { "const": "unknown" },
+                  "captured_at": { "type": "null" }
+                }
+              }
+            ]
+          }
+        },
+        {
           "if": {
             "properties": {
               "media_type": {
@@ -446,9 +485,6 @@
           },
           "then": {
             "properties": {
-              "sha256": {
-                "type": "null"
-              },
               "image_readable": {
                 "type": "null"
               },

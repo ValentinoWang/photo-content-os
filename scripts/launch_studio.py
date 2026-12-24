@@ -13,10 +13,59 @@ SYSTEM_ROOT = Path(__file__).resolve().parent.parent
 if str(SYSTEM_ROOT) not in sys.path:
     sys.path.insert(0, str(SYSTEM_ROOT))
 
+from studio.desk.sessions import DeskError, issue_session  # noqa: E402
 from studio.logging_setup import configure_logging  # noqa: E402
 from studio.server import serve  # noqa: E402
 
 LOGGER = logging.getLogger(__name__)
+
+# Fragments stay out of HTTP request lines, access logs and referrers.
+_BOOTSTRAP = b"""<!doctype html><meta charset="utf-8"><script>
+const ticket = location.hash.slice(1);
+history.replaceState(null, "", location.pathname);
+fetch(location.pathname, {method: "POST", body: ticket})
+  .then(() => location.replace("/"));
+</script>"""
+
+
+def _session_handler(base, sessions):
+    class SessionHandler(base):
+        def _reply(self, status, body=b"", cookie=None):
+            self.send_response(status)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
+                             "connect-src 'self'; frame-ancestors 'none'")
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def do_GET(self):  # noqa: N802
+            if self.path != "/_studio/session":
+                return super().do_GET()
+            if self.headers.get("Host") != sessions.host:
+                return self._reply(403)
+            self._reply(200, _BOOTSTRAP)
+
+        def do_POST(self):  # noqa: N802
+            if self.path != "/_studio/session":
+                return super().do_POST()
+            self.close_connection = True
+            if (self.headers.get("Host") != sessions.host or self.headers.get("Origin") != sessions.origin
+                    or self.headers.get("Content-Length") != "43" or "Transfer-Encoding" in self.headers):
+                return self._reply(403)
+            try:
+                self.connection.settimeout(5)
+                cookie = sessions.exchange(self.rfile.read(43).decode("ascii"))
+            except (DeskError, UnicodeError, TimeoutError):
+                return self._reply(403)
+            self._reply(204, cookie=cookie)
+
+    return SessionHandler
 
 
 def main() -> int:
@@ -28,15 +77,20 @@ def main() -> int:
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
 
+    sessions = None
+
     def ready(url: str) -> None:
+        nonlocal sessions
+        sessions = issue_session(args.state_dir, url)
         LOGGER.info("Photo Content OS Studio ready at %s", url)
         print(f"Photo Content OS Studio: {url}")
-        print(f"Local state: {args.state_dir.expanduser().resolve()}")
-        if not args.no_browser:
-            webbrowser.open(url)
 
     server = serve(state_dir=args.state_dir, host=args.host, port=args.port, on_ready=ready, prepare_caches=True)
     try:
+        server.desk_sessions = sessions
+        server.RequestHandlerClass = _session_handler(server.RequestHandlerClass, sessions)
+        if not args.no_browser:
+            webbrowser.open(sessions.link)
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         print("\nStudio stopped.")

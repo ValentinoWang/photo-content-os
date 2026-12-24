@@ -7,7 +7,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import jsonschema
 from PIL import Image
 from PIL.TiffImagePlugin import IFDRational
 
@@ -30,6 +32,10 @@ def load_scanner():
 
 scanner = load_scanner()
 
+import constants
+import media
+from media_ops.rename_media_file import raw_associated_group_for
+
 
 def save_image(path: Path, *, gps: bool = False) -> None:
     image = Image.new("RGB", (12, 8), (10, 20, 30))
@@ -37,6 +43,8 @@ def save_image(path: Path, *, gps: bool = False) -> None:
         image.save(path, format="PNG")
         return
     exif = Image.Exif()
+    exif[305] = "Test Editor 1.0"
+    exif[34665] = {36867: "2024:02:29 23:45:10", 36881: "-03:30"}
     exif[34853] = {
         1: "N",
         2: (IFDRational(37, 1), IFDRational(30, 1), IFDRational(0, 1)),
@@ -56,6 +64,86 @@ def only_item(manifest: dict[str, object], filename: str) -> dict[str, object]:
 
 
 class MediaManifestContractTests(unittest.TestCase):
+    def test_capture_and_software_survive_manifest_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            image = project / "original.jpg"
+            save_image(image, gps=True)
+            scanner.scan_project(str(project))
+            manifest = media.load_manifest(project)
+            item = only_item(manifest, image.name)
+            self.assertEqual(item["captured_at"], "2024-02-29T23:45:10-03:30")
+            self.assertEqual(item["timeSource"], "exif")
+            self.assertEqual(item["software"], "Test Editor 1.0")
+            self.assertEqual(item["gps_longitude"], -122.25)
+            self.assertEqual(item["media_id"], media.media_id(image.name))
+            jsonschema.validate(manifest, json.loads(SCHEMA.read_text(encoding="utf-8")))
+
+    def test_unknown_time_never_uses_import_or_modification_time(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            save_image(project / "plain.png")
+            (project / "bad.jpg").write_bytes(b"broken")
+            for filename, offset in [("missing.jpg", None), ("invalid.jpg", "+25:77")]:
+                tags = Image.Exif()
+                tags[36867] = "2024:01:01 12:00:00"
+                if offset:
+                    tags[36881] = offset
+                tags[305] = "Test Editor"
+                Image.new("RGB", (2, 2)).save(project / filename, exif=tags)
+            manifest = scanner.scan_project(str(project))
+            for name in ("plain.png", "bad.jpg", "missing.jpg", "invalid.jpg"):
+                with self.subTest(name=name):
+                    item = only_item(manifest, name)
+                    self.assertIsNone(item["captured_at"])
+                    self.assertEqual(item["timeSource"], "unknown")
+            self.assertEqual(only_item(manifest, "invalid.jpg")["software"], "Test Editor")
+            self.assertEqual(only_item(manifest, "bad.jpg")["image_health"], "malformed")
+
+    def test_identity_follows_prior_id_across_rename_and_content_change(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "original.jpg"
+            save_image(image, gps=True)
+            first = media.media_identity(image, "camera-a")
+            self.assertEqual(first["source"], "camera-a")
+            self.assertEqual(first["sha256"], hashlib.sha256(image.read_bytes()).hexdigest())
+            self.assertNotEqual(first["assetId"], first["sha256"])
+            self.assertNotEqual(first["assetId"], media.media_identity(image, "camera-b")["assetId"])
+            renamed = image.rename(image.with_name("renamed.jpg"))
+            save_image(renamed)
+            changed = media.media_identity(renamed, "camera-a", priorId=first["assetId"])
+            self.assertEqual(changed["assetId"], first["assetId"])
+            self.assertNotEqual(changed["sha256"], first["sha256"])
+
+    def test_identity_errors_distinguish_unreadable_and_ambiguous(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "missing.jpg"
+            with self.assertRaises(ValueError) as failure:
+                media.media_identity(image, "camera")
+            self.assertEqual((failure.exception.status, failure.exception.code), (422, "invalid_metadata"))
+            self.assertIsInstance(failure.exception.__cause__, FileNotFoundError)
+            save_image(image)
+            with self.assertRaises(ValueError) as failure:
+                media.media_identity(image, "camera", priorId=["one", "two"])
+            self.assertEqual((failure.exception.status, failure.exception.code), (409, "identity_ambiguous"))
+
+    def test_raw_group_scan_includes_mixed_case_proxy(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            members = {project / ("clip" + ext) for ext in (".OsV", ".LRf", ".InSv", ".lRv")}
+            for path in members:
+                path.write_bytes(b"test video")
+            proxy = project / "clip.lRv"
+            with patch.object(scanner, "video_info", return_value={}):
+                manifest = scanner.scan_project(str(project))
+            self.assertEqual({item["filename"] for item in manifest["items"]}, {p.name for p in members})
+            self.assertEqual(set(raw_associated_group_for(proxy)), members)
+            self.assertTrue(all(media.is_raw360_path(p) for p in members))
+            self.assertEqual(only_item(manifest, proxy.name)["source_type"], "360相机原始组")
+            jsonschema.validate(manifest, json.loads(SCHEMA.read_text(encoding="utf-8")))
+            self.assertIn(".lrv", constants.PROHIBITED_SUFFIXES)
+            self.assertNotIn(".lrv", constants.JIANYING_ROUGHCUT_VIDEO_EXTS)
+
     def test_valid_image_reports_content_hash_and_explicit_health(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)

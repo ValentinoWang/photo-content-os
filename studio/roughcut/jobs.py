@@ -5,8 +5,9 @@ import threading
 
 
 class RoughcutJobs:
-    def __init__(self, runner, *, autostart=True):
+    def __init__(self, runner, *, autostart=True, on_complete=None):
         self.runner = runner
+        self.on_complete = on_complete
         self.autostart = autostart
         self.events = {}
         self.threads = {}
@@ -35,6 +36,8 @@ class RoughcutJobs:
             self.running.add(job_id)
         try:
             self.runner(job_id, event)
+            if self.on_complete is not None:
+                self.on_complete(job_id)
         finally:
             with self.lock:
                 self.running.discard(job_id)

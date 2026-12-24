@@ -1,6 +1,7 @@
 """Owned background jobs for shot selection and the existing R210 importer."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import subprocess
 import os
 import signal
@@ -9,6 +10,8 @@ import threading
 from pathlib import Path
 
 from studio.project_store import ProjectStoreError, _atomic
+from studio.desk.jobs import JobError, _begin, start_job
+from scripts.media import stable_json_hash
 from studio.media_review import now, read_json, directory_lock
 from music_library.errors import MusicError, MemberRequired, import_failure_message
 from music_library.links import parse_link
@@ -26,14 +29,75 @@ class ReviewJobs:
         self.counter = 0
         self.preparation = None
 
-    def shots(self, identity, action):
+    def _checkpoint(self, identity, folder, progress, after_unlock):
+        phase = progress['phase']
+        state = {'complete': 'done'}.get(progress['status'], progress['status'])
+        receipt = dict(step=phase, state=state, charged=False, resumable=False)
+        if phase in ('model', 'hooks'):
+            # A started provider request is not evidence of either success or free usage.
+            calls = read_json(folder / 'model-calls.json', optional=True)
+            receipt['resumable'] = (folder / 'shots.json').is_file()
+            if isinstance(calls, list) and calls:
+                receipt['callCount'] = len(calls)
+                receipt['unknownThrough'] = max(
+                    (index for index, call in enumerate(calls, 1)
+                     if not isinstance(call, dict) or (call.get('status') not in ('ok', 'invalid_answer')
+                       and not (call.get('status') == 'failed' and call.get('response_path')))), default=0)
+                receipt['charged'] = None if receipt['unknownThrough'] else True
+            else:
+                receipt['charged'] = None
+        return start_job(self.review.store.state_dir, 'shots', progress['inputRevision'],
+                         progress['requestHash'], jobId=progress['job_id'], stepReceipt=receipt,
+                         owner=identity, _after_unlock=after_unlock)
+
+    def shot_progress(self, identity, job_id):
+        folder = self.review.workspace(identity) / 'ai-analysis/shots'
+        with ExitStack() as after_unlock, self.lock, directory_lock(folder):
+            progress = read_json(folder / 'progress.json', optional=True)
+            if progress and progress.get('job_id') == job_id:
+                pid = progress.get('pid')
+                if progress.get('status') == 'running' and type(pid) is int and pid > 1:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        progress['status'] = 'interrupted'
+                    except PermissionError:
+                        pass
+                self._checkpoint(identity, folder, progress, after_unlock)
+
+    def shots(self, identity, action, *, inputRevision=None, key=None, jobId=None):
         if action not in ('start', 'restart', 'resume', 'stop'):
             raise ProjectStoreError('review_action_invalid', '挑镜头操作无效')
         folder = self.review.workspace(identity) / 'ai-analysis/shots'
         path = folder / 'progress.json'
-        with self.lock, directory_lock(folder):
+        with ExitStack() as after_unlock, self.lock, directory_lock(folder):
             running = self.shot_processes.get(folder)
             saved = read_json(path, optional=True) or {}
+            if jobId is not None and saved.get('job_id') != jobId:
+                raise JobError('job_missing', 404)
+            job_id = secrets.token_hex(12)
+            if key is not None and action != 'stop':
+                request_hash = stable_json_hash([identity, key])
+                job_id = request_hash[:24]
+                if saved.get('requestHash') == request_hash:
+                    if saved['inputRevision'] != (job_id if inputRevision is None else inputRevision):
+                        raise JobError('version_changed', 409)
+                    view = self._checkpoint(identity, folder, saved, after_unlock)
+                    if view['state'] != 'done' and view['charged'] is None:
+                        raise JobError('charge_unknown', 409)
+                    return dict(status=saved['status'], jobId=saved['job_id'])
+                from studio.desk.jobs import show_job
+                try:
+                    prior = show_job(self.review.store.state_dir, job_id)
+                except JobError as exc:
+                    if exc.code != 'job_missing':
+                        raise
+                else:
+                    if prior['inputRevision'] != (job_id if inputRevision is None else inputRevision):
+                        raise JobError('version_changed', 409)
+                    if prior['state'] != 'done' and prior['charged'] is None:
+                        raise JobError('charge_unknown', 409)
+                    return dict(status=prior['state'], jobId=job_id)
             if saved.get('status') == 'running' and not (running and running.poll() is None):
                 pid = saved.get('pid')
                 live = pid is None
@@ -50,6 +114,8 @@ class ReviewJobs:
             if action == 'stop':
                 if running and running.poll() is None:
                     self.terminate(running)
+                    if 'requestHash' in saved:
+                        self._checkpoint(identity, folder, dict(saved, status='stopping'), after_unlock)
                 return {'status': 'stopping'}
             if running and running.poll() is None:
                 raise ProjectStoreError('revision_conflict', '正在挑镜头')
@@ -61,20 +127,34 @@ class ReviewJobs:
             if action == 'resume':
                 args.append('--resume')
             folder.mkdir(parents=True, exist_ok=True)
-            job_id = secrets.token_hex(12)
-            initial = dict(status='running', phase='local', completed=0, total=0, started_at=now(), job_id=job_id)
+            initial = dict(status='running', phase='local', completed=0, total=0, started_at=now(),
+                           job_id=job_id, inputRevision=job_id if inputRevision is None else inputRevision,
+                           requestHash=stable_json_hash([identity, key if key is not None else job_id]))
+            if action == 'resume' and jobId is not None:
+                document = read_json(folder / 'shots.json', optional=True)
+                if not isinstance(document, dict) or not document.get('sheets'):
+                    raise JobError('not_resumable', 409)
+                # The subprocess appends to the calls saved in shots.json. A killed
+                # request can exist only in model-calls.json, so its index may be reused.
+                _begin(self.review.store.state_dir, jobId, retained_calls=len(document.get('model_calls', [])))
+                job_id = jobId
+                initial.update(job_id=job_id, inputRevision=saved['inputRevision'],
+                               requestHash=saved['requestHash'])
+            self._checkpoint(identity, folder, initial, after_unlock)
             _atomic(path, initial)
             try:
                 process = self.spawn(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             except OSError as exc:
-                _atomic(path, dict(status='failed', phase='local', completed=0, total=0, reason='本机运行环境不可用'))
+                initial.update(status='failed', reason='本机运行环境不可用')
+                _atomic(path, initial)
+                self._checkpoint(identity, folder, initial, after_unlock)
                 raise ProjectStoreError('runtime_unavailable', '本机运行环境不可用') from exc
             initial['pid'] = getattr(process, 'pid', None)
             _atomic(path, initial)
             self.shot_processes[folder] = process
             def monitor():
                 code = process.wait()
-                with self.lock, directory_lock(folder):
+                with ExitStack() as after_unlock, self.lock, directory_lock(folder):
                     current = read_json(path, optional=True) or {}
                     if current.get('job_id') != job_id:
                         return
@@ -82,8 +162,9 @@ class ReviewJobs:
                     if code != 0:
                         current['reason'] = f'挑选进程因信号 {-code} 停止。' if code < 0 else f'挑选进程退出，退出码 {code}。'
                     _atomic(path, current)
+                    self._checkpoint(identity, folder, current, after_unlock)
             thread = threading.Thread(target=monitor, daemon=True); thread.start(); self.threads.append(thread)
-            return {'status': 'running'}
+            return {'status': 'running', 'jobId': job_id}
 
     def import_music(self, value):
         folder = value.get('folder')

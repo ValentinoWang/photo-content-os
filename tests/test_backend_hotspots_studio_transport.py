@@ -11,6 +11,112 @@ from studio.inbox_manifest import InboxManifestError, read_inbox_manifest
 from studio.server import StudioApplication, _ResponseAborted
 
 
+def studio_request(app, method, path, body=b'', **headers):
+    request = object.__new__(app.handler())
+    lines = {'Host': 'localhost', 'Content-Length': len(body), **headers}
+    head = ''.join(f'{name}: {value}\r\n' for name, value in lines.items())
+    request.rfile = io.BytesIO(f'{method} {path} HTTP/1.0\r\n{head}\r\n'.encode() + body)
+    request.wfile = io.BytesIO()
+    request.client_address = ('127.0.0.1', 12345)
+    request.handle_one_request()
+    head, result = request.wfile.getvalue().split(b'\r\n\r\n', 1)
+    assert int(head.split(b'Content-Length: ')[1].splitlines()[0]) == len(result)
+    return int(head.split()[1]), json.loads(result) if b'application/json' in head else result
+
+
+def test_desk_http_startup_and_legacy_dispatch(tmp_path, monkeypatch):
+    from studio import routes
+    from studio.api_contract import build_openapi
+    from studio.project_store import ProjectStore
+
+    monkeypatch.setenv('LOCAL_MEDIA_ROOT', str(tmp_path))
+    calls = []
+    starts = []
+
+    def handle(ctx, op, value):
+        calls.append((ctx.path, op, value))
+        return 202, {'ok': True, 'asks': [value['count']]}
+
+    def startup(app):
+        starts.append(app)
+        app.registry.register('base', {
+            'op': 'asks.preview', 'legacy': 'commandRoughcut', 'authorization': 'browser',
+            'cost': False, 'stoppable': True, 'resumable': False,
+            'parameters': {'type': 'object', 'required': ['count'],
+                           'properties': {'count': {'type': 'integer'}}},
+            'responses': {'202': {'type': 'object', 'required': ['ok', 'asks']}},
+        }, handle)
+
+    def authorize(ctx, op):
+        if ctx.headers.get('X-Deny'):
+            return 403, {'ok': False, 'error': {'code': 'denied'}}
+
+    app = StudioApplication(ProjectStore(tmp_path / 'state'),
+                            desk_hooks=routes.DeskHooks(startup=startup, authorize=authorize))
+    status, catalog = studio_request(app, 'GET', '/api/desk/catalog')
+    run = build_openapi(app.registry)['paths']['/api/desk/run/{op}']['post']
+    assert status == 200 and catalog['operations'] == run['x-operations']
+    assert '202' in run['responses'] and '200' not in run['responses']
+    path = catalog['operations'][0]['path']
+    old = '/api/review/pieces/example/roughcut/commands'
+    headers = {'X-Content-OS-CSRF': app.csrf_token}
+    body = b'{"count":2}'
+    assert studio_request(app, 'POST', path, body)[0] == 403
+    assert studio_request(app, 'POST', path, body, Origin='http://localhost:81', **headers)[0] == 403
+    assert studio_request(app, 'POST', old, body, **headers, **{'X-Deny': '1'})[0] == 403
+    assert studio_request(app, 'POST', path, b'{}', **headers)[0] == 400
+    assert studio_request(app, 'GET', path)[0] == 404
+    status, error = studio_request(app, 'POST', '/api/desk/run/missing', b'{}', **headers)
+    assert status == 404 and error['error']['code'] == 'route_not_found'
+    assert calls == []
+    for target in (path, old):
+        assert studio_request(app, 'POST', target, body, **headers) == (202, {'ok': True, 'asks': [2]})
+    assert calls == [(target, 'asks.preview', {'count': 2}) for target in (path, old)]
+    assert starts == [app]
+    assert studio_request(app, 'GET', '/api/health')[1]['status'] == 'ready'
+    assert studio_request(app, 'GET', '/api/projects')[1]['projects'] == []
+
+
+def test_desk_guard_preserves_media_and_static_paths(tmp_path, monkeypatch):
+    import studio.server as server
+    from studio.routes import DeskHooks
+    from studio.project_store import ProjectStore
+
+    monkeypatch.setenv('LOCAL_MEDIA_ROOT', str(tmp_path))
+    checked = []
+    hooks = DeskHooks(authorize=lambda ctx, op: checked.append(op))
+    app = StudioApplication(ProjectStore(tmp_path / 'state'), desk_hooks=hooks)
+    headers = {'X-Content-OS-CSRF': app.csrf_token, 'X-Video-Identity': '{}'}
+    data = b'\x00\xffsample'
+
+    def receive(project, stream, length, identity):
+        assert (project, stream.read(length), identity) == ('example', data, {})
+        return {'received': length}
+
+    app.video_workflow.receive = receive
+    status, result = studio_request(app, 'POST', '/api/projects/example/video-return', data, **headers)
+    assert status == 200 and result['videoHandoff']['received'] == len(data)
+    preview = tmp_path / 'preview.mp4'
+    preview.write_bytes(data)
+    app.video_workflow.preview = lambda *_: preview
+    assert studio_request(app, 'GET', '/api/projects/example/video-preview/one',
+                          Range='bytes=2-4') == (206, b'sam')
+    callback = b'{"projectId":"example","projectRevision":1,"outputPath":"unused"}'
+    status, result = studio_request(app, 'POST', '/api/concat/return', callback)
+    assert status == 403 and result['error']['code'] == 'csrf_invalid'
+    assert checked == ['returnLocalVideo', 'getLocalVideoPreview', 'returnFromConcatDesktop']
+
+    static = tmp_path / 'static'
+    (static / 'js').mkdir(parents=True)
+    (static / 'js/app.js').write_bytes(b'example')
+    (static / 'index.html').write_bytes(b'index')
+    (static / 'link').symlink_to(preview)
+    monkeypatch.setattr(server, 'STATIC_ROOT', static)
+    assert studio_request(app, 'GET', '/js/app.js')[1] == b'example'
+    assert studio_request(app, 'GET', '/%2e%2e/preview.mp4')[0] == 404
+    assert studio_request(app, 'GET', '/link')[0] == 404
+
+
 class FailingWriter(io.BytesIO):
     def __init__(self, fail_at):
         super().__init__()

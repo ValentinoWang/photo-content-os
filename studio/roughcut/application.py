@@ -13,12 +13,14 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from jsonschema import Draft202012Validator
 
 from scripts.creative.roughcut_planner import plan_roughcut, PlannerError
 from scripts.creative.roughcut_capabilities import capabilities_for_choice
 from scripts.runtime_paths import local_media_root
+from studio.desk.jobs import _publish_completion
 from studio.media_review import digest as review_digest
 from studio.project_store import ProjectStoreError
 from studio.roughcut.jobs import RoughcutJobs
@@ -70,7 +72,8 @@ class RoughcutService:
         self.transcriber = transcriber or LocalTranscriber()
         self.planner = planner or plan_roughcut
         self.poll_interval = poll_interval
-        self.jobs = RoughcutJobs(self._run_job, autostart=start_jobs)
+        self.jobs = RoughcutJobs(self._run_job, autostart=start_jobs,
+                                 on_complete=partial(_publish_completion, app))
         self.roots = {}
         self.asr_lock = threading.Lock()
         self.preview_renderer = None

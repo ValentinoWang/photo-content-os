@@ -358,3 +358,21 @@ def test_inherited_source_uses_current_project_title_for_legacy_job(api):
     assert status == 201
     assert result['job']['design']['source']['title'] == '合成测试'
     idle(gen)
+
+
+def test_revise_draft_settles_previous_timeout(gen, tmp_path):
+    import llm
+    from studio.desk.jobs import show_job
+
+    def timeout(**kwargs):
+        raise llm.LLMError('generation timed out')
+
+    gen.model_call = timeout
+    job_id = gen.create_draft('project1', {'text': '浅底', 'shot': SHOT})['jobId']
+    idle(gen)
+    assert show_job(tmp_path, job_id)['charged'] is None
+    gen.model_call = Model()
+    gen.revise_draft('project1', job_id, '主色加深')
+    idle(gen)
+    assert gen.read_draft('project1', job_id)['status'] == 'ready'
+    assert show_job(tmp_path, job_id)['charged'] is True

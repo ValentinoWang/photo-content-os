@@ -30,10 +30,50 @@ class DesktopOpenApiRouteSyncTests(unittest.TestCase):
         registered = {(item["method"], item["path"]) for item in contract.route_inventory()}
 
         self.assertEqual(documented, registered)
+        self.assertEqual(checked_in, contract.build_openapi())
         self.assertEqual(contract.route_inventory(), server.served_route_inventory())
         for method, path in registered:
             concrete = re.sub(r"\{[^}]+\}", "contract-value", path)
             self.assertTrue(contract.is_registered_route(method, concrete), (method, path))
+
+    def test_desk_and_roughcut_describe_the_actual_transport(self) -> None:
+        from studio.api_contract import build_openapi
+
+        paths = build_openapi()["paths"]
+        self.assertIn("get", paths["/api/desk/catalog"])
+        run = paths["/api/desk/run/{op}"]
+        self.assertEqual(run["parameters"][0]["name"], "op")
+        self.assertIn("X-Content-OS-CSRF", [p["name"] for p in run["post"]["parameters"]])
+        self.assertTrue({"403", "404", "409"} <= run["post"]["responses"].keys())
+        self.assertIn("201", paths["/api/review/editing-presets"]["post"]["responses"])
+        for path, item in paths.items():
+            if "roughcut" in path and "post" in item:
+                successes = {code for code in item["post"]["responses"] if code.startswith("2")}
+                self.assertEqual(successes, {"200" if path.endswith("/open") else "202"}, path)
+
+    def test_registered_operation_is_identical_in_catalog_and_openapi(self) -> None:
+        from studio.api_contract import build_openapi
+        from studio.desk.registry import Registry
+
+        desk = Registry()
+        spec = {"op": "asks.list", "parameters": {"type": "object", "required": ["limit"],
+                "properties": {"limit": {"type": "integer"}}}, "authorization": "browser",
+                "cost": False, "stoppable": False, "resumable": False,
+                "responses": {"200": {"type": "object", "required": ["ok", "asks"]}}}
+        desk.register("base", spec, lambda ctx, op, value: (200, {"ok": True, "asks": []}))
+        status, error = desk.register("other", spec, lambda *_: self.fail("overwritten"))
+        self.assertEqual((status, error["error"]["code"]), (409, "duplicate_operation"))
+        catalog = desk.catalog()
+        self.assertEqual(len(catalog["operations"]), 1)
+        command = catalog["operations"][0]
+        self.assertEqual(command, dict(spec, line="base", method="POST", path="/api/desk/run/asks.list"))
+        run = build_openapi(desk)["paths"]["/api/desk/run/{op}"]["post"]
+        self.assertEqual(run["x-operations"], [command])
+        self.assertEqual(run["requestBody"]["content"]["application/json"]["schema"], spec["parameters"])
+        self.assertEqual(run["responses"]["200"]["content"]["application/json"]["schema"], spec["responses"]["200"])
+        self.assertEqual(desk.dispatch(None, "asks.list", {"limit": 3}), (200, {"ok": True, "asks": []}))
+        self.assertEqual(desk.dispatch(None, "asks.list", {"limit": "3"})[0], 400)
+        self.assertEqual(desk.dispatch(None, "unregistered", {})[0], 404)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -241,6 +242,26 @@ def file_sha256(path: Path, *, chunk_size: int = 1024 * 1024) -> str:
     return digest.hexdigest()
 
 
+class MediaIdentityError(ValueError):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+def media_identity(path: Path, source: str, priorId: str | None = None) -> dict[str, str]:
+    """Allocate once on intake. Pass the persisted ID back for later versions."""
+    if not isinstance(source, str) or not source.strip():
+        raise MediaIdentityError(422, "invalid_metadata", "素材来源不完整。")
+    if priorId is not None and (not isinstance(priorId, str) or not priorId.strip()):
+        raise MediaIdentityError(409, "identity_ambiguous", "无法确定对应的原片。")
+    try:
+        digest = file_sha256(Path(path))
+    except (OSError, TypeError, ValueError) as exc:
+        raise MediaIdentityError(422, "invalid_metadata", "无法读取素材。") from exc
+    return {"source": source, "assetId": priorId or uuid.uuid4().hex, "sha256": digest}
+
+
 def stable_json_hash(value: Any) -> str:
     payload = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
@@ -347,7 +368,7 @@ def source_type(filename: str, relative_path: str, live_status: str | None = Non
     text = f"{filename} {relative_path}".lower()
     if live_status:
         return "Live Photo"
-    if filename.lower().endswith((".osv", ".lrf")):
+    if filename.lower().endswith((".osv", ".lrf", ".lrv")):
         return "360相机原始组"
     if "dji" in text or "osmo" in text:
         return "DJI"
@@ -537,6 +558,27 @@ def _exif_location(image: Any) -> dict[str, Any]:
     }
 
 
+def _exif_capture(image: Any) -> tuple[str | None, str | None]:
+    """Read DateTimeOriginal only with its own offset. Never infer the host zone."""
+    software = None
+    try:
+        exif = image.getexif()
+        label = exif.get(305)  # Software (IFD0)
+        if isinstance(label, str):
+            software = label.strip(" \x00") or None
+        details = exif.get_ifd(34665)  # Exif IFD; some writers use IFD0 instead.
+        date = details.get(36867, exif.get(36867))
+        offset = details.get(36881, exif.get(36881))  # OffsetTimeOriginal
+        if not isinstance(date, str) or not isinstance(offset, str):
+            return None, software
+        if not re.fullmatch(r"[+-][0-9]{2}:[0-5][0-9]", offset):
+            return None, software
+        captured = datetime.strptime(date + offset, "%Y:%m:%d %H:%M:%S%z")
+        return captured.isoformat(), software
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        return None, software
+
+
 def _image_probe_result(
     health: str,
     reason: str | None,
@@ -544,6 +586,8 @@ def _image_probe_result(
     width: int | None = None,
     height: int | None = None,
     exif_location: dict[str, Any] | None = None,
+    captured_at: str | None = None,
+    software: str | None = None,
 ) -> dict[str, Any]:
     return {
         "width": width,
@@ -552,13 +596,16 @@ def _image_probe_result(
         "image_health": health,
         "image_health_reason": reason,
         "exif_location": exif_location or _unknown_exif_location(),
+        "captured_at": captured_at,
+        "timeSource": "exif" if captured_at else "unknown",
+        "software": software,
     }
 
 
 def image_info_for_image(path: Path) -> dict[str, Any]:
     """Probe a still image without allowing a bad file to abort the scan.
 
-    Pillow verifies supported formats and reads only GPS EXIF fields. `sips`
+    Pillow verifies supported formats and reads GPS, capture time and software. `sips`
     remains a fallback for valid macOS formats such as HEIC that Pillow cannot
     decode; that fallback deliberately reports location as unknown.
     """
@@ -578,12 +625,15 @@ def image_info_for_image(path: Path) -> dict[str, Any]:
             image.verify()
         with Image.open(path) as image:
             exif_location = _exif_location(image)
+            captured_at, software = _exif_capture(image)
         return _image_probe_result(
             "healthy",
             None,
             width=width,
             height=height,
             exif_location=exif_location,
+            captured_at=captured_at,
+            software=software,
         )
     except (PermissionError, FileNotFoundError):
         return _image_probe_result("unreadable", "read_error")
@@ -637,7 +687,7 @@ def video_info(path: Path) -> dict[str, object]:
 # edit clip until it has been reframed/reconstructed (see
 # docs/project-materials.md and
 # rename_media_file.py:RAW_ASSOCIATED_EXTS). ".insv" is included alongside
-# ".osv"/".lrf" because rename_media_file.py already groups it with them
+# ".osv"/".lrf"/".lrv" because rename_media_file.py groups it with them
 # as one raw-associated set, and the project docs consistently describe
 # OSV/LRF/INSV as one "must not be split, must be reconstructed before use"
 # group.
