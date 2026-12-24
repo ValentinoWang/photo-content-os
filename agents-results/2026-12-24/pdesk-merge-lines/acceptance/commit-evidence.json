@@ -1,0 +1,39 @@
+{
+  "source_commit": "babb4dec0b8d32e5bafd16f0b3702a2f9e770768",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-24/pdesk-merge-lines/acceptance/unit/result.md",
+      "result_sha256": "bd6825e7667c92e7d1ba9c535a5b3ceb1d9dd8cddbd8b8866f926f34dd7ff636",
+      "source_identity": "babb4dec0b8d32e5bafd16f0b3702a2f9e770768",
+      "layer": "machine/unit",
+      "run_id": "g02-babb4de"
+    }
+  ],
+  "patch_id": "f03ef297edb700284da103cd59e39af8b180969e",
+  "preimage": {
+    ".gitignore": "b83fffa9396c492833fca006758ecb3a0b0223a1",
+    ".harness/overlays/project-harness-adapter.yaml": "7516b54dab229b10520cf17f6bc2378ee51a36a2",
+    "acceptance/requests/2026-W48/2026-11-28-Pho_R25-code-org-cleanup/request.json": "",
+    "acceptance/requests/2026-W48/2026-11-28-Pho_R25-code-org-cleanup/request.md": "",
+    "agents-results/2026-12-09/c3-pdesk-adapter/acceptance/commit-evidence.json": "",
+    "agents-results/2026-12-09/c3-pdesk-adapter/acceptance/unit/result.md": "",
+    "agents-results/2026-12-09/c3-pdesk-ignore1/acceptance/commit-evidence.json": "",
+    "agents-results/2026-12-09/c3-pdesk-ignore1/acceptance/unit/result.md": "",
+    "agents-results/2026-12-09/c3-pdesk-ignore2/acceptance/commit-evidence.json": "",
+    "agents-results/2026-12-09/c3-pdesk-ignore2/acceptance/unit/result.md": "",
+    "agents-results/2026-12-09/c3-pdesk-ignore3/acceptance/commit-evidence.json": "",
+    "agents-results/2026-12-09/c3-pdesk-ignore3/acceptance/unit/result.md": "",
+    "agents-results/2026-12-09/c3-pdesk-rbox/acceptance/commit-evidence.json": "",
+    "agents-results/2026-12-09/c3-pdesk-rbox/acceptance/unit/result.md": "",
+    "agents-results/2026-12-09/c3-pdesk-typography/acceptance/commit-evidence.json": "",
+    "agents-results/2026-12-09/c3-pdesk-typography/acceptance/unit/result.md": "",
+    "agents-results/2026-12-09/desk-pcos-gitignore-baseline/acceptance/commit-evidence.json": "",
+    "agents-results/2026-12-09/desk-pcos-gitignore-baseline/acceptance/unit/result.md": "",
+    "agents-results/2026-12-09/orch5-f-photo/acceptance/commit-evidence.json": "",
+    "agents-results/2026-12-09/orch5-f-photo/acceptance/unit/result.md": "",
+    "agents-results/lesson-trailer-log.jsonl": "59063611ec131a0ffe6fd595b2c8fe5d2d95889b",
+    "docs/tasks/pco-rbox-dev-fix/TASK.md": "",
+    "docs/tasks/pco-rbox-dev-fix/prompt.txt": "",
+    "docs/tasks/pco-rbox-dev-fix/runs/pco-rbox-dev.md": ""
+  }
+}
