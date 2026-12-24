@@ -1,0 +1,16 @@
+{
+  "source_commit": "4616d9fdbc672e51f1963077aa43e6a41d307f0c",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-09/c3-pdesk-ignore2/acceptance/unit/result.md",
+      "result_sha256": "595586d50254c28d0ef661ffb8e343e930b6bd4a2f240d30883583405585d72a",
+      "source_identity": "4616d9fdbc672e51f1963077aa43e6a41d307f0c",
+      "layer": "machine/unit",
+      "run_id": "ignore2"
+    }
+  ],
+  "patch_id": "d57ed375f67224ea913d18998c041a8980db8c6a",
+  "preimage": {
+    ".gitignore": "d5c15133810464da26d8843e6c8240f482daaf9c"
+  }
+}

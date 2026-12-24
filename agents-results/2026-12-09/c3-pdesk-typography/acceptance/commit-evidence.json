@@ -1,0 +1,21 @@
+{
+  "source_commit": "faa7888482d1a56131d27f41403ceb7b01d61a6a",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-09/c3-pdesk-typography/acceptance/unit/result.md",
+      "result_sha256": "07f3117b63822d49f2221802d8bd0d8265c7cf95cb1aa5fae2c44b527621051f",
+      "source_identity": "faa7888482d1a56131d27f41403ceb7b01d61a6a",
+      "layer": "machine/unit",
+      "run_id": "typography"
+    }
+  ],
+  "patch_id": "120412e3ff8ef0811766793e22fba12cabcfce41",
+  "preimage": {
+    "design/generated/typography-tokens.css": "",
+    "design/typography-contract.json": "",
+    "design/typography-debt-baseline.json": "",
+    "docs/design-drafts/_shared/photo-content-os-tokens.css": "",
+    "docs/design-drafts/_shared/photo-content-os-tokens.json": "",
+    "docs/frontend-rules/default.md": ""
+  }
+}

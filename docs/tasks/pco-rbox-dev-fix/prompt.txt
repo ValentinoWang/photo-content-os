@@ -1,0 +1,1 @@
+阅读并按任务单 /Users/vsiyo/Desktop/创业项目/内容创作/production-desk/docs/tasks/pco-rbox-dev-fix/TASK.md 执行。工作区 /Users/vsiyo/.local/share/task-worktrees/production-desk-rbox-dev-fix 已就绪，直接在该工作区完成改动、验证、提交、通过正常钩子推送 origin/dev 并 finish 工作区。第一条消息先写你的理解和前提假设，不超过 10 行，再开工。

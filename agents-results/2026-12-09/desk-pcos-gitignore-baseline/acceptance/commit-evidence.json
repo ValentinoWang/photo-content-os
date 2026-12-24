@@ -1,0 +1,17 @@
+{
+  "source_commit": "3d360bd34c8b1f0f2956524e25828de27597ce18",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-09/desk-pcos-gitignore-baseline/acceptance/unit/result.md",
+      "result_sha256": "d1f9ced3c6642729f4115fee47c2c2d2f7a1d60b12f407bc202dcbdc76a2f644",
+      "source_identity": "3d360bd34c8b1f0f2956524e25828de27597ce18",
+      "layer": "machine/unit",
+      "run_id": "final"
+    }
+  ],
+  "patch_id": "a1c924bb14223a826cf991312b1bfb115fc00d37",
+  "preimage": {
+    ".gitignore": "0b425943596abcd95f7c4a3b4971e016008a9f71"
+  },
+  "binding": "folded-patch/v1"
+}

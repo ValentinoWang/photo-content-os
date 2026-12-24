@@ -104,6 +104,19 @@ scripts/quality/test_pruning.py
 acceptance/human/*/*/evidence/
 acceptance/requests/*/*/evidence/
 
+# Local delivery checks and production runtime state
+/acceptance/.delivery-check.json
+/agents-results/.prune/
+/docs/tasks/*/runs/*.jsonl
+/docs/tasks/*/runs/*.jsonl.*
+/runs/*/video-result-*.json
+/video-inputs/job_*/handoff.json
+/video-inputs/job_*/video.json
+/video-inputs/job_*/narration.wav
+
+# 用户原件，其余扩展名由下方托管规则覆盖。
+*.doc
+
 # BEGIN HARNESS MANAGED GITIGNORE
 # 证据清单（commit-evidence.json、result.md）由 task_worktree.py evidence 用 git add -f 入库。
 /agents-results/
@@ -118,3 +131,7 @@ acceptance/requests/**/.request.lock
 *.docx
 *.zip
 # END HARNESS MANAGED GITIGNORE
+
+# 样片例外必须排在托管的 *.mp4 之后。
+!scripts/direct_video/recipe_samples/**/*.mp4
+!scripts/direct_video/style_library/**/*.mp4

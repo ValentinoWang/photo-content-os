@@ -1,0 +1,17 @@
+{
+  "source_commit": "0ff1ebd384215d4acbdc206ef141a564a42cc8cd",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-09/orch5-f-photo/acceptance/unit/result.md",
+      "result_sha256": "7d6584c0cb1b859830be59dfd315ef33276e6052d5ea26195282e9ee5983d4b2",
+      "source_identity": "0ff1ebd384215d4acbdc206ef141a564a42cc8cd",
+      "layer": "machine/unit",
+      "run_id": "cdx2f4"
+    }
+  ],
+  "patch_id": "ab98d6031051a3f5009b69b2bc1e1161f9a3d685",
+  "preimage": {
+    ".agents/skills/photo-remote-dev-box/scripts/rbox": "5ea08fc4e02e3ba20e6daf901fc9090da75fe9fe"
+  },
+  "binding": "folded-patch/v1"
+}
