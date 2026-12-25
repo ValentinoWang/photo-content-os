@@ -102,7 +102,10 @@ def _run_installed_agent(opts: argparse.Namespace, confirmation_provider: Callab
     its two injection points are filled: the Studio selection/staging port and a
     runtime factory that reads each job's binding from the project it was staged to.
     """
+    from threading import Event
+
     from bridge.mediapilot_port import _installed_agent
+    from media_ops.first_cut_gate import FirstCutPending
     from media_ops.media_project_selection import DEFAULT_STATE_DIR
     from studio.project_store import ProjectStore
 
@@ -110,9 +113,20 @@ def _run_installed_agent(opts: argparse.Namespace, confirmation_provider: Callab
     agent, remote = _installed_agent(opts, store, confirmation_provider)
     try:
         if opts.command == "watch":
-            agent.run_forever(interval=max(1.0, opts.interval))
+            interval = max(1.0, opts.interval)
+            stop = Event()
+            while not stop.is_set():
+                try:
+                    agent.run_forever(interval=interval)
+                    break
+                except FirstCutPending:
+                    stop.wait(interval)
         else:
-            agent.run_once()
+            try:
+                agent.run_once()
+            except FirstCutPending:
+                print(json.dumps(asdict(agent.state()), ensure_ascii=False))
+                return 0
         print(json.dumps(asdict(agent.state()), ensure_ascii=False))
         return 1 if agent.state().status == "blocked" else 0
     finally:

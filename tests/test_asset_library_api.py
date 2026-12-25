@@ -257,7 +257,11 @@ class TextLibraryTests(unittest.TestCase):
                               {"assetId": _night()["assetId"], "version": 1}])["segments"]
         self.assertEqual(picks[0]["引用"], scene["facts"])
         self.assertEqual((picks[0]["从"], picks[0]["到"], picks[0]["需补看"]), (None, None, True))
-        self.assertEqual(len(find_segments(index, "倒影", limit=10, assetVersions=_refs(index))["segments"]), 5)
+        self.assertEqual(len(find_segments(index, "倒影", assetVersions=_refs(index))["segments"]), 5)
+        self.assertEqual(len(find_segments(index, "倒影", limit=6, assetVersions=_refs(index))["segments"]), 6)
+        self.assertEqual(len(find_segments(index, "倒影", limit=10, assetVersions=_refs(index))["segments"]), 8)
+        many = _index(*(_asset(i, facts="倒影") for i in range(15)))
+        self.assertEqual(len(find_segments(many, "倒影", limit=20, assetVersions=_refs(many))["segments"]), 12)
         with self.assertRaises(InvalidFilter):
             find_segments(index, "倒影", assetVersions=_refs(index), picks=[dict(picks[0], 从=1, 到=4)])
         scene["segments"] = [{"startMs": 321, "endMs": 987, "visual": scene["facts"]}]
@@ -324,6 +328,122 @@ class TextLibraryTests(unittest.TestCase):
             self.assertEqual((status, body["error"]["code"]), (503, "index_unreadable"))
             self.assertNotIn("/private", str(body))
 
+    def test_facets_card_fields_detail_and_public_status(self):
+        source = _asset(10, category="video", source_relative_path="素材归档/2026/20260515_山路/orig.mp4",
+                        orientation="竖屏", durationMs=8000, facts="原片")
+        edited = _asset(11, category="video", originalAssetId=source["assetId"],
+                        source_relative_path="素材归档/2026/20260515_山路/edit.mp4",
+                        orientation="portrait", durationMs=6000, public_status="internal",
+                        tags=[{"category": "free", "value": "片尾", "source": "manual"},
+                              {"category": "free", "value": "山路", "source": "legacy"},
+                              {"category": "拍的什么", "value": "老友", "source": "human"}],
+                        usage={"favorites": [{}], "added": [{"projectId": "p1", "projectName": "春游"}],
+                               "used": [{"projectId": "p2", "projectName": "年终总结"}]},
+                        segments=[{"startMs": 3000, "endMs": 5000, "visual": "晚霞", "stable": False, "decision": "特别好"},
+                                  {"startMs": 1000, "endMs": 2000, "visual": "出发", "stable": True}],
+                        speech=[{"startMs": 4000, "endMs": 4500, "text": "收工", "source": "whisper"},
+                                {"startMs": 500, "endMs": 1200, "text": "开拍", "source": "human"}])
+        photo = _asset(12, category="photo", source_relative_path="素材归档/2026/20260516_海边/pic.jpg",
+                       orientation="横屏", public_status="待确认",
+                       tags=[{"category": "free", "value": "山路", "source": "program"}])
+        ok_item = _asset(13, category="photo", source_relative_path="素材归档/2026/20260516_海边/ok.jpg",
+                         orientation="横屏", public_status="可以", tags=[])
+        no_item = _asset(14, category="photo", source_relative_path="素材归档/2026/20260516_海边/no.jpg",
+                         orientation="方形", public_status="先别公开", tags=[])
+        deleted = _asset(15, category="video", tier="建议删", orientation="竖屏", tags=["删"])
+        index = _index(source, edited, photo, ok_item, no_item, deleted)
+
+        full = find_assets(index)
+        self.assertNotIn("internal", json.dumps(full, ensure_ascii=False))
+        facets = full["facets"]
+        # 建议删 and original with repaired version are excluded: 11, 12, 13, 14 = 4
+        self.assertEqual(facets["total"], find_assets(index)["total"])
+        self.assertEqual(facets["total"], 4)
+        self.assertEqual(facets["inWork"], find_assets(index, filters={"inWork": True})["total"])
+        self.assertEqual(facets["starred"], find_assets(index, filters={"starred": True})["total"])
+        self.assertEqual(facets["unused"], find_assets(index, filters={"unused": True})["total"])
+        for tag in facets["tags"]:
+            self.assertEqual(tag["count"], find_assets(index, filters={"tags": [tag["value"]]})["total"])
+        for orient in facets["orientation"]:
+            self.assertEqual(orient["count"], find_assets(index, filters={"orientation": orient["value"]})["total"])
+        # Filtering does not alter facets.
+        filtered = find_assets(index, filters={"inWork": True})
+        self.assertEqual(filtered["facets"], facets)
+        self.assertEqual([h["assetId"] for h in filtered["hits"]], [edited["assetId"]])
+
+        by_id = {h["assetId"]: h for h in full["hits"]}
+        self.assertEqual(by_id[edited["assetId"]]["kind"], "video")
+        self.assertEqual(by_id[edited["assetId"]]["fileName"], "edit.mp4")
+        self.assertEqual(by_id[edited["assetId"]]["archiveDir"], "2026/20260515_山路")
+        self.assertEqual(by_id[edited["assetId"]]["frame"], f"/api/footage/frame/{'0' * 64}/{edited['assetId']}?v=1&w=640")
+        self.assertEqual(by_id[edited["assetId"]]["clipUrl"], f"/api/footage/clip/{'0' * 64}/{edited['assetId']}")
+        self.assertEqual(by_id[edited["assetId"]]["useIn"], ["春游", "年终总结"])
+        self.assertTrue(by_id[edited["assetId"]]["inWork"])
+        self.assertEqual(by_id[edited["assetId"]]["publicStatus"], "还没定")
+        self.assertEqual(by_id[photo["assetId"]]["kind"], "photo")
+        self.assertIsNone(by_id[photo["assetId"]]["clipUrl"])
+        self.assertEqual(by_id[photo["assetId"]]["publicStatus"], "还没定")
+        self.assertEqual(by_id[ok_item["assetId"]]["publicStatus"], "可以")
+        self.assertEqual(by_id[no_item["assetId"]]["publicStatus"], "先别公开")
+
+        detail = find_assets(index, assetId=edited["assetId"])["hits"][0]
+        self.assertEqual([(s["startMs"], s["endMs"], s["steady"], s["best"]) for s in detail["segments"]],
+                         [(1000, 2000, True, False), (3000, 5000, False, True)])
+        self.assertEqual([(s["startMs"], s["endMs"], s["text"], s["source"]) for s in detail["speechRows"]],
+                         [(500, 1200, "开拍", "human"), (4000, 4500, "收工", "whisper")])
+        self.assertEqual(detail["tagRows"], [
+            {"category": "能用在哪", "value": "片尾", "source": "ai"},
+            {"category": "拍的什么", "value": "山路", "source": "ai"},
+            {"category": "拍的什么", "value": "老友", "source": "human"},
+        ])
+
+    def test_facets_scoped_to_project_and_library_total_preserved(self):
+        # p1: a1 (starred, added to p2 -> inWork=True AND unused=True), a2 (plain unused)
+        a1 = _asset(21, source_project="p1", orientation="横屏", tags=["山", "开场"],
+                    usage={"favorites": [{}], "added": [{"projectId": "p2", "projectName": "城市夜晚"}], "used": []})
+        a2 = _asset(22, source_project="p1", orientation="竖屏", tags=["山"],
+                    usage={"favorites": [], "added": [], "used": []})
+        # p2: a3 (used in p2 -> inWork=True, unused=False). Plus a1 is added to p2.
+        a3 = _asset(23, source_project="p2", orientation="横屏", tags=["夜景"],
+                    usage={"favorites": [], "added": [], "used": [{"projectId": "p2", "projectName": "城市夜晚"}]})
+        # Repaired original should stay excluded from both facets and libraryTotal.
+        orig = _asset(24, source_project="p1", tags=["旧"])
+        fixed = _asset(25, source_project="p1", tags=["新"], originalAssetId=orig["assetId"])
+        index = _index(a1, a2, a3, orig, fixed)
+
+        full = find_assets(index)
+        self.assertEqual(full["libraryTotal"], 4)
+        self.assertEqual(full["facets"]["total"], 4)
+        # By definition: added without used counts as BOTH inWork and unused.
+        self.assertEqual(full["facets"]["inWork"], 2)  # a1 (added), a3 (used)
+        self.assertEqual(full["facets"]["unused"], 3)  # a1, a2, fixed
+
+        for pid, expected_total, expected_in_work, expected_starred, expected_unused in (
+            ("p1", 3, 1, 1, 3),  # a1, a2, fixed
+            ("p2", 2, 2, 1, 1),  # a3 + a1 (added to p2)
+            ("p-empty", 0, 0, 0, 0),
+        ):
+            res = find_assets(index, projectId=pid)
+            self.assertEqual(res["libraryTotal"], 4, pid)
+            facets = res["facets"]
+            self.assertEqual(facets["total"], expected_total, pid)
+            self.assertEqual(facets["total"], res["total"], pid)
+            self.assertEqual(facets["inWork"], expected_in_work, pid)
+            self.assertEqual(facets["starred"], expected_starred, pid)
+            self.assertEqual(facets["unused"], expected_unused, pid)
+            self.assertEqual(facets["inWork"], find_assets(index, projectId=pid, filters={"inWork": True})["total"], pid)
+            self.assertEqual(facets["starred"], find_assets(index, projectId=pid, filters={"starred": True})["total"], pid)
+            self.assertEqual(facets["unused"], find_assets(index, projectId=pid, filters={"unused": True})["total"], pid)
+            for tag in facets["tags"]:
+                self.assertEqual(tag["count"], find_assets(index, projectId=pid, filters={"tags": [tag["value"]]})["total"], (pid, tag))
+            for orient in facets["orientation"]:
+                self.assertEqual(orient["count"], find_assets(index, projectId=pid, filters={"orientation": orient["value"]})["total"], (pid, orient))
+            # Non-project filters do not alter the project's facets.
+            if expected_total:
+                with_filter = find_assets(index, projectId=pid, filters={"inWork": True})
+                self.assertEqual(with_filter["facets"], facets, pid)
+                self.assertEqual(with_filter["libraryTotal"], 4, pid)
+
     @unittest.skipUnless(os.environ.get("PLAYWRIGHT_MODULE"), "需要开发机浏览器")
     def test_library_click_and_recovery(self):
         source = _asset(111, facts="原片里的水面")
@@ -363,7 +483,7 @@ try {
     if (path === '/') return r.fulfill({contentType:'text/html',body:
       '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/typography-tokens.css">'+
       '<link rel="stylesheet" href="/styles.css"><main id="desk-page"></main>'});
-    if (!['/styles.css','/pages/library.js','/typography-tokens.css'].includes(path)) return r.abort();
+    if (!['/styles.css','/pages/library.js','/ui/clipview.js','/typography-tokens.css'].includes(path)) return r.abort();
     const file = path === '/typography-tokens.css' ? '../../design/generated/typography-tokens.css' : path.slice(1);
     await r.fulfill({body:await readFile(file),contentType:path.endsWith('js')?'text/javascript':'text/css'});
   });
@@ -417,7 +537,7 @@ try {
     for (const slot of [where,said]) assert.equal(await slot.evaluate(el=>el.offsetHeight),0);
     await capture('original');
     await where.evaluate(el=>el.textContent='电脑 有');
-    await said.evaluate(el=>el.textContent='说的话 从这里放');
+    await said.evaluate(el=>{const box=document.createElement('div');box.className='lsd-root';box.textContent='说的话 从这里放';el.replaceChildren(box);});
     assert.equal((await side.innerText()).match(/说的话/g)?.length,1);
     assert.doesNotMatch(await side.innerText(),/骑了30公里/);
     await said.evaluate(el=>el.replaceChildren());
@@ -427,16 +547,16 @@ try {
     assert.equal(await orig.count(),0);
     assert.equal(await where.innerText(),'电脑 有');
     await where.evaluate(el=>el.replaceChildren());
-    if (width===390) await page.locator('[data-close]').click();
+    await page.locator('[data-close]').click();
     await page.locator('[data-finefind]').fill('收尾');
     await page.locator('[data-finego]').click();
     assert.equal(await page.evaluate(()=>!!window.reviewed),false);
     await page.locator('[data-review]').click();
     assert.deepEqual(await page.evaluate(()=>window.reviewed),[{assetId:fixture.match.hits[0].assetId,version:1}]);
     await page.locator('[data-pick]').first().click();
-    assert.match(await page.locator('[data-assetside]').innerText(),/0:01\.2/);
+    assert.match(await page.locator('[data-assetside]').innerText(),/0:01 到 0:04/);
     await capture('detail');
-    if (width===390) await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
     for (const state of ['loading','error','denied','filtered','empty','offline']) {
       await page.evaluate(s=>window.mode=s,state);
       await submit(state==='filtered'?'鲸鱼':state==='empty'?'':'夜景');

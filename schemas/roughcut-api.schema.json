@@ -241,6 +241,7 @@
         "video/mp4",
         "audio/wav",
         "application/xml",
+        "application/vnd.concat.project+json",
         "application/json",
         "text/markdown; charset=utf-8"
       ]
@@ -3752,6 +3753,7 @@
             "video/mp4",
             "audio/wav",
             "application/xml",
+            "application/vnd.concat.project+json",
             "application/json",
             "text/markdown; charset=utf-8",
             "text/plain; charset=utf-8"
@@ -7425,7 +7427,10 @@
           "const": true
         },
         "editor_backend": {
-          "const": "otio_kdenlive"
+          "enum": [
+            "otio_kdenlive",
+            "concat"
+          ]
         },
         "local_only": {
           "const": true

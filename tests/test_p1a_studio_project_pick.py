@@ -330,3 +330,416 @@ def test_binding_update_must_match_old_project_and_generation_until_success(worl
         port.select_project(dict(world.request, request_id='request_refining'))
     assert run.opening_path.exists()
     assert port.current_binding(update)['bindingGeneration'] == 4
+
+
+def _package_with_line(world, chosen, line_value, *, job_id='job_line_l26'):
+    descriptor, data, meta, job = watch.build_package(
+        chosen['project_id'], chosen['project_revision'], job_id=job_id, generation=3,
+    )
+    if line_value is not ...:
+        descriptor['line'] = line_value
+    ref = f'video-inputs/{job_id}/video.json'
+    path = world.workspace / ref
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(watch.canonical(descriptor))
+    (path.parent / 'handoff.json').write_bytes(watch.canonical(descriptor['mxHandoff']))
+    return descriptor, ref, job
+
+
+def test_explicit_empty_takes_distinguished_from_omitted_and_line_checked(world):
+    folder = world.media / 'projects/empty'
+    folder.mkdir(parents=True, exist_ok=True)
+    empty_project = world.store.create_project(title='无录像直出', local_workspace=str(folder))
+
+    # Omitted takes still requires exactly one video.
+    with pytest.raises(selection.SelectionError, match='video_source_unavailable'):
+        selection.freeze_selection(folder, None, state_dir=world.state_dir)
+
+    # Explicit non-list takes is rejected.
+    with pytest.raises(selection.SelectionError, match='video_source_unavailable'):
+        watch.new_port(world, dict(confirmed=True, selection_mode='existing', project_id=empty_project['id'],
+                                   takes='bad')).select_project(dict(world.request, request_id='request_bad_takes'))
+
+    # Explicit empty takes freezes cleanly with a stable digest.
+    first = selection.freeze_selection(folder, [], state_dir=world.state_dir)
+    second = selection.freeze_selection(folder, [], state_dir=world.state_dir)
+    assert first == second and first['takes'] == [] and first['sourceDigest'].startswith('sha256:')
+
+    # Non-direct, missing, and unknown line values must all fail closed with video_source_unavailable.
+    for idx, bad_line in enumerate(('spoken', 'teaching', ..., 'unknown_mode', 123)):
+        req_id = f'request_bad_line_{idx}'
+        job_id = f'job_bad_line_{idx}'
+        decision = dict(confirmed=True, selection_mode='existing', project_id=empty_project['id'], takes=[])
+        port = watch.new_port(world, decision)
+        chosen = port.select_project(dict(world.request, request_id=req_id))['local_selection']
+        desc, ref, _ = _package_with_line(world, chosen, bad_line, job_id=job_id)
+        with pytest.raises(selection.SelectionError, match='video_source_unavailable') as raised:
+            port.stage_handoff(desc, ref, chosen)
+        assert raised.value.message == '这件要用录像，去制作台选一段'
+        assert selection.read_run_record(port.root, job_id) is None
+        assert port.current_binding(dict(world.request, request_id=req_id)) is None
+
+    # Direct line stages cleanly with empty source_refs and no source kwarg in steps.
+    decision = dict(confirmed=True, selection_mode='existing', project_id=empty_project['id'], takes=[])
+    port = watch.new_port(world, decision)
+    chosen = port.select_project(dict(world.request, request_id='request_direct_empty'))['local_selection']
+    desc, ref, _ = _package_with_line(world, chosen, 'direct', job_id='job_direct_empty')
+    result = port.stage_handoff(desc, ref, chosen)
+    record = selection.read_run_record(port.root, 'job_direct_empty')
+    assert result['job_id'] == 'job_direct_empty'
+    assert record['source_refs'] == []
+    assert 'source' not in record['steps'][0]['kwargs']
+    assert port.current_binding(dict(world.request, request_id='request_direct_empty'))['sourceDigest'] == first['sourceDigest']
+
+
+def test_created_work_with_explicit_empty_takes_stages_direct_and_waits(world, monkeypatch):
+    import bridge.openclaw_video_execution as execution
+    from media_ops.first_cut_gate import FirstCutPending
+    from types import SimpleNamespace
+
+    decision = dict(confirmed=True, selection_mode='created', title='新建直出', takes=[])
+    port = watch.new_port(world, decision)
+    req = dict(world.request, request_id='request_created_direct')
+    chosen = port.select_project(req)['local_selection']
+    desc, ref, _ = _package_with_line(world, chosen, 'direct', job_id='job_created_direct')
+    run_binding = port.stage_handoff(desc, ref, chosen)
+    record = selection.read_run_record(port.root, 'job_created_direct')
+    assert record['source_refs'] == []
+
+    # Without direct-deliver.json, execute() pauses on waiting message and never invokes editor steps.
+    invoked = []
+    catalog = SimpleNamespace(manifest={'catalog_digest': desc['identity']['catalogDigest']})
+    registry = execution.PhotoNodeRegistry(
+        catalog, None,
+        binding_source=lambda: selection.resolve_run_binding(run_binding, store=world.store, device_id=watch.DEVICE),
+    )
+    monkeypatch.setattr(registry, '_invoke', lambda *a, **kw: invoked.append(a))
+    monkeypatch.setattr(execution, '_component', lambda mod, name: RuntimeError)
+    from pathlib import Path
+    run_ref = 'runs/' + __import__('hashlib').sha256(b'job_created_direct').hexdigest()[:32]
+    handoff_ref = Path(ref).with_name('handoff.json').as_posix()
+    with pytest.raises(FirstCutPending, match='等你在制作台做好交回来'):
+        registry.execute(
+            {'type': 'edit.handoff', 'version': '1.0.0', 'outputs': ['handoff_manifest']},
+            {'workspace_root': str(world.workspace), 'run_ref': run_ref, 'inputs': {'workspace_ref': handoff_ref}},
+        )
+    assert invoked == []
+
+
+def test_compose_only_without_video_runs_for_all_lines(world, monkeypatch):
+    import copy
+    import hashlib
+    from pathlib import Path
+    from types import SimpleNamespace
+    import bridge.openclaw_video_execution as execution
+    from scripts.atomic_write import write_bytes_atomic
+
+    project_root = world.media / 'projects/voice-only-compose'
+    project_root.mkdir(parents=True, exist_ok=True)
+    write_bytes_atomic(project_root / 'voice.wav', b'RIFF-voice-only-compose')
+    project = world.store.create_project(title='配音合成作品', local_workspace=str(project_root))
+
+    for idx, line_value in enumerate((..., 'spoken', 'direct')):
+        job_id = f'job_compose_only_{idx}'
+        chosen = {'project_id': project['id'], 'project_revision': project['revision']}
+        desc, ref, _ = _package_with_line(world, chosen, line_value, job_id=job_id)
+        handoff = desc['mxHandoff']
+        binding = {
+            'identity': handoff['identity'],
+            'handoff_digest': handoff['handoff_digest'],
+            'creative_store': str(world.store.path),
+            'project_root': str(project_root),
+            'steps': [{'action': 'compose', 'function': 'compose', 'kwargs': {}}],
+            'candidate_ref': 'outputs/candidate.json',
+            'source_refs': ['voice.wav'],
+        }
+        invoked = []
+        catalog = SimpleNamespace(manifest={'catalog_digest': desc['identity']['catalogDigest']})
+        registry = execution.PhotoNodeRegistry(
+            catalog, None, binding_source=lambda b=binding: copy.deepcopy(b),
+        )
+        monkeypatch.setattr(
+            registry, '_invoke',
+            lambda step, **kw: (invoked.append(step['action']), {'status': 'candidate', 'output': str(project_root / 'out.mp4')})[1],
+        )
+        monkeypatch.setattr(
+            registry, '_candidate',
+            lambda b, d, r, w, before, native, out, **kw: {
+                'identity': b['identity'],
+                'handoff_digest': b['handoff_digest'],
+                'status': 'succeeded',
+                'description': None,
+                'checks': [],
+                'subtitles': '',
+                'preview': None,
+            },
+        )
+        monkeypatch.setattr(execution, '_component', lambda mod, name: RuntimeError)
+        run_ref = 'runs/' + hashlib.sha256(job_id.encode()).hexdigest()[:32]
+        handoff_ref = Path(ref).with_name('handoff.json').as_posix()
+        result = registry.execute(
+            {'type': 'edit.handoff', 'version': '1.0.0', 'outputs': ['handoff_manifest']},
+            {'workspace_root': str(world.workspace), 'run_ref': run_ref, 'inputs': {'workspace_ref': handoff_ref}},
+        )
+        assert invoked == ['compose']
+        manifest = json.loads(Path(result['handoff_manifest']['local_path']).read_text(encoding='utf-8'))
+        assert manifest['status'] == 'succeeded'
+        assert manifest.get('failure_code') != 'video_source_unavailable'
+        assert 'video_source_unavailable' not in json.dumps(manifest)
+
+
+def test_editor_without_video_and_spoken_line_fails_with_video_source_unavailable(world, monkeypatch):
+    import copy
+    import hashlib
+    from pathlib import Path
+    from types import SimpleNamespace
+    import bridge.openclaw_video_execution as execution
+    from scripts.atomic_write import write_bytes_atomic
+
+    project_root = world.media / 'projects/voice-only-editor'
+    project_root.mkdir(parents=True, exist_ok=True)
+    write_bytes_atomic(project_root / 'voice.wav', b'RIFF-voice-only-editor')
+    project = world.store.create_project(title='口播缺录像作品', local_workspace=str(project_root))
+
+    for action in ('editor', 'kdenlive'):
+        job_id = f'job_{action}_no_video_spoken'
+        chosen = {'project_id': project['id'], 'project_revision': project['revision']}
+        desc, ref, _ = _package_with_line(world, chosen, 'spoken', job_id=job_id)
+        handoff = desc['mxHandoff']
+        binding = {
+            'identity': handoff['identity'],
+            'handoff_digest': handoff['handoff_digest'],
+            'creative_store': str(world.store.path),
+            'project_root': str(project_root),
+            'steps': [{'action': action, 'function': 'render', 'kwargs': {}}],
+            'candidate_ref': 'outputs/candidate.json',
+            'source_refs': ['voice.wav'],
+        }
+        invoked = []
+        catalog = SimpleNamespace(manifest={'catalog_digest': desc['identity']['catalogDigest']})
+        registry = execution.PhotoNodeRegistry(
+            catalog, None, binding_source=lambda b=binding: copy.deepcopy(b),
+        )
+        monkeypatch.setattr(registry, '_invoke', lambda step, **kw: invoked.append(step['action']))
+        monkeypatch.setattr(execution, '_component', lambda mod, name: RuntimeError)
+        run_ref = 'runs/' + hashlib.sha256(job_id.encode()).hexdigest()[:32]
+        handoff_ref = Path(ref).with_name('handoff.json').as_posix()
+        with pytest.raises(RuntimeError, match='video_source_unavailable'):
+            registry.execute(
+                {'type': 'edit.handoff', 'version': '1.0.0', 'outputs': ['handoff_manifest']},
+                {'workspace_root': str(world.workspace), 'run_ref': run_ref, 'inputs': {'workspace_ref': handoff_ref}},
+            )
+        assert invoked == []
+        manifest_path = world.workspace / run_ref / 'handoff_manifest.json'
+        assert manifest_path.is_file()
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        assert manifest['status'] == 'failed'
+        assert manifest['failure_code'] == 'video_source_unavailable'
+
+
+def test_inbox_submit_route_accepts_empty_takes_array():
+    from studio.routes import base as base_routes
+
+    submit_spec = next(spec for spec, _ in base_routes._bindings() if spec['op'] == 'inbox.submit')
+    takes_schema = submit_spec['parameters']['properties']['takes']
+    assert takes_schema['type'] == 'array'
+    assert 'minItems' not in takes_schema
+
+
+def test_direct_empty_takes_end_to_end_and_spoken_blocked_with_new_wheel(installed, world, tmp_path):
+    import hashlib
+    import os
+    import subprocess
+    from studio.roughcut import film_submit
+    from test_direct_deliver import (
+        _add_direct_film, _jid, _make_app_with_browser, _make_direct_mp4,
+        _persist_direct_job, _probe_duration, _submit_via_browser, _wait_deliver_settled,
+    )
+    from unittest.mock import patch
+    from scripts.atomic_write import atomic_write_text
+
+    # Only run the descriptor-line wire check on a wheel that supports video_handoff_line_v1.
+    probe = subprocess.run(
+        [str(installed.python), '-c', 'import mediapilot.video_exchange as v; print(int(hasattr(v, "HANDOFF_LINE_CAPABILITY")))'],
+        capture_output=True, text=True, check=True,
+    )
+    if probe.stdout.strip() != '1':
+        pytest.skip('old mediapilot wheel does not support video_handoff_line_v1')
+
+    driver = r"""
+import base64, hashlib, json, os, sys
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import patch
+
+cfg = json.loads(sys.argv[1])
+os.environ['LOCAL_MEDIA_ROOT'] = str(Path(cfg['workspace']).parent)
+sys.path[:0] = [cfg['repo'], cfg['scripts'], cfg['tests']]
+from mediapilot import cli
+from mediapilot.agent import Agent, AgentState, AgentStateStore
+from mediapilot.catalog import InstalledCatalog
+from mediapilot.device_credentials import DeviceCredentialStore
+from mediapilot.remote_client import RemoteClient
+from media_ops.first_cut_gate import FirstCutPending
+import bridge.openclaw_media_agent as wrapper
+import bridge.openclaw_video_execution as execution
+import test_p1a_installed_watch as watch
+from test_p1a_installed_concat_return import DEVICE, Media as BaseMedia
+
+class LineMedia(BaseMedia):
+    def video_project_selection_confirm(self, device_id, request_id, **body):
+        assert (device_id, request_id) == (DEVICE, self.state['request']['request_id'])
+        descriptor, _, meta, self.job = watch.build_package(
+            body['project_id'], body['project_revision'], job_id=cfg['job_id'], generation=3,
+        )
+        descriptor['line'] = cfg['line']
+        data = watch.canonical(descriptor)
+        meta = {**meta, 'sha256': 'sha256:' + hashlib.sha256(data).hexdigest(), 'sizeBytes': len(data)}
+        self.job['video_handoff_artifact'] = meta
+        self.state.update(consumed=True, job=self.job, descriptor=descriptor, meta=meta,
+                          data=base64.b64encode(data).decode())
+        self.save()
+        return {'binding': {'bindingId': 'binding_fixture', 'bindingGeneration': 3, 'deviceId': DEVICE,
+                            'publicAccountId': self.job['public_account_id'], 'photoProjectId': body['project_id'],
+                            'photoProjectRevision': body['project_revision']}, 'selectionRevision': 2}
+
+    def check(self, job, body):
+        assert job == self.job['job_id'] and self.job['state'] == 'running'
+        if 'lease_id' in body:
+            assert body['lease_id'] == self.job['lease_id']
+        if 'expected_revision' in body:
+            assert body['expected_revision'] == self.job['revision']
+
+    def video_artifact_upload(self, job, **body):
+        self.check(job, body)
+        raw = base64.b64decode(body['contentBase64'], validate=True)
+        meta = {k: body[k] for k in ('artifactId', 'sha256', 'mimeType', 'sizeBytes')}
+        meta['downloadPath'] = f"/media/api/jobs/{job}/video-artifacts/{meta['artifactId']}"
+        self.state.setdefault('artifacts', {})[body['kind']] = {'meta': meta, 'content': body['contentBase64']}
+        self.save()
+        return {'artifact': meta}
+
+    def job_result(self, job, **body):
+        if body['result_status'] != 'succeeded':
+            self.state['blocked'] = body
+            return self.advance('blocked')
+        self.check(job, body)
+        artifacts = self.state['artifacts']
+        candidate = json.loads(base64.b64decode(artifacts['candidate_json']['content']))
+        self.state['works'] = {job: [candidate]}
+        self.state['completed'] = body
+        return self.advance('succeeded')
+
+state = AgentStateStore(Path(cfg['agent_dir']) / 'state.json')
+if not state.path.exists():
+    state.save(AgentState(remote_base_url='https://fixture.invalid', device_id=DEVICE,
+                          catalog_digest=InstalledCatalog().manifest['catalog_digest'], workspace=cfg['workspace']))
+
+class Keyring:
+    def __init__(self): self.values = {}
+    def set_password(self, s, u, p): self.values[(s, u)] = p
+    def get_password(self, s, u): return self.values.get((s, u))
+    def delete_password(self, s, u): self.values.pop((s, u), None)
+
+creds = DeviceCredentialStore(backend=Keyring())
+creds.put_device(DEVICE, 'fixture-secret')
+media = LineMedia(Path(cfg['remote']))
+step_calls, pending_hits = [], []
+real_invoke = execution.PhotoNodeRegistry._invoke
+
+def spy_invoke(self, step, *args, **kwargs):
+    step_calls.append(step.get('action'))
+    return real_invoke(self, step, *args, **kwargs)
+
+def run_cycles(self, **kwargs):
+    for _ in range(cfg['cycles']):
+        try:
+            self.run_once()
+        except FirstCutPending as exc:
+            pending_hits.append(exc.reason)
+
+with ExitStack() as stack:
+    stack.enter_context(patch.object(execution.PhotoNodeRegistry, '_invoke', spy_invoke))
+    stack.enter_context(patch.object(cli, 'RemoteClient', side_effect=lambda url, **_: RemoteClient(url, transport=media, retries=0)))
+    stack.enter_context(patch.object(cli, 'DeviceCredentialStore', return_value=creds))
+    stack.enter_context(patch.object(Agent, 'run_forever', run_cycles))
+    rc = wrapper.main(['watch', '--agent-dir', cfg['agent_dir'], '--workspace', cfg['workspace'],
+                       '--state-dir', cfg['state_dir']], confirmation_provider=lambda _: cfg['decision'])
+print('L26_RESULT ' + json.dumps({'rc': rc, 'step_calls': step_calls, 'pending_hits': pending_hits}))
+"""
+
+    def run_line(w, line_value, job_id, proj_id, cycles=2):
+        payload = {
+            'repo': str(watch.ROOT), 'scripts': str(watch.ROOT / 'scripts'), 'tests': str(watch.ROOT / 'tests'),
+            'agent_dir': str(w.agent_dir), 'workspace': str(w.workspace), 'state_dir': str(w.state_dir),
+            'remote': str(w.remote_file), 'line': line_value, 'job_id': job_id, 'cycles': cycles,
+            'decision': {'confirmed': True, 'selection_mode': 'existing', 'project_id': proj_id, 'takes': []},
+        }
+        env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}
+        env.update(LOCAL_MEDIA_ROOT=str(w.media), HOME=str(w.home), PYTHONDONTWRITEBYTECODE='1')
+        proc = subprocess.run([str(installed.python), '-c', driver, json.dumps(payload)],
+                              capture_output=True, text=True, timeout=90, env=env)
+        assert proc.returncode == 0, (proc.stdout[-1500:], proc.stderr[-1500:])
+        line = next(l for l in proc.stdout.splitlines() if l.startswith('L26_RESULT '))
+        return json.loads(line.split(' ', 1)[1])
+
+    def build_world(sub):
+        w = watch.World(tmp_path / sub)
+        empty_dir = w.media / 'projects/empty'
+        empty_dir.mkdir(parents=True, exist_ok=True)
+        empty_project = w.store.create_project(title=f'空录像-{sub}', local_workspace=str(empty_dir))
+        w.project = empty_project
+        atomic_write_text(w.remote_file, json.dumps({
+            'device_revision': 1, 'request': w.request, 'consumed': False, 'job': None,
+        }), encoding='utf-8')
+        return w, empty_project
+
+    # 1) line=direct with takes=[] delivers end-to-end.
+    w_direct, proj_direct = build_world('e2e-direct')
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv('LOCAL_MEDIA_ROOT', str(w_direct.media))
+        wait_res = run_line(w_direct, 'direct', 'job_l26_direct', proj_direct['id'])
+        assert wait_res['step_calls'] == [] and wait_res['pending_hits']
+        app, browser, _ = _make_app_with_browser(w_direct.store)
+        dj_id = _jid('l26direct')
+        _persist_direct_job(app, proj_direct['id'], dj_id, kind='silent',
+                            shots=[{'shotId': '01', 'dialogue': '', 'measuredSeconds': 1.2, 'estimatedSeconds': 1.2}])
+        film_src = _make_direct_mp4(tmp_path / 'l26-silent.mp4', kind='silent', duration=1.2, size='288x512')
+        v1 = _add_direct_film(app, project_id=proj_direct['id'], src_path=film_src, job_id=dj_id,
+                              duration=_probe_duration(film_src))
+        with patch('studio.desk.device.device_status', return_value={'running': True}):
+            st, body = _submit_via_browser(
+                app, browser,
+                {'projectId': proj_direct['id'], 'versionId': v1['versionId'], 'deliver': True, 'key': 'k-l26-direct'},
+            )
+            assert st == 200, body
+            settled = _wait_deliver_settled(app, proj_direct['id'])
+        assert settled['state'] == 'sending', settled
+        done = run_line(w_direct, 'direct', 'job_l26_direct', proj_direct['id'])
+        assert done['step_calls'] == []
+        remote = w_direct.remote()
+        assert remote['job']['state'] == 'succeeded', remote.get('blocked')
+        [candidate] = remote['works']['job_l26_direct']
+        assert candidate['status'] == 'candidate'
+        assert candidate['checks']['sourceUnchanged'] == 'pass'
+        assert film_submit.deliver_state(app, proj_direct['id'])['state'] == 'delivered'
+
+    # 2) line=spoken with takes=[] is blocked at stage with video_source_unavailable.
+    w_spoken, proj_spoken = build_world('e2e-spoken')
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv('LOCAL_MEDIA_ROOT', str(w_spoken.media))
+        run_line(w_spoken, 'spoken', 'job_l26_spoken', proj_spoken['id'])
+        remote = w_spoken.remote()
+        assert remote.get('blocked') is not None
+        # Note: StudioSelectionPort._stage raises SelectionError('video_source_unavailable', '这件要用录像，去制作台选一段');
+        # mediapilot 0.3.0 ProjectSelections.stage_handoff maps codes outside its 6-code allowlist to
+        # video_studio_stage_failed, whereas mediapilot 0.4.0 passes video_source_unavailable through directly.
+        installed_version = installed.evidence['version']
+        if installed_version == '0.3.0':
+            assert remote['blocked']['failure_code'] == 'video_studio_stage_failed'
+        elif installed_version == '0.4.0':
+            assert remote['blocked']['failure_code'] == 'video_source_unavailable'
+        else:
+            pytest.fail(f'unexpected installed mediapilot version: {installed_version}')
+        assert remote['job']['state'] == 'blocked'
+        assert selection.read_run_record(selection.selection_root(w_spoken.media), 'job_l26_spoken') is None

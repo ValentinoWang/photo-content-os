@@ -1,6 +1,6 @@
 """Installed Agent ``watch`` lands every formal handoff in the project the operator confirmed.
 
-The MediaPilot 0.3.0 wheel (``P1A_AGENT_WHEEL``) is installed non-editable into an isolated venv; the shared
+The MediaPilot 0.3.0 or 0.4.0 wheel (``P1A_AGENT_WHEEL``) is installed non-editable into an isolated venv; the shared
 ``.venv`` is only read for third-party dependencies. Media's server, Studio's confirmation UI and
 rendering are doubles. No hand-written binding, ``PHOTO_STUDIO_VIDEO_BINDING`` or root ``video.json``
 takes part in the delivered path.
@@ -8,6 +8,8 @@ takes part in the delivered path.
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
+import email.parser
 import hashlib
 import importlib.metadata
 import json
@@ -25,7 +27,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
-from scripts.atomic_write import atomic_write_bytes
+from scripts.atomic_write import atomic_write_bytes, atomic_write_text
 import bridge.openclaw_product_contract as contract
 import media_ops.media_project_selection as selection
 import bridge.openclaw_video_execution as execution
@@ -73,35 +75,35 @@ def build_package(project_id, project_revision, *, job_id=JOB, generation=3, dev
     return descriptor, data, meta, job
 
 
-@pytest.fixture
-def agent_install(tmp_path, monkeypatch):
+@contextmanager
+def _install_fake_agent(tmp_path, monkeypatch, version):
     """Isolated distribution with RECORD and only the public device surface used here."""
     site = tmp_path / 'site'
     pkg = site / 'mediapilot'
-    info = site / 'mediapilot-0.3.0.dist-info'
+    info = site / f'mediapilot-{version}.dist-info'
     info.mkdir(parents=True)
     (pkg / 'data').mkdir(parents=True)
-    (info / 'METADATA').write_text('Name: mediapilot\nVersion: 0.3.0\n')
-    (info / 'WHEEL').write_text('Wheel-Version: 1.0\n')
+    atomic_write_text(info / 'METADATA', f'Name: mediapilot\nVersion: {version}\n')
+    atomic_write_text(info / 'WHEEL', 'Wheel-Version: 1.0\n')
     snapshot = contract.load_snapshot()
     definitions = [dict(pipeline_id=p, version='1.0.0') for p in sorted(snapshot['pipelines'].values())]
     digest = 'sha256:' + hashlib.sha256(canonical(definitions)).hexdigest()
     snapshot['catalog_digest'] = digest
     # Both the contract and the runtime's imported loader must validate the same pin.
     snapshot_path = tmp_path / 'snapshot.json'
-    snapshot_path.write_bytes(canonical(snapshot))
+    atomic_write_bytes(snapshot_path, canonical(snapshot))
     monkeypatch.setattr(contract, 'SNAPSHOT_PATH', snapshot_path)
     catalog = dict(catalog_digest=digest, contract_id=snapshot['upstream_contract_id'], contract_version=1,
                    pipeline_count=len(definitions), pipelines=[dict(d, catalog_digest=digest) for d in definitions])
-    (pkg / 'data/pipelines.json').write_bytes(canonical(catalog))
-    (pkg / '__init__.py').write_text('')
-    (pkg / 'photo_project_selection.py').write_text("CAPABILITY = 'video_project_selection_v1'\n")
-    (pkg / 'photo_refine_resume.py').write_text("""
+    atomic_write_bytes(pkg / 'data/pipelines.json', canonical(catalog))
+    atomic_write_text(pkg / '__init__.py', '')
+    atomic_write_text(pkg / 'photo_project_selection.py', "CAPABILITY = 'video_project_selection_v1'\n")
+    atomic_write_text(pkg / 'photo_refine_resume.py', """
 class RefinePort:
     def refine_status(self, job_identity): ...
     def read_refined_candidate(self, job_identity): ...
 """)
-    (pkg / 'agent.py').write_text("""
+    atomic_write_text(pkg / 'agent.py', """
 class Agent:
     def __init__(self, remote, state_store, credential_store, workspace, *, provider, studio_port, runtime_factory):
         self.remote = remote
@@ -112,31 +114,37 @@ class Agent:
     def state(self):
         return self.remote.state
 """)
-    (pkg / 'node_registry.py').write_text("""
+    atomic_write_text(pkg / 'node_registry.py', """
 class NodeRegistry:
     def __init__(self, catalog, provider): self.provider = provider
 class NodeExecutionError(Exception): pass
 """)
-    (pkg / 'pipeline_runtime.py').write_text("""
+    atomic_write_text(pkg / 'pipeline_runtime.py', """
 class PipelineRuntime:
     def __init__(self, workspace, catalog, node_registry): self.node_registry = node_registry
 class RuntimeOutcome: pass
 """)
-    (pkg / 'remote_client.py').write_text("class RemoteError(Exception): pass\n")
-    (pkg / 'cli.py').write_text('')
+    atomic_write_text(pkg / 'remote_client.py', "class RemoteError(Exception): pass\n")
+    atomic_write_text(pkg / 'cli.py', '')
     rows = []
     for path in site.rglob('*'):
         if path.is_file():
             data = path.read_bytes()
             sha = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('=')
             rows.append(f'{path.relative_to(site)},sha256={sha},{len(data)}')
-    (info / 'RECORD').write_text('\n'.join(rows) + '\n')
+    atomic_write_text(info / 'RECORD', '\n'.join(rows) + '\n')
     monkeypatch.syspath_prepend(str(site))
     with patch.dict(sys.modules):
         for name in list(sys.modules):
             if name.split('.')[0] == 'mediapilot':
                 del sys.modules[name]
-        yield SimpleNamespace(pkg=pkg, info=info, catalog=catalog)
+        yield SimpleNamespace(pkg=pkg, info=info, catalog=catalog, version=version)
+
+
+@pytest.fixture(params=contract.SUPPORTED_WHEEL_VERSIONS)
+def agent_install(request, tmp_path, monkeypatch):
+    with _install_fake_agent(tmp_path, monkeypatch, request.param) as fake:
+        yield fake
 
 
 def test_public_ports_deliver_the_confirmed_job_and_read_authorized_receipt(agent_install, world):
@@ -145,7 +153,7 @@ def test_public_ports_deliver_the_confirmed_job_and_read_authorized_receipt(agen
                  'read_refined_candidate': lambda identity: {'identity': identity, 'candidate_ref': 'approved.json'}}
     port = installed_port(world.store, device_id=DEVICE, workspace=world.workspace, callbacks=callbacks,
                           wheel_metadata=importlib.metadata.distribution('mediapilot'))
-    assert port['version'] == '0.3.0' and 'video_project_selection_v1' in port['capabilities']
+    assert port['version'] == agent_install.version and 'video_project_selection_v1' in port['capabilities']
     studio, selected = confirmed(world, port['selectionPort'])
     descriptor, ref = package(world, selected)
     staged = studio.stage_handoff(descriptor, ref, selected)
@@ -218,10 +226,35 @@ def test_rejects_unverified_agent_before_selecting_a_project(agent_install, worl
     assert not (selection_root(world.media) / 'requests').exists()
 
 
+def test_rejects_unsupported_0_5_0_wheel_version(tmp_path, monkeypatch):
+    with _install_fake_agent(tmp_path, monkeypatch, '0.5.0'):
+        dist = importlib.metadata.distribution('mediapilot')
+        result = contract.compatibility(wheel_metadata=dist)
+        assert result.compatible is False
+        assert result.package_version == '0.5.0'
+        assert result.reason == 'wheel_version_unsupported'
+        with pytest.raises(contract.ProductContractError) as caught:
+            contract.assert_compatible(wheel_metadata=dist)
+        assert (caught.value.status, caught.value.code, caught.value.detail) == (
+            503, 'package_incompatible', 'wheel_version_unsupported',
+        )
+
+
 # ---------------------------------------------------------------- installed wheel
 
 def _sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _wheel_metadata_version(wheel: Path) -> str:
+    with zipfile.ZipFile(wheel) as archive:
+        meta_names = [name for name in archive.namelist() if name.endswith('.dist-info/METADATA')]
+        assert len(meta_names) == 1, f'expected one dist-info/METADATA in {wheel}, got {meta_names}'
+        msg = email.parser.Parser().parsestr(archive.read(meta_names[0]).decode('utf-8'))
+    assert msg.get('Name') == 'mediapilot', msg.get('Name')
+    version = (msg.get('Version') or '').strip()
+    assert version, f'missing Version in {meta_names[0]}'
+    return version
 
 
 _PROBE = r'''
@@ -242,7 +275,11 @@ def installed(tmp_path_factory):
     value = os.environ.get('P1A_AGENT_WHEEL', '')
     wheel = Path(value)
     if not wheel.is_absolute() or not wheel.is_file():
-        pytest.fail('P1A_AGENT_WHEEL must be the absolute path of the MediaPilot 0.3.0 wheel')
+        pytest.fail('P1A_AGENT_WHEEL must be the absolute path of a supported MediaPilot wheel')
+    wheel_version = _wheel_metadata_version(wheel)
+    assert wheel_version in contract.SUPPORTED_WHEEL_VERSIONS, (
+        f'wheel version {wheel_version!r} not in {contract.SUPPORTED_WHEEL_VERSIONS}'
+    )
     expected = os.environ.get('P1A_AGENT_WHEEL_SHA256')
     wheel_sha = _sha(wheel)
     assert expected in (None, '', wheel_sha), 'wheel hash differs from P1A_AGENT_WHEEL_SHA256'
@@ -254,10 +291,11 @@ def installed(tmp_path_factory):
     site = Path(subprocess.check_output([str(python), '-c', 'import sysconfig;print(sysconfig.get_paths()["purelib"])'], text=True).strip())
     # Existing third-party packages come from the interpreter running pytest; the wheel itself is shadowing-first.
     shared = Path(sysconfig.get_paths()['purelib']).resolve()
-    (site / 'zz_existing_dependencies.pth').write_text(str(shared) + '\n')
+    atomic_write_text(site / 'zz_existing_dependencies.pth', str(shared) + '\n')
     probe = json.loads(subprocess.check_output([str(python), '-c', _PROBE], text=True))
     assert Path(probe['file']).resolve().is_relative_to(venv.resolve()), probe['file']
-    assert probe['version'] == '0.3.0'
+    assert probe['version'] == wheel_version
+    assert probe['version'] in contract.SUPPORTED_WHEEL_VERSIONS
     assert probe['studio_port'] is True and probe['runtime_factory'] is True
     members = {}
     with zipfile.ZipFile(wheel) as archive:
@@ -274,7 +312,8 @@ def installed(tmp_path_factory):
     assert {name: _sha(site / name) for name in members} == members, 'installed files differ from the wheel'
     for name, (version, location) in probe['dependencies'].items():
         assert Path(location).resolve() == shared, f'{name} not taken from the existing environment'
-    evidence = {'wheel': str(wheel), 'wheel_sha256': wheel_sha, 'source_sha': os.environ.get('P1A_AGENT_SOURCE_SHA', 'unrecorded'),
+    evidence = {'wheel': str(wheel), 'wheel_sha256': wheel_sha, 'wheel_version': wheel_version,
+                'source_sha': os.environ.get('P1A_AGENT_SOURCE_SHA', 'unrecorded'),
                 'import_file': probe['file'], 'version': probe['version'], 'installed_files_checked': len(members),
                 'dependencies': {n: v[0] for n, v in probe['dependencies'].items()}, 'dependency_root': str(shared)}
     print('P1A installed-agent evidence ' + json.dumps(evidence, sort_keys=True))
@@ -328,7 +367,15 @@ class FileRemote:
     def close(self): pass
 
     def heartbeat(self, **request):
-        assert request['capabilities'] == ['video_project_selection_v1']
+        try:
+            import mediapilot.video_exchange as _vx
+        except ImportError:
+            expected = ['video_project_selection_v1']
+        else:
+            expected = (['video_project_selection_v1', 'video_handoff_line_v1']
+                        if hasattr(_vx, 'HANDOFF_LINE_CAPABILITY')
+                        else ['video_project_selection_v1'])
+        assert request['capabilities'] == expected
         s = load(); s['device_revision'] += 1; s['heartbeats'] = s.get('heartbeats', 0) + 1
         job = s['job']
         claim = {'job_id': job['job_id'], 'state': 'queued'} if job and job['state'] == 'queued' else None
@@ -465,7 +512,15 @@ if not state_path.exists():
 stop = FastStop(); counter = [0]
 real_once = Agent.run_once
 def counted(self):
-    result = real_once(self)
+    try:
+        result = real_once(self)
+    except Exception as exc:
+        counter[0] += 1
+        (OUT / 'codes.jsonl').open('a').write(json.dumps(type(exc).__name__) + '\n')
+        if counter[0] >= cfg['cycles']:
+            stop.set()
+            print('DRIVER-STOP ' + json.dumps({'cycle': counter[0], 'error': type(exc).__name__, 'reason': str(exc)}, ensure_ascii=False))
+        raise
     counter[0] += 1
     (OUT / 'codes.jsonl').open('a').write(json.dumps(result.last_code) + '\n')
     if counter[0] >= cfg['cycles']: stop.set()
@@ -508,7 +563,47 @@ class World:
     def make_project(self, name):
         folder = self.media / 'projects' / name
         folder.mkdir(parents=True)
-        (folder / 'source.mp4').write_bytes(b'synthetic source video ' + name.encode())
+        source_bytes = b'synthetic source video ' + name.encode()
+        (folder / 'source.mp4').write_bytes(source_bytes)
+        analysis = folder / 'ai-analysis'
+        analysis.mkdir()
+        suggestions = {
+            'schema_version': 'edit_suggestions_v1',
+            'status': 'candidate',
+            'source_sha256': hashlib.sha256(source_bytes).hexdigest(),
+            'media_id': name,
+            'duration': 1.0,
+            'precision': 'segment',
+            'auto_cut_allowed': False,
+            'script_alignment': {
+                'mode': 'transcript_only',
+                'notice': '没有按稿对齐',
+                'reason': 'missing_script',
+                'threshold': 0.8,
+                'alignment_rate': 0.0,
+                'work_id': None,
+                'work_revision': None,
+                'script_version': None,
+                'version_basis': None,
+                'script_sha256': None,
+                'sentences': [],
+                'missing_sentences': [],
+            },
+            'transcript_sha256': hashlib.sha256(b'{}').hexdigest(),
+            'parameters': {
+                'silence_threshold_db': -35,
+                'min_silence_duration': 0.4,
+                'max_repeat_gap': 8,
+                'min_repeat_chars': 4,
+                'min_script_alignment': 0.8,
+            },
+            'suggestions': [],
+            'unmatched_animations': [],
+        }
+        (analysis / 'edit_suggestions.json').write_text(
+            json.dumps(suggestions, ensure_ascii=False, indent=2) + '\n',
+            encoding='utf-8',
+        )
         # Same title on purpose: the title never identifies a project.
         return self.store.create_project(title='同名口播项目', local_workspace=str(folder))
 
@@ -560,7 +655,10 @@ def assert_delivered(world, project, *, job=JOB):
 # ---------------------------------------------------------------- the ordinary watch with the installed wheel
 
 def test_installed_wheel_is_the_u13_build(installed):
-    assert installed.evidence['version'] == '0.3.0'
+    wheel_version = _wheel_metadata_version(Path(installed.evidence['wheel']))
+    assert wheel_version in contract.SUPPORTED_WHEEL_VERSIONS
+    assert installed.evidence['version'] == wheel_version
+    assert installed.evidence['wheel_version'] == wheel_version
     assert installed.evidence['installed_files_checked'] > 10
     assert len(installed.evidence['wheel_sha256']) == 64
 
@@ -623,9 +721,27 @@ def test_watch_without_a_local_confirmation_stays_pending_and_delivers_nothing(i
 
 
 def test_creating_a_project_needs_an_explicit_title_confirmation(installed, world):
+    from media_ops.first_cut_gate import write_gate
+
     # Studio imports the source into the new project's folder before the formal job arrives.
     _stage_new_project_video(world)
-    done = world.watch(installed, decision={'confirmed': True, 'selection_mode': 'created', 'title': '新建口播'})
+    # Phase 1: new project has no edit_suggestions.json yet, so the Agent waits without failing or rendering.
+    waiting = world.watch(installed, cycles=3, decision={'confirmed': True, 'selection_mode': 'created', 'title': '新建口播'})
+    assert 'DRIVER-RC 0' in waiting.stdout, (waiting.stdout[-1500:], waiting.stderr[-1500:])
+    confirmation = world.remote()['confirmations'][0]
+    assert confirmation['selection_mode'] == 'created'
+    created = ProjectStore(world.state_dir).get_project(confirmation['project_id'])
+    assert created['title'] == '新建口播' and created['id'] not in {world.project['id'], world.twin['id']}
+    assert world.remote()['results'] == []
+    assert world.lines('renders.jsonl') == []
+    assert 'FirstCutPending' in world.lines('codes.jsonl')
+    context = read_handoff(ProjectStore(world.state_dir), created['id'], delivered={'device_id': DEVICE})
+    assert context['project']['id'] == created['id'] and context['identity']['jobId'] == JOB
+    assert read_handoff(world.store, world.project['id'], delivered={'device_id': DEVICE}) is None
+
+    # Phase 2: release via gate and resume; all original delivery assertions hold.
+    write_gate(selection_root(world.media), JOB, state='release', steps=[])
+    done = world.watch(installed, cycles=2, decision=None)
     assert 'DRIVER-RC 0' in done.stdout, (done.stdout[-1500:], done.stderr[-1500:])
     confirmation = world.remote()['confirmations'][0]
     assert confirmation['selection_mode'] == 'created'

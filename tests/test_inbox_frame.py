@@ -683,6 +683,320 @@ class InboxFrameTests(unittest.TestCase):
         self.assertIn(asset_id, joined)
         self.assertNotIn(str(self.root), joined)
 
+    def test_index_fallback_by_asset_id_when_not_in_scan(self) -> None:
+        lib_photo = self.project_dir / "library_only.jpg"
+        _make_portrait_exif_jpeg(lib_photo)
+        lib_aid = "libonly01"
+        sha = _sha256_file(lib_photo)
+        size = lib_photo.stat().st_size
+        rel = lib_photo.relative_to(self.project_dir).as_posix()
+
+        idx = empty_index()
+        idx, _ = upsert_asset(idx, {
+            "asset_id": lib_aid,
+            "title": "library_only.jpg",
+            "category": "photo",
+            "card_path": "cards/libonly01.asset.md",
+            "source_project": self.project_id,
+            "source": "library",
+            "source_relative_path": rel,
+            "source_sha256": sha,
+            "source_size": size,
+            "public_status": "internal",
+            "notes": "",
+            "tags": [],
+            "uses": [],
+            "cuts": [],
+            "icloud_copy": None,
+        })
+        save_index(self.app.asset_index_path, idx)
+        # Write an empty scan manifest so lib_aid is definitely NOT in scan_id.
+        self._write_manifest([])
+
+        entry = inbox_frame._resolve_asset_entry(self.app, self.scan_id, lib_aid)
+        self.assertIsNotNone(entry)
+        path, found_sha, media_type = entry
+        self.assertEqual(path, lib_photo.resolve())
+        self.assertEqual(found_sha, sha)
+        self.assertEqual(media_type, "image")
+
+        rendered = inbox_frame.render_frame(self.app, self.scan_id, lib_aid, width=320)
+        self.assertIsNotNone(rendered)
+        self.assertTrue(rendered.is_file())
+
+    def test_external_disk_online_preview_fallback_and_path_asset_id_rejected(self) -> None:
+        from studio.settings.archive_location_config import register_location
+
+        ext_root = self.root / "ext-vol"
+        ext_root.mkdir(parents=True, exist_ok=True)
+        online = True
+
+        def probe(path: Path):
+            resolved = Path(path).resolve()
+            if resolved == self.media_root.resolve():
+                return {"volumeId": "vol-local", "availableBytes": 100 * 1024 * 1024}
+            if resolved == ext_root.resolve() and online:
+                return {"volumeId": "vol-ext-frame", "availableBytes": 100 * 1024 * 1024}
+            return None
+
+        self.app.archive_volume_probe = probe
+        self.app.media_root = self.media_root
+        reg = register_location(
+            self.app,
+            folder_ref="ext-frame-ref",
+            volume_id="vol-ext-frame",
+            revision=0,
+            label="外接测试盘",
+            is_browser=True,
+            folder_resolver=lambda _app, _ref: ext_root,
+            volume_probe=probe,
+            local_root=self.media_root,
+        )
+        ext_loc_id = reg["location"]["id"]
+        self.app.archive_roots[ext_loc_id] = ext_root
+
+        # Original lives ONLY on external disk; preview lives locally with different size and sha256.
+        ext_rel = "2026-12/ext_only_photo.jpg"
+        ext_photo = ext_root / ext_rel
+        ext_photo.parent.mkdir(parents=True, exist_ok=True)
+        _make_portrait_exif_jpeg(ext_photo)
+        ext_sha = _sha256_file(ext_photo)
+        ext_size = ext_photo.stat().st_size
+
+        preview_rel = "proxies/ext_only_preview.jpg"
+        preview_photo = self.media_root / preview_rel
+        preview_photo.parent.mkdir(parents=True, exist_ok=True)
+        img = Image.new("RGB", (120, 160), (20, 180, 90))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=70)
+        write_bytes_atomic(preview_photo, buf.getvalue(), random_temp=True, cleanup="always")
+        preview_sha = _sha256_file(preview_photo)
+        preview_size = preview_photo.stat().st_size
+        self.assertNotEqual(preview_size, ext_size)
+        self.assertNotEqual(preview_sha, ext_sha)
+
+        aid = "extframe01"
+        idx = empty_index()
+        idx, _ = upsert_asset(idx, {
+            "asset_id": aid,
+            "title": "ext_only_photo.jpg",
+            "category": "photo",
+            "card_path": "cards/extframe01.asset.md",
+            "source_project": None,
+            "source": "library",
+            "source_relative_path": ext_rel,
+            "source_sha256": ext_sha,
+            "source_size": ext_size,
+            "public_status": "internal",
+            "notes": "",
+            "tags": [],
+            "uses": [],
+            "cuts": [],
+            "icloud_copy": None,
+            "locations": [
+                {"path": "cloud/skip.jpg", "locationId": "cloud", "kind": "original", "sha256": ext_sha},
+                {"path": ext_rel, "locationId": ext_loc_id, "kind": "original", "sha256": ext_sha, "size": ext_size},
+                {"path": preview_rel, "locationId": "local", "kind": "proxy", "sha256": preview_sha, "size": preview_size},
+            ],
+        })
+        save_index(self.app.asset_index_path, idx)
+        self._write_manifest([])
+
+        # 1) External disk online -> resolves original on external disk and renders frame.
+        entry_online = inbox_frame._resolve_in_asset_index_by_id(self.app, aid)
+        self.assertIsNotNone(entry_online)
+        self.assertEqual(entry_online[0], ext_photo.resolve())
+        rendered_online = inbox_frame.render_frame(self.app, self.scan_id, aid, width=320)
+        self.assertIsNotNone(rendered_online)
+        self.assertTrue(rendered_online.is_file())
+
+        # Remove cached frame so offline test truly renders from preview.
+        rendered_online.unlink(missing_ok=True)
+
+        # 2) External disk unplugged -> falls back to proxy preview (verified by preview sha256, not original size).
+        online = False
+        moved = ext_root.with_name("ext-vol-unplugged")
+        ext_root.rename(moved)
+        entry_offline = inbox_frame._resolve_in_asset_index_by_id(self.app, aid)
+        self.assertIsNotNone(entry_offline)
+        self.assertEqual(entry_offline[0], preview_photo.resolve())
+        rendered_offline = inbox_frame.render_frame(self.app, self.scan_id, aid, width=320)
+        self.assertIsNotNone(rendered_offline)
+        self.assertTrue(rendered_offline.is_file())
+
+        # 3) Asset ID written as path traversal or absolute path must not resolve.
+        for bad_id in ("../etc/passwd", "/etc/passwd", "a/b", "..", "foo\\bar"):
+            self.assertIsNone(inbox_frame._resolve_in_asset_index_by_id(self.app, bad_id))
+            with self.assertRaises(ValueError):
+                inbox_frame.resolve_asset_media(self.app, self.scan_id, bad_id)
+
+    def test_originals_with_sha256_skip_hashing_and_bad_preview_sha_rejected(self) -> None:
+        from studio.settings.archive_location_config import register_location
+
+        ext_root = self.root / "ext-nohash"
+        ext_root.mkdir(parents=True, exist_ok=True)
+        online = True
+
+        def probe(path: Path):
+            resolved = Path(path).resolve()
+            if resolved == self.media_root.resolve():
+                return {"volumeId": "vol-local", "availableBytes": 100 * 1024 * 1024}
+            if resolved == ext_root.resolve() and online:
+                return {"volumeId": "vol-ext-nohash", "availableBytes": 100 * 1024 * 1024}
+            return None
+
+        self.app.archive_volume_probe = probe
+        self.app.media_root = self.media_root
+        reg = register_location(
+            self.app,
+            folder_ref="ext-nohash-ref",
+            volume_id="vol-ext-nohash",
+            revision=0,
+            label="免算指纹盘",
+            is_browser=True,
+            folder_resolver=lambda _app, _ref: ext_root,
+            volume_probe=probe,
+            local_root=self.media_root,
+        )
+        ext_loc_id = reg["location"]["id"]
+        self.app.archive_roots[ext_loc_id] = ext_root
+
+        # Local original with sha256 in index
+        local_rel = "2026-12/local_orig_nohash.jpg"
+        local_photo = self.media_root / local_rel
+        local_photo.parent.mkdir(parents=True, exist_ok=True)
+        _make_portrait_exif_jpeg(local_photo)
+        local_sha = _sha256_file(local_photo)
+        local_size = local_photo.stat().st_size
+
+        # External original with distinct content and sha256 in index
+        ext_rel = "2026-12/ext_orig_nohash.jpg"
+        ext_photo = ext_root / ext_rel
+        ext_photo.parent.mkdir(parents=True, exist_ok=True)
+        ext_img = Image.new("RGB", (640, 320), (40, 170, 90))
+        ext_buf = io.BytesIO()
+        ext_img.save(ext_buf, format="JPEG", quality=92)
+        write_bytes_atomic(ext_photo, ext_buf.getvalue(), random_temp=True, cleanup="always")
+        ext_sha = _sha256_file(ext_photo)
+        ext_size = ext_photo.stat().st_size
+        self.assertNotEqual(ext_sha, local_sha)
+
+        # Local preview with DIFFERENT size and sha256 (used only when external original is offline)
+        preview_rel = "proxies/ext_orig_preview.jpg"
+        preview_photo = self.media_root / preview_rel
+        preview_photo.parent.mkdir(parents=True, exist_ok=True)
+        img = Image.new("RGB", (120, 160), (200, 80, 40))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=70)
+        write_bytes_atomic(preview_photo, buf.getvalue(), random_temp=True, cleanup="always")
+        good_preview_sha = _sha256_file(preview_photo)
+        preview_size = preview_photo.stat().st_size
+        bad_preview_sha = "0" * 64 if good_preview_sha != "0" * 64 else "1" * 64
+
+        idx = empty_index()
+        idx, _ = upsert_asset(idx, {
+            "asset_id": "nohash_local",
+            "title": "local_orig_nohash.jpg",
+            "category": "photo",
+            "card_path": "cards/nohash_local.asset.md",
+            "source_project": None,
+            "source": "library",
+            "source_relative_path": local_rel,
+            "source_sha256": local_sha,
+            "source_size": local_size,
+            "public_status": "internal",
+            "notes": "",
+            "tags": [],
+            "uses": [],
+            "cuts": [],
+            "icloud_copy": None,
+            "locations": [
+                {"path": local_rel, "locationId": "local", "kind": "original", "sha256": local_sha, "size": local_size},
+            ],
+        })
+        idx, _ = upsert_asset(idx, {
+            "asset_id": "nohash_ext",
+            "title": "ext_orig_nohash.jpg",
+            "category": "photo",
+            "card_path": "cards/nohash_ext.asset.md",
+            "source_project": None,
+            "source": "library",
+            "source_relative_path": ext_rel,
+            "source_sha256": ext_sha,
+            "source_size": ext_size,
+            "public_status": "internal",
+            "notes": "",
+            "tags": [],
+            "uses": [],
+            "cuts": [],
+            "icloud_copy": None,
+            "locations": [
+                {"path": ext_rel, "locationId": ext_loc_id, "kind": "original", "sha256": ext_sha, "size": ext_size},
+                {"path": preview_rel, "locationId": "local", "kind": "proxy", "sha256": bad_preview_sha, "size": preview_size},
+            ],
+        })
+        save_index(self.app.asset_index_path, idx)
+        self._write_manifest([])
+
+        # 1) Rendering local and online-external originals must NEVER invoke cached_file_sha256.
+        self.assertEqual(len(idx["assets"]), 2)
+        with mock.patch.object(inbox_frame, "cached_file_sha256", side_effect=AssertionError("must not hash originals")) as mock_hash:
+            entry_local = inbox_frame._resolve_in_asset_index_by_id(self.app, "nohash_local")
+            entry_ext = inbox_frame._resolve_in_asset_index_by_id(self.app, "nohash_ext")
+            local_rendered = inbox_frame.render_frame(self.app, self.scan_id, "nohash_local", width=320)
+            ext_rendered = inbox_frame.render_frame(self.app, self.scan_id, "nohash_ext", width=320)
+        self.assertEqual(mock_hash.call_count, 0)
+        self.assertIsNotNone(entry_local)
+        self.assertEqual(entry_local[0], local_photo.resolve())
+        self.assertIsNotNone(entry_ext)
+        self.assertEqual(entry_ext[0], ext_photo.resolve())
+        self.assertIsNotNone(local_rendered)
+        self.assertTrue(local_rendered.is_file())
+        self.assertIsNotNone(ext_rendered)
+        self.assertTrue(ext_rendered.is_file())
+
+        # 2) External disk offline + preview with mismatched sha256 -> preview must NOT be used.
+        online = False
+        ext_root.rename(ext_root.with_name("ext-nohash-unplugged"))
+        entry_bad_preview = inbox_frame._resolve_in_asset_index_by_id(self.app, "nohash_ext")
+        self.assertIsNotNone(entry_bad_preview)
+        self.assertIsNone(entry_bad_preview[0])
+
+        # 3) Fixing preview sha256 -> preview IS verified and used.
+        idx, _ = upsert_asset(
+            idx,
+            {
+                "asset_id": "nohash_ext",
+                "title": "ext_orig_nohash.jpg",
+                "category": "photo",
+                "card_path": "cards/nohash_ext.asset.md",
+                "source_project": None,
+                "source": "library",
+                "source_relative_path": ext_rel,
+                "source_sha256": ext_sha,
+                "source_size": ext_size,
+                "public_status": "internal",
+                "notes": "",
+                "tags": [],
+                "uses": [],
+                "cuts": [],
+                "icloud_copy": None,
+                "locations": [
+                    {"path": ext_rel, "locationId": ext_loc_id, "kind": "original", "sha256": ext_sha, "size": ext_size},
+                    {"path": preview_rel, "locationId": "local", "kind": "proxy", "sha256": good_preview_sha, "size": preview_size},
+                ],
+            },
+            expectedRevision=idx["revision"],
+        )
+        save_index(self.app.asset_index_path, idx)
+        ext_rendered.unlink(missing_ok=True)
+        entry_good_preview = inbox_frame._resolve_in_asset_index_by_id(self.app, "nohash_ext")
+        self.assertIsNotNone(entry_good_preview)
+        self.assertEqual(entry_good_preview[0], preview_photo.resolve())
+        rendered_preview = inbox_frame.render_frame(self.app, self.scan_id, "nohash_ext", width=320)
+        self.assertIsNotNone(rendered_preview)
+        self.assertTrue(rendered_preview.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

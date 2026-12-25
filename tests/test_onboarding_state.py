@@ -118,6 +118,29 @@ class OnboardingStateTests(unittest.TestCase):
                 store.load()
             self.assertEqual(corrupt.exception.code, "state_json_invalid")
 
+    def test_skipped_onboarding_matches_unpaired_agent_view(self) -> None:
+        from studio.settings import desk_device
+
+        with tempfile.TemporaryDirectory() as directory:
+            work_dir = Path(directory) / "state"
+            store = OnboardingStateStore(work_dir)
+            store.resume()
+            for step in (
+                OnboardingStep.STORAGE_LOCATION,
+                OnboardingStep.RUNTIME_ENVIRONMENT,
+                OnboardingStep.EDITOR,
+            ):
+                store.transition(step, StepStatus.READY)
+            completed = store.transition(OnboardingStep.ACCOUNT_DEVICE, StepStatus.SKIPPED)
+            view = desk_device.agent_view(work_dir)
+
+            self.assertTrue(completed.local_features_available)
+            self.assertFalse(completed.upstream_features_available)
+            self.assertIsNone(view["destination"])
+            self.assertFalse(view["online"])
+            self.assertFalse(view["running"])
+            self.assertFalse(view["canReceive"])
+
 
 if __name__ == "__main__":
     unittest.main()

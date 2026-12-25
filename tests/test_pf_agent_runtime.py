@@ -19,7 +19,7 @@ contract=load_script('bridge/openclaw_product_contract','pf_runtime_contract',re
 AGENT_AVAILABLE=importlib.util.find_spec('mediapilot') is not None
 
 
-@unittest.skipUnless(AGENT_AVAILABLE and os.getenv('VIDEO_RENDER_PLAYWRIGHT_MODULE'),'Requires mediapilot 0.3.0 Agent and pinned Playwright environment')
+@unittest.skipUnless(AGENT_AVAILABLE and os.getenv('VIDEO_RENDER_PLAYWRIGHT_MODULE'),'Requires mediapilot 0.3.0 或 0.4.0 Agent and pinned Playwright environment')
 class NativeRuntimeTests(unittest.TestCase):
     def setUp(self):
         InstalledCatalog=import_module("mediapilot.catalog").InstalledCatalog

@@ -5,6 +5,7 @@ import copy
 import hashlib
 import importlib
 import json
+import logging
 import math
 import re
 import secrets
@@ -17,14 +18,23 @@ from functools import partial
 from pathlib import Path
 from jsonschema import Draft202012Validator
 
-from scripts.creative.roughcut_planner import plan_roughcut, PlannerError
+from scripts.creative.roughcut_planner import (
+    LEGACY_SCENES,
+    PlannerError,
+    plan_roughcut,
+    shot_role,
+    speech_candidate,
+)
 from scripts.creative.roughcut_capabilities import capabilities_for_choice
+from scripts.intake.project_usage import UsageUnreadable
+from scripts.pipeline.shot_segments import relocate
 from scripts.runtime_paths import local_media_root
 from studio.desk.jobs import _publish_completion
 from studio.media_review import digest as review_digest
 from studio.project_store import ProjectStoreError
+from studio.roughcut.cloud_transcriber import CloudTranscriber
 from studio.roughcut.jobs import RoughcutJobs
-from studio.roughcut.store import (ROOT, RoughcutStore, RoughcutError, JsonReader, safe_path,
+from studio.roughcut.store import (ROOT, CATALOG, RoughcutStore, RoughcutError, JsonReader, safe_path,
                                    digest, validate)
 from studio.roughcut.transcription import LocalTranscriber
 
@@ -130,19 +140,25 @@ class RoughcutService:
             items = {x.get('relative_path',x.get('path')): x for x in manifest['items'] if isinstance(x,dict)}
             if len(items)!=len(manifest['items']):
                 raise RoughcutError('shots_invalid')
+            try:
+                relocated_document, _ = relocate(document, root)
+            except UsageUnreadable as exc:
+                raise RoughcutError('shots_invalid') from exc
             rows, earliest = [], {}
-            for raw in document['shots']:
+            for raw_orig, raw in zip(document['shots'], relocated_document['shots']):
                 row = copy.deepcopy(raw)
                 if not isinstance(row,dict) or not isinstance(row.get('id'),str) or row.get('kind') not in ('video','photo') or not isinstance(row.get('scene'),str):
                     raise RoughcutError('shots_invalid')
                 relative = row['source_relative_path']
+                orig_relative = raw_orig['source_relative_path'] if isinstance(raw_orig,dict) and isinstance(raw_orig.get('source_relative_path'),str) else relative
                 if not isinstance(relative,str):
                     raise RoughcutError('shots_invalid')
                 source = safe_path(root/relative, root, 'shots_invalid', absent=True)
-                item = items.get(relative, {})
+                item = items.get(relative) or items.get(orig_relative) or {}
                 timestamp = item.get('created_at')
                 captured = datetime.fromisoformat(timestamp.replace('Z','+00:00')).timestamp() if timestamp else source.stat().st_mtime if source.exists() else 0
                 row['_captured'] = captured
+                row['_orig_relative'] = orig_relative
                 earliest[row['scene']] = min(earliest.get(row['scene'],captured),captured)
                 if row.get('status') != 'rejected':
                     override = decisions['shots'].get(row['id'],{}).get('status')
@@ -151,7 +167,7 @@ class RoughcutService:
                 rows.append(row)
             if len({r['id'] for r in rows}) != len(rows):
                 raise RoughcutError('shots_invalid')
-            rows.sort(key=lambda r:(earliest[r['scene']],r['scene'],Path(r['source_relative_path']).name,r.get('start_sec') or 0))
+            rows.sort(key=lambda r:(earliest[r['scene']],r['scene'],Path(r['_orig_relative']).name,r.get('start_sec') or 0))
             selected = [r for r in rows if r.get('status')=='selected']
             conf = decisions.get('confirmation')
             if conf is not None and (not isinstance(conf,dict) or any(not isinstance(conf.get(k),str) for k in ('confirmed_at','selection_digest','evidence_digest'))):
@@ -161,7 +177,8 @@ class RoughcutService:
             seen_transcript_media=set()
             for row in selected:
                 relative = row['source_relative_path']
-                item = items.get(relative)
+                orig_relative = row['_orig_relative']
+                item = items.get(relative) or items.get(orig_relative)
                 if not item:
                     raise RoughcutError('shots_invalid')
                 mid = row.get('media_id') or item.get('media_id') or item.get('id')
@@ -169,7 +186,7 @@ class RoughcutService:
                     raise RoughcutError('shots_invalid')
                 source = safe_path(root/relative, root, 'shots_invalid')
                 stat = source.stat()
-                source_facts.append(dict(id=row['id'],media_id=mid,source=relative,size=stat.st_size,mtime_ns=stat.st_mtime_ns,sha256=item.get('sha256')))
+                source_facts.append(dict(id=row['id'],media_id=mid,source=orig_relative,size=stat.st_size,mtime_ns=stat.st_mtime_ns,sha256=item.get('sha256')))
                 if mid in sources and sources[mid] != source:
                     raise RoughcutError('shots_invalid')
                 by_media[mid],sources[mid] = item,source
@@ -180,7 +197,7 @@ class RoughcutService:
                 if 'has_audio' not in shot and type(item.get('has_audio')) is bool:
                     shot['has_audio'] = item['has_audio']
                 shots.append(shot)
-                if transcripts and row['kind']=='video' and row['scene']=='selfie-moments' and mid not in seen_transcript_media:
+                if transcripts and row['kind']=='video' and mid not in seen_transcript_media:
                     seen_transcript_media.add(mid)
                     transcript = self.reader.read(paths[mid],root,'transcript_unreadable',optional=True)
                     if transcript is not None:
@@ -201,6 +218,12 @@ class RoughcutService:
                         transcripts_by_media[mid] = transcript
             selection_digest = digest([dict(id=s['id'],media_id=s['media_id'],kind=s['kind'],start=s.get('start_sec'),end=s.get('end_sec')) for s in shots])
             shots_digest = digest(dict(shots=shots,sources=source_facts))
+            if transcripts and transcripts_by_media:
+                for shot in shots:
+                    if shot['kind']=='video' and 'speaking' not in shot and shot['media_id'] in transcripts_by_media:
+                        derived = self._speaking_from_transcript(transcripts_by_media[shot['media_id']], shot['start_sec'], shot['end_sec'])
+                        if derived is not None:
+                            shot['speaking'] = derived
             summary = dict(selected_shot_count=len(shots),selected_video_count=sum(s['kind']=='video' for s in shots),selected_photo_count=sum(s['kind']=='photo' for s in shots),inventory_video_count=sum(x.get('media_type',x.get('type'))=='video' for x in manifest['items']),inventory_photo_count=sum(x.get('media_type',x.get('type')) in ('image','photo') for x in manifest['items']),selection_confirmed=confirmed,selection_digest=selection_digest)
             return dict(root=root,project=project,shots=shots,rows=selected,summary=summary,shots_digest=shots_digest,
                         transcripts=transcripts_by_media,transcripts_digest=digest(transcripts_by_media),
@@ -210,6 +233,30 @@ class RoughcutService:
             if isinstance(exc,RoughcutError):
                 raise
             raise RoughcutError('shots_invalid') from exc
+
+    @staticmethod
+    def _speaking_from_transcript(transcript, start_sec, end_sec):
+        """Derive whether a video slice contains speech from its transcript."""
+        if not isinstance(transcript, dict):
+            return None
+        status = transcript.get('status')
+        if status == 'pending':
+            return None
+        if status == 'empty':
+            return False
+        if status != 'ok':
+            return None
+        segments = transcript.get('segments') or []
+        if not segments:
+            return False
+        for segment in segments:
+            words = segment.get('words') or []
+            if words:
+                if any(w['end'] > start_sec and w['start'] < end_sec for w in words):
+                    return True
+            elif segment['end_sec'] > start_sec and segment['start_sec'] < end_sec:
+                return True
+        return False
 
     def _config(self):
         config = self.reader.read(ROOT/'scripts/editing_presets.json',ROOT,'builtin_presets_invalid')
@@ -388,8 +435,8 @@ class RoughcutService:
                 stale=True
                 failure=RoughcutError('roughcut_inputs_stale').failure
                 status='failed'
+            settings,_=self._config()
             if record['selection']['playlist']:
-                settings,_=self._config()
                 try:
                     selected_preset=self._preset(record['selection'],library)
                     configuration_changed=(digest(settings)!=record['input_binding']['settings_digest'] or
@@ -409,7 +456,7 @@ class RoughcutService:
                 status='prerequisite'
             warnings=None if plan is None else plan['warnings']
             customization=self._custom_empty() if plan is None else plan['customization']
-            speech=dict(eligible_video_count=sum(s['kind']=='video' and s['scene']=='selfie-moments' and s.get('speaking') is not False for s in context['shots']),missing_video_count=0,affected_techniques=[],mode='none',by_technique={t:dict(enabled=False,count=0,shot_ids=[],media_ids=[]) for t in ('pause','duck')})
+            speech=dict(eligible_video_count=sum(speech_candidate(s, settings) for s in context['shots']),missing_video_count=0,affected_techniques=[],mode='none',by_technique={t:dict(enabled=False,count=0,shot_ids=[],media_ids=[]) for t in ('pause','duck')})
             if warnings:
                 speech.update(missing_video_count=warnings['missing_word_count'],by_technique=warnings['missing_word_by_technique'])
                 speech['affected_techniques']=[t for t in ('pause','duck') if speech['by_technique'][t]['enabled'] and speech['by_technique'][t]['count']]
@@ -451,10 +498,16 @@ class RoughcutService:
             elif plan:base='cut-multi' if plan['metrics']['song_count']>1 else 'cut-custom' if customization['changed'] else 'cut-mine' if any(p['id']==plan['preset_id'] and p['origin']=='mine' for p in library['presets']) else 'cut-ready'
             else:base=None
             scene_counts={}
+            role_counts={}
             for shot in context['shots']:
                 group='travel' if shot['scene'] in ('travel','travel/raw-pending') else shot['scene']
                 scene_counts[group]=scene_counts.get(group,0)+1
+                role=shot_role(shot,settings)
+                role_counts[role]=role_counts.get(role,0)+1
             dominant=max(scene_counts,key=scene_counts.get) if scene_counts else None
+            dominant_role=max(role_counts,key=role_counts.get) if role_counts else None
+            recommended_preset='race' if dominant_role=='action' else 'diary' if dominant_role=='speech' else 'trip'
+            action_count=role_counts.get('action',0)
             job=None
             if record['job_id']:
                 raw_job=self.store.read_job(record['job_id'])['public']
@@ -465,7 +518,7 @@ class RoughcutService:
             playback=copy.deepcopy((published or {}).get('playback',dict(status='unavailable',preview_artifact_id=None,duration_sec=None,audio_verified=False,failure=None)))
             if published and (stale or published['binding']!=record['input_binding']):
                 playback.update(status='unavailable',preview_artifact_id=None)
-            result=dict(ok=True,schema_version='roughcut_api_v1',piece_id=identity,project_revision=context['project']['revision'],revision=record['revision'],status=status,source_summary=context['summary'],selection=record['selection'],input_binding=record['input_binding'],plan=plan,plan_revision=None if published is None else published['revision'],plan_input_binding=None if published is None else published['binding'],job=job,analysis=analysis,failure=failure,recommendation=dict(preset_id='race' if dominant=='sports-meet' else 'diary' if dominant=='selfie-moments' else 'trip',scene_counts=scene_counts,dominant_scene=dominant,dominant_count=0 if dominant is None else scene_counts[dominant],sports_count=scene_counts.get('sports-meet',0)),preset_previews=record['preset_previews'],warnings=warnings,customization=customization,display=dict(base_state=base,notices=notices,draft_allowed=False,draft_blockers=list(dict.fromkeys(blockers)),speech=speech),artifacts=[] if published is None else published['artifacts'],playback=dict(status='unavailable',preview_artifact_id=None,duration_sec=None,audio_verified=False,failure=None),source_audio=[] if published is None else published['source_audio'])
+            result=dict(ok=True,schema_version='roughcut_api_v1',piece_id=identity,project_revision=context['project']['revision'],revision=record['revision'],status=status,source_summary=context['summary'],selection=record['selection'],input_binding=record['input_binding'],plan=plan,plan_revision=None if published is None else published['revision'],plan_input_binding=None if published is None else published['binding'],job=job,analysis=analysis,failure=failure,recommendation=dict(preset_id=recommended_preset,scene_counts=scene_counts,dominant_scene=dominant,dominant_count=0 if dominant is None else scene_counts[dominant],sports_count=action_count),preset_previews=record['preset_previews'],warnings=warnings,customization=customization,display=dict(base_state=base,notices=notices,draft_allowed=False,draft_blockers=list(dict.fromkeys(blockers)),speech=speech),artifacts=[] if published is None else published['artifacts'],playback=dict(status='unavailable',preview_artifact_id=None,duration_sec=None,audio_verified=False,failure=None),source_audio=[] if published is None else published['source_audio'])
             result.update(draft=draft,playback=playback)
             result['display']['draft_allowed']=not blockers
             if record.get('draft_published'):
@@ -607,12 +660,22 @@ class RoughcutService:
                 overrides={t:(t in recipe['techniques']) for t in TECHNIQUES if (t in recipe['techniques']) != (t in base['recipe']['techniques'])}
                 names=dict(jcut='声音先进',bed='现场声连着',duck='说话时压低音乐',pause='停顿处切',action='动作做完再切')
                 description='从「'+base['name']+'」改的：'+'，'.join(('打开了' if v else '关掉了')+'「'+names[t]+'」' for t,v in overrides.items())
-                saved=dict(id='mine-'+secrets.token_hex(12),revision=1,origin='mine',base_preset_id=base_id,name='我的预设',category='我的',description=description,recipe=recipe,overrides=overrides,created_at=datetime.now(timezone.utc).isoformat())
+                raw_name=value.get('name','我的预设')
+                base_name=raw_name.strip() if isinstance(raw_name,str) else ''
+                if not base_name or len(base_name)>20:raise RoughcutError('preset_invalid')
+                existing_names={p['name'] for p in ([] if mine is None else mine['presets'])}
+                final_name=base_name
+                suffix=2
+                while final_name in existing_names:
+                    tail=f' {suffix}'
+                    final_name=base_name[:20-len(tail)].rstrip()+tail
+                    suffix+=1
+                saved=dict(id='mine-'+secrets.token_hex(12),revision=1,origin='mine',base_preset_id=base_id,name=final_name,category='我的',description=description,recipe=recipe,overrides=overrides,created_at=datetime.now(timezone.utc).isoformat())
             payload=dict(schema_version='editing_presets_store_v1',revision=revision+1,presets=[saved]+([] if mine is None else mine['presets']))
             self.store.write_mine(payload)
             return dict(ok=True,revision=payload['revision'],preset=saved)
 
-    def transcribe(self, identity, value):
+    def transcribe(self, identity, value, *, transcription=None):
         validate('transcription_request',value,code='transcript_selection_invalid')
         with self.store.locked('piece',identity):
             context=self._context(identity,transcripts=True)
@@ -624,10 +687,11 @@ class RoughcutService:
                 raise RoughcutError('roughcut_inputs_stale')
             if not set(value['shot_ids'])<=allowed:raise RoughcutError('transcript_selection_invalid')
             by_shot={s['id']:s for s in context['shots']}
-            if any(by_shot[s]['kind']!='video' or by_shot[s]['scene']!='selfie-moments' for s in value['shot_ids']):
+            if any(by_shot[s]['kind']!='video' or by_shot[s].get('has_audio') is False for s in value['shot_ids']):
                 raise RoughcutError('transcript_selection_invalid')
             media_ids=list(dict.fromkeys(by_shot[s]['media_id'] for s in value['shot_ids']))
-            accepted=self._accept(record,context,'transcribe',record['selection'],record['input_binding'],record['analysis'],media_ids=media_ids,shot_ids=value['shot_ids'])
+            extra={'transcription':copy.deepcopy(transcription)} if transcription is not None else None
+            accepted=self._accept(record,context,'transcribe',record['selection'],record['input_binding'],record['analysis'],media_ids=media_ids,shot_ids=value['shot_ids'],extra=extra)
         self.jobs.submit(accepted['job_id'])
         return dict(ok=True,**accepted,media_ids=media_ids,shot_ids=value['shot_ids'])
 
@@ -796,7 +860,8 @@ class RoughcutService:
         self._progress(job,'draft',0,None,'artifacts')
         args=self._generator_args(context,snapshot['plan'],snapshot['planner_inputs'],snapshot['revision'])
         generator=self.draft_generator or self._draft_module().generate_draft
-        try:generated=generator(**args,editor_choice=choice)
+        extra = {'app': self.app} if self.draft_generator is None else {}
+        try:generated=generator(**args,editor_choice=choice,**extra)
         except Exception as exc:
             code=getattr(exc,'code',None)
             raise RoughcutError(code if code in ('roughcut_inputs_stale','runtime_unavailable') else 'draft_failed') from exc
@@ -846,7 +911,7 @@ class RoughcutService:
                 self.store.write_state(identity,previous)
                 raise
 
-    def open_draft(self, identity, value):
+    def open_draft(self, identity, value, opener=None):
         validate('open_draft_request',value,code='request_invalid')
         with self.store.locked('piece',identity):
             context=self._context(identity,transcripts=True)
@@ -859,9 +924,13 @@ class RoughcutService:
                 raise RoughcutError('roughcut_inputs_stale')
             item=draft['artifact_index'][draft['project_artifact_id']]
             path=safe_path(context['root']/item['relative_path'],context['root']/item['allowed_root'],'roughcut_inputs_stale')
-            self._check_artifact_stamp(path,item)
+            if choice['editor']=='concat':
+                self._verify_owned_concat_project(path,identity,draft['result']['project_revision'])
+            else:
+                self._check_artifact_stamp(path,item)
             try:
-                if self.editor_opener:opened=self.editor_opener(project_dir=path.parent)
+                if opener is not None:opened=opener(project_dir=path.parent)
+                elif self.editor_opener:opened=self.editor_opener(project_dir=path.parent)
                 elif choice['editor']=='concat':
                     opened=self._draft_module().ConcatBackend().open_for_refine(project_dir=path.parent)
                 else:
@@ -870,6 +939,32 @@ class RoughcutService:
             except Exception as exc:raise RoughcutError('draft_failed') from exc
             if opened!={'editor_backend':choice['editor'],'opened':True,'local_only':True}:raise RoughcutError('draft_failed')
             return dict(ok=True,**opened,revision=record['revision'],plan_revision=draft['plan_revision'])
+
+    @staticmethod
+    def _verify_owned_concat_project(path, expected_project_id, expected_project_revision):
+        """Confirm a Concat project is readable and belongs to this piece revision."""
+        try:
+            native=json.loads(path.read_text(encoding='utf-8'))
+        except (OSError,ValueError,TypeError) as exc:
+            raise RoughcutError('roughcut_inputs_stale') from exc
+        if not isinstance(native,dict):
+            raise RoughcutError('roughcut_inputs_stale')
+        if 'project_id' in native and native['project_id']!=expected_project_id:
+            raise RoughcutError('roughcut_inputs_stale')
+        if 'project_revision' in native and native['project_revision']!=expected_project_revision:
+            raise RoughcutError('roughcut_inputs_stale')
+        project_dir=path.parent.resolve()
+        receipt_path=project_dir.parent/'concat-receipt.json'
+        try:
+            receipt=json.loads(receipt_path.read_text(encoding='utf-8'))
+        except (OSError,ValueError,TypeError) as exc:
+            raise RoughcutError('roughcut_inputs_stale') from exc
+        if (not isinstance(receipt,dict) or receipt.get('editor_backend')!='concat' or
+                receipt.get('status')!='candidate' or
+                Path(str(receipt.get('project_dir',''))).resolve()!=project_dir or
+                receipt.get('project_id')!=expected_project_id or
+                receipt.get('project_revision')!=expected_project_revision):
+            raise RoughcutError('roughcut_inputs_stale')
 
     @staticmethod
     def _check_artifact_stamp(path, item):
@@ -945,13 +1040,24 @@ class RoughcutService:
             return True
 
     @staticmethod
-    def _domain_error(exc, previous=False):
+    def _domain_error(exc, previous=False, *, fallback='preview_failed'):
         if isinstance(exc,RoughcutError):
             return RoughcutError(exc.code,exc.failure['details'],previous=previous)
         details=copy.deepcopy(getattr(exc,'details',{}))
         if 'shot_id' in details:
             details.update(shot_ids=[details.pop('shot_id')],short_shot_count=1)
-        return RoughcutError(getattr(exc,'code','request_invalid'),details,previous=previous)
+        raw_code=getattr(exc,'code',None)
+        if isinstance(raw_code,str) and raw_code in CATALOG:
+            code=raw_code
+        else:
+            code=fallback if fallback in CATALOG else 'preview_failed'
+            logging.getLogger(__name__).warning(
+                'roughcut internal error code=%s mapped_to=%s reason=%s',
+                raw_code if raw_code is not None else type(exc).__name__,
+                code,
+                str(exc) or type(exc).__name__,
+            )
+        return RoughcutError(code,details,previous=previous)
 
     def _fail_job(self, job, error):
         identity=job['public']['piece_id']
@@ -960,7 +1066,9 @@ class RoughcutService:
             if not self._active(record,job):
                 self._stopped(job)
                 return
-            error=self._domain_error(error,previous=record['published'] is not None)
+            kind=job['public']['kind']
+            fallback='draft_failed' if kind=='draft' else 'transcript_failed' if kind=='transcribe' else 'preview_failed'
+            error=self._domain_error(error,previous=record['published'] is not None,fallback=fallback)
             job['public'].update(status='failed',failure=error.failure,result=None,result_revision=None)
             self.store.write_job(job)
             if job['public']['kind']=='draft':
@@ -1047,7 +1155,7 @@ class RoughcutService:
                 preview=dict(preset_id=item['id'],preset_revision=item['revision'],input_digest=digest(dict(binding=binding,preset=item)),status='ready',duration_sec=result['metrics']['duration_sec'],preview_shot_ids=result['metrics']['preview_shot_ids'],cuts=result['cuts'],mapped_sections=result['mapped_sections'],failure=None)
             except (PlannerError,RoughcutError) as exc:
                 if selected:raise
-                preview=dict(preset_id=item['id'],preset_revision=item['revision'],input_digest=digest(dict(binding=binding,preset=item)),status='failed',duration_sec=None,preview_shot_ids=[],cuts=[],mapped_sections=[],failure=self._domain_error(exc).failure)
+                preview=dict(preset_id=item['id'],preset_revision=item['revision'],input_digest=digest(dict(binding=binding,preset=item)),status='failed',duration_sec=None,preview_shot_ids=[],cuts=[],mapped_sections=[],failure=self._domain_error(exc,fallback='preview_failed').failure)
             previews.append(preview)
         if plan is None:raise RoughcutError('preset_not_found')
         self._progress(job,'techniques',len(plan['occurrences']),len(plan['occurrences']),'occurrences')
@@ -1112,8 +1220,31 @@ class RoughcutService:
         segments=document.get('segments')
         return bool(segments and all(isinstance(s,dict) and s.get('precision')=='word' and s.get('words') and all(isinstance(w,dict) and type(w.get('start')) in (int,float) and type(w.get('end')) in (int,float) and math.isfinite(w['start']) and math.isfinite(w['end']) and s['start_sec']<=w['start']<=w['end']<=s['end_sec'] for w in s['words']) for s in segments))
 
+    def _transcription_worker(self, job):
+        if 'transcription' not in job:
+            return self.transcriber
+        spec=job.get('transcription')
+        if not isinstance(spec,dict):
+            return None
+        mode=spec.get('mode')
+        if mode=='local':
+            return self.transcriber
+        if mode!='cloud' or type(spec.get('again')) is not bool:
+            return None
+        ask_id=spec.get('ask_id')
+        cached_only=spec.get('cached_only') is True
+        if ask_id is not None and (not isinstance(ask_id,str) or not ask_id.strip()):
+            return None
+        if not ask_id and (not cached_only or spec['again']):
+            return None
+        return CloudTranscriber(self.app,ack_double=spec['again'],cached_only=cached_only)
+
     def _run_transcription(self, job, event, context):
         identity=job['public']['piece_id']
+        worker=self._transcription_worker(job)
+        if worker is None:
+            self._stopped(job)
+            return
         def cancelled():
             if self._cancelled(job,event):return True
             fresh=self._context(identity,transcripts=False)
@@ -1123,7 +1254,7 @@ class RoughcutService:
         try:
             if cancelled():self._stopped(job);return
             self._progress(job,'transcribe',0,len(job['media_ids']),'media')
-            self.transcriber.run(context,job['media_ids'],cancelled)
+            worker.run(context,job['media_ids'],cancelled)
         finally:
             self.asr_lock.release()
         if cancelled():self._stopped(job);return

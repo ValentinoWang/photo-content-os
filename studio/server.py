@@ -69,6 +69,11 @@ from music_library.errors import MusicError
 
 from studio.ai_patch import AIPatchError, generate_patch  # type: ignore  # noqa: E402
 from studio.logging_setup import ensure_logging_configured  # type: ignore  # noqa: E402
+from studio.settings.active_model import (  # type: ignore  # noqa: E402
+    ActiveModelError,
+    ActiveModelStore,
+    probe_cli_statuses,
+)
 from studio.settings.analysis_budget import AnalysisBudgetError, AnalysisBudgetStore  # type: ignore  # noqa: E402
 from studio.settings.diagnostics import DiagnosticsCoordinator  # type: ignore  # noqa: E402
 from studio import routes
@@ -77,13 +82,25 @@ from studio.desk.registry import Registry
 from studio.desk.bootstrap import boot_desk
 from studio.desk.jobs import JobError
 from studio.desk.sessions import DeskError, issue_session
-from studio.desk.policy import LEGACY_APPROVAL_KIND, denied, is_trusted_web, legacy_approval_kind, requester
+from studio.desk.policy import LEGACY_APPROVAL_KIND, browser, denied, is_trusted_web, legacy_approval_kind, requester
 from studio.desk.runtime import run_operation, guard_stream
 from studio.settings.archive_location_config import (  # type: ignore  # noqa: E402
     ArchiveLocationConfig,
     ArchiveLocationConfigError,
     ArchiveLocationConfigStore,
+    register_location,
+    resolve_archive_location_path,
+    resolve_locations,
 )
+from studio.settings.second_copy import (  # type: ignore  # noqa: E402
+    SecondCopyError,
+    count_second_copy,
+    get_verify_status,
+    stop_verify,
+    verify_second_copy,
+    where_for_asset,
+)
+from studio.settings.folders import FolderError, pick_folder  # type: ignore  # noqa: E402
 from studio.settings.chatcut_mcp import ChatCutMcp  # type: ignore  # noqa: E402
 from studio.edl_bridge import EDLBridgeError, bridge_state, read_edl_bridge  # type: ignore  # noqa: E402
 from studio.settings.model_provider_config import (  # type: ignore  # noqa: E402
@@ -97,7 +114,8 @@ from studio.settings.onboarding_state import (  # type: ignore  # noqa: E402
 )
 from studio.project_store import DOCUMENT_NAMES, ProjectStore, ProjectStoreError  # type: ignore  # noqa: E402
 from studio.settings.upstream_session import UpstreamSessionConsumer, UpstreamSessionContractError  # type: ignore  # noqa: E402
-from llm import LLMError, load_creator_context  # type: ignore  # noqa: E402
+from llm import LLMError, load_creator_context, register_studio_choice_reader  # type: ignore  # noqa: E402
+from media_ops.footage_models import FootageText, FootageVision  # type: ignore  # noqa: E402
 from direct_video.generate import DirectVideoError  # noqa: E402
 from media_ops.media_delete_recommendations import (  # type: ignore  # noqa: E402
     DeleteRecommendationError,
@@ -241,6 +259,7 @@ class StudioApplication:
         self.settings_dir.mkdir(parents=True, exist_ok=True)
         self.model_provider_store = model_provider_store or ModelProviderConfigStore(self.settings_dir)
         self.archive_location_store = archive_location_store or ArchiveLocationConfigStore(self.settings_dir)
+        self.archive_roots: dict[str, Path] = {}
         self.upstream_session = upstream_session or UpstreamSessionConsumer()
         self.upstream_client = upstream_client
         self.compatibility_checker = compatibility_checker
@@ -249,6 +268,14 @@ class StudioApplication:
         self.trash_backend_factory = trash_backend_factory or self._default_trash_backend
         self.asset_index_path = asset_index_path or self.store.state_dir / ASSET_LIBRARY_DIRNAME / ASSET_LIBRARY_INDEX_NAME
         self.analysis_budget_store = AnalysisBudgetStore(self.settings_dir)
+        self.active_model_store = ActiveModelStore(self.settings_dir)
+        def _read_saved_model_choice(s=self.active_model_store):
+            choice = s.load()
+            return choice if choice.get("source") == "saved" else None
+        self._active_model_reader = _read_saved_model_choice
+        register_studio_choice_reader(_read_saved_model_choice)
+        self.footage_vision = FootageVision()
+        self.footage_text_model = FootageText()
         self.onboarding_store = VersionedOnboardingStateStore(self.settings_dir)
         self.upstream_task_reader = upstream_task_reader
         self.video_choice_lock = threading.Lock()
@@ -275,9 +302,17 @@ class StudioApplication:
                 raise
             return self.archive_location_store.initialize()
 
+    def resolve_archive_location(self, location_id: str) -> Path | None:
+        return resolve_archive_location_path(self, location_id)
+
     def settings_projection(self) -> dict[str, object]:
+        try:
+            active_model: object = self.active_model_store.load()
+        except ActiveModelError as exc:
+            active_model = {"error": exc.code, "message": exc.message}
         return {
             "model_providers": [config.to_public_dict() for config in self.model_provider_store.list_configs()],
+            "active_model": active_model,
             "archive": self._archive_config().to_dict(),
             "upstream": _public_upstream_snapshot(self.upstream_session.snapshot()),
             "chatcut": self.chatcut_mcp.state,
@@ -482,7 +517,7 @@ class StudioApplication:
         if images:
             assets.append({"role": "images", "count": len(images), "pending": sum(i.get("rightsStatus") != "confirmed" for i in images)})
         return {"state": "check-failed" if candidate and candidate_failed(candidate) else "returned" if candidate else "connected" if handshake else "offline", "scriptAlignment": suggestions.get("script_alignment", {}), "mediaUrl": descriptor.get("mediaUrl") if isinstance(descriptor.get("mediaUrl"), str) and urllib.parse.urlparse(descriptor["mediaUrl"]).scheme in {"http", "https"} else None, "title": project["title"],
-                "line": "direct" if any(step.get("action") == "compose" for step in binding.get("steps", [])) else None,
+                "line": "direct" if (descriptor.get("line") == "direct" or any(step.get("action") == "compose" for step in binding.get("steps", []))) else None,
                 "sourceDuration": number(duration), "materials": assets, "animations": animations,
                 "suggestions": cuts, "shots": shots, "waveformPeaks": peaks,
                 "tools": {"chatcut": {"installed": installed["installed"], "version": installed["version"],
@@ -854,6 +889,8 @@ class StudioApplication:
                     op = app.registry.replacement(operation)
                 if op and method != "GET":
                     self._assert_direct_origin()
+                if operation == "receiveReturnedMedia":
+                    return self._returned_media_request(method, parsed)
                 if app.desk_hooks.authorize:
                     denial = app.desk_hooks.authorize(ctx, op or operation)
                     if denial is not None:
@@ -934,6 +971,34 @@ class StudioApplication:
                                 {"Retry-After": "2"},
                             )
                             return
+                        except ValueError:
+                            self._json(HTTPStatus.BAD_REQUEST, _error("invalid_request", "请求参数无效"))
+                            return
+                        if frame is None:
+                            self._json(HTTPStatus.NOT_FOUND, _error("media_not_found", "这张读不出来"))
+                            return
+                        try:
+                            size = frame.stat().st_size
+                            source = self._open_source(frame, 0)
+                        except OSError:
+                            self._json(HTTPStatus.NOT_FOUND, _error("media_not_found", "这张读不出来"))
+                            return
+                        with source:
+                            self._stream_response(
+                                source,
+                                HTTPStatus.OK,
+                                size,
+                                "image/jpeg",
+                                {"Cache-Control": FRAME_CACHE_CONTROL},
+                            )
+                        return
+                    if len(segments) == 4 and segments[:3] == ["api", "footage", "returned-frame"]:
+                        self._require_browser_session(parsed)
+                        from scripts.intake.inbox_frame import FRAME_CACHE_CONTROL
+                        from studio.routes.returned_media import resolve_returned_frame
+
+                        try:
+                            frame = resolve_returned_frame(app, segments[3])
                         except ValueError:
                             self._json(HTTPStatus.BAD_REQUEST, _error("invalid_request", "请求参数无效"))
                             return
@@ -1055,16 +1120,23 @@ class StudioApplication:
                             self._json(404, _error('route_not_found', '接口不存在'))
                         return
                     if parsed.path == "/api/bootstrap":
-                        self._json(
-                            HTTPStatus.OK,
-                            {
-                                "ok": True,
-                                "csrfToken": app.csrf_token,
-                                "schemaVersion": "content_os_studio_bootstrap_v1",
-                                "projects": app.store.list_projects(),
-                                "contract": _public_contract_snapshot(),
-                            },
-                        )
+                        try:
+                            projects = app.store.list_projects()
+                            projects_error = None
+                        except ProjectStoreError as exc:
+                            LOGGER.warning("Bootstrap could not read project store: %s", exc.code)
+                            projects = []
+                            projects_error = {"code": exc.code, "message": exc.message}
+                        bootstrap_payload: dict[str, Any] = {
+                            "ok": True,
+                            "csrfToken": app.csrf_token,
+                            "schemaVersion": "content_os_studio_bootstrap_v1",
+                            "projects": projects,
+                            "contract": _public_contract_snapshot(),
+                        }
+                        if projects_error is not None:
+                            bootstrap_payload["projectsError"] = projects_error
+                        self._json(HTTPStatus.OK, bootstrap_payload)
                         return
                     if parsed.path == "/api/health":
                         self._json(HTTPStatus.OK, {"ok": True, "status": "ready", "localOnly": True})
@@ -1074,6 +1146,22 @@ class StudioApplication:
                         return
                     if parsed.path == "/api/settings":
                         self._json(HTTPStatus.OK, {"ok": True, "settings": app.settings_projection()})
+                        return
+                    if parsed.path == "/api/settings/archive/locations":
+                        self._json(HTTPStatus.OK, {"ok": True, **resolve_locations(app)})
+                        return
+                    if parsed.path == "/api/settings/archive/second-copy":
+                        self._json(HTTPStatus.OK, {"ok": True, **count_second_copy(app, raise_on_error=True)})
+                        return
+                    if parsed.path == "/api/settings/archive/where":
+                        asset_id = urllib.parse.parse_qs(parsed.query).get("assetId", [""])[0]
+                        self._json(HTTPStatus.OK, {"ok": True, **where_for_asset(app, asset_id)})
+                        return
+                    if parsed.path == "/api/settings/archive/second-copy/verify":
+                        self._json(HTTPStatus.OK, {"ok": True, **get_verify_status(app)})
+                        return
+                    if parsed.path == "/api/settings/active-model":
+                        self._json(HTTPStatus.OK, {"ok": True, **app.active_model_store.snapshot()})
                         return
                     if parsed.path == "/api/settings/analysis-budget":
                         self._json(HTTPStatus.OK, {"ok": True, "analysisBudget": app.analysis_budget_store.load()})
@@ -1161,6 +1249,50 @@ class StudioApplication:
                         else:
                             self._send(HTTPStatus.OK, body, 'video/mp4', headers)
                         return
+                    if len(segments) == 6 and segments[:2] == ['api', 'projects'] and segments[3] == 'speech':
+                        from studio.speech import SpeechError, media_file
+                        qs = urllib.parse.parse_qs(parsed.query)
+                        raw_v = qs.get('v', [None])[0]
+                        ver = None
+                        if raw_v is not None:
+                            if not raw_v.isdigit() or int(raw_v) < 1:
+                                self._json(HTTPStatus.BAD_REQUEST, _error('invalid_parameters', '版次无效'))
+                                return
+                            ver = int(raw_v)
+                        try:
+                            target, content_type = media_file(app, segments[2], segments[4], segments[5], version=ver)
+                        except SpeechError as exc:
+                            self._json(exc.status, _error(exc.code, exc.message))
+                            return
+                        size = target.stat().st_size
+                        requested = self.headers.get('Range')
+                        headers = {'Accept-Ranges': 'bytes'}
+                        if requested:
+                            match = re.fullmatch(r'bytes=(\d*)-(\d*)', requested)
+                            start, end = 0, size - 1
+                            valid = bool(match and any(match.groups()) and all(len(part) <= 20 for part in match.groups()))
+                            if valid:
+                                first, last = match.groups()
+                                if first:
+                                    start = int(first)
+                                    end = min(int(last), size - 1) if last else size - 1
+                                else:
+                                    suffix = int(last)
+                                    start = max(0, size - suffix)
+                                    valid = suffix > 0
+                                valid = valid and 0 <= start <= end < size
+                            if not valid:
+                                self._send(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE, b'', content_type,
+                                           {**headers, 'Content-Range': f'bytes */{size}'})
+                                return
+                            with target.open('rb') as handle:
+                                handle.seek(start)
+                                chunk = handle.read(end - start + 1)
+                            self._send(HTTPStatus.PARTIAL_CONTENT, chunk, content_type,
+                                       {**headers, 'Content-Range': f'bytes {start}-{end}/{size}'})
+                        else:
+                            self._send(HTTPStatus.OK, target.read_bytes(), content_type, headers)
+                        return
                     if len(segments) == 4 and segments[:2] == ['api', 'projects'] and segments[3] == 'video-subtitles':
                         self._send(HTTPStatus.OK, app.video_workflow.subtitles(segments[2]), 'application/x-subrip; charset=utf-8')
                         return
@@ -1233,87 +1365,55 @@ class StudioApplication:
             def do_DELETE(self) -> None:  # noqa: N802
                 self._write_request('DELETE')
 
+            def _returned_media_request(self, method: str, parsed) -> bool:
+                if method != "POST":
+                    return False
+                from studio.routes.returned_media import ReturnedMediaError, receive_stream
+                try:
+                    self._assert_direct_origin()
+                    ctx = routes.RequestContext(app, self.headers, method, parsed.path, {}, parsed.query)
+                    browser(ctx)
+                    raw_length = self.headers.get("Content-Length", "")
+                    if not raw_length.isascii() or not raw_length.isdigit():
+                        raise ReturnedMediaError(400, "invalid_parameters", "文件大小无效，请重新选择后再传")
+                    status, payload = receive_stream(
+                        app,
+                        self.rfile,
+                        length=int(raw_length),
+                        raw_file_name=self.headers.get("X-File-Name"),
+                        raw_return_id=self.headers.get("X-Return-Id"),
+                        raw_project_id=self.headers.get("X-Project-Id"),
+                    )
+                    self.close_connection = True
+                    self._json(status, payload)
+                except ReturnedMediaError as exc:
+                    self.close_connection = True
+                    self._json(exc.status, _error(exc.code, exc.message))
+                except (ProjectStoreError, DeskError, ValueError, OSError) as exc:
+                    self.close_connection = True
+                    self._handle_error(exc)
+                return True
+
             def _concat_return_request(self, method: str) -> bool:
                 parsed = urllib.parse.urlparse(self.path)
                 if method != "POST" or parsed.path != "/api/concat/return":
                     return False
+                from studio.roughcut.export_ticket import ExportTicketError, receive_export
                 try:
                     self._assert_local()
+                    client_ip = self.client_address[0] if getattr(self, "client_address", None) else ""
+                    if client_ip not in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}:
+                        raise ProjectStoreError("host_forbidden", "只接受本机回传")
+                    origin = self.headers.get("Origin")
+                    if origin:
+                        parsed_origin = urllib.parse.urlparse(origin)
+                        if parsed_origin.hostname not in {"127.0.0.1", "localhost", "::1"}:
+                            raise ProjectStoreError("origin_forbidden", "只接受本机回传")
                     body = self._body()
-                    project_id = body.get("projectId")
-                    project_revision = body.get("projectRevision")
-                    output_path = body.get("outputPath")
-                    nonce = str(body.get("nonce") or "")
-                    header_nonce = str(self.headers.get("X-Concat-Return-Nonce") or "")
-                    if not isinstance(project_id, str) or not project_id.strip():
-                        raise ProjectStoreError("body_invalid", "缺少作品标识")
-                    if type(project_revision) is not int or project_revision < 1:
-                        raise ProjectStoreError("revision_invalid", "作品版本无效")
-                    if not isinstance(output_path, str) or not output_path.strip():
-                        raise ProjectStoreError("body_invalid", "缺少导出文件路径")
-                    if not nonce or nonce != header_nonce:
-                        raise ProjectStoreError("csrf_invalid", "回传校验令牌无效")
-                    from scripts.runtime_paths import local_media_root
-                    target = Path(output_path).expanduser().resolve()
-                    if not target.is_relative_to(local_media_root().resolve()):
-                        raise ProjectStoreError("csrf_invalid", "未找到匹配的回传凭据")
-                    manifest_candidates = list(target.parent.glob("*/.studio-return.json"))
-                    if (target.parent / ".studio-return.json").is_file():
-                        manifest_candidates.insert(0, target.parent / ".studio-return.json")
-                    matched_manifest = None
-                    for candidate in manifest_candidates:
-                        try:
-                            data = json.loads(candidate.read_text(encoding="utf-8"))
-                        except (OSError, json.JSONDecodeError):
-                            continue
-                        if (isinstance(data, dict) and not candidate.is_symlink()
-                                and data.get("outputFile") == str(target)
-                                and data.get("returnPath", parsed.path) == parsed.path
-                                and data.get("studioOrigin", "http://" + self.headers["Host"]) == "http://" + self.headers["Host"]
-                                and data.get("projectId") == project_id
-                                and data.get("projectRevision") == project_revision
-                                and data.get("nonce") == nonce):
-                            matched_manifest = candidate
-                            break
-                    if matched_manifest is None:
-                        raise ProjectStoreError("csrf_invalid", "未找到匹配的回传凭据")
-                    if app.managed_desk:
-                        ctx = routes.RequestContext(app, self.headers, method, parsed.path, {}, parsed.query)
-                        result = run_operation(ctx, "returnFromConcatDesktop", body, legacy=True, capture=self._capture)
-                        if result is not None:
-                            self._json(*result)
-                            return True
-                    if not target.is_file() or target.stat().st_size == 0:
-                        raise ProjectStoreError("body_invalid", "导出的成片文件不存在或为空")
-                    import subprocess as _sp
-                    probe_proc = _sp.run(
-                        ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(target)],
-                        capture_output=True, text=True, timeout=20, check=False,
-                    )
-                    if probe_proc.returncode != 0:
-                        raise ProjectStoreError("body_invalid", "导出的成片无法解析")
-                    probed = json.loads(probe_proc.stdout)
-                    streams = probed.get("streams") or []
-                    has_video = any(s.get("codec_type") == "video" for s in streams)
-                    has_audio = any(s.get("codec_type") == "audio" for s in streams)
-                    duration = float((probed.get("format") or {}).get("duration") or 0.0)
-                    if not has_video or duration <= 0:
-                        raise ProjectStoreError("body_invalid", "成片缺少有效画面流")
-                    receipt = {
-                        "schema": "concat_return_receipt_v1",
-                        "project_id": project_id,
-                        "project_revision": project_revision,
-                        "output_path": str(target),
-                        "checks": {
-                            "playable": "passed",
-                            "video_stream": "passed" if has_video else "failed",
-                            "audio_stream": "passed" if has_audio else "missing",
-                            "duration_sec": round(duration, 3),
-                        },
-                    }
-                    receipt_path = target.parent / "concat-return-receipt.json"
-                    atomic_write_text(receipt_path, json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                    self._json(HTTPStatus.OK, {"ok": True, "receipt": receipt, "receiptPath": str(receipt_path)})
+                    status, payload = receive_export(app, self.headers, body)
+                    self._json(status, payload)
+                except ExportTicketError as exc:
+                    self._json(exc.status, _error(exc.code, exc.message))
                 except (ProjectStoreError, ValueError, OSError, json.JSONDecodeError) as exc:
                     self._handle_error(exc)
                 return True
@@ -1443,6 +1543,16 @@ class StudioApplication:
                             result = app.store.dismiss_deleted_project(segments[2], expected_revision=expected_revision)
                         self._json(HTTPStatus.OK, {'ok': True, **result})
                         return
+                    if method == "POST" and segments == ["api", "settings", "active-model"]:
+                        updated = app.active_model_store.save(
+                            body.get("provider"), expected_revision=expected_revision
+                        )
+                        self._json(HTTPStatus.OK, {
+                            "ok": True,
+                            "activeModel": updated,
+                            "options": probe_cli_statuses(),
+                        })
+                        return
                     if method == "POST" and segments == ["api", "settings", "analysis-budget"]:
                         if expected_revision is None:
                             raise ProjectStoreError("revision_invalid", "expectedRevision 必须是整数")
@@ -1483,6 +1593,19 @@ class StudioApplication:
                         self._json(HTTPStatus.OK, {"ok": True, "settings": app.settings_projection()})
                         return
                     if method == "POST" and segments == ["api", "settings", "archive", "locations"]:
+                        if "folderRef" in body:
+                            extra = {k: v for k, v in body.items() if k not in {"folderRef", "volumeId", "revision", "label"}}
+                            result = register_location(
+                                app,
+                                folder_ref=body.get("folderRef"),
+                                volume_id=body.get("volumeId"),
+                                revision=body.get("revision"),
+                                label=body.get("label"),
+                                is_browser=True,
+                                extra_fields=extra,
+                            )
+                            self._json(HTTPStatus.OK, {"ok": True, **result, "settings": app.settings_projection()})
+                            return
                         app._archive_config()
                         updated = app.archive_location_store.add_location(
                             location_id=body.get("locationId"),
@@ -1492,6 +1615,22 @@ class StudioApplication:
                             observed_at=body.get("observedAt"),
                         )
                         self._json(HTTPStatus.OK, {"ok": True, "archive": updated.to_dict(), "settings": app.settings_projection()})
+                        return
+                    if method == "POST" and segments == ["api", "settings", "archive", "pick-folder"]:
+                        grant = pick_folder(app, body.get("droppedPath"))
+                        self._json(HTTPStatus.OK, {"ok": True, **grant})
+                        return
+                    if method == "POST" and segments == ["api", "settings", "archive", "second-copy", "verify"]:
+                        result = verify_second_copy(
+                            app,
+                            location_id=body.get("locationId") or None,
+                            resume=bool(body.get("resume", True)),
+                            background=True,
+                        )
+                        self._json(HTTPStatus.OK, {"ok": True, **result})
+                        return
+                    if method == "POST" and segments == ["api", "settings", "archive", "second-copy", "verify", "stop"]:
+                        self._json(HTTPStatus.OK, {"ok": True, **stop_verify(app)})
                         return
                     if method == "POST" and segments == ["api", "settings", "upstream", "pair"]:
                         use_device_pairing = bool(app.desk_hooks.pairing and "deviceGrant" in body)
@@ -1805,7 +1944,10 @@ class StudioApplication:
                     DirectVideoError,
                     DeskError,
                     ArchiveLocationConfigError,
+                    SecondCopyError,
+                    FolderError,
                     AnalysisBudgetError,
+                    ActiveModelError,
                     DeleteRecommendationError,
                     MediaTrashFlowError,
                     ModelProviderConfigError,
@@ -1891,6 +2033,7 @@ class StudioApplication:
                         "video_selection_expired": (409, "这条选项目请求已过期"),
                         "video_identity_stale": (409, "这条请求已经选过项目"),
                         "video_selection_store_invalid": (500, "无法读取或保存选项目请求"),
+                        "video_source_unavailable": (422, exc.message or "这件作品里还没有录像"),
                     }.get(exc.code, (400, "请选择有效的项目或输入项目名"))
                     self._json(status, _error(exc.code, message))
                     return
@@ -1901,9 +2044,35 @@ class StudioApplication:
                     payload['error'].update(exc.details)
                     self._json(status, payload)
                     return
+                if isinstance(exc, SecondCopyError):
+                    self._json(exc.status, _error(exc.code, exc.message))
+                    return
+                if isinstance(exc, FolderError):
+                    self._json(exc.status, _error(exc.code, str(exc)))
+                    return
+                if isinstance(exc, ArchiveLocationConfigError):
+                    if exc.code in {"browser_required", "denied", "folder_denied"}:
+                        status = HTTPStatus.FORBIDDEN
+                    elif exc.code in {"volume_changed", "revision_conflict", "duplicate_location"}:
+                        status = HTTPStatus.CONFLICT
+                    elif exc.code == "location_not_found":
+                        status = HTTPStatus.NOT_FOUND
+                    elif exc.code in {"storage_unavailable", "invalid_json", "bindings_unreadable", "storage_write_failed"}:
+                        status = HTTPStatus.SERVICE_UNAVAILABLE
+                    else:
+                        status = HTTPStatus.UNPROCESSABLE_ENTITY
+                    self._json(status, _error(exc.code, str(exc).split(": ", 1)[-1]))
+                    return
                 code = getattr(exc, "code", "request_invalid")
                 message = getattr(exc, "message", str(exc) or "请求失败")
-                status = HTTPStatus.CONFLICT if code == "revision_conflict" else HTTPStatus.FORBIDDEN if code in {"csrf_invalid", "origin_forbidden", "host_forbidden"} else HTTPStatus.BAD_REQUEST
+                if isinstance(exc, ActiveModelError) and code in {"active_model_unreadable", "active_model_unavailable"}:
+                    status = HTTPStatus.SERVICE_UNAVAILABLE
+                elif code == "revision_conflict":
+                    status = HTTPStatus.CONFLICT
+                elif code in {"csrf_invalid", "origin_forbidden", "host_forbidden"}:
+                    status = HTTPStatus.FORBIDDEN
+                else:
+                    status = HTTPStatus.BAD_REQUEST
                 self._json(status, _error(code, message))
 
             def _static(self, request_path: str) -> None:
@@ -1959,8 +2128,11 @@ def serve(
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("Photo Content OS Studio only supports loopback hosts")
     ensure_logging_configured()
+    store = ProjectStore(state_dir, tolerate_unreadable=True)
+    if store.boot_error is not None:
+        LOGGER.warning("Project store unreadable at startup (%s); booting degraded without modifying file", store.boot_error.code)
     application = StudioApplication(
-        ProjectStore(state_dir),
+        store,
         model_provider_store=model_provider_store,
         archive_location_store=archive_location_store,
         upstream_session=upstream_session,
@@ -1981,9 +2153,30 @@ def serve(
     LOGGER.info("Studio listening on %s (state_dir=%s)", url, state_dir)
     application.video_workflow.origin = url.rstrip('/')
     application.server = server
+    try:
+        from studio.roughcut.export_ticket import resume_exports
+        resume_exports(application, probe_offline=False)
+    except Exception:
+        LOGGER.warning("Failed to refresh open export ticket origins", exc_info=True)
     server.desk_sessions = issue_session(state_dir, url)
     original_close = server.server_close
     def close_owned_sessions():
+        register_studio_choice_reader(None)
+        try:
+            from studio.speech import stop_watcher
+            stop_watcher(application)
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+            LOGGER.warning("Failed to stop speech watcher during close: %s", type(exc).__name__)
+        try:
+            from scripts.intake.archive_replica import stop_watcher as stop_replica_watcher
+            stop_replica_watcher(application)
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+            LOGGER.warning("Failed to stop archive replica watcher during close: %s", type(exc).__name__)
+        try:
+            from studio.roughcut.film_drive import close_uploads as stop_film_drive_uploads
+            stop_film_drive_uploads(application)
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+            LOGGER.warning("Failed to stop film drive uploads during close: %s", type(exc).__name__)
         if hasattr(application, 'roughcut'):
             application.roughcut.close()
         application.review_jobs.close()

@@ -18,10 +18,20 @@ export const FAILURE_COPY = Object.freeze({
   beat_map_unavailable:'配乐的节拍图读不到。这首歌的节拍分析没了或坏了。去音乐库对这首点「重新分析」，回来再点「合成成片」。',
   track_too_short:'配乐不够长：把起始小节往前挪，或换一首',
   recipe_not_found:'配方读不到。这张配方已经不在配方库里。点「换个配方重写」选一张，或改回「Opus 挑」。',
+  compose_failed:'合成成片没做成，可以再点一次合成',
+  output_check_failed:'成片检查没通过，可以再点一次合成',
+  process_interrupted:'上次处理中断了，可以重试',
 });
 export function failureMessage(code) {
   if(code==null||code==='')return '';
   return Object.hasOwn(FAILURE_COPY,code)?FAILURE_COPY[code]:`没做成（错误码 ${String(code)}），可以重试`;
+}
+export function outputDurationSec(job, mediaDuration=null) {
+  if(!job)return null;
+  const outSec=job.output?.durationSeconds;
+  if(typeof outSec==='number'&&Number.isFinite(outSec)&&outSec>0)return outSec;
+  if(typeof mediaDuration==='number'&&Number.isFinite(mediaDuration)&&mediaDuration>0)return mediaDuration;
+  return null;
 }
 export function safeText(value) {
   return String(value ?? '').replace(/(?:[A-Za-z]:[\\/][^\s<>]+|\/(?:[^\s/<>]+\/)+[^\s<>]*)/g,'［本机路径］').replace(/\b[a-z]+(?:_[a-z0-9]+)+\b/g,'［状态未登记］');

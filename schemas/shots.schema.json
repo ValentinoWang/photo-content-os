@@ -48,7 +48,13 @@
       "minimum": 0
     },
     "source_counts": {
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "duplicate": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
     },
     "sample": {
       "type": "array",
@@ -130,6 +136,31 @@
           "id": {
             "type": "string",
             "pattern": "^S[0-9a-f]{10}(-[0-9]{3})?$"
+          },
+          "assetId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "visual": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "speaking": {
+            "type": "boolean"
+          },
+          "speech": {
+            "type": "string"
           },
           "kind": {
             "enum": [
@@ -667,6 +698,13 @@
       "type": "array",
       "items": {
         "type": "object"
+      }
+    },
+    "aliases": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^S[0-9a-f]{10}(-[0-9]{3})?$"
       }
     }
   },

@@ -167,7 +167,9 @@
           "then": {
             "properties": {
               "name": {
-                "const": "我的预设"
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20
               },
               "category": {
                 "const": "我的"
@@ -820,6 +822,11 @@
         },
         "overrides": {
           "$ref": "#/$defs/technique_overrides"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
         }
       },
       "required": [
@@ -1030,6 +1037,14 @@
             "duck_silence_gap_sec": {
               "type": "number",
               "exclusiveMinimum": 0
+            },
+            "action_min_peak": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "action_peak_ratio": {
+              "type": "number",
+              "exclusiveMinimum": 0
             }
           },
           "required": [
@@ -1043,7 +1058,9 @@
             "song_entry_after_sec",
             "swap_min_shot_index",
             "bed_min_clips",
-            "duck_silence_gap_sec"
+            "duck_silence_gap_sec",
+            "action_min_peak",
+            "action_peak_ratio"
           ]
         },
         "presets": {

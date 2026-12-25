@@ -10,10 +10,14 @@ import math
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
+import threading
+import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -161,6 +165,113 @@ def utc_now_z() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+class ProcessStoppedError(RuntimeError):
+    """Raised when run_until_stopped terminates a subprocess due to should_stop."""
+
+
+def _signal_process_group(proc: subprocess.Popen[bytes], sig: int) -> None:
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, sig)
+            return
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+    try:
+        if sig == signal.SIGTERM:
+            proc.terminate()
+        else:
+            proc.kill()
+    except OSError:
+        pass
+
+
+def _stop_process(proc: subprocess.Popen[bytes], *, grace_seconds: float = 2.0) -> None:
+    if proc.poll() is not None:
+        return
+    _signal_process_group(proc, signal.SIGTERM)
+    deadline = time.monotonic() + grace_seconds
+    while proc.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if proc.poll() is None:
+        _signal_process_group(proc, signal.SIGKILL)
+    try:
+        proc.wait()
+    except OSError:
+        pass
+
+
+def run_until_stopped(
+    cmd: Sequence[str],
+    *,
+    timeout: float,
+    should_stop: Callable[[], bool] | None = None,
+    poll_seconds: float = 0.2,
+    grace_seconds: float = 2.0,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run a subprocess while polling ``should_stop`` and draining stdout/stderr."""
+    if should_stop is not None and should_stop():
+        raise ProcessStoppedError("stopped")
+    cmd_list = list(cmd)
+    proc = subprocess.Popen(
+        cmd_list,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=(os.name == "posix"),
+    )
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    max_capture = 2 * 1024 * 1024
+
+    def _drain(stream, bucket: list[bytes]) -> None:
+        if stream is None:
+            return
+        captured = 0
+        try:
+            while chunk := stream.read(65536):
+                if captured < max_capture:
+                    keep = chunk[: max_capture - captured]
+                    bucket.append(keep)
+                    captured += len(keep)
+        finally:
+            stream.close()
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    deadline = time.monotonic() + timeout
+    try:
+        while proc.poll() is None:
+            if should_stop is not None and should_stop():
+                _stop_process(proc, grace_seconds=grace_seconds)
+                raise ProcessStoppedError("stopped")
+            if time.monotonic() >= deadline:
+                _stop_process(proc, grace_seconds=grace_seconds)
+                raise subprocess.TimeoutExpired(
+                    cmd_list,
+                    timeout,
+                    output=b"".join(out_chunks),
+                    stderr=b"".join(err_chunks),
+                )
+            time.sleep(poll_seconds)
+    except BaseException:
+        if proc.poll() is None:
+            _stop_process(proc, grace_seconds=grace_seconds)
+        raise
+    finally:
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+
+    stdout = b"".join(out_chunks)
+    stderr = b"".join(err_chunks)
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, cmd_list, output=stdout, stderr=stderr)
+    return subprocess.CompletedProcess(cmd_list, proc.returncode, stdout, stderr)
+
+
 def run_text(cmd: list[str]) -> str:
     result = subprocess.run(
         cmd,
@@ -243,6 +354,42 @@ def file_sha256(path: Path, *, chunk_size: int = 1024 * 1024, progress=None) -> 
             if progress:
                 progress(handle.tell())
     return digest.hexdigest()
+
+
+_SHA256_CACHE: dict[tuple[str, int, int, int], str] = {}
+_SHA256_CACHE_LOCK = threading.Lock()
+_SHA256_CACHE_MAX = 4096
+
+
+def cached_file_sha256(path: Path, *, chunk_size: int = 1024 * 1024, progress=None) -> str:
+    """Cache SHA-256 in memory keyed by resolved path, size, mtime_ns and inode.
+
+    Re-stats the file after hashing and skips caching if size, mtime_ns or inode changed mid-read.
+    """
+    resolved = Path(path).resolve()
+    st = resolved.stat()
+    key = (str(resolved), st.st_size, st.st_mtime_ns, st.st_ino)
+    with _SHA256_CACHE_LOCK:
+        cached = _SHA256_CACHE.get(key)
+    if cached is not None:
+        if progress:
+            progress(st.st_size)
+        return cached
+    digest = file_sha256(resolved, chunk_size=chunk_size, progress=progress)
+    try:
+        st_after = resolved.stat()
+    except OSError:
+        return digest
+    if (
+        st_after.st_size == st.st_size
+        and st_after.st_mtime_ns == st.st_mtime_ns
+        and st_after.st_ino == st.st_ino
+    ):
+        with _SHA256_CACHE_LOCK:
+            if key not in _SHA256_CACHE and len(_SHA256_CACHE) >= _SHA256_CACHE_MAX:
+                _SHA256_CACHE.pop(next(iter(_SHA256_CACHE)))
+            _SHA256_CACHE[key] = digest
+    return digest
 
 
 class MediaIdentityError(ValueError):

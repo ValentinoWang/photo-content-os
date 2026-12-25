@@ -24,6 +24,7 @@ from runtime_paths import platform_contract_name
 if __package__ and "." in __package__:
     from ..constants import (
         SNAPSHOT_PATH,
+        SUPPORTED_WHEEL_VERSIONS,
         P1A_OPERATIONS,
         P1A_EXAMPLES,
         VIDEO_IDENTITY_FIELDS,
@@ -37,6 +38,7 @@ else:
         _sys.path.insert(0, _sdir)
     from constants import (
         SNAPSHOT_PATH,
+        SUPPORTED_WHEEL_VERSIONS,
         P1A_OPERATIONS,
         P1A_EXAMPLES,
         VIDEO_IDENTITY_FIELDS,
@@ -340,7 +342,7 @@ def _installed_catalog(wheel_metadata: metadata.Distribution | None = None) -> t
     version = dist.version
     if not version:
         raise ProductContractError("package_incompatible", "wheel_metadata_invalid")
-    if version != "0.3.0":
+    if version not in SUPPORTED_WHEEL_VERSIONS:
         return version, None
     return version, _wheel_catalog(dist)
 
@@ -382,7 +384,7 @@ def compatibility(*, require_cloud_platform: bool = False,
     if not reason:
         if version is None:
             reason = "mediapilot_not_installed"
-        elif version != "0.3.0":
+        elif version not in SUPPORTED_WHEEL_VERSIONS:
             reason = "wheel_version_unsupported"
         elif catalog is None:
             reason = "wheel_catalog_unavailable"

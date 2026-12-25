@@ -255,7 +255,8 @@ class DiagnosticsProjectionTests(unittest.TestCase):
 
 _SETTINGS_BROWSER = r"""
 import assert from 'node:assert/strict';
-const [module, executable, captureFlag] = process.argv.slice(2);
+const [module, executable, captureFlag, rawStatusPayload] = process.argv.slice(2);
+const statusPayload = JSON.parse(rawStatusPayload);
 const {chromium} = await import(module);
 const browser = await chromium.launch({executablePath: executable || undefined});
 const origin = 'http://127.0.0.1:8765';
@@ -316,6 +317,9 @@ try {
         {op: 'agent.show', slots: []},
       ]}});
     }
+    if (path === '/api/desk/run/status') {
+      return r.fulfill({json: statusPayload});
+    }
     if (path === '/api/desk/run/agent.show') {
       return r.fulfill({json: {ok: true, data: {online: true, running: true}}});
     }
@@ -350,6 +354,34 @@ try {
       return r.fulfill({json: {ok: true,
         egress: {state: musicMode === 'configured' ? 'configured' : 'absent'},
         account: {state: 'absent'},
+      }});
+    }
+    if (path === '/api/settings/active-model') {
+      return r.fulfill({json: {ok: true,
+        activeModel: {schema_version: 1, revision: 1, provider: 'codex_cli', label: 'Codex', source: 'default'},
+        options: [
+          {provider: 'codex_cli', label: 'Codex', status: 'ready', available: true, statusText: '这台电脑已登录', help: ''},
+          {provider: 'claude_cli', label: 'Claude Code', status: 'not_logged_in', available: false, statusText: '装了，没登录', help: '请在终端运行 claude login 登录你的账号，登好后再点重新检查。'},
+        ],
+      }});
+    }
+    if (path === '/api/settings/archive/second-copy') {
+      return r.fulfill({json: {
+        ok: true,
+        state: 'ready',
+        counted: true,
+        totalCount: 0,
+        localCount: 0,
+        hasSecondCopyCount: 0,
+        missingSecondCopyCount: 0,
+        unreadableReceiptsCount: 0,
+        primaryExternal: null,
+        locations: [],
+        local: {label: '这台电脑', online: true, availableBytes: null, inUseCount: 0},
+        verifyJob: null,
+        revision: 0,
+        lifecycle: 'active',
+        checkedAt: '2026-12-25T03:00:00Z',
       }});
     }
     if (path === '/api/settings/analysis-budget') {
@@ -413,9 +445,9 @@ try {
   // First two cards must be warn
   const classes = await page.locator('[data-design-id="settings-cards"] li').evaluateAll(els => els.map(el => el.classList.contains('warn')));
   assert.deepEqual(classes.slice(0, warnCount), Array(warnCount).fill(true));
-  // Sidebar #home-count must remain hidden/empty (never computed by settings!)
-  assert.equal(await page.locator('#home-count').textContent(), '');
+  // Sidebar #home-count reflects real status.askCount (0 -> hidden, never warnCount=2)
   assert.equal(await page.locator('#home-count').isHidden(), true);
+  assert.ok(['', String(statusPayload.data.askCount)].includes(await page.locator('#home-count').textContent()));
   // Zero horizontal overflow
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   // Forbidden strings check
@@ -485,13 +517,39 @@ try {
   await page.locator('[data-card="model"]').waitFor();
   assert.match(await page.locator('[data-card="model"]').innerText(), /一次最多看 55 段/);
 
-  // 390x844 mobile full scroll + button min-height >= 40
+  // 390x844 mobile full scroll + button hit-area (including ::after) min-height >= 40
   await page.setViewportSize({width: 390, height: 844});
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   const smallButtons = await page.locator('#desk-page button:visible').evaluateAll(els =>
-    els.map(el => ({text: el.textContent.trim(), h: Math.round(el.getBoundingClientRect().height)})).filter(x => x.h < 40)
+    els.map(el => {
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      const after = getComputedStyle(el, '::after');
+      const hasAfterHit = cs.position !== 'static'
+        && after.content !== 'none'
+        && after.display !== 'none'
+        && after.pointerEvents !== 'none'
+        && after.position === 'absolute';
+      let hitH = r.height;
+      if (hasAfterHit) {
+        const afterH = parseFloat(after.height);
+        if (Number.isFinite(afterH) && afterH > hitH) hitH = afterH;
+        const top = parseFloat(after.top);
+        const bottom = parseFloat(after.bottom);
+        if (Number.isFinite(top) && Number.isFinite(bottom)) {
+          const span = r.height - Math.min(0, top) - Math.min(0, bottom);
+          if (span > hitH) hitH = span;
+        }
+      }
+      return {
+        text: el.textContent.trim(),
+        w: Math.round(r.width),
+        h: Math.round(r.height),
+        hitH: Math.round(hitH),
+      };
+    }).filter(x => x.w <= 0 || x.h <= 0 || x.hitH < 40)
   );
-  assert.deepEqual(smallButtons, [], 'mobile buttons must be >= 40px: ' + JSON.stringify(smallButtons));
+  assert.deepEqual(smallButtons, [], 'mobile button hit-areas must be >= 40px: ' + JSON.stringify(smallButtons));
   await snap('settings-m-full', true);
 
   // Single domain failure must not mask other 5 cards
@@ -514,15 +572,41 @@ try {
 class SettingsBrowserTests(unittest.TestCase):
     def test_settings_page_interactions_and_viewports(self) -> None:
         import base64
+        import json
         import os
         import subprocess
+        from types import SimpleNamespace
+        from unittest.mock import Mock
         from scripts.atomic_write import atomic_write_bytes
         from scripts.qa.capture_nfd_gallery import _resolve_browser_executable, _resolve_node_and_playwright
+        from studio.desk.registry import Registry
+        from studio.settings import work_status
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            media_root = Path(tmp) / "media"
+            state_dir.mkdir()
+            media_root.mkdir()
+            registry = Registry()
+            work_status.register(registry)
+            fake_app = Mock(store=SimpleNamespace(state_dir=state_dir))
+            fake_app.review_catalog_projection.return_value = {"pieces": []}
+            fake_app.project_selection.list_cards.return_value = []
+            fake_app.scan_loader = None
+            fake_app.asset_index_path = None
+            with patch.dict(os.environ, {"LOCAL_MEDIA_ROOT": str(media_root)}), \
+                    patch.object(work_status, "device_status", return_value={"running": True}):
+                st_code, status_payload = registry.dispatch(SimpleNamespace(app=fake_app), "status", {})
+            self.assertEqual(st_code, 200, status_payload)
 
         node, module = _resolve_node_and_playwright()
         capture_flag = "1" if os.getenv("STUDIO_SETTINGS_CAPTURE") == "1" else "0"
         result = subprocess.run(
-            [node, "--input-type=module", "-", module, _resolve_browser_executable() or "", capture_flag],
+            [
+                node, "--input-type=module", "-", module,
+                _resolve_browser_executable() or "", capture_flag,
+                json.dumps(status_payload),
+            ],
             input=_SETTINGS_BROWSER,
             text=True,
             capture_output=True,

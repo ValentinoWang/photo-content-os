@@ -17,10 +17,11 @@ from typing import Any
 
 from scripts.atomic_write import write_bytes_atomic
 from scripts.intake.asset_library_index import AssetIndexError, validate_relative_path
+from scripts.media import cached_file_sha256
 from scripts.media_ops.scan_media_manifest import staging_root
 from scripts.runtime_paths import local_media_root
 from studio.constants import TRASH_RECEIPT_SCHEMA_VERSION
-from studio.inbox_manifest import load_scan
+from studio.inbox_manifest import load_partial_scan, load_scan
 from studio._project_paths import ProjectStoreError
 
 LOGGER = logging.getLogger(__name__)
@@ -139,11 +140,16 @@ def _read_json_file(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _lookup_scan_row(scan_id: str, asset_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+def _lookup_scan_row(scan_id: str, asset_id: str, app: Any = None) -> tuple[dict[str, Any], dict[str, Any]] | None:
     try:
         manifest = load_scan(scan_id)
     except (OSError, ValueError):
-        return None
+        manifest = None
+    if manifest is None and app is not None:
+        try:
+            manifest = load_partial_scan(app, scan_id)
+        except (OSError, ValueError):
+            manifest = None
     if not isinstance(manifest, dict):
         return None
     items = manifest.get("items")
@@ -227,6 +233,45 @@ def _project_workspace_roots(app: Any, *, asset_id: str = "-") -> tuple[dict[str
     return by_name, all_roots
 
 
+def _resolve_external_root(app: Any, location_id: str) -> Path | None:
+    if not location_id or location_id in ("local", "cloud"):
+        return None
+    resolver = getattr(app, "resolve_archive_location", None)
+    if callable(resolver):
+        try:
+            resolved = resolver(location_id)
+        except (ProjectStoreError, AssetIndexError, OSError, ValueError, RuntimeError):
+            return None
+        if resolved is None:
+            return None
+        cand = Path(resolved).expanduser()
+        try:
+            return cand.resolve(strict=True) if cand.is_dir() else None
+        except OSError:
+            return None
+    roots = getattr(app, "archive_roots", None)
+    if isinstance(roots, dict) and location_id in roots:
+        cand = Path(roots[location_id]).expanduser()
+        try:
+            return cand.resolve(strict=True) if cand.is_dir() else None
+        except OSError:
+            return None
+    return None
+
+
+def _matches_sha256(path: Path, expected_sha: str | None) -> bool:
+    if not expected_sha:
+        return True
+    try:
+        return cached_file_sha256(path) == expected_sha
+    except OSError:
+        return False
+
+
+_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"})
+_VIDEO_EXTS = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".lrf"})
+
+
 def _resolve_in_asset_index(app: Any, sha256: str, *, version: int | str | None = None,
                             expected_size: int | None = None, asset_id: str = "-") -> Path | None:
     loader = getattr(app, "load_asset_index", None)
@@ -276,32 +321,73 @@ def _resolve_in_asset_index(app: Any, sha256: str, *, version: int | str | None 
         for key in (asset.get("source_project"), asset.get("source")):
             if isinstance(key, str) and key in roots_by_name:
                 preferred_roots.append(roots_by_name[key])
-        candidate_roots = [*preferred_roots, *project_roots, *fallback_roots]
+        local_candidate_roots = [*preferred_roots, *project_roots, *fallback_roots]
 
-        rel_candidates: list[tuple[str, int | None]] = []
+        orig_candidates: list[tuple[str, str, int | None, str | None]] = []
+        preview_candidates: list[tuple[str, str, int | None, str | None]] = []
         for ver in matched_versions:
             ver_size = ver.get("size") if type(ver.get("size")) is int and ver.get("size") >= 0 else expected_size
             locations = ver.get("locations")
             if isinstance(locations, list):
                 for loc in locations:
-                    if isinstance(loc, dict) and isinstance(loc.get("path"), str):
-                        rel_candidates.append((loc["path"], ver_size))
+                    if not isinstance(loc, dict) or not isinstance(loc.get("path"), str):
+                        continue
+                    loc_id = str(loc.get("locationId") or "local").strip() or "local"
+                    if loc_id == "cloud":
+                        continue
+                    kind = str(loc.get("kind") or "original").strip().lower() or "original"
+                    loc_sha = loc.get("sha256") if isinstance(loc.get("sha256"), str) and _SHA256_RE.fullmatch(loc["sha256"]) else None
+                    if kind == "original":
+                        orig_candidates.append((loc["path"], loc_id, ver_size, loc_sha))
+                    else:
+                        # Non-original previews have their own size and sha256; never compare against original size.
+                        loc_size = loc.get("size") if type(loc.get("size")) is int and loc["size"] >= 0 else None
+                        preview_candidates.append((loc["path"], loc_id, loc_size, loc_sha))
         if top_matches:
             top_size = asset.get("source_size") if type(asset.get("source_size")) is int and asset.get("source_size") >= 0 else expected_size
             for field in ("source_relative_path", "icloud_copy"):
                 val = asset.get(field)
                 if isinstance(val, str):
-                    rel_candidates.append((val, top_size))
+                    orig_candidates.append((val, "local", top_size, None))
 
-        for rel_raw, size_hint in rel_candidates:
+        def _try_candidate(
+            rel_raw: str,
+            loc_id: str,
+            size_hint: int | None,
+            sha_hint: str | None,
+            *,
+            verify_sha: bool = True,
+        ) -> Path | None:
             try:
                 safe_rel = validate_relative_path(rel_raw, "asset_location")
             except AssetIndexError:
-                continue
-            for root in candidate_roots:
-                found = _safe_regular_file(root / safe_rel, [root], expected_size=size_hint)
-                if found is not None:
+                return None
+            if loc_id != "local":
+                ext_root = _resolve_external_root(app, loc_id)
+                if ext_root is None:
+                    return None
+                found = _safe_regular_file(ext_root / safe_rel, [ext_root], expected_size=size_hint)
+                if found is not None and (not verify_sha or _matches_sha256(found, sha_hint)):
                     return found
+                return None
+            for root in local_candidate_roots:
+                found = _safe_regular_file(root / safe_rel, [root], expected_size=size_hint)
+                if found is not None and (not verify_sha or _matches_sha256(found, sha_hint)):
+                    return found
+            return None
+
+        # Pass 1: originals (local or online external disk) — size and safe path only, never hash large originals.
+        for rel_raw, loc_id, size_hint, sha_hint in orig_candidates:
+            found = _try_candidate(rel_raw, loc_id, size_hint, sha_hint, verify_sha=False)
+            if found is not None:
+                return found
+
+        # Pass 2: fallback to non-original preview/sample (prefer video previews before static images).
+        preview_candidates.sort(key=lambda c: (0 if c[1] == "local" else 1, 0 if Path(c[0]).suffix.lower() in _VIDEO_EXTS else 1))
+        for rel_raw, loc_id, size_hint, sha_hint in preview_candidates:
+            found = _try_candidate(rel_raw, loc_id, size_hint, sha_hint, verify_sha=True)
+            if found is not None:
+                return found
     return None
 
 
@@ -358,12 +444,76 @@ def _resolve_in_trash_receipts(app: Any, sha256: str, *, expected_size: int | No
     return None
 
 
+def _resolve_in_asset_index_by_id(
+    app: Any, asset_id: str, *, version: int | str | None = None
+) -> tuple[Path | None, str, str] | None:
+    if not isinstance(asset_id, str) or not _ASSET_ID_RE.fullmatch(asset_id):
+        return None
+    loader = getattr(app, "load_asset_index", None)
+    if not callable(loader):
+        return None
+    try:
+        index = loader()
+    except (ProjectStoreError, AssetIndexError, OSError, ValueError, RuntimeError) as exc:
+        LOGGER.warning("inbox_frame 读不到索引（不是没有这个素材） asset=%s reason=%s",
+                       asset_id, type(exc).__name__)
+        return None
+    if not isinstance(index, dict) or not isinstance(index.get("assets"), list):
+        return None
+
+    matched = next(
+        (a for a in index["assets"] if isinstance(a, dict) and a.get("asset_id") == asset_id),
+        None,
+    )
+    if matched is None:
+        return None
+
+    versions = matched.get("versions") if isinstance(matched.get("versions"), list) else []
+    selected_ver: dict[str, Any] | None = None
+    requested_ver: int | None = None
+    if isinstance(version, int) and not isinstance(version, bool):
+        requested_ver = version
+    elif isinstance(version, str) and version.isascii() and version.isdecimal():
+        requested_ver = int(version)
+    if requested_ver is not None:
+        for v in reversed(versions):
+            if isinstance(v, dict) and v.get("version") == requested_ver:
+                selected_ver = v
+                break
+    if selected_ver is None and versions and isinstance(versions[-1], dict):
+        selected_ver = versions[-1]
+
+    sha256 = (selected_ver or {}).get("sha256") or matched.get("source_sha256") or matched.get("sha256")
+    if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256):
+        return None
+    category = str(matched.get("category") or "").lower()
+    rel_hint = str(matched.get("source_relative_path") or "").lower()
+    if category == "video" or rel_hint.endswith((".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".lrf")):
+        media_type = "video"
+    elif category in ("photo", "image") or rel_hint.endswith((".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif")):
+        media_type = "image"
+    else:
+        return None
+    ver_size = (selected_ver or {}).get("size")
+    top_size = matched.get("source_size")
+    size_hint = (
+        ver_size if type(ver_size) is int and ver_size >= 0
+        else (top_size if type(top_size) is int and top_size >= 0 else None)
+    )
+    path = _resolve_in_asset_index(app, sha256, version=version, expected_size=size_hint, asset_id=asset_id)
+    if path is None:
+        path = _resolve_in_trash_receipts(app, sha256, expected_size=size_hint)
+    if path is not None and media_type == "video" and path.suffix.lower() in _IMAGE_EXTS:
+        media_type = "image"
+    return path, sha256, media_type
+
+
 def _resolve_asset_entry(app: Any, scan_id: str, asset_id: str, *, version: int | str | None = None
                          ) -> tuple[Path | None, str, str] | None:
     _validate_ids(scan_id, asset_id)
-    found_row = _lookup_scan_row(scan_id, asset_id)
+    found_row = _lookup_scan_row(scan_id, asset_id, app=app)
     if found_row is None:
-        return None
+        return _resolve_in_asset_index_by_id(app, asset_id, version=version)
     manifest, row = found_row
     sha256 = row.get("sha256")
     media_type = row.get("media_type")
@@ -377,6 +527,8 @@ def _resolve_asset_entry(app: Any, scan_id: str, asset_id: str, *, version: int 
         path = _resolve_in_asset_index(app, sha256, version=version, expected_size=size_hint, asset_id=asset_id)
     if path is None:
         path = _resolve_in_trash_receipts(app, sha256, expected_size=size_hint)
+    if path is not None and media_type == "video" and path.suffix.lower() in _IMAGE_EXTS:
+        media_type = "image"
     return path, sha256, media_type
 
 
@@ -577,30 +729,40 @@ def render_frame(app: Any, scan_id: str, asset_id: str, *, width: int, version: 
     _validate_ids(scan_id, asset_id)
     _validate_width(width)
 
-    found_row = _lookup_scan_row(scan_id, asset_id)
+    found_row = _lookup_scan_row(scan_id, asset_id, app=app)
     if found_row is None:
-        return None
-    manifest, row = found_row
-    sha256 = row.get("sha256")
-    media_type = row.get("media_type")
-    if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256):
-        return None
-    if media_type not in ("image", "video"):
-        return None
+        fallback = _resolve_in_asset_index_by_id(app, asset_id, version=version)
+        if fallback is None:
+            return None
+        source_path, sha256, media_type = fallback
+        cache_file = _cache_path(sha256, width)
+        cached = _read_valid_cache(cache_file)
+        if cached is not None:
+            return cached
+        if source_path is None:
+            return None
+    else:
+        manifest, row = found_row
+        sha256 = row.get("sha256")
+        media_type = row.get("media_type")
+        if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256):
+            return None
+        if media_type not in ("image", "video"):
+            return None
 
-    cache_file = _cache_path(sha256, width)
-    cached = _read_valid_cache(cache_file)
-    if cached is not None:
-        return cached
+        cache_file = _cache_path(sha256, width)
+        cached = _read_valid_cache(cache_file)
+        if cached is not None:
+            return cached
 
-    size_hint = _expected_size(row)
-    source_path = _resolve_in_manifest(manifest, row, size_hint)
-    if source_path is None:
-        source_path = _resolve_in_asset_index(app, sha256, version=version, expected_size=size_hint, asset_id=asset_id)
-    if source_path is None:
-        source_path = _resolve_in_trash_receipts(app, sha256, expected_size=size_hint)
-    if source_path is None:
-        return None
+        size_hint = _expected_size(row)
+        source_path = _resolve_in_manifest(manifest, row, size_hint)
+        if source_path is None:
+            source_path = _resolve_in_asset_index(app, sha256, version=version, expected_size=size_hint, asset_id=asset_id)
+        if source_path is None:
+            source_path = _resolve_in_trash_receipts(app, sha256, expected_size=size_hint)
+        if source_path is None:
+            return None
 
     queue_deadline = time.monotonic() + QUEUE_TIMEOUT_SECONDS
     flight_key = (sha256, width)

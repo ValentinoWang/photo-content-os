@@ -93,10 +93,33 @@ class FullChecklistStaticAcceptanceTests(unittest.TestCase):
         for surface in ("login", "setup", "cloud"):
             self.assertIn(f'data-surface-panel="{surface}"', html)
         self.assertIn('id="project-dialog"', html)
-        for anchor in ("data-batch", "data-del", "data-set-pane", "data-preserved-k", "data-edl-view"):
+        script_page = (STATIC / "pages" / "script.js").read_text(encoding="utf-8")
+        board_page = (STATIC / "pages" / "board.js").read_text(encoding="utf-8")
+        plan_page = (STATIC / "pages" / "plan.js").read_text(encoding="utf-8")
+        frame_js = (STATIC / "ui" / "scriptframe.js").read_text(encoding="utf-8")
+        for anchor in ("data-batch", "data-del", "data-set-pane"):
             self.assertIn(anchor, app)
-        for item in range(1, 7):
-            self.assertIn(f'data-preserved-k="k{item}"', app)
+        # Legacy dead data-preserved-k placeholder buttons are replaced by real entries on the new script/board/plan pages.
+        for source in (app, frame_js, script_page, board_page, plan_page):
+            self.assertNotIn("data-preserved-k", source)
+        self.assertIn("view:'script'", app)
+        # k1 锁定范围: lock toggle in script gutter
+        self.assertIn("data-lock", script_page)
+        # k2 版本与回滚: version tab + diff/restore modal wired to script.restore
+        self.assertIn("dataset.auxtab", frame_js)
+        self.assertIn("script.restore", frame_js)
+        self.assertIn("退回这一版", frame_js)
+        # k3 失效传播: stale storyboard indicator
+        self.assertIn("还是按旧稿配的", script_page)
+        # k4 参考资料: refs panel + script.ref
+        self.assertIn("参考", frame_js)
+        self.assertIn("script.ref", frame_js)
+        # k5 发布与复盘: intentionally absent from new draft pages; assert no dead placeholder button exists
+        self.assertNotIn("已打开 发布与复盘 入口", app + frame_js + script_page + board_page + plan_page)
+        # k6 Brief 与脚本: real script editor and plan table
+        self.assertIn("script-paper", script_page)
+        self.assertIn("board-table", board_page)
+        self.assertIn("plan-table", plan_page)
         self.assertNotIn("/studio", html + app)
 
     def test_frontend_mutations_use_real_versioned_routes(self) -> None:

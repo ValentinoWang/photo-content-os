@@ -159,6 +159,42 @@ class StudioHandoffTests(unittest.TestCase):
         self.assertEqual(self.app._video_json(self.media,'leak.json'),{})
         self.assertNotIn(str(self.root),json.dumps(self.app.video_editor_choice(self.project['id'])))
 
+    def test_empty_source_refs_direct_handoff_projects_without_missing_error(self):
+        from media_ops.media_project_selection import StudioSelectionPort
+        from test_p1a_installed_watch import DEVICE, build_package
+        from bridge.openclaw_product_contract import video_digest
+
+        empty_dir = self.media / 'direct-empty'
+        empty_dir.mkdir(parents=True, exist_ok=True)
+        project = self.app.store.create_project(title='无录像直出', local_workspace=str(empty_dir))
+        descriptor, _, _, _ = build_package(project['id'], project['revision'], job_id='job_ps_direct_empty')
+        descriptor['line'] = 'direct'
+        descriptor['identity']['confirmedContentDigest'] = video_digest({
+            'script': descriptor['script'], 'shots': descriptor['shots'], 'animations': descriptor['animations'],
+            'documentRef': descriptor['documentRef'], 'narrationCacheKey': None,
+        })
+        request = {'request_id': 'request_ps_direct_empty', 'public_variant_id': descriptor['identity']['publicVariantId'],
+                   'public_account_id': descriptor['public_account_id'], 'public_session_id': 'session_fixture',
+                   'expected_work_revision': 1, 'expires_at': '2099-01-01T00:00:00+00:00', 'revision': 1}
+        port = StudioSelectionPort(
+            self.app.store, device_id=DEVICE, workspace=self.media,
+            confirm=lambda _: {'confirmed': True, 'selection_mode': 'existing', 'project_id': project['id'], 'takes': []},
+        )
+        chosen = port.select_project(request)['local_selection']
+        ref = 'video-inputs/job_ps_direct_empty/video.json'
+        self.write(self.media / ref, descriptor)
+        self.write((self.media / ref).with_name('handoff.json'), descriptor['mxHandoff'])
+        port.stage_handoff(descriptor, ref, chosen)
+
+        ctx = self.app.video_workflow.context(project['id'])
+        self.assertIsNone(ctx['source'])
+        self.assertEqual(ctx['binding']['source_refs'], [])
+        proj = self.app.video_handoff_projection(project['id'])
+        self.assertEqual(proj['line'], 'direct')
+        self.assertEqual([m for m in proj['materials'] if m['role'] == 'original'], [])
+        full = self.app.video_workflow.projection(project['id'], proj, ctx=ctx)
+        self.assertEqual(full['line'], 'direct')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -13,6 +13,14 @@ from threading import Event
 
 from scripts.media import read_json_object, utc_now_iso, write_json_atomic
 
+_SCRIPTS_ROOT_DIR = str(Path(__file__).resolve().parents[1])
+if _SCRIPTS_ROOT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_ROOT_DIR)
+
+from media_ops.first_cut_gate import FirstCutPending, GateUnreadableError, merge_gate_steps, read_gate  # noqa: E402
+
+FIRST_CUT_LEASE_SECONDS = 3600
+
 
 class _PackageError(Exception):
     def __init__(self, code):
@@ -30,8 +38,8 @@ def _save(path, data):
 class _ObservedRemote:
     """Keep package ownership of authorization, job selection, leases and result journals."""
 
-    def __init__(self, remote, folder, device, probe):
-        self.remote, self.probe = remote, probe
+    def __init__(self, remote, folder, device, probe, *, gate_root=None):
+        self.remote, self.probe, self.gate_root = remote, probe, Path(gate_root) if gate_root is not None else None
         self.path = folder / "heartbeat.json"
         self.pending = folder / "progress.json"
         try:
@@ -84,6 +92,16 @@ class _ObservedRemote:
         return self.remote.video_project_selection_list(device_id)
 
     def video_progress(self, job_id, **request):
+        if self.gate_root is not None:
+            try:
+                gate = read_gate(self.gate_root, job_id)
+            except GateUnreadableError:
+                self.record(gateUnreadable=True, gateError="first_cut_gate_unreadable")
+            else:
+                if gate is not None:
+                    self.record(gateUnreadable=False, gateError=None)
+                    if gate["steps"]:
+                        request = dict(request, steps=merge_gate_steps(request.get("steps"), gate["steps"]))
         item = dict(job=job_id, request=request, deviceId=self.pulse["deviceId"])
         _save(self.pending, item)
         return self._send(item)
@@ -104,6 +122,7 @@ class _ObservedRemote:
         return result
 
     def job_lease(self, *args, **kwargs):
+        kwargs["lease_seconds"] = FIRST_CUT_LEASE_SECONDS
         result = self.remote.job_lease(*args, **kwargs)
         self.record(lastLease=utc_now_iso(), leaseAction="claim")
         return result
@@ -116,7 +135,8 @@ class _ObservedRemote:
 
 
 def _watch(agent, remote, folder, device_id, stop, *, probe=False):
-    observed = _ObservedRemote(remote, folder, device_id, probe)
+    gate_root = getattr(getattr(agent, "studio_port", None), "root", None)
+    observed = _ObservedRemote(remote, folder, device_id, probe, gate_root=gate_root)
     agent.remote = observed
     observed.record()
     try:
@@ -130,7 +150,17 @@ def _watch(agent, remote, folder, device_id, stop, *, probe=False):
                         raise _PackageError(state.last_code or "probe_failed")
                     return
                 observed.record(canReceive=online and not state.active_job,
-                                event="heartbeat" if online else "offline")
+                                event="heartbeat" if online else "offline",
+                                gateUnreadable=False, gateError=None)
+            except FirstCutPending as exc:
+                if probe:
+                    return
+                observed.record(
+                    canReceive=False,
+                    event="waiting_first_cut",
+                    gateUnreadable=bool(exc.unreadable),
+                    gateError="first_cut_gate_unreadable" if exc.unreadable else None,
+                )
             except (_Deferred, ConnectionError, TimeoutError):
                 if probe:
                     raise

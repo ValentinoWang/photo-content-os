@@ -122,6 +122,12 @@ class WorkflowBoundaryTests(unittest.TestCase):
         assert not {'cuts','cutCount','removedSeconds','animations','subtitles','subtitleBurnedIn','subtitleBottomRatio'} & candidate.keys()
         assert not {'subtitles','blackFrames'} & candidate['checks'].keys()
         assert next(self.run.glob('returned-*/returned.mp4')).read_bytes()==raw
+        # S04: legacy manual return also registers a manual version in film_store.
+        from studio.roughcut import film_store
+        listed = film_store.list_films(self.app.store.state_dir, project_id=self.project['id'])
+        assert len(listed['versions']) == 1
+        assert listed['versions'][0]['sourceKind'] == 'manual'
+        assert listed['versions'][0]['state'] == 'ready'
 
     def test_invalid_native_cut_kind_never_writes_green_receipt(self):
         ctx=self.app.video_workflow.context(self.project['id'])

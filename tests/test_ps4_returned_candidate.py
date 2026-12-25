@@ -267,7 +267,7 @@ class FilmStoreAndRoutesTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body['data']['versions'], [])
 
-            # Outside allowed roots is rejected with 403 denied
+            # Outside allowed roots is rejected with 403 outside_allowed
             outside = self.root / 'outside.mp4'
             outside.write_bytes(b'outside')
             status, body = reg.dispatch(ctx, 'film.add', {
@@ -275,7 +275,7 @@ class FilmStoreAndRoutesTests(unittest.TestCase):
                 'exportId': 'exp_out', 'localRef': str(outside), 'sha256': '0' * 64,
             })
             self.assertEqual(status, 403)
-            self.assertEqual(body['error']['code'], 'denied')
+            self.assertEqual(body['error']['code'], 'outside_allowed')
 
             # Inside allowed root with mock checker succeeds & supports version:<id> recheck
             src, sha = self._make_file('ok.mp4', b'route-video')
@@ -406,35 +406,44 @@ class FilmStoreAndRoutesTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body['data']['steps'], {'state': 'unreadable'})
 
-        js_path = Path(__file__).resolve().parents[1] / 'studio/static/pages/film.js'
+        root = Path(__file__).resolve().parents[1]
+        js_path = root / 'studio/static/pages/film.js'
         js_src = js_path.read_text(encoding='utf-8')
+        workframe_path = root / 'studio/static/ui/workframe.js'
+        workframe_src = workframe_path.read_text(encoding='utf-8')
+        self.assertIn('workSteps(', js_src)
         node = shutil.which('node')
         if node:
-            start = js_src.index('  function paintSteps() {')
-            end = js_src.index('\n  function paintResults()', start)
-            fn_src = js_src[start:end]
+            workframe_url = workframe_path.as_uri()
             script = (
-                "const listData = {steps: {state: 'unreadable'}};\n"
-                "const current = {label: '第 1 版', versionNumber: 1, stepNote: '导出'};\n"
-                "const BAR_HEIGHTS = [30, 50];\n"
-                "const stepsEl = {innerHTML: ''};\n"
-                "const safeMedia = () => '';\n"
-                "const glyph = () => '';\n"
-                "const esc = (s) => String(s ?? '');\n"
-                "const formatVersionNote = () => '导出';\n"
-                + fn_src + "\n"
-                "paintSteps();\n"
-                "console.log(stepsEl.innerHTML);\n"
+                f"import {{workSteps}} from {workframe_url!r};\n"
+                "const desk = {\n"
+                "  steps: [\n"
+                "    {id: 'assets', title: '素材', note: '没读到', state: 'unreadable'},\n"
+                "    {id: 'shots', title: '挑镜头', note: '没读到', state: 'unreadable'},\n"
+                "    {id: 'cut', title: '配乐卡点', note: '没读到', state: 'unreadable'},\n"
+                "    {id: 'edit', title: '精修', note: '没读到', state: 'unreadable'},\n"
+                "    {id: 'film', title: '成片', note: '没读到', state: 'unreadable'},\n"
+                "  ],\n"
+                "};\n"
+                "console.log(workSteps(desk, {screen: 'film'}));\n"
             )
-            res = subprocess.run([node, '-e', script], check=True, capture_output=True, text=True)
+            res = subprocess.run(
+                [node, '--input-type=module', '-e', script],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
             html = res.stdout
             for label in ('素材', '挑镜头', '配乐卡点', '精修', '成片'):
                 self.assertIn(label, html)
             self.assertEqual(html.count('没读到'), 5)
+            self.assertEqual(html.count('wf-unreadable'), 5)
+            self.assertNotIn('wf-done', html)
             self.assertNotIn('class="done"', html)
         else:
-            self.assertIn("state === 'unreadable'", js_src)
-            self.assertIn('没读到', js_src)
+            self.assertIn("'unreadable'", workframe_src)
+            self.assertIn('wf-unreadable', workframe_src)
 
     def test_extract_video_meta_unreadable_marks_picture_and_duration_not_checked(self):
         from studio.roughcut.film_checks import extract_video_meta, run_film_checks

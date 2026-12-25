@@ -1,0 +1,906 @@
+"""Single boundary for talking to Planning Desk (mediapilot CLI) over subprocesses."""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import logging
+import math
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# 策划台命令和字段表（按 2026-12-25 定稿《策划台定稿字段.md》及 U10-方案.md §1.1, §1.4, §1.5, §5.8）
+# ---------------------------------------------------------------------------
+CLI_CONTRACT: dict[str, Any] = {
+    "source": "策划台定稿字段.md (2026-12-25 06:16) / U10-方案.md §1.1, §1.4, §1.5, §5.8 (06:45)",
+    "commands": {
+        "show": ("works", "show"),
+        "patch": ("works", "draft"),
+        "quote": ("works", "quote"),
+        "revise": ("works", "draft"),
+        "add_link_ref": ("links", "add"),
+        "add_image_ref": ("works", "add"),
+        "create": ("works", "new"),
+        "handoff": ("handoff", "show"),
+    },
+    # works draft --kind 取值
+    "patch_kind": "patch",
+    "revise_kind": "revise",
+    "kind_flag": "--kind",
+    "version_flag": "--version",
+    # 正文一律只走标准输入，绝不进命令行参数或日志
+    "input_stdin_flags": ("--input", "-"),
+    # 读（works show <work> [--version N]）
+    "show_fields": (
+        "version",
+        "copyText",
+        "segments",
+        "versions",
+        "refs",
+        "openUrl",
+        "session.conversationTurns",
+        "pendingCandidate",
+        "nods",
+    ),
+    "edit_sources": ("planning_desk", "studio", "agent"),
+    "nod_statuses": ("pending", "running", "done", "failed"),
+    # 存几段字（works draft <work> --kind patch）
+    "patch_payload_fields": ("version", "edits"),
+    "patch_response_fields": ("version", "segments", "added", "unchanged"),
+    "conflict_fields": ("conflicts", "current_segments", "current_version"),
+    # 报价与改稿（works quote / works draft <work> --kind revise）
+    "studio_clicked_field": "studioUserClicked",
+    "waiting_reason_to_state": {
+        "ask_each_time": "ask",
+        "daily_cap": "cap",
+        "not_clicked": "ask",
+        "agent": "ask",
+    },
+    # 图片参考限制（先在本机缩略，原图不上云）
+    "allowed_image_mimes": ("image/jpeg", "image/png", "image/webp"),
+    "image_max_edge": 800,
+    "image_max_bytes": 256 * 1024,
+    # 错误识别
+    "foreign_error_codes": ("not_delivered_here", "foreign_work", "work_not_delivered"),
+    "foreign_say_marker": "这篇没有交到这台电脑",
+    "changed_error_code": "version_changed",
+}
+
+DEFAULT_TIMEOUT_SECONDS = 20.0
+VALID_ASK_STATES = frozenset({"running", "ask", "cap", "done", "failed"})
+VALID_EDIT_SOURCES = frozenset(CLI_CONTRACT["edit_sources"])
+VALID_NOD_STATUSES = frozenset(CLI_CONTRACT["nod_statuses"])
+ALLOWED_IMAGE_MIMES = frozenset(CLI_CONTRACT["allowed_image_mimes"])
+_PIL_FORMAT_TO_MIME = {
+    "JPEG": "image/jpeg",
+    "PNG": "image/png",
+    "WEBP": "image/webp",
+}
+_EXT_TO_MIME = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+_CMDS = CLI_CONTRACT["commands"]
+
+
+class DeskPortError(RuntimeError):
+    """Base error raised by DeskPort."""
+
+    def __init__(
+        self,
+        say: str,
+        *,
+        code: str = "desk_error",
+        retry: str | None = None,
+        exit_code: int | None = None,
+        data: dict[str, Any] | None = None,
+        next_steps: list[dict[str, Any]] | None = None,
+    ) -> None:
+        super().__init__(say)
+        self.code = code
+        self.say = say
+        self.retry = retry
+        self.exit_code = exit_code
+        self.data = data
+        self.next_steps = list(next_steps) if next_steps is not None else []
+
+
+class DeskAway(DeskPortError):
+    """Planning Desk CLI is not installed, timed out, or asked to retry later."""
+
+
+class DeskDenied(DeskPortError):
+    """Planning Desk rejected authentication or grant (exit code 3)."""
+
+
+class DeskForeign(DeskPortError):
+    """The work was not delivered to this computer."""
+
+
+class DeskChanged(DeskPortError):
+    """The work changed on Planning Desk (version_changed)."""
+
+    def __init__(
+        self,
+        say: str,
+        *,
+        code: str = "version_changed",
+        retry: str | None = "reread",
+        exit_code: int | None = None,
+        data: dict[str, Any] | None = None,
+        next_steps: list[dict[str, Any]] | None = None,
+        conflicts: list[dict[str, str | None]] | None = None,
+        current_segments: list[dict[str, str]] | None = None,
+        current_version: int | None = None,
+    ) -> None:
+        super().__init__(say, code=code, retry=retry, exit_code=exit_code, data=data, next_steps=next_steps)
+        self.conflicts = list(conflicts) if conflicts is not None else []
+        self.current_segments = current_segments
+        self.current_version = current_version
+
+
+class DeskUnreadable(DeskPortError):
+    """Planning Desk returned malformed JSON or invalid/missing required fields."""
+
+
+def _default_command() -> list[str]:
+    return [sys.executable, "-m", "mediapilot.cli"]
+
+
+def _normalize_command(raw: Any) -> list[str]:
+    if raw is None:
+        return _default_command()
+    if isinstance(raw, (list, tuple)):
+        parts = [str(item) for item in raw if str(item)]
+        return parts if parts else _default_command()
+    if isinstance(raw, (str, Path)):
+        text = str(raw).strip()
+        return [text] if text else _default_command()
+    raise TypeError("planning_command must be a sequence of strings, a path, or None")
+
+
+def _parse_json_strict(text: str) -> Any:
+    def _reject_constant(token: str) -> Any:
+        raise ValueError(f"invalid JSON constant: {token}")
+
+    return json.loads(text, parse_constant=_reject_constant)
+
+
+def _validate_version(value: Any, *, field: str = "version") -> int:
+    if type(value) is not int or value < 0:
+        raise DeskUnreadable(f"策划台返回的 {field} 不合法", code="invalid_version")
+    return value
+
+
+def _validate_optional_version(value: Any, *, field: str = "finalVersion") -> int | None:
+    if value is None:
+        return None
+    return _validate_version(value, field=field)
+
+
+def _validate_nonempty_str(value: Any, *, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise DeskUnreadable(f"策划台返回的 {field} 为空或不合法", code=f"invalid_{field}")
+    return value
+
+
+def _validate_optional_str(value: Any, *, field: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise DeskUnreadable(f"策划台返回的 {field} 不是文字", code=f"invalid_{field}")
+    return value
+
+
+def _validate_money(value: Any, *, field: str) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            raise DeskUnreadable(f"策划台返回的 {field} 为空", code=f"invalid_{field}")
+        return stripped
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not math.isfinite(value):
+            raise DeskUnreadable(f"策划台返回的 {field} 不是有效数字", code=f"invalid_{field}")
+        return str(value)
+    raise DeskUnreadable(f"策划台返回的 {field} 不合法", code=f"invalid_{field}")
+
+
+def _validate_segments(raw: Any) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        raise DeskUnreadable("策划台返回的段列表不合法", code="invalid_segments")
+    seen: set[str] = set()
+    result: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise DeskUnreadable("策划台返回的段内容不是对象", code="invalid_segments")
+        seg_id = item.get("id")
+        text = item.get("text")
+        if not isinstance(seg_id, str) or not seg_id.strip():
+            raise DeskUnreadable("策划台返回的段编号为空", code="empty_segment_id")
+        if seg_id in seen:
+            raise DeskUnreadable("策划台返回的段编号重复", code="duplicate_segment_id")
+        if not isinstance(text, str):
+            raise DeskUnreadable("策划台返回的段文字不合法", code="invalid_segment_text")
+        seen.add(seg_id)
+        result.append({"id": seg_id, "text": text})
+    return result
+
+
+def _validate_added(raw: Any, *, edit_count: int) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise DeskUnreadable("策划台返回的 added 列表不合法", code="invalid_added")
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise DeskUnreadable("策划台返回的 added 条目不合法", code="invalid_added")
+        idx = item.get("index")
+        seg_id = item.get("id")
+        if type(idx) is not int or idx < 0 or idx >= edit_count:
+            raise DeskUnreadable("策划台返回的 added.index 不在本次 edits 范围内", code="invalid_added_index")
+        if not isinstance(seg_id, str) or not seg_id.strip():
+            raise DeskUnreadable("策划台返回的 added.id 为空", code="empty_segment_id")
+        out.append({"index": idx, "id": seg_id})
+    return out
+
+
+def _validate_conflicts(raw: Any) -> list[dict[str, str | None]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise DeskUnreadable("策划台返回的 conflicts 不合法", code="invalid_conflicts")
+    conflicts: list[dict[str, str | None]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise DeskUnreadable("策划台返回的 conflict 条目不合法", code="invalid_conflicts")
+        conflicts.append({
+            "id": _validate_nonempty_str(item.get("id"), field="conflicts[].id"),
+            "base_text": _validate_optional_str(item.get("base_text"), field="conflicts[].base_text"),
+            "current_text": _validate_optional_str(item.get("current_text"), field="conflicts[].current_text"),
+            "incoming_text": _validate_optional_str(item.get("incoming_text"), field="conflicts[].incoming_text"),
+        })
+    return conflicts
+
+
+def _validate_versions(raw: Any) -> tuple[list[dict[str, Any]], int | None]:
+    if raw is None:
+        return [], None
+    if not isinstance(raw, list):
+        raise DeskUnreadable("策划台返回的版本列表不合法", code="invalid_versions")
+    result: list[dict[str, Any]] = []
+    final_version: int | None = None
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise DeskUnreadable("策划台返回的版本记录不合法", code="invalid_versions")
+        ver = _validate_version(entry.get("version"), field="versions[].version")
+        edit_source = _validate_optional_str(entry.get("editSource"), field="versions[].editSource")
+        if edit_source is not None and edit_source not in VALID_EDIT_SOURCES:
+            raise DeskUnreadable("策划台返回的 editSource 不合法", code="invalid_edit_source")
+        is_final = entry.get("isFinal", False)
+        if type(is_final) is not bool:
+            raise DeskUnreadable("策划台返回的 isFinal 不是布尔值", code="invalid_is_final")
+        if is_final and final_version is None:
+            final_version = ver
+        result.append({
+            "version": ver,
+            "at": _validate_optional_str(entry.get("at"), field="versions[].at"),
+            "editSource": edit_source,
+            "editSourceName": _validate_optional_str(entry.get("editSourceName"), field="versions[].editSourceName"),
+            "what": _validate_optional_str(entry.get("what"), field="versions[].what"),
+            "isFinal": is_final,
+        })
+    return result, final_version
+
+
+def _validate_ref(raw: Any) -> dict[str, str | None]:
+    if not isinstance(raw, dict):
+        raise DeskUnreadable("策划台返回的参考不合法", code="invalid_ref")
+    return {
+        "id": _validate_nonempty_str(raw.get("id"), field="ref.id"),
+        "kind": _validate_optional_str(raw.get("kind"), field="ref.kind"),
+        "title": _validate_optional_str(raw.get("title"), field="ref.title"),
+        "note": _validate_optional_str(raw.get("note"), field="ref.note"),
+        "url": _validate_optional_str(raw.get("url"), field="ref.url"),
+    }
+
+
+def _validate_refs(raw: Any) -> tuple[list[dict[str, str | None]] | None, str | None]:
+    """Return ``(refs, refsError)``. Never turn ``{"error": ...}`` into an empty list."""
+    if raw is None:
+        return [], None
+    if isinstance(raw, dict):
+        err = raw.get("error")
+        if isinstance(err, str) and err.strip():
+            return None, err.strip()
+        raise DeskUnreadable("策划台返回的参考读不到且缺少说明", code="invalid_refs")
+    if not isinstance(raw, list):
+        raise DeskUnreadable("策划台返回的参考列表不合法", code="invalid_refs")
+    return [_validate_ref(item) for item in raw], None
+
+
+def _validate_conversation_turns(data: dict[str, Any]) -> list[dict[str, Any]]:
+    session = data.get("session")
+    if session is None:
+        return []
+    if not isinstance(session, dict):
+        raise DeskUnreadable("策划台返回的 session 不合法", code="invalid_session")
+    turns = session.get("conversationTurns")
+    if turns is None:
+        return []
+    if not isinstance(turns, list):
+        raise DeskUnreadable("策划台返回的 conversationTurns 不合法", code="invalid_conversation_turns")
+    out: list[dict[str, Any]] = []
+    for item in turns:
+        if not isinstance(item, dict):
+            raise DeskUnreadable("策划台返回的对话轮次不合法", code="invalid_conversation_turns")
+        out.append(dict(item))
+    return out
+
+
+def _validate_nods(raw: Any) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise DeskUnreadable("策划台返回的 nods 列表不合法", code="invalid_nods")
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise DeskUnreadable("策划台返回的 nod 条目不合法", code="invalid_nods")
+        pending_id = _validate_nonempty_str(item.get("pending_id"), field="nods[].pending_id")
+        status = item.get("status")
+        if not isinstance(status, str) or status not in VALID_NOD_STATUSES:
+            raise DeskUnreadable("策划台返回的 nod status 不合法", code="invalid_nod_status")
+        out.append({
+            "pending_id": pending_id,
+            "status": status,
+            "candidate": item.get("candidate"),
+            "say": _validate_optional_str(item.get("say"), field="nods[].say"),
+            "expires_at": _validate_optional_str(item.get("expires_at"), field="nods[].expires_at"),
+        })
+    return out
+
+
+def _extract_candidate_items(candidate: Any, raw_items: Any) -> list[dict[str, str]]:
+    """Return candidate segment items strictly as ``{id, text}`` (never trust model ``invented``)."""
+    source = raw_items
+    if source is None and isinstance(candidate, dict):
+        source = candidate.get("items") or candidate.get("segments")
+    if source is None:
+        return []
+    if not isinstance(source, list):
+        raise DeskUnreadable("策划台返回的候选改法列表不合法", code="invalid_items")
+    seen: set[str] = set()
+    items: list[dict[str, str]] = []
+    for item in source:
+        if not isinstance(item, dict):
+            raise DeskUnreadable("策划台返回的候选条目不合法", code="invalid_items")
+        seg_id = item.get("id")
+        text = item.get("text")
+        if not isinstance(seg_id, str) or not seg_id.strip():
+            raise DeskUnreadable("策划台返回的候选段编号为空", code="empty_segment_id")
+        if seg_id in seen:
+            raise DeskUnreadable("策划台返回的候选段编号重复", code="duplicate_segment_id")
+        if not isinstance(text, str):
+            raise DeskUnreadable("策划台返回的候选文字不合法", code="invalid_item_text")
+        seen.add(seg_id)
+        items.append({"id": seg_id, "text": text})
+    return items
+
+
+def _prepare_image_thumbnail(item: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate, strip metadata, and re-encode image reference to <=800px and <=256KB."""
+    from PIL import Image, ImageOps
+
+    try:
+        from pillow_heif import register_heif_opener
+    except ImportError:
+        pass
+    else:
+        register_heif_opener()
+
+    max_edge = int(CLI_CONTRACT["image_max_edge"])
+    max_bytes = int(CLI_CONTRACT["image_max_bytes"])
+
+    raw_bytes: bytes | None = None
+    hint_mime: str | None = item.get("mimeType") if isinstance(item.get("mimeType"), str) else None
+    if isinstance(item.get("dataBytes"), (bytes, bytearray)):
+        raw_bytes = bytes(item["dataBytes"])
+    elif isinstance(item.get("dataBase64"), str) and item["dataBase64"].strip():
+        raw_bytes = base64.b64decode(item["dataBase64"])
+    elif isinstance(item.get("path") or item.get("imagePath"), (str, Path)):
+        src_path = Path(item.get("path") or item["imagePath"])
+        suffix = src_path.suffix.lower()
+        if suffix not in {".heic", ".heif"}:
+            hint_mime = hint_mime or _EXT_TO_MIME.get(suffix)
+            if hint_mime is not None and hint_mime not in ALLOWED_IMAGE_MIMES:
+                raise ValueError(f"不支持的图片格式: {hint_mime}")
+        raw_bytes = src_path.read_bytes()
+    else:
+        raise ValueError("图片参考缺少 path 或 dataBytes/dataBase64")
+
+    with Image.open(io.BytesIO(raw_bytes)) as opened:
+        fmt = (opened.format or "").upper()
+        if fmt in {"HEIF", "HEIC"}:
+            mime = "image/jpeg"
+        else:
+            mime = _PIL_FORMAT_TO_MIME.get(fmt)
+            if mime not in ALLOWED_IMAGE_MIMES:
+                raise ValueError(f"不支持的图片格式: {opened.format}")
+        img = ImageOps.exif_transpose(opened)
+        if img.mode in {"P", "PA"}:
+            img = img.convert("RGBA" if "transparency" in img.info else "RGB")
+        if max(img.size) > max_edge:
+            img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+        # Always copy pixels into a clean image and re-encode so EXIF/GPS/XMP are stripped.
+        clean = Image.new(img.mode, img.size)
+        clean.paste(img)
+        out_bytes, out_mime, _out_w, _out_h = _encode_within_budget(clean, mime, max_edge, max_bytes)
+
+    payload: dict[str, Any] = {
+        "kind": "image",
+        "mimeType": out_mime,
+        "dataBase64": base64.b64encode(out_bytes).decode("ascii"),
+    }
+    title = item.get("title")
+    if title is not None and title != "":
+        payload["title"] = title
+    note = item.get("note")
+    if note is not None and note != "":
+        payload["note"] = note
+    return payload
+
+
+def _encode_within_budget(img: Any, mime: str, max_edge: int, max_bytes: int) -> tuple[bytes, str, int, int]:
+    from PIL import Image
+
+    work = img.copy()
+    pil_fmt = {v: k for k, v in _PIL_FORMAT_TO_MIME.items()}[mime]
+    if pil_fmt == "JPEG" and work.mode not in {"RGB", "L"}:
+        work = work.convert("RGB")
+
+    # First try encoding in the original format.
+    if pil_fmt == "PNG":
+        buf = io.BytesIO()
+        work.save(buf, format="PNG", optimize=True)
+        if buf.tell() <= max_bytes:
+            return buf.getvalue(), "image/png", work.size[0], work.size[1]
+        # Fall back to JPEG if PNG exceeds 256 KB.
+        work_rgb = work.convert("RGB")
+        pil_fmt = "JPEG"
+        mime = "image/jpeg"
+        work = work_rgb
+
+    for scale in (1.0, 0.85, 0.7, 0.55, 0.4):
+        target = work if scale == 1.0 else work.resize(
+            (max(1, int(work.size[0] * scale)), max(1, int(work.size[1] * scale))),
+            Image.Resampling.LANCZOS,
+        )
+        for quality in (85, 72, 60, 48, 35):
+            buf = io.BytesIO()
+            save_kwargs: dict[str, Any] = {"format": pil_fmt, "quality": quality}
+            if pil_fmt == "JPEG":
+                save_kwargs["optimize"] = True
+            target.save(buf, **save_kwargs)
+            if buf.tell() <= max_bytes:
+                return buf.getvalue(), mime, target.size[0], target.size[1]
+
+    raise ValueError(f"图片缩到 {max_edge}px 后仍超过 {max_bytes} 字节")
+
+
+def _missing_module_error(returncode: int, stdout: str, stderr: str) -> bool:
+    if returncode != 0 and not stdout.strip():
+        lower = stderr.lower()
+        if "no module named" in lower and ("mediapilot" in lower or "mediapilot.cli" in lower):
+            return True
+    return False
+
+
+def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except ProcessLookupError:
+        pass
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+class DeskPort:
+    """Subprocess adapter to the Planning Desk CLI."""
+
+    def __init__(self, command: Sequence[str] | str | Path | None = None, *, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
+        self.command = _normalize_command(command)
+        self.timeout = float(timeout)
+
+    def _run(self, args: Sequence[str], *, payload: Mapping[str, Any] | None = None, allow_waiting_exit: bool = False) -> tuple[dict[str, Any], int]:
+        argv = [*self.command, *args]
+        stdin_text: str | None = None
+        if payload is not None:
+            stdin_text = json.dumps(payload, ensure_ascii=False)
+            argv.extend(CLI_CONTRACT["input_stdin_flags"])
+
+        env = os.environ.copy()
+        env["NO_COLOR"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONUTF8"] = "1"
+
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                start_new_session=(os.name == "posix"),
+            )
+        except OSError as exc:
+            raise DeskAway("没找到策划台命令行", code="not_installed") from exc
+
+        try:
+            stdout, stderr = proc.communicate(input=stdin_text, timeout=self.timeout)
+        except subprocess.TimeoutExpired as exc:
+            _terminate_process_group(proc)
+            try:
+                proc.communicate(timeout=2.0)
+            except (subprocess.TimeoutExpired, OSError):
+                proc.wait()
+            raise DeskAway("连策划台超时了，稍后再试", code="timeout", retry="later") from exc
+
+        returncode = proc.returncode if proc.returncode is not None else -1
+        if _missing_module_error(returncode, stdout, stderr):
+            raise DeskAway("这台电脑还没装策划台命令行", code="not_installed", exit_code=returncode)
+
+        if not stdout.strip():
+            raise DeskUnreadable("策划台没有返回 JSON", code="empty_output", exit_code=returncode)
+
+        try:
+            envelope = _parse_json_strict(stdout)
+        except ValueError as exc:
+            raise DeskUnreadable("策划台返回的不是有效 JSON", code="bad_json", exit_code=returncode) from exc
+
+        if not isinstance(envelope, dict) or type(envelope.get("ok")) is not bool:
+            raise DeskUnreadable("策划台返回缺少 ok 标记", code="missing_ok", exit_code=returncode)
+
+        next_steps = envelope.get("next")
+        if next_steps is None:
+            parsed_next: list[dict[str, Any]] = []
+        elif isinstance(next_steps, list):
+            parsed_next = [x for x in next_steps if isinstance(x, dict)]
+        else:
+            parsed_next = []
+
+        if returncode == 4 and allow_waiting_exit:
+            return envelope, returncode
+
+        if envelope["ok"] is False:
+            self._raise_error(envelope, returncode, parsed_next)
+
+        if returncode != 0:
+            raise DeskUnreadable(f"策划台返回异常退出码 {returncode}", code="unexpected_exit", exit_code=returncode, next_steps=parsed_next)
+        return envelope, returncode
+
+    def _raise_error(self, envelope: dict[str, Any], returncode: int, next_steps: list[dict[str, Any]]) -> None:
+        raw_err = envelope.get("error")
+        if not isinstance(raw_err, dict):
+            raise DeskUnreadable("策划台报错格式不合法", code="invalid_error", exit_code=returncode, next_steps=next_steps)
+        code = str(raw_err.get("code") or "desk_error")
+        say = str(raw_err.get("say") or "策划台操作没做成")
+        retry_val = raw_err.get("retry")
+        retry = str(retry_val) if isinstance(retry_val, str) and retry_val else None
+        raw_data = envelope.get("data")
+        data = raw_data if isinstance(raw_data, dict) else None
+
+        foreign_codes = CLI_CONTRACT["foreign_error_codes"]
+        foreign_marker = CLI_CONTRACT["foreign_say_marker"]
+        if code in foreign_codes or foreign_marker in say:
+            raise DeskForeign(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
+        if code == CLI_CONTRACT["changed_error_code"]:
+            conflict_src = data if data is not None else envelope
+            raw_conflicts = conflict_src.get("conflicts") if "conflicts" in conflict_src else raw_err.get("conflicts")
+            raw_cur_segs = (
+                conflict_src.get("current_segments")
+                if "current_segments" in conflict_src
+                else raw_err.get("current_segments")
+            )
+            raw_cur_ver = (
+                conflict_src.get("current_version")
+                if "current_version" in conflict_src
+                else raw_err.get("current_version")
+            )
+            conflicts = _validate_conflicts(raw_conflicts)
+            current_segments = _validate_segments(raw_cur_segs) if raw_cur_segs is not None else None
+            current_version = _validate_version(raw_cur_ver, field="current_version") if raw_cur_ver is not None else None
+            raise DeskChanged(
+                say,
+                code=code,
+                retry=retry,
+                exit_code=returncode,
+                data=data,
+                next_steps=next_steps,
+                conflicts=conflicts,
+                current_segments=current_segments,
+                current_version=current_version,
+            )
+        if returncode == 3:
+            raise DeskDenied(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
+        if returncode == 5 and retry == "later":
+            raise DeskAway(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
+        raise DeskUnreadable(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
+
+    def _require_data(self, envelope: dict[str, Any], returncode: int) -> dict[str, Any]:
+        data = envelope.get("data")
+        if not isinstance(data, dict):
+            raise DeskUnreadable("策划台返回的 data 不是对象", code="invalid_data", exit_code=returncode)
+        return data
+
+    def show(self, work: str, version: int | None = None) -> dict[str, Any]:
+        args = [*_CMDS["show"], str(work)]
+        if version is not None:
+            args.extend([CLI_CONTRACT["version_flag"], str(version)])
+        envelope, returncode = self._run(args)
+        data = self._require_data(envelope, returncode)
+        segments = _validate_segments(data.get("segments"))
+        copy_text = data.get("copyText")
+        if copy_text is None:
+            copy_text = "\n".join(seg["text"] for seg in segments)
+        elif not isinstance(copy_text, str):
+            raise DeskUnreadable("策划台返回的 copyText 不是文字", code="invalid_copy_text")
+        versions, derived_final = _validate_versions(data.get("versions"))
+        final_version = _validate_optional_version(data.get("finalVersion")) if "finalVersion" in data else derived_final
+        refs, refs_error = _validate_refs(data.get("refs"))
+        return {
+            "version": _validate_version(data.get("version")),
+            "copyText": copy_text,
+            "segments": segments,
+            "versions": versions,
+            "finalVersion": final_version,
+            "refs": refs,
+            "refsError": refs_error,
+            "openUrl": _validate_optional_str(data.get("openUrl"), field="openUrl"),
+            "conversationTurns": _validate_conversation_turns(data),
+            "pendingCandidate": data.get("pendingCandidate") if isinstance(data.get("pendingCandidate"), dict) else None,
+            "nods": _validate_nods(data.get("nods")),
+        }
+
+    def save(
+        self,
+        work: str,
+        base: int,
+        edits: Sequence[Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        args = [*_CMDS["patch"], str(work), CLI_CONTRACT["kind_flag"], CLI_CONTRACT["patch_kind"]]
+        edits_list = [dict(e) for e in edits]
+        payload: dict[str, Any] = {"version": base, "edits": edits_list}
+        envelope, returncode = self._run(args, payload=payload)
+        data = self._require_data(envelope, returncode)
+        raw_unchanged = data.get("unchanged", False)
+        if type(raw_unchanged) is not bool:
+            raise DeskUnreadable("策划台返回的 unchanged 不是布尔值", code="invalid_unchanged")
+        return {
+            "version": _validate_version(data.get("version")),
+            "segments": _validate_segments(data.get("segments")),
+            "added": _validate_added(data.get("added"), edit_count=len(edits_list)),
+            "unchanged": raw_unchanged,
+        }
+
+    def quote(
+        self,
+        work: str,
+        say: str = "",
+        targets: Sequence[str] = (),
+        base: int | None = None,
+    ) -> dict[str, Any]:
+        args = [*_CMDS["quote"], str(work)]
+        payload: dict[str, Any] = {"say": str(say), "targets": [str(t) for t in targets]}
+        if base is not None:
+            payload["version"] = base
+        envelope, returncode = self._run(args, payload=payload)
+        data = self._require_data(envelope, returncode)
+        cost = envelope.get("cost") if isinstance(envelope.get("cost"), dict) else {}
+        calls_raw = cost.get("calls") if "calls" in cost else data.get("calls")
+        if calls_raw is not None and (type(calls_raw) is not int or calls_raw < 0):
+            raise DeskUnreadable("策划台返回的 calls 不合法", code="invalid_calls")
+        est_raw = cost.get("estimate_cny") if cost.get("estimate_cny") is not None else data.get("estimateCny")
+        if est_raw is None:
+            est_raw = data.get("max_cny")
+        return {
+            "estimateCny": _validate_money(est_raw, field="estimateCny"),
+            "calls": calls_raw,
+            "dailyCapCny": _validate_money(
+                data.get("daily_cap_cny") if "daily_cap_cny" in data else data.get("dayCapCny"),
+                field="dailyCapCny",
+            ),
+            "dailySpentCny": _validate_money(
+                data.get("daily_spent_cny") if "daily_spent_cny" in data else data.get("daySpentCny"),
+                field="dailySpentCny",
+            ),
+            "autoCostMode": _validate_optional_str(data.get("autoCostMode"), field="autoCostMode"),
+        }
+
+    def _normalize_revise(self, envelope: dict[str, Any], returncode: int) -> dict[str, Any]:
+        raw_data = envelope.get("data")
+        data = raw_data if isinstance(raw_data, dict) else {}
+        waiting = envelope.get("waiting") if isinstance(envelope.get("waiting"), dict) else {}
+        cost = envelope.get("cost") if isinstance(envelope.get("cost"), dict) else {}
+        reason_map: dict[str, str] = CLI_CONTRACT["waiting_reason_to_state"]
+
+        reason = _validate_optional_str(waiting.get("reason") or data.get("reason"), field="reason")
+        if returncode == 4 or waiting.get("on") == "user":
+            if reason is not None:
+                if reason not in reason_map:
+                    raise DeskUnreadable(f"策划台返回的等待原因不认识: {reason}", code="invalid_waiting_reason")
+                if reason == "not_clicked":
+                    logger.warning("planning desk returned waiting.reason=not_clicked; Studio web click flag was missing")
+                state = reason_map[reason]
+            else:
+                state = data.get("state") if data.get("state") in {"ask", "cap"} else "ask"
+        else:
+            state = data.get("state")
+            if state is None:
+                state = "running" if waiting.get("on") == "job" else "done"
+            if not isinstance(state, str) or state not in VALID_ASK_STATES:
+                raise DeskUnreadable("策划台返回的改稿状态不合法", code="invalid_state", exit_code=returncode)
+
+        candidate = data.get("candidate")
+        items = _extract_candidate_items(candidate, data.get("items"))
+        reply = waiting.get("say") if waiting.get("say") is not None else data.get("reply")
+        open_url = waiting.get("url") if waiting.get("url") is not None else data.get("openUrl")
+        pending_id = waiting.get("pending_id") if waiting.get("pending_id") is not None else data.get("pending_id")
+        expires_at = waiting.get("expires_at") if waiting.get("expires_at") is not None else data.get("expires_at")
+        actual_cny = cost.get("actual_cny") if cost.get("actual_cny") is not None else data.get("actual_cny")
+        estimate_cny = cost.get("estimate_cny") if cost.get("estimate_cny") is not None else data.get("estimateCny")
+        daily_spent = waiting.get("daily_spent_cny") if waiting.get("daily_spent_cny") is not None else data.get("daily_spent_cny")
+        daily_cap = waiting.get("daily_cap_cny") if waiting.get("daily_cap_cny") is not None else data.get("daily_cap_cny")
+
+        return {
+            "state": state,
+            "reason": reason,
+            "pendingId": _validate_optional_str(pending_id, field="pending_id"),
+            "expiresAt": _validate_optional_str(expires_at, field="expires_at"),
+            "candidate": candidate,
+            "items": items,
+            "reply": _validate_optional_str(reply, field="reply"),
+            "actualCny": _validate_money(actual_cny, field="actual_cny"),
+            "estimateCny": _validate_money(estimate_cny, field="estimate_cny"),
+            "dailySpentCny": _validate_money(daily_spent, field="daily_spent_cny"),
+            "dailyCapCny": _validate_money(daily_cap, field="daily_cap_cny"),
+            "openUrl": _validate_optional_str(open_url, field="openUrl"),
+        }
+
+    def revise(
+        self,
+        work: str,
+        base: int,
+        say: str,
+        targets: Sequence[str],
+        by_hand: bool = False,
+    ) -> dict[str, Any]:
+        args = [*_CMDS["revise"], str(work), CLI_CONTRACT["kind_flag"], CLI_CONTRACT["revise_kind"]]
+        payload: dict[str, Any] = {
+            "version": base,
+            "say": str(say),
+            "targets": [str(t) for t in targets],
+        }
+        if by_hand:
+            payload[CLI_CONTRACT["studio_clicked_field"]] = True
+        envelope, returncode = self._run(args, payload=payload, allow_waiting_exit=True)
+        return self._normalize_revise(envelope, returncode)
+
+    def ask_state(self, work: str, pending_id: str) -> dict[str, Any]:
+        shown = self.show(work)
+        nod = next((n for n in shown["nods"] if n["pending_id"] == pending_id), None)
+        if nod is None:
+            raise DeskUnreadable("策划台里找不到这次等点头的改稿记录", code="pending_not_found")
+        status_map = {"pending": "ask", "running": "running", "done": "done", "failed": "failed"}
+        state = status_map[nod["status"]]
+        candidate = nod.get("candidate")
+        items = _extract_candidate_items(candidate, None)
+        actual_cny = candidate.get("actual_cny") if isinstance(candidate, dict) else None
+        return {
+            "state": state,
+            "reason": None,
+            "pendingId": nod["pending_id"],
+            "expiresAt": nod.get("expires_at"),
+            "candidate": candidate,
+            "items": items,
+            "reply": nod.get("say"),
+            "actualCny": _validate_money(actual_cny, field="actual_cny"),
+            "estimateCny": None,
+            "dailySpentCny": None,
+            "dailyCapCny": None,
+            "openUrl": shown.get("openUrl"),
+        }
+
+    def add_ref(self, work: str, item: Mapping[str, Any]) -> dict[str, str | None]:
+        kind = item.get("kind")
+        is_image = kind == "image" or any(k in item for k in ("path", "imagePath", "dataBytes", "dataBase64"))
+        if is_image:
+            payload = _prepare_image_thumbnail(item)
+            args = [*_CMDS["add_image_ref"], str(work)]
+        else:
+            url = item.get("url")
+            if not isinstance(url, str) or not url.strip():
+                raise ValueError("链接参考必须提供 url")
+            payload = {"url": url.strip(), "work": str(work)}
+            title = item.get("title")
+            if title is not None and title != "":
+                payload["title"] = title
+            note = item.get("note")
+            if note is not None and note != "":
+                payload["note"] = note
+            args = [*_CMDS["add_link_ref"], url.strip()]
+
+        envelope, returncode = self._run(args, payload=payload)
+        data = self._require_data(envelope, returncode)
+        raw_ref = data.get("ref") if isinstance(data.get("ref"), dict) else data
+        return _validate_ref(raw_ref)
+
+    def create(self, title: str, segments: Sequence[Any]) -> dict[str, Any]:
+        create_payload: dict[str, Any] = {"title": str(title)}
+        envelope, returncode = self._run([*_CMDS["create"]], payload=create_payload)
+        data = self._require_data(envelope, returncode)
+        work_id = _validate_nonempty_str(data.get("work") or data.get("workId") or data.get("id"), field="work")
+        version = _validate_version(data.get("version"))
+        open_url = _validate_optional_str(data.get("openUrl"), field="openUrl")
+
+        if not segments:
+            return {"work": work_id, "version": version, "segments": [], "openUrl": open_url}
+
+        edits: list[dict[str, Any]] = []
+        for seg in segments:
+            text = seg.get("text", "") if isinstance(seg, Mapping) else str(seg)
+            edits.append({"after": "", "text": str(text)})
+        patch_payload: dict[str, Any] = {"version": version, "edits": edits}
+        patch_env, patch_rc = self._run(
+            [*_CMDS["patch"], work_id, CLI_CONTRACT["kind_flag"], CLI_CONTRACT["patch_kind"]],
+            payload=patch_payload,
+        )
+        patch_data = self._require_data(patch_env, patch_rc)
+        return {
+            "work": work_id,
+            "version": _validate_version(patch_data.get("version")),
+            "segments": _validate_segments(patch_data.get("segments")),
+            "openUrl": open_url,
+        }
+
+    def handoff(self, work: str) -> dict[str, Any]:
+        args = [*_CMDS["handoff"], str(work)]
+        envelope, returncode = self._run(args)
+        data = self._require_data(envelope, returncode)
+        work_id = data.get("work") or data.get("workId") or work
+        result: dict[str, Any] = {
+            "work": _validate_nonempty_str(work_id, field="work"),
+            "version": _validate_version(data.get("version")),
+            "finalVersion": _validate_optional_version(data.get("finalVersion")),
+            "state": _validate_optional_str(data.get("state") or data.get("status"), field="state"),
+            "openUrl": _validate_optional_str(data.get("openUrl"), field="openUrl"),
+        }
+        if "segments" in data and data["segments"] is not None:
+            result["segments"] = _validate_segments(data["segments"])
+        return result
+
+
+def port_for(app: Any) -> DeskPort:
+    """Return a DeskPort bound to ``app.planning_command`` (or default mediapilot CLI)."""
+    cmd = getattr(app, "planning_command", None)
+    return DeskPort(cmd)

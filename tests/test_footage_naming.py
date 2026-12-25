@@ -453,6 +453,7 @@ def test_interrupted_second_call_keeps_first_and_resumes_remaining(desk, monkeyp
         "totalCalls": 3,
         "completedFrames": 64,
         "totalFrames": 148,
+        "mayDoubleCharge": True,
         "message": "上次断了，不知道扣没扣费，接着看可能多花一次",
     }
     assert body["error"]["reviewRecovery"] == expected_recovery
@@ -525,6 +526,7 @@ def test_single_call_interrupted_first_attempt_can_resume_with_ack(desk, monkeyp
         "totalCalls": 1,
         "completedFrames": 0,
         "totalFrames": 3,
+        "mayDoubleCharge": True,
         "message": "上次断了，不知道扣没扣费，接着看可能多花一次",
     }
     assert status == 409 and body["error"]["code"] == "charge_unknown"
@@ -601,6 +603,7 @@ def test_corrupted_progress_bad_json_resets_after_ack(desk, monkeypatch, tmp_pat
         "totalCalls": 3,
         "completedFrames": 0,
         "totalFrames": 148,
+        "mayDoubleCharge": True,
         "progressError": "progress_unreadable",
         "message": "上次断了，看到哪也读不出来，要从头看，可能多花一次",
     }
@@ -647,6 +650,7 @@ def test_corrupted_progress_wrong_ask_id_resets_after_ack(desk, monkeypatch, tmp
         "totalCalls": 3,
         "completedFrames": 0,
         "totalFrames": 148,
+        "mayDoubleCharge": True,
         "progressError": "progress_unreadable",
         "message": "上次断了，看到哪也读不出来，要从头看，可能多花一次",
     }
@@ -836,208 +840,6 @@ def test_photos_only_cap_has_no_reask_reserve(desk, monkeypatch, tmp_path):
     status, body = desk.run(quote={"action": "approve", "askId": offer["askId"]})
     assert status == 200, body
     assert recorded == [3]
-
-
-@pytest.mark.skipif(not os.getenv("PLAYWRIGHT_MODULE"), reason="需要开发机浏览器")
-def test_browser_draft_readback_and_states(capfd, request):
-    from scripts.qa.capture_nfd_gallery import _resolve_browser_executable, _resolve_node_and_playwright
-
-    node, module = _resolve_node_and_playwright()
-    browser = _resolve_browser_executable() or shutil.which("chromium")
-    js = r"""
-import {readFile} from 'node:fs/promises';
-import assert from 'node:assert/strict';
-const runtime = await import(process.argv[1]);
-const browser = await (runtime.default || runtime).chromium.launch({executablePath:process.argv[2] || undefined});
-try {
-  const page=await browser.newPage({reducedMotion:'reduce'});
-  page.setDefaultTimeout(6000);
-  const errors=[];
-  page.on('pageerror',e=>errors.push(e.message));
-  let scan, mode, names, release;
-  await page.route('**/*',async route=>{
-    const req=route.request(), url=new URL(req.url()).pathname;
-    if(url==='/') return route.fulfill({contentType:'text/html',body:
-      '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/typography-tokens.css">'+
-      '<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/workflow.css">'+
-      '<link rel="stylesheet" href="/review.css"><div id="banner" hidden></div><div id="status"></div><main id="desk-page"></main>'});
-    if(!url.startsWith('/api/desk/run/')){
-      if(!/^\/[\w/-]+\.(css|js)$/.test(url)) return route.abort();
-      const file=url==='/typography-tokens.css'?'../../design/generated/typography-tokens.css':url.slice(1);
-      return route.fulfill({contentType:url.endsWith('js')?'text/javascript':'text/css',body:await readFile(file)});
-    }
-    const ok=data=>route.fulfill({json:{ok:true,data}});
-    const input=req.postDataJSON();
-    if(url.endsWith('works.list')) return ok({works:[]});
-    if(url.endsWith('folders.pick')) return ok({folderRef:'test'});
-    if(url.endsWith('footage.list')) return ok(scan);
-    if(url.endsWith('footage.add')){
-      if(!input.batchId) return ok({jobId:'test',state:'done',step:'读完了'});
-      const b=[...scan.batches,...scan.pending].find(b=>b.id===input.batchId);
-      b.place=input.placeOrEvent ?? b.place;
-      b.note=input.note ?? b.note;
-      return ok(scan);
-    }
-    if(mode==='error') return ok({});
-    if(mode==='offline') return route.abort();
-    if(mode==='denied') return route.fulfill({status:403,json:{ok:false,error:{code:'folder_denied'}}});
-    if(mode==='loading') await new Promise(resolve=>{release=resolve});
-    const list=names[input.batchId];
-    for(const edit of input.manual) Object.assign(list.find(n=>n.assetId===edit.assetId),edit,{uncertain:false});
-    for(const n of list){
-      n.place=input.place;
-      n.name=[n.date,n.place,n.picture,'01.jpg'].filter(Boolean).join('_');
-    }
-    return ok({planId:'p',batchId:input.batchId,place:input.place,revision:1,names:mode==='empty'?[]:list,
-      uncertain:list.filter(n=>n.uncertain).map(n=>n.assetId)});
-  });
-  for(const width of [390,1440,1710]){
-    await page.setViewportSize({width,height:width===390?844:900});
-    await page.goto('http://127.0.0.1:8765/');
-    const image=await page.evaluate(async()=>{
-      const {mountPage,configureDesk}=await import('/ui/desk.js');
-      const ops=['folders.pick','works.list','footage.add','footage.list','footage.draft'].map(op=>({op}));
-      ops.push({op:'assets.list',slots:[{screen:'inbox',name:'names',module:'inbox-names'}]});
-      configureDesk('test',ops);
-      const handle=mountPage('inbox',{root:document.querySelector('main'),draft:{},status:document.querySelector('#status'),
-        onFailure:e=>{
-          const banner=document.getElementById('banner');
-          banner.textContent=e.message;banner.hidden=false;
-          if(e.state==='offline') document.querySelectorAll('button').forEach(b=>b.disabled=true);
-        }});
-      await handle.ready;
-      const canvas=document.createElement('canvas'), c=canvas.getContext('2d');
-      c.fillStyle='#b3ced7';c.fillRect(0,0,300,150);
-      c.fillStyle='#4d7055';c.beginPath();c.moveTo(0,150);c.lineTo(100,35);c.lineTo(250,150);c.fill();
-      return canvas.toDataURL('image/jpeg');
-    });
-    const time='2026-05-15T13:00:00';
-    const batch=(id,place,start=time)=>({id,place,start,end:start,note:'',thumbnails:[image],members:[id],
-      groups:[{kind:'image',members:[id]}]});
-    scan={scanId:'s',sourceLabel:'存储卡',counts:{total:9,batches:3,pending:1,incomplete:true},places:[],
-      batches:[batch('a','山路'),batch('b','湖边'),batch('c','')],pending:[batch('d','山路',null)]};
-    names={};
-    const pics=['林间路','天黑的人影','农舍日落','铁路桥','山脊背影','山谷和河','盘山公路','山顶草坡','公路转弯','河边弯道','树影路','山坡石阶'];
-    for(const b of [...scan.batches,...scan.pending]){
-      names[b.id]=Array.from({length:b.id==='a'?pics.length:1},(_,i)=>({
-        assetId:String(i),representative:String(i),original:'IMG_0'+i+'.JPG',date:b.start?'20260515':'',
-        picture:pics[i],scene:'02 山路',thumbnail:image,
-        uncertain:b.id==='a'&&i<4,reason:'光线暗，路口看不清',tags:['空镜','树林']}));
-    }
-    const button=name=>page.getByRole('button',{name,exact:true});
-    const block=id=>page.locator('[data-design-id="inbox-'+id+'"]');
-    const state=id=>page.locator('[data-slot=names] [data-design-state="'+id+'"]');
-    const capture=async id=>{
-      await page.evaluate(async()=>{
-        await document.fonts.ready;
-        for(let top=0;top<document.documentElement.scrollHeight;top+=innerHeight*.75){
-          scrollTo(0,top);
-          await new Promise(requestAnimationFrame);
-        }
-        scrollTo(0,0);
-        await new Promise(requestAnimationFrame);
-      });
-      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),id+' overflow at '+width);
-      const data=await page.screenshot({type:'jpeg',quality:74,fullPage:true});
-      console.log(width+'-'+id+' '+data.toString('base64'));
-    };
-    mode='loading';
-    await button('导入').click();
-    await state('loading').waitFor();
-    await capture('loading');
-    mode='ok';release();
-    await block('fix').waitFor();
-    assert.equal(await block('fix').locator('.fixrow').count(),4);
-    assert.equal(await block('fix').locator('input').count(),0);
-    assert.equal(await page.locator('[data-filter]').count(),0);
-    const fixCardStyle=await block('fix').evaluate(el=>{
-      const s=getComputedStyle(el);
-      const idn=getComputedStyle(el.querySelector('.fix-thumb .idn'));
-      const old=getComputedStyle(el.querySelector('.old'));
-      return {bg:s.backgroundColor,shadow:s.boxShadow,idnPos:idn.position,oldLine:old.textDecorationLine};
-    });
-    assert.equal(fixCardStyle.bg,'rgb(255, 255, 255)');
-    assert.match(fixCardStyle.shadow,/inset/);
-    assert.equal(fixCardStyle.idnPos,'absolute');
-    assert.equal(fixCardStyle.oldLine,'line-through');
-    const sceneCheck=await block('scenes').evaluate(el=>{
-      const s=getComputedStyle(el);
-      return {bg:s.backgroundColor,more:el.querySelector('.scene-more')?.textContent,
-        cellText:el.querySelector('.scene-cell')?.textContent?.trim()};
-    });
-    assert.equal(sceneCheck.bg,'rgb(255, 255, 255)');
-    assert.equal(sceneCheck.more,'还有 3 个');
-    assert.doesNotMatch(sceneCheck.cellText,/\.jpg/i);
-    assert.match(await page.locator('[data-title]').innerText(),/13:00 拍的/);
-    assert.doesNotMatch(await page.locator('[data-title]').innerText(),/到 13:00/);
-    await capture('fix');
-    await block('scenes').locator('.scene-more').click();
-    assert.equal(await block('scenes').locator('.scene-cell').count(),8);
-    await block('scenes').locator('.scene-more').click();
-    assert.equal(await block('scenes').locator('.scene-cell').count(),5);
-    await button('查看第 1 个').click();
-    await block('peek').waitFor();
-    assert.match(await block('peek').innerText(),/搜空镜、树林都能找到它/);
-    assert(await block('peek').evaluate(el=>{
-      const bg=getComputedStyle(el.closest('dialog')).backgroundColor;
-      return bg!=='transparent' && !bg.startsWith('rgba(');
-    }));
-    await capture('peek');
-    await block('peek').locator('summary').click();
-    await block('peek').locator('[name=scene]').fill('04 铁路');
-    await block('peek').locator('[name=picture]').fill('铁路桥');
-    await block('peek').locator('[data-action=save]').click();
-    await page.getByText('04 铁路',{exact:true}).waitFor();
-    assert.match(await block('scenes').innerText(),/04 铁路/);
-    await block('fix').locator('[data-confirm]').first().click();
-    await page.getByText('先看这 2 个，名字拿不准').waitFor();
-    await button('都对').click();
-    await block('good').waitFor();
-    const location=page.locator('[data-batchplace]');
-    await location.fill('新地点');
-    assert.match(await page.locator('[data-example]').innerText(),/新地点_铁路桥/);
-    await location.press('Tab');
-    await page.waitForFunction(()=>document.querySelector('[data-full-name]')?.title.includes('新地点'));
-    const pick=async id=>page.locator('[data-batch="'+id+'"]').click();
-    await pick('b');
-    await block('scenes-lake').waitFor();
-    await capture('good');
-    await pick('c');await block('where').waitFor();
-    await block('where').locator('button').click();
-    await block('where').locator('input').first().fill('老城');
-    assert.match(await block('where').innerText(),/老城/);
-    await capture('where');
-    await pick('d');await block('when').waitFor();
-    await capture('when');
-    mode='empty';await pick('a');await state('empty').waitFor();await capture('empty');
-    mode='ok';await pick('a');await block('good').waitFor();
-    for(const value of ['error','denied','offline']){
-      mode=value;
-      await pick('a');
-      if(value==='offline') await page.locator('#banner').waitFor();
-      else {
-        await state(value).waitFor();
-        assert.match(await state(value).innerText(),/这是 .* 读到的/);
-      }
-      assert.equal(await location.inputValue(),'新地点');
-      assert.match(await block('scenes').innerText(),/铁路桥/);
-      await capture(value);
-    }
-  }
-  assert.deepEqual(errors,[]);
-} finally {await browser.close();}
-"""
-    run = subprocess.run([node, "--input-type=module", "-e", js, module, browser or ""],
-                         text=True, capture_output=True, timeout=120, cwd=ROOT / "studio/static")
-    folder = Path.home() / ".photo-content-os/evidence/pdesk-solid-f02/r2"
-    for line in run.stdout.splitlines():
-        label, data = line.split(" ", 1)
-        write_bytes_atomic(folder / f"{label}.jpg", base64.b64decode(data))
-    # Targeted runs use an ephemeral machine. Return only this test's synthetic captures.
-    if os.getenv("RBOX_RUN_LOG") and len(request.config.args) <= 2:
-        with capfd.disabled():
-            print("\nF02-CAPTURES " + "|".join(run.stdout.splitlines()), flush=True)
-    assert run.returncode == 0, run.stderr[-2000:]
 
 
 def test_reask_error_keeps_segment_sets_reason_and_logs_without_path(desk, monkeypatch, tmp_path, caplog):

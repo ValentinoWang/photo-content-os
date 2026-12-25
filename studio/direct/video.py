@@ -112,7 +112,12 @@ class DirectVideo:
         return image_path(context, shot_id)
 
     def project_job(self, job):
-        return projection(job, current_handoff=handoff_identity(read_handoff(self.store, job['projectId'])) if job else None)
+        result = projection(job, current_handoff=handoff_identity(read_handoff(self.store, job['projectId'])) if job else None)
+        if result is not None:
+            track_change = self.generator.track_change(job['projectId'], job['jobId'])
+            if track_change is not None:
+                result['trackChange'] = track_change
+        return result
 
     def create(self, project_id, body):
         title = self.store.get_project(project_id)['title']

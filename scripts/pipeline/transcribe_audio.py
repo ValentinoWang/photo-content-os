@@ -57,7 +57,10 @@ else:
 
 
 class TranscriptionError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, code: str | None = None, status: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status = status
 
 
 class Provider(Protocol):
@@ -438,28 +441,77 @@ class FunASRProvider:
         )
 
 
+def _default_stt_env_path() -> Path:
+    return Path.home() / ".config" / "harness" / "speech-to-text.env"
+
+
+def _read_stt_env_file_value(key_name: str, *, env_path: Path | None = None) -> str | None:
+    from music_library.errors import MusicError
+    from music_library.sources.ai_generate import _read_env_file_key
+
+    target = Path(env_path) if env_path is not None else _default_stt_env_path()
+    try:
+        return _read_env_file_key(target, key_name)
+    except MusicError as exc:
+        raise TranscriptionError(f"unable to read speech-to-text env file ({target.name})", code="key_missing") from exc
+
+
+def _error_http_status(exc: BaseException) -> int | None:
+    if isinstance(exc, TranscriptionError) and exc.status is not None:
+        return int(exc.status)
+    if isinstance(exc, urllib.error.HTTPError):
+        return int(exc.code)
+    return None
+
+
 class FunASRFileProvider:
     """Official asynchronous Fun-ASR transport, independent of the other repo."""
 
     name = "fun_asr"
+    max_poll_failures = 6
+    _TASK_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+    _NO_SPEECH_MARKERS = ("NO_VALID_FRAGMENT", "NO_WORDS")
+    _POLICY_FIELDS = (
+        ("OSSAccessKeyId", "oss_access_key_id"),
+        ("Signature", "signature"),
+        ("policy", "policy"),
+        ("x-oss-object-acl", "x_oss_object_acl"),
+        ("x-oss-forbid-overwrite", "x_oss_forbid_overwrite"),
+    )
 
-    def __init__(self, model: str) -> None:
-        self.model = model
-        self.api_key = os.getenv("SPEECH_TO_TEXT_API_KEY") or os.getenv("DASHSCOPE_API_KEY")
-        base = os.getenv("SPEECH_TO_TEXT_BASE_URL", "https://dashscope.aliyuncs.com/api/v1")
+    def __init__(self, model: str = "fun-asr", *, env_file: Path | None = None) -> None:
+        # Ignore any MODEL value from speech-to-text.env; only fun-asr provides word timings.
+        self.model = model or "fun-asr"
+        self.api_key = (
+            os.getenv("SPEECH_TO_TEXT_API_KEY")
+            or os.getenv("DASHSCOPE_API_KEY")
+            or _read_stt_env_file_value("SPEECH_TO_TEXT_API_KEY", env_path=env_file)
+        )
+        base = (
+            os.getenv("SPEECH_TO_TEXT_BASE_URL")
+            or _read_stt_env_file_value("SPEECH_TO_TEXT_BASE_URL", env_path=env_file)
+            or "https://dashscope.aliyuncs.com/api/v1"
+        )
         parsed = urlsplit(base)
         if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
-            raise TranscriptionError("Fun-ASR requires a valid HTTPS service endpoint")
+            raise TranscriptionError("Fun-ASR requires a valid HTTPS service endpoint", code="key_missing")
         if parsed.path.rstrip("/") not in {"", "/api/v1", "/compatible-mode/v1"}:
-            raise TranscriptionError("invalid Fun-ASR service root")
+            raise TranscriptionError("invalid Fun-ASR service root", code="key_missing")
         self.api_root = f"https://{parsed.netloc}/api/v1"
         if not self.api_key:
-            raise TranscriptionError("SPEECH_TO_TEXT_API_KEY or DASHSCOPE_API_KEY is required")
+            raise TranscriptionError("SPEECH_TO_TEXT_API_KEY or DASHSCOPE_API_KEY is required", code="key_missing")
         self.timeout = float(os.getenv("SPEECH_TO_TEXT_TIMEOUT_SECONDS", "60"))
         self.max_wait = float(os.getenv("SPEECH_TO_TEXT_MAX_WAIT_SECONDS", "900"))
         self.poll_interval = float(os.getenv("SPEECH_TO_TEXT_POLL_INTERVAL_SECONDS", "2"))
         if any(not math.isfinite(number) or number <= 0 for number in (self.timeout, self.max_wait, self.poll_interval)):
             raise TranscriptionError("Fun-ASR timeout and polling interval must be positive")
+
+    def _valid_task_id(self, task_id: Any) -> bool:
+        return (
+            isinstance(task_id, str)
+            and bool(self._TASK_ID_RE.fullmatch(task_id))
+            and (not self.api_key or self.api_key not in task_id)
+        )
 
     def _request(self, url: str, *, data: bytes | None = None, headers: dict | None = None,
                  authenticated: bool = False, timeout: float | None = None, json_response: bool = True) -> Any:
@@ -476,18 +528,32 @@ class FunASRFileProvider:
             with urllib.request.urlopen(request, timeout=timeout or self.timeout) as response:
                 raw = response.read()
                 return json.loads(raw) if json_response else None
+        except urllib.error.HTTPError as exc:
+            status = int(exc.code)
+            raise TranscriptionError(f"Fun-ASR HTTP {status}", status=status) from exc
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise TranscriptionError("Fun-ASR transport failed") from exc
 
-    def transcribe(self, audio_path: Path, *, language: str | None = None) -> dict[str, Any]:
+    def submit(self, audio_path: Path, *, language: str | None = None) -> str:
+        audio_path = Path(audio_path)
         if not audio_path.is_file() or not 0 < audio_path.stat().st_size <= 20 * 1024 * 1024:
-            raise TranscriptionError("Fun-ASR input must be nonempty and within the 20 MB upload budget")
-        policy = self._request(self.api_root + "/uploads?action=getPolicy&model=" + self.model,
-                               authenticated=True)["data"]
-        object_key = policy["upload_dir"].rstrip("/") + "/" + uuid.uuid4().hex + audio_path.suffix
-        fields = {name: str(policy[key]) for name, key in (
-            ("OSSAccessKeyId", "oss_access_key_id"), ("Signature", "signature"), ("policy", "policy"),
-            ("x-oss-object-acl", "x_oss_object_acl"), ("x-oss-forbid-overwrite", "x_oss_forbid_overwrite"))}
+            raise TranscriptionError(
+                "Fun-ASR input must be nonempty and within the 20 MB upload budget",
+                code="submit_rejected",
+            )
+        try:
+            policy_response = self._request(
+                self.api_root + "/uploads?action=getPolicy&model=" + self.model,
+                authenticated=True,
+            )
+            policy = policy_response["data"]
+            object_key = policy["upload_dir"].rstrip("/") + "/" + uuid.uuid4().hex + audio_path.suffix
+            fields = {name: str(policy[key]) for name, key in self._POLICY_FIELDS}
+            upload_host = policy["upload_host"]
+        except Exception as exc:
+            status = _error_http_status(exc)
+            raise TranscriptionError("Fun-ASR upload policy failed", code="submit_rejected", status=status) from exc
+
         fields.update(key=object_key, success_action_status="200")
         boundary = "----PhotoFunASR" + uuid.uuid4().hex
         parts = []
@@ -499,39 +565,177 @@ class FunASRFileProvider:
                       b'Content-Disposition: form-data; name="file"; filename="audio.bin"\r\n',
                       b"Content-Type: application/octet-stream\r\n\r\n", audio_path.read_bytes(),
                       b"\r\n", f"--{boundary}--\r\n".encode()))
-        self._request(policy["upload_host"], data=b"".join(parts),
-                      headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}, json_response=False)
+        try:
+            self._request(
+                upload_host,
+                data=b"".join(parts),
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                json_response=False,
+            )
+        except Exception as exc:
+            status = _error_http_status(exc)
+            raise TranscriptionError("Fun-ASR upload failed", code="submit_rejected", status=status) from exc
+
         parameters: dict[str, Any] = {"channel_id": [0]}
         if language:
             parameters["language_hints"] = [language]
-        submitted = self._request(self.api_root + "/services/audio/asr/transcription", authenticated=True,
-            headers={"Content-Type": "application/json", "X-DashScope-Async": "enable", "X-DashScope-OssResourceResolve": "enable"},
-            data=json.dumps({"model": self.model, "input": {"file_urls": ["oss://" + object_key]},
-                             "parameters": parameters}).encode())
-        task_id = submitted["output"]["task_id"]
-        if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", task_id) or self.api_key in task_id:
-            raise TranscriptionError("invalid Fun-ASR task identity")
-        deadline = time.monotonic() + self.max_wait
+        try:
+            submitted = self._request(
+                self.api_root + "/services/audio/asr/transcription",
+                authenticated=True,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-DashScope-Async": "enable",
+                    "X-DashScope-OssResourceResolve": "enable",
+                },
+                data=json.dumps({
+                    "model": self.model,
+                    "input": {"file_urls": ["oss://" + object_key]},
+                    "parameters": parameters,
+                }).encode(),
+            )
+        except Exception as exc:
+            status = _error_http_status(exc)
+            if status is not None and 400 <= status < 500:
+                raise TranscriptionError(
+                    f"Fun-ASR submit rejected (HTTP {status})",
+                    code="submit_rejected",
+                    status=status,
+                ) from exc
+            raise TranscriptionError(
+                "Fun-ASR submit outcome unknown",
+                code="submit_unknown",
+                status=status,
+            ) from exc
+
+        try:
+            task_id = submitted["output"]["task_id"]
+        except (TypeError, KeyError) as exc:
+            raise TranscriptionError("Fun-ASR submit returned no task identity", code="submit_unknown") from exc
+        if not self._valid_task_id(task_id):
+            raise TranscriptionError("invalid Fun-ASR task identity", code="submit_unknown")
+        return task_id
+
+    @classmethod
+    def _is_no_speech_error(cls, *objects: dict[str, Any]) -> bool:
+        for obj in objects:
+            if not isinstance(obj, dict):
+                continue
+            for field in ("code", "subtask_code", "error_code", "message"):
+                val = obj.get(field)
+                if isinstance(val, str):
+                    upper = val.upper()
+                    if any(marker in upper for marker in cls._NO_SPEECH_MARKERS):
+                        return True
+        return False
+
+    @staticmethod
+    def _is_retryable_poll_error(exc: BaseException) -> bool:
+        status = _error_http_status(exc)
+        if status is None:
+            return True
+        return 500 <= status < 600
+
+    def _sleep_poll(self, deadline: float, *, should_stop=None) -> None:
+        if should_stop is not None and should_stop():
+            raise TranscriptionError("Fun-ASR polling stopped", code="stopped")
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(self.poll_interval, remaining))
+        if should_stop is not None and should_stop():
+            raise TranscriptionError("Fun-ASR polling stopped", code="stopped")
+
+    def _fetch_result_payload(self, url: str, *, deadline: float, failures: int, should_stop=None) -> tuple[Any, int]:
         while True:
+            if should_stop is not None and should_stop():
+                raise TranscriptionError("Fun-ASR polling stopped", code="stopped")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TranscriptionError(f"Fun-ASR task timed out; task_id={task_id}; do not resubmit without checking it")
-            polled = self._request(self.api_root + "/tasks/" + task_id, authenticated=True,
-                                   timeout=min(self.timeout, remaining))
-            output = polled["output"]
-            if output.get("task_id", task_id) != task_id:
-                raise TranscriptionError("Fun-ASR returned a mismatched task identity")
-            status = output["task_status"]
+                raise TranscriptionError("Fun-ASR result fetch failed repeatedly", code="poll_failed")
+            try:
+                raw = self._request(url, timeout=min(self.timeout, remaining))
+                return raw, 0
+            except Exception as exc:
+                status = _error_http_status(exc)
+                if not self._is_retryable_poll_error(exc):
+                    raise TranscriptionError("Fun-ASR result fetch failed", code="task_failed", status=status) from exc
+                failures += 1
+                if failures >= self.max_poll_failures or deadline - time.monotonic() <= 0:
+                    raise TranscriptionError("Fun-ASR result fetch failed repeatedly", code="poll_failed", status=status) from exc
+                self._sleep_poll(deadline, should_stop=should_stop)
+
+    def fetch(self, task_id: str, *, language: str | None = None, should_stop=None) -> ProviderResult:
+        if not self._valid_task_id(task_id):
+            raise TranscriptionError("invalid Fun-ASR task identity", code="task_failed")
+        deadline = time.monotonic() + self.max_wait
+        consecutive_failures = 0
+        while True:
+            if should_stop is not None and should_stop():
+                raise TranscriptionError("Fun-ASR polling stopped", code="stopped")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TranscriptionError(
+                    f"Fun-ASR task timed out; task_id={task_id}; do not resubmit without checking it",
+                    code="task_timeout",
+                )
+            try:
+                polled = self._request(
+                    self.api_root + "/tasks/" + task_id,
+                    authenticated=True,
+                    timeout=min(self.timeout, remaining),
+                )
+            except Exception as exc:
+                status = _error_http_status(exc)
+                if status == 404 or (isinstance(exc, TranscriptionError) and exc.code == "task_gone"):
+                    raise TranscriptionError("Fun-ASR task not found", code="task_gone", status=404) from exc
+                if self._is_retryable_poll_error(exc):
+                    consecutive_failures += 1
+                    if consecutive_failures >= self.max_poll_failures or deadline - time.monotonic() <= 0:
+                        raise TranscriptionError("Fun-ASR task poll failed repeatedly", code="poll_failed", status=status) from exc
+                    self._sleep_poll(deadline, should_stop=should_stop)
+                    continue
+                raise TranscriptionError("Fun-ASR task poll failed", code="task_failed", status=status) from exc
+
+            output = polled.get("output") if isinstance(polled, dict) else None
+            if not isinstance(output, dict) or output.get("task_id", task_id) != task_id:
+                raise TranscriptionError("Fun-ASR returned a mismatched task identity", code="task_failed")
+            consecutive_failures = 0
+            status = output.get("task_status")
             if status == "SUCCEEDED":
-                results = output["results"]
-                if not isinstance(results, list) or len(results) != 1 or results[0].get("subtask_status") != "SUCCEEDED":
-                    raise TranscriptionError("Fun-ASR file subtask failed")
-                raw = self._request(results[0]["transcription_url"])
+                results = output.get("results")
+                if not isinstance(results, list) or len(results) != 1 or not isinstance(results[0], dict):
+                    raise TranscriptionError("Fun-ASR file subtask failed", code="task_failed")
+                subtask = results[0]
+                if subtask.get("subtask_status") != "SUCCEEDED":
+                    if self._is_no_speech_error(output, subtask):
+                        return ProviderResult(language=language, segments=[], words=[], provider=self.name, model=self.model)
+                    raise TranscriptionError("Fun-ASR file subtask failed", code="task_failed")
+                result_url = subtask.get("transcription_url")
+                if not isinstance(result_url, str) or not result_url:
+                    raise TranscriptionError("Fun-ASR result URL missing", code="task_failed")
+                raw, consecutive_failures = self._fetch_result_payload(
+                    result_url,
+                    deadline=deadline,
+                    failures=consecutive_failures,
+                    should_stop=should_stop,
+                )
                 normalized = normalize_asr_payload(raw)
                 return ProviderResult(**{**normalized, "language": language}, provider=self.name, model=self.model)
+            if status == "UNKNOWN":
+                raise TranscriptionError("Fun-ASR task not found", code="task_gone")
+            if status == "FAILED":
+                results = output.get("results")
+                first_subtask = results[0] if isinstance(results, list) and len(results) == 1 and isinstance(results[0], dict) else {}
+                if self._is_no_speech_error(output, first_subtask):
+                    return ProviderResult(language=language, segments=[], words=[], provider=self.name, model=self.model)
+                raise TranscriptionError("Fun-ASR task failed", code="task_failed")
             if status not in {"PENDING", "RUNNING"}:
-                raise TranscriptionError("Fun-ASR task failed or returned an unknown status")
-            time.sleep(min(self.poll_interval, max(0, deadline - time.monotonic())))
+                raise TranscriptionError("Fun-ASR task failed or returned an unknown status", code="task_failed")
+            self._sleep_poll(deadline, should_stop=should_stop)
+
+    def transcribe(self, audio_path: Path, *, language: str | None = None) -> dict[str, Any]:
+        task_id = self.submit(audio_path, language=language)
+        return self.fetch(task_id, language=language)
 
 
 class DashscopeWithFunASRFallback:

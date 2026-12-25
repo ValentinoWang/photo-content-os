@@ -707,13 +707,27 @@ class ArchiveEvictionTests(unittest.TestCase):
         registry = Registry()
         bindings = list(ae.footage_bindings())
         specs = {spec["op"]: spec for spec, _ in bindings}
-        self.assertEqual(set(specs), {"footage.clean.list", "footage.clean.evict", "footage.trash.restore"})
+        self.assertEqual(
+            set(specs),
+            {
+                "footage.clean.list",
+                "footage.clean.evict",
+                "footage.trash.restore",
+                "footage.copies.show",
+                "footage.copies.evict",
+                "footage.restore",
+            },
+        )
         self.assertEqual(specs["footage.clean.list"]["authorization"], "agent")
         self.assertIs(specs["footage.clean.list"]["cost"], False)
         self.assertEqual(specs["footage.clean.evict"]["authorization"], "approval")
         self.assertIs(specs["footage.clean.evict"]["cost"], False)
         self.assertEqual(specs["footage.trash.restore"]["authorization"], "agent")
         self.assertIs(specs["footage.trash.restore"]["cost"], False)
+        self.assertEqual(specs["footage.copies.show"]["authorization"], "agent")
+        self.assertIs(specs["footage.copies.show"]["readOnly"], True)
+        self.assertEqual(specs["footage.copies.evict"]["authorization"], "approval")
+        self.assertEqual(specs["footage.restore"]["authorization"], "agent")
 
         for spec, handler in bindings:
             status, body = registry.register("footage", spec, handler)
@@ -722,6 +736,9 @@ class ArchiveEvictionTests(unittest.TestCase):
         self.assertFalse(needs_approval("footage.clean.list", {}, specs["footage.clean.list"]))
         self.assertTrue(needs_approval("footage.clean.evict", {"assetIds": ["a"]}, specs["footage.clean.evict"]))
         self.assertFalse(needs_approval("footage.trash.restore", {"receiptId": "r"}, specs["footage.trash.restore"]))
+        self.assertFalse(needs_approval("footage.copies.show", {"projectId": "p"}, specs["footage.copies.show"]))
+        self.assertTrue(needs_approval("footage.copies.evict", {"projectId": "p", "assetIds": ["a"], "revision": 1, "key": "k"}, specs["footage.copies.evict"]))
+        self.assertFalse(needs_approval("footage.restore", {"projectId": "p"}, specs["footage.restore"]))
 
     def test_clean_redundant_persists_per_item_and_resumes_same_key_after_crash(self) -> None:
         from datetime import datetime, timezone
@@ -840,6 +857,36 @@ class ArchiveEvictionTests(unittest.TestCase):
             self.assertEqual(res["status"], "completed")
             expected = {dup_paths["dup_00"].resolve(), dup_paths["dup_01"].resolve(), keep_path.resolve()}
             self.assertEqual(set(hashed), expected)
+
+    def test_load_index_permission_error_direct_and_chained_returns_folder_denied(self) -> None:
+        from intake import archive_eviction as ae
+        from intake import asset_library_index, project_usage
+
+        ctx = SimpleNamespace(app=self.app, headers={})
+
+        with (
+            patch.object(project_usage, "assets_in_use", return_value={}),
+            patch.object(asset_library_index, "load_index", side_effect=PermissionError("direct")),
+        ):
+            status, body = ae._handle_binding(ctx, "footage.clean.list", {})
+        self.assertEqual(status, 403)
+        self.assertEqual(body["error"]["code"], "folder_denied")
+        self.assertEqual(body["error"]["message"], "素材库所在的文件夹不让读")
+
+        def _raise_chained(_path: Path):
+            try:
+                raise PermissionError("chained")
+            except PermissionError as exc:
+                raise asset_library_index.AssetIndexError("unreadable index") from exc
+
+        with (
+            patch.object(project_usage, "assets_in_use", return_value={}),
+            patch.object(asset_library_index, "load_index", side_effect=_raise_chained),
+        ):
+            status2, body2 = ae._handle_binding(ctx, "footage.clean.list", {})
+        self.assertEqual(status2, 403)
+        self.assertEqual(body2["error"]["code"], "folder_denied")
+        self.assertEqual(body2["error"]["message"], "素材库所在的文件夹不让读")
 
 
 if __name__ == "__main__":

@@ -4,12 +4,16 @@ from __future__ import annotations
 from datetime import datetime
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
+from typing import Any, Mapping
 from urllib.parse import quote
 
 from studio.project_store import ProjectStoreError
+
+logger = logging.getLogger(__name__)
 
 if __package__:
     from ..constants import (
@@ -230,6 +234,42 @@ def read_handoff(store, project_id, *, delivered=None):
                     revision=revision, descriptor=descriptor, identity=identity)
     except (ProjectStoreError, OSError, ValueError, TypeError, AttributeError, KeyError):
         return None
+
+
+def bound_identity(app: Any, project_id: str) -> tuple[dict[str, Any] | None, str]:
+    """Resolve optional handoff identity, distinguishing absent vs unreadable records."""
+    try:
+        delivered = read_delivered_handoff(app.store, project_id, device_id=None)
+    except (ProjectStoreError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        logger.warning("handoff_contract.identity_read_failed error=%s", type(exc).__name__)
+        return None, "binding_unreadable"
+
+    if isinstance(delivered, Mapping):
+        identity = delivered.get("identity")
+        if isinstance(identity, Mapping) and identity.get("jobId"):
+            return dict(identity), "bound_identity"
+
+    try:
+        has_record = has_delivered_record(app.store, project_id, device_id=None)
+    except (ProjectStoreError, OSError, ValueError, TypeError, KeyError) as exc:
+        logger.warning("handoff_contract.record_check_failed error=%s", type(exc).__name__)
+        return None, "binding_unreadable"
+
+    if has_record:
+        logger.warning("handoff_contract.handoff_binding_unreadable")
+        return None, "binding_unreadable"
+
+    try:
+        legacy = read_handoff(app.store, project_id)
+    except (ProjectStoreError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        logger.warning("handoff_contract.legacy_read_failed error=%s", type(exc).__name__)
+        return None, "binding_unreadable"
+
+    if isinstance(legacy, Mapping):
+        identity = legacy.get("identity")
+        if isinstance(identity, Mapping) and identity.get("jobId"):
+            return dict(identity), "bound_identity"
+    return None, "local_only"
 
 
 def local_file(workspace, ref):

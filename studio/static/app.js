@@ -5,7 +5,7 @@ import { renderHandoff, formatDuration } from '/handoff.js';
 import { videoActions } from '/video-actions.js';
 import { anyOver, bindLimits } from '/input-limit.js';
 import { reconcileTrashResult } from '/trash-result.js';
-const state = { csrf: '', projects: [], project: null, settings: null, screen: 'home', wizard: 1, deleteCandidates: [], deleteError: '', deleteResultError: '', selectedDeleteNumbers: [], inboxPlan: null, inboxPlanError: '', selectedBatchId: '', assets: [], assetStatistics: null, assetError: '', selectedAsset: null, libraryView: 'grid', edlView: 'timeline', diagnostics: null, analysisBudget: null, setup: null, upstreamTasks: [], videoHandoff: null };
+const state = { csrf: '', projects: [], projectsError: null, project: null, settings: null, screen: 'home', wizard: 1, deleteCandidates: [], deleteError: '', deleteResultError: '', selectedDeleteNumbers: [], inboxPlan: null, inboxPlanError: '', selectedBatchId: '', assets: [], assetStatistics: null, assetError: '', selectedAsset: null, libraryView: 'grid', edlView: 'timeline', diagnostics: null, analysisBudget: null, setup: null, upstreamTasks: [], videoHandoff: null, askCountLoaded: false, askCountSeq: 0 };
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]);
 const notice = (message, bad = false) => { if (state.sessionExpired && message === '这一页放太久了') return; const node = $('#toast'); node.textContent = message; node.className = `toast show${bad ? ' error' : ''}`; clearTimeout(notice.timer); notice.timer = setTimeout(() => node.className = 'toast', 2600); };
@@ -174,12 +174,15 @@ function mountProjectSelections(host) {
 
 function renderHome() {
   const target = $('[data-screen-panel="home"]');
-  const projects = state.projects.length ? state.projects.map(projectCard).join('') : '<div class="empty"><h2>还没有内容项目</h2><p>从一个项目开始，再连接本地照片和视频。</p><button class="btn btn--pri" data-create>新建项目</button></div>';
+  const projects = state.projectsError
+    ? '<div class="empty"><h2>作品清单没读到</h2><p>作品清单没读到，原来的文件没有动。别的照常能用</p><button class="btn btn--pri" data-retry-projects>再试一次</button></div>'
+    : state.projects.length ? state.projects.map(projectCard).join('') : '<div class="empty"><h2>还没有内容项目</h2><p>从一个项目开始，再连接本地照片和视频。</p><button class="btn btn--pri" data-create>新建项目</button></div>';
   const providers = state.settings?.model_providers || [];
   const upstream = state.settings?.upstream || {};
   target.innerHTML = `<div class="screen-head"><div><p class="eyebrow">本地工作台</p><h2>最近项目</h2></div><button class="btn" data-refresh>刷新</button></div><div class="dashboard-grid"><section class="project-grid">${projects}</section><aside class="rail"><p class="eyebrow">能力状态</p><div class="engine"><span class="dot ${upstream.upstream_features_available ? 'dot--ok' : ''}"></span><div><strong>策划台</strong><small>${upstream.upstream_features_available ? '已连接策划台身份' : '未连接，不影响本地能力'}</small></div></div><div class="engine"><span class="dot dot--ok"></span><div><strong>本机创作能力</strong><small>${providers.length ? `${providers.length} 个模型配置` : '尚未配置模型'}</small></div></div><div class="engine"><span class="dot"></span><div><strong>ChatCut Desktop MCP</strong><small>${state.settings?.chatcut?.available ? '已连接' : '可选连接，未启用'}</small></div></div><button class="btn btn--full" data-screen="settings">管理设置</button></aside></div>`;
   target.querySelectorAll('[data-project-id]').forEach(button => button.onclick = () => selectProject(button.dataset.projectId));
   target.querySelectorAll('[data-create]').forEach(button => button.onclick = openProjectDialog);
+  target.querySelector('[data-retry-projects]')?.addEventListener('click', bootstrap);
   target.querySelector('[data-refresh]').onclick = bootstrap;
   target.querySelector('[data-screen="settings"]').onclick = () => showScreen('settings');
 }
@@ -235,7 +238,7 @@ function renderLibrary() {
 function renderProject() {
   if (state.screen === 'project') document.querySelector('.main > .topbar .topbar-actions').hidden = Boolean(state.videoHandoff);
   const target = $('[data-screen-panel="project"]');
-  if (!state.project) { target.innerHTML = '<div class="empty"><h2>先选择一个项目</h2><p>项目屏保留 Brief、脚本、锁定范围、版本、失效提示、参考资料和复盘。</p><button class="btn btn--pri" data-screen="home">返回工作台</button></div>'; target.querySelector('button').onclick = () => showScreen('home'); return; }
+  if (!state.project) { target.innerHTML = '<div class="empty"><h2>先选一件作品</h2><p>去项目页选一件，就能接着做</p><button class="btn btn--pri" data-screen="projects">去项目页</button></div>'; target.querySelector('button').onclick = () => go('projects'); return; }
   const project = state.project;
   if (state.videoHandoff) {
     if(state.videoHandoff.choice?.method==='self'&&state.videoHandoff.host){if(state.screen==='project')location.assign(state.videoHandoff.host);return;}
@@ -250,13 +253,9 @@ function renderProject() {
     renderHandoff(target, state.videoHandoff, videoActions({projectId:project.id,csrf:state.csrf,getData:()=>state.videoHandoff}));
     return;
   }
-  const documents = Object.entries(project.documents || {}).map(([name, document]) => `<article class="document-card"><header><div><span class="chip">${esc(document.label || name)}</span><h3>${esc(document.label || name)}</h3></div><span data-design-data class="chip ${document.stale ? 'chip--warn' : 'chip--ok'}">${document.stale ? '需要更新' : `v${document.version}`}</span></header><p data-design-data>${document.blocks?.filter(block => block.locked).length || 0} 个区块已锁定，AI 只可修改你选中的未锁定内容。</p><button class="btn" data-open-document="${esc(name)}">查看与编辑</button></article>`).join('');
-  target.innerHTML = `<div class="project-progress">${stage(project)}</div><div class="project-layout"><section><header class="project-chain-head"><h3>创作链路</h3><button class="btn" id="project-refresh">刷新项目</button></header><div class="document-grid">${documents}</div><section class="timeline"><header><div><p class="eyebrow">剪辑方案</p><h3>双轨时间线</h3></div><div class="segmented"><button data-edl-view="timeline" class="${state.edlView === 'timeline' ? 'active' : ''}">时间线</button><button data-edl-view="text" class="${state.edlView === 'text' ? 'active' : ''}">文本视图</button></div></header><div class="tracks"><div><span>视频</span><i class="track-v1"></i><i class="track-v2"></i></div><div><span>声音</span><i class="track-a1"></i></div></div><p class="muted">结构化剪辑方案是唯一机器执行依据；文本视图保留为可控编辑入口。</p></section></section><aside class="rail"><p class="eyebrow">项目状态</p><button class="btn btn--full" data-preserved-k="k1">锁定范围</button><button class="btn btn--full" data-preserved-k="k2">版本与回滚</button><button class="btn btn--full" data-preserved-k="k3">失效传播</button><button class="btn btn--full" data-preserved-k="k4">参考资料</button><button class="btn btn--full" data-preserved-k="k5">发布与复盘</button><button class="btn btn--full" data-preserved-k="k6">Brief 与脚本</button><div class="kv"><span>交付</span><strong data-design-data>${deliveryLabel(project.delivery?.state)}</strong></div><div class="kv"><span>研究与参考</span><strong data-design-data>${project.references?.length || 0}</strong></div><div class="kv"><span>发布与复盘</span><strong data-design-data>${project.publishing_history?.length || 0}</strong></div><button class="btn btn--full" id="add-reference">添加参考资料</button></aside></div>`;
-  target.querySelector('#project-refresh').onclick = () => studio.go({view:'piece',piece:project.id,ptab:'script'});
-  target.querySelectorAll('[data-open-document]').forEach(button => button.onclick = () => notice(`“${button.dataset.openDocument}” 的区块编辑入口仍保留在项目数据合同中。`));
-  target.querySelector('#add-reference').onclick = () => notice('参考资料与素材库分开保存，避免把外部参考误作可剪素材。');
-  target.querySelectorAll('[data-edl-view]').forEach(button => button.onclick = () => { state.edlView = button.dataset.edlView; renderProject(); });
-  target.querySelectorAll('[data-preserved-k]').forEach(button => button.onclick = () => notice(`已打开 ${button.textContent} 入口。`));
+  target.replaceChildren();
+  const params = new URLSearchParams({view:'script', projectId:project.id});
+  location.replace(`#${params}`);
 }
 
 function settingsPane(name, title, text, body) { return `<section class="set-sec" data-set-pane="${name}" ${name === 'paths' ? '' : 'hidden'}><h3>${title}</h3><p>${text}</p>${body}</section>`; }
@@ -295,6 +294,13 @@ async function selectProject(id) { try { const response = await api(`/api/projec
 function openProjectDialog() { openDialog($('#project-dialog')); }
 document.addEventListener('studio:open-surface', event => {
   if (typeof event.detail === 'string') openSurface(event.detail);
+});
+document.addEventListener('studio:agent-updated', event => {
+  if (event.detail && typeof event.detail === 'object') {
+    state.agent = event.detail;
+    state.agentError = '';
+    updateFrame();
+  }
 });
 document.querySelectorAll('[data-surface]').forEach(button => button.onclick = () => openSurface(button.dataset.surface));
 document.querySelectorAll('[data-close-surface]').forEach(button => button.onclick = closeSurface);
@@ -366,8 +372,9 @@ const expiredAccountLabels = {
 function updateFrame({askCount, needsAttention} = {}) {
   const expired = !!state.sessionExpired;
   const upstream = state.settings?.upstream;
-  const connected = expired ? undefined : (state.settingsError ? undefined : state.agent?.online ?? upstream?.upstream_features_available);
-  const paused = state.agent?.running === false;
+  const connected = expired ? undefined : (state.settingsError ? undefined : state.agentError ? false : (state.agent?.online ?? upstream?.upstream_features_available));
+  const paused = state.agent?.running === false && state.agent?.enabled !== true;
+  const notRunning = state.agent?.running === false && state.agent?.enabled === true;
   const name = upstream?.accountLabel || '策划台';
   account.hidden = false;
   account.dataset.designId = expired ? 'frame-desk-expired' : connected ? 'frame-desk' : 'frame-desk-off';
@@ -375,15 +382,17 @@ function updateFrame({askCount, needsAttention} = {}) {
   const [expiredState, expiredAction] = expiredAccountLabels[expiredPhase] || expiredAccountLabels.idle;
   $('[data-deskstate]').textContent = expired ? expiredState : connected ? '策划台已连上' :
     connected === false ? '没连上' : '无法读取本机记录';
-  $('[data-deskline]').textContent = expired ? expiredAction : connected ? (paused ? '已暂停' : '在等新稿') :
+  $('[data-deskline]').textContent = expired ? expiredAction : connected ? (notRunning ? '后台没在跑' : paused ? '已暂停' : '在等新稿') :
     connected === false ? '点这里重连' : '再试一次';
   $('[data-account]').textContent = name;
   $('.acct .av').textContent = name.slice(0,1);
-  $('[data-agent="stop"]').disabled = expired || paused || !state.operations.some(item => item.op==='agent.stop');
+  $('[data-agent="stop"]').disabled = expired || paused || notRunning || !state.operations.some(item => item.op==='agent.stop');
   const issues = diagnosticGroups(state.diagnostics?.checks || [],state.pieces || []).issues;
   $('#desk-todo').hidden = !(needsAttention ?? (issues.length || state.settingsError ||
     state.musicSettings?.egress?.state !== 'configured'));
   if (Number.isInteger(askCount)) {
+    state.askCountSeq += 1;
+    state.askCountLoaded = true;
     $('#home-count').textContent = askCount;
     $('#home-count').hidden = !askCount;
   }
@@ -422,7 +431,16 @@ async function refreshAccount() {
     state.settingsErrorState = '';
     state.sessionExpired = false;
     expiredPhase = 'idle';
-    if (state.operations.some(item => item.op === 'agent.show')) state.agent = (await run('agent.show')).data;
+    if (state.operations.some(item => item.op === 'agent.show')) {
+      try {
+        state.agent = (await run('agent.show')).data;
+        state.agentError = '';
+      } catch (error) {
+        if (error.state === 'expired' || error.state === 'offline') throw error;
+        state.agent = null;
+        state.agentError = error.message;
+      }
+    }
   } catch (error) {
     state.settingsError = error.message;
     state.settingsErrorState = error.state || 'error';
@@ -466,7 +484,7 @@ async function legacy(route) {
   $('.topbar').hidden = false;
   const {view,projectId} = route;
   if (['files','mend','shots','cut','edit','film','script','board','plan','relay','direct'].includes(view)) {
-    const ptab = ['script','board','plan'].includes(view) ? 'script' : ['direct','relay'].includes(view) ? 'direct' : 'vlog';
+    const ptab = ['script','board','plan','relay'].includes(view) ? 'script' : view === 'direct' ? 'direct' : 'vlog';
     route = projectId ? {view:'piece',piece:projectId,ptab,...(view==='cut'?{step:'cut'}:{})} : {view:'projects'};
   }
   const hash = new URLSearchParams(route).toString();
@@ -555,7 +573,8 @@ window.addEventListener('focus', () => {
 function showFailure(error, retry) {
   if (error.state === 'offline') return offline(error);
   if (error.state === 'expired') return showExpired(retry);
-  statusRegion.innerHTML = stateBlock(error.state || 'error');
+  const options = error.code === 'outside_allowed' && error.told ? {title: error.told} : undefined;
+  statusRegion.innerHTML = stateBlock(error.state || 'error', options);
   const button = statusRegion.querySelector('button');
   if (button) button.onclick = error.state==='denied' ? () => go('settings') : retry;
 }
@@ -589,8 +608,56 @@ function navigate(event) {
     },
   });
 }
+let navigationBound = false;
+function renderProjectsErrorBanner() {
+  const main = document.querySelector('.main');
+  if (!main) return;
+  let banner = $('#projects-error-banner');
+  if (!state.projectsError) {
+    if (banner) {
+      banner.hidden = true;
+      banner.replaceChildren();
+    }
+    return;
+  }
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'projects-error-banner';
+    banner.className = 'ty-body';
+    banner.setAttribute('role', 'alert');
+    banner.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px;padding:10px 14px;border:1px solid var(--warn);border-radius:var(--r-md);background:var(--panel);';
+    const anchor = $('#desk-status');
+    main.insertBefore(banner, anchor || main.firstChild);
+  }
+  banner.hidden = false;
+  banner.innerHTML = '<span>作品清单没读到，原来的文件没有动。别的照常能用</span><button type="button" class="btn" data-retry-projects>再试一次</button>';
+  banner.querySelector('[data-retry-projects]').onclick = () => bootstrap();
+}
+
 function bindNavigation() {
   for (const button of nav) button.onclick = () => go(button.dataset.nav);
+}
+
+function scheduleIdleAskCount() {
+  if (state.askCountLoaded || state.sessionExpired || routeFromLocation().view === 'home') return;
+  if (!state.operations.some(item => item.op === 'status')) return;
+  const defer = typeof window.requestIdleCallback === 'function'
+    ? fn => window.requestIdleCallback(fn)
+    : fn => setTimeout(fn, 0);
+  defer(async () => {
+    if (state.askCountLoaded || state.sessionExpired || routeFromLocation().view === 'home') return;
+    if (!state.operations.some(item => item.op === 'status')) return;
+    const seq = state.askCountSeq;
+    try {
+      const response = await run('status');
+      if (seq !== state.askCountSeq || state.askCountLoaded || state.sessionExpired) return;
+      if (Number.isInteger(response?.data?.askCount)) {
+        updateFrame({askCount: response.data.askCount});
+      }
+    } catch {
+      // Leave badge untouched if idle status read fails; never show a fake 0.
+    }
+  });
 }
 
 async function bootstrap() {
@@ -603,10 +670,15 @@ async function bootstrap() {
     if (!Array.isArray(session.projects)) throw new Error();
     state.csrf = session.csrfToken;
     state.projects = session.projects;
+    state.projectsError = session.projectsError || null;
     state.operations = catalog.operations;
+    renderProjectsErrorBanner();
     recover();
-    bindNavigation();
-    window.addEventListener('hashchange',navigate,true);
+    if (!navigationBound) {
+      navigationBound = true;
+      bindNavigation();
+      window.addEventListener('hashchange',navigate,true);
+    }
     const results = await Promise.allSettled([refreshAccount(),api('/api/diagnostics'),
       api('/api/settings/analysis-budget'),api('/api/setup/state'),api('/api/upstream/tasks'),
       api('/api/review/music-settings')]);
@@ -622,6 +694,7 @@ async function bootstrap() {
     updateFrame();
     stopLoading();
     navigate();
+    scheduleIdleAskCount();
   } catch (error) {
     stopLoading();
     showFailure(error, bootstrap);

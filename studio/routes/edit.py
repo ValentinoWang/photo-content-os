@@ -6,12 +6,16 @@ from importlib.util import find_spec
 import logging
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import quote
 
 from studio._project_paths import ProjectStoreError
 from studio.constants import STATIC_ROOT
 from studio.desk.registry import Registry
+from studio.direct.handoff_contract import bound_identity
+from studio.roughcut.constants import FILM_MEDIA_URL_PREFIX
 from studio.roughcut.film_store import (
     FilmStoreError,
+    film_media_map,
     list_films,
     receive_film,
     show_film,
@@ -22,9 +26,6 @@ logger = logging.getLogger(__name__)
 _SLOTS = (
     ("film", "checks", "film-checks"),
     ("film", "bar", "film-submit"),
-    ("shots", "asks", "shots-asks"),
-    ("cut", "music", "cut-music"),
-    ("edit", "editor", "edit-editor"),
 )
 
 _EXTENSIONS = (
@@ -33,6 +34,7 @@ _EXTENSIONS = (
     "studio.roughcut.export_ticket",
     "studio.roughcut.refine_session",
     "studio.roughcut.film_submit",
+    "studio.roughcut.film_drive",
 )
 
 
@@ -90,54 +92,12 @@ def _resolve_local_ref(app: Any, project_id: str, raw_ref: str, *, field_label: 
     except FileNotFoundError as exc:
         raise FilmStoreError(422, "film_invalid", f"没找到对应的{field_label}") from exc
     except PermissionError as exc:
-        raise FilmStoreError(403, "denied", f"{field_label}所在的文件夹不让读") from exc
+        raise FilmStoreError(403, "folder_denied", f"{field_label}所在的文件夹不让读") from exc
     except OSError as exc:
         raise FilmStoreError(422, "film_invalid", f"{field_label}读不到，请重新选择") from exc
     if not any(resolved.is_relative_to(root) for root in roots):
-        raise FilmStoreError(403, "denied", f"{field_label}不在允许读取的目录里")
+        raise FilmStoreError(403, "outside_allowed", f"{field_label}不在允许读取的目录里")
     return resolved
-
-
-def _bound_identity(app: Any, project_id: str) -> tuple[dict[str, Any] | None, str]:
-    """Resolve optional handoff identity, distinguishing absent vs unreadable records."""
-    from studio.direct.handoff_contract import (
-        has_delivered_record,
-        read_delivered_handoff,
-        read_handoff,
-    )
-
-    try:
-        delivered = read_delivered_handoff(app.store, project_id, device_id=None)
-    except (ProjectStoreError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-        logger.warning("edit.handoff_identity_read_failed error=%s", type(exc).__name__)
-        return None, "binding_unreadable"
-
-    if isinstance(delivered, Mapping):
-        identity = delivered.get("identity")
-        if isinstance(identity, Mapping) and identity.get("jobId"):
-            return dict(identity), "bound_identity"
-
-    try:
-        has_record = has_delivered_record(app.store, project_id, device_id=None)
-    except (ProjectStoreError, OSError, ValueError, TypeError, KeyError) as exc:
-        logger.warning("edit.handoff_record_check_failed error=%s", type(exc).__name__)
-        return None, "binding_unreadable"
-
-    if has_record:
-        logger.warning("edit.handoff_binding_unreadable")
-        return None, "binding_unreadable"
-
-    try:
-        legacy = read_handoff(app.store, project_id)
-    except (ProjectStoreError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-        logger.warning("edit.handoff_legacy_read_failed error=%s", type(exc).__name__)
-        return None, "binding_unreadable"
-
-    if isinstance(legacy, Mapping):
-        identity = legacy.get("identity")
-        if isinstance(identity, Mapping) and identity.get("jobId"):
-            return dict(identity), "bound_identity"
-    return None, "local_only"
 
 
 def _project_meta(app: Any, project: dict[str, Any]) -> dict[str, Any]:
@@ -170,8 +130,42 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]):
         project = app.store.get_project(project_id)
         base_dir = Path(app.store.state_dir)
         if op == "film.list":
+            from studio.roughcut.export_ticket import resume_exports
+            export_report = resume_exports(app, project_id=project_id, synchronous=False, refresh_origin=False)
             data = list_films(base_dir, project_id=project_id)
+            data.setdefault("finalVersionId", None)
+            media_flags = film_media_map(base_dir, project_id=project_id)
+            encoded_pid = quote(project_id, safe="")
+            for row in data["versions"]:
+                vid = row.get("versionId")
+                has_video = bool(media_flags.get(vid, False))
+                encoded_vid = quote(str(vid), safe="") if vid else ""
+                row["mediaSrc"] = (
+                    f"{FILM_MEDIA_URL_PREFIX}/{encoded_pid}/media/film/{encoded_vid}"
+                    if has_video and encoded_vid else None
+                )
+                row["posterSrc"] = (
+                    f"{FILM_MEDIA_URL_PREFIX}/{encoded_pid}/media/filmposter/{encoded_vid}"
+                    if has_video and encoded_vid else None
+                )
+            try:
+                from studio.roughcut.film_submit import deliver_state
+                data["deliver"] = deliver_state(app, project_id)
+            except Exception as exc:
+                logger.warning("edit.deliver_state_unreadable error=%s", type(exc).__name__)
+                data["deliver"] = {
+                    "available": False,
+                    "state": "failed",
+                    "versionId": None,
+                    "at": None,
+                    "message": "交回状态没读到，稍后再看",
+                }
+            data["registering"] = int(export_report.get("registering", 0))
+            if export_report.get("unreadable"):
+                data["exportUnreadableCount"] = len(export_report["unreadable"])
             data.update(_project_meta(app, project))
+            from studio.roughcut.desk_steps import desk_steps
+            data["desk"] = desk_steps(app, project)
             return 200, {"ok": True, "data": data}
         if op == "film.show":
             data = show_film(base_dir, project_id=project_id, version_id=value["versionId"])
@@ -187,7 +181,9 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]):
             if value.get("planRef")
             else None
         )
-        identity, binding_mode = _bound_identity(app, project_id)
+        identity, binding_mode = bound_identity(app, project_id)
+        if binding_mode == "binding_unreadable":
+            logger.warning("edit.handoff_binding_unreadable")
         data = receive_film(
             base_dir,
             project_id=project_id,
@@ -208,7 +204,7 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]):
         status = {"project_not_found": 404, "project_id_invalid": 422}.get(exc.code, 503)
         return _failure(status, exc.code, "没找到这个作品，请回到项目列表重试")
     except PermissionError:
-        return _failure(403, "denied", "成片目录不让读，请检查文件夹权限")
+        return _failure(403, "folder_denied", "成片目录不让读，请检查文件夹权限")
     except (OSError, ValueError, KeyError, TypeError):
         return _failure(503, "films_unreadable", "成片没读到，文件还在作品里")
 

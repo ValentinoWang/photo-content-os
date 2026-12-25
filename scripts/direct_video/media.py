@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -36,6 +37,32 @@ class OutputCheckError(RenderError):
     def __init__(self, checks: dict):
         super().__init__('output_check_failed', 'Output checks failed')
         self.checks = checks
+
+
+def _checks_ok(checks: dict, *, narrated: bool) -> bool:
+    if checks.get('playable') != 'pass' or checks.get('frameCount') != 'pass' or checks.get('blackFrames') != 'pass':
+        return False
+    if not narrated:
+        return True
+    offset = checks.get('avOffsetSeconds')
+    return (
+        isinstance(offset, (int, float))
+        and not isinstance(offset, bool)
+        and math.isfinite(offset)
+        and offset <= .1
+    )
+
+
+def _has_audio_track(path: Path) -> bool:
+    from edit_backends.editors.kdenlive_render import probe_media
+    try:
+        metadata = probe_media(path)
+    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+        return False
+    streams = metadata.get('streams') if isinstance(metadata, dict) else None
+    if not isinstance(streams, list):
+        return False
+    return sum(1 for s in streams if isinstance(s, dict) and s.get('codec_type') == 'audio') == 1
 
 
 def atomic_bytes(path: Path, data: bytes) -> None:
@@ -207,12 +234,17 @@ class LocalMedia:
         frames = root / 'cache' / sid / sid / 'frames'
         if any(not (frames / f'frame-{index:06d}.png').is_file() for index in range(count)):
             raise FileNotFoundError('clip_frames_unavailable')
+        job_path = root / 'job.json'
+        job = json.loads(job_path.read_text(encoding='utf-8')) if job_path.is_file() else {}
+        width = job.get('width', 1080)
+        height = job.get('height', 1920)
+        scale = '640:360' if width > height else '360:640'
         target = root / 'clips' / (sid + '.mp4')
         target.parent.mkdir(parents=True, exist_ok=True)
         pending = target.with_suffix('.pending.mp4')
         try:
             run_ffmpeg(['-framerate', str(FPS), '-start_number', '0', '-i', str(frames / 'frame-%06d.png'),
-                        '-frames:v', str(count), '-vf', 'scale=360:640', '-an', '-c:v', 'libx264',
+                        '-frames:v', str(count), '-vf', f'scale={scale}', '-an', '-c:v', 'libx264',
                         '-threads', '1', '-crf', '28', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(pending)])
             pending.replace(target)
         finally:
@@ -244,7 +276,7 @@ class LocalMedia:
             from video_tools.video_candidate import check_direct_output
             checks = check_direct_output(pending, frames=frames, fps=FPS, narrated=True,
                                          diagnostic=root / 'checks' / 'output.json')
-            if checks['playable'] != 'pass' or checks['frameCount'] != 'pass' or checks['blackFrames'] != 'pass' or checks['avOffsetSeconds'] > .1:
+            if not _checks_ok(checks, narrated=True):
                 raise OutputCheckError(checks)
             pending.replace(root / 'output.mp4')
             return {'durationSeconds': frames / FPS, 'frames': frames, 'checks': checks}
@@ -318,13 +350,20 @@ class LocalMedia:
                             '-crf', '18', '-pix_fmt', 'yuv420p', str(segments / (sid + '.pending.mp4'))])
                 (segments / (sid + '.pending.mp4')).replace(segments / (sid + '.mp4'))
             atomic_bytes(segments / 'concat.txt', concat_schedule(value['shots'], FPS).encode())
+            duration = frames / FPS
             run_ffmpeg(['-f', 'concat', '-safe', '1', '-i', str(segments / 'concat.txt'),
-                        '-map', '0:v:0', '-an', '-c:v', 'copy', '-movflags', '+faststart', str(pending)])
+                        '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+                        '-filter_complex', f'[1:a]atrim=duration={duration:.9f},asetpts=PTS-STARTPTS[audio]',
+                        '-map', '0:v:0', '-map', '[audio]', '-c:v', 'copy',
+                        '-c:a', 'aac', '-b:a', '128k', '-threads', '1',
+                        '-map_metadata', '-1', '-movflags', '+faststart', str(pending)])
         from video_tools.video_candidate import check_direct_output
         checks = check_direct_output(pending, frames=frames, fps=FPS, narrated=narrated,
                                      diagnostic=root / 'checks' / 'output.json')
-        if checks['playable'] != 'pass' or checks['frameCount'] != 'pass' or checks['blackFrames'] != 'pass' or (narrated and checks['avOffsetSeconds'] > .1):
+        if not _checks_ok(checks, narrated=narrated):
             raise OutputCheckError(checks)
+        if not narrated and not _has_audio_track(pending):
+            raise OutputCheckError({**checks, 'playable': 'fail', 'audioTrack': 'fail'})
         pending.replace(root / 'output.mp4')
         return {'durationSeconds': frames / FPS, 'frames': frames, 'checks': checks}
 

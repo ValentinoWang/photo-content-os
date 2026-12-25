@@ -123,6 +123,21 @@ class P5LocalPromptRegressionTests(unittest.TestCase):
         self.assertEqual(error, "本机 AI 生成失败，请检查配置后重试。")
         self.assertNotIn("/private/secret", error)
 
+    def test_four_naming_prompts_share_four_part_syntax_without_status_in_names(self):
+        prompt_names = (
+            "file-rename-prompt.md",
+            "batch-rename-plan-prompt.md",
+            "clip-content-prompts.md",
+            "icloud-asset-delivery-prompt.md",
+        )
+        forbidden_name_statuses = ("_待防抖", "_待修复", "_模糊待选", "_未修", "_已修")
+        for name in prompt_names:
+            text = (SCRIPTS / "prompt-templates" / name).read_text(encoding="utf-8")
+            self.assertIn("日期_地点或活动_画面_序号", text, name)
+            self.assertIn("标签", text, name)
+            for bad in forbidden_name_statuses:
+                self.assertNotIn(bad, text, f"{name} must not prescribe filename status {bad}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -489,7 +489,7 @@ def test_footage_bindings_registry_and_cli(tmp_path, monkeypatch, capsys):
     ts.save_target("ask-batch-1", _ask_target(), state_dir=told_dir)
 
     registry = Registry()
-    footage.register(registry, bindings=ts.footage_bindings())
+    footage.register(registry)
 
     s, body = registry.dispatch(ctx, "footage.tell", {
         "scope": "ask", "targetRef": "ask-batch-1", "text": "1 是隧道口，其余都对", "revision": 3,
@@ -558,3 +558,77 @@ def test_footage_bindings_registry_and_cli(tmp_path, monkeypatch, capsys):
     out2 = json.loads(capsys.readouterr().out)
     assert out2["ok"] is True and out2["applied"]["revision"] == 4
     assert ts.load_target("cli-ask", state_dir=cli_dir)["fields"]["1"]["value"] == "隧道口"
+
+
+def test_one_scope_from_question_answers_and_undoes(tmp_path, monkeypatch):
+    """F41: opening scope='one' from a '说几句' question supports tell/apply/undo."""
+    from scripts.intake import inbox_desk
+    from tests.test_inbox_desk_api import _write_148_fixture
+
+    media_root = tmp_path / "media"
+    media_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("LOCAL_MEDIA_ROOT", str(media_root))
+    scan_id, plan_id, _ = _write_148_fixture(media_root)
+
+    state = tmp_path / "desk"
+    session = issue_session(state, "http://127.0.0.1:8765")
+    app = SimpleNamespace(state_dir=state, store=None, asset_index_path=None)
+    ctx = SimpleNamespace(app=app, headers={}, approval_session=lambda: session)
+
+    desk0 = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    name_q = next(q for q in desk0["questions"] if q["kind"] == "name")
+    qid = name_q["id"]
+    aid = name_q["assetIds"][0]
+    target_ref = f"{plan_id}/{aid}"
+
+    # 1) _told_target recognizes question asset instead of raising 404 target_missing.
+    heard = ts.hear_sentence("one", target_ref, "是隧道口，加上逆光", ctx=ctx)
+    assert heard["modelCalls"] == 0
+    fmap = {f["key"]: f["to"] for f in heard["fields"]}
+    assert fmap["what"] == "隧道口"
+
+    # 2) Applying what answers the name question via _answer_op, and tags go into name plan.
+    applied = ts.apply_sentence(
+        "one",
+        target_ref,
+        [
+            {"key": "what", "to": "隧道口", "by": "human"},
+            {"key": "tags", "to": ["山路", "逆光"], "by": "human"},
+        ],
+        expected_revision=desk0["revision"],
+        ctx=ctx,
+    )
+    assert applied["undoToken"]
+    desk1 = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    q1 = next(q for q in desk1["questions"] if q["id"] == qid)
+    assert q1["answer"] == "隧道口"
+    assert q1["answeredBy"] == "human"
+    plan1 = naming.load_name_plan(plan_id)
+    assert (plan1.get("manual") or {}).get(aid, {}).get("tags") == ["山路", "逆光"]
+
+    # 3) Undo reverts both the question answer and the manual plan edit.
+    undone = ts.undo_sentence(applied["undoToken"], ctx=ctx)
+    assert undone["revision"] > desk1["revision"]
+    desk2 = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    q2 = next(q for q in desk2["questions"] if q["id"] == qid)
+    assert q2["answer"] is None
+    plan2 = naming.load_name_plan(plan_id)
+    assert (plan2.get("manual") or {}).get(aid, {}).get("tags") != ["山路", "逆光"]
+
+    # 4) Updating only place/tags does NOT falsely answer the name question.
+    applied_other = ts.apply_sentence(
+        "one",
+        target_ref,
+        [{"key": "place", "to": "隧道外", "by": "human"}],
+        expected_revision=desk2["revision"],
+        ctx=ctx,
+    )
+    desk3 = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    q3 = next(q for q in desk3["questions"] if q["id"] == qid)
+    assert q3["answer"] is None
+    plan3 = naming.load_name_plan(plan_id)
+    assert (plan3.get("manual") or {}).get(aid, {}).get("place") == "隧道外"
+    ts.undo_sentence(applied_other["undoToken"], ctx=ctx)
+    plan4 = naming.load_name_plan(plan_id)
+    assert (plan4.get("manual") or {}).get(aid, {}).get("place") != "隧道外"
+

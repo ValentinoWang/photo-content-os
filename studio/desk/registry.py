@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+import json
 import logging
 import re
 from typing import Any, Callable
@@ -14,6 +15,18 @@ Result = tuple[int, dict[str, Any]]
 Handler = Callable[[Any, str, dict], Result]
 RUN_PATH = "/api/desk/run/{op}"
 CATALOG_PATH = "/api/desk/catalog"
+
+
+# Most operations share the same few response shapes. Checking every copy again
+# made each start about half a second slower, so equal schemas are checked once.
+_checked_schemas: set[str] = set()
+
+
+def _check_schema(schema: dict) -> None:
+    key = json.dumps(schema, sort_keys=True, ensure_ascii=False)
+    if key not in _checked_schemas:
+        Draft202012Validator.check_schema(schema)
+        _checked_schemas.add(key)
 
 
 def _failure(status: int, code: str, message: str) -> Result:
@@ -54,7 +67,7 @@ class Registry:
         for schema in (command["parameters"], *responses.values()):
             if not isinstance(schema, dict):
                 raise ValueError("操作格式无效")
-            Draft202012Validator.check_schema(schema)
+            _check_schema(schema)
         quote_fn = getattr(handler, "quote", None)
         if quote_fn is not None and not callable(quote_fn):
             raise ValueError("报价函数无效")
@@ -66,6 +79,9 @@ class Registry:
         if legacy:
             self._legacy[legacy] = op
         return 200, {"ok": True}
+
+    def operation_count(self) -> int:
+        return len(self._commands)
 
     def catalog(self) -> dict:
         return {"ok": True, "operations": [deepcopy(c.spec) for c in self._commands.values()]}

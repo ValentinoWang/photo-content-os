@@ -575,16 +575,49 @@ def test_music_list_distinguishes_unreadable_and_denied_from_empty():
     assert exc_unreadable.value.status == 503
     assert exc_unreadable.value.code == 'music_unreadable'
 
-    denied_app = _fake_music_app(music_error=PermissionError('denied'))
+    denied_app = _fake_music_app(
+        music_error=PermissionError('denied'),
+        projects={'p1': {'id': 'p1', 'title': '测试作品', 'revision': 1}},
+    )
     with pytest.raises(DeskError) as exc_denied:
         music_list(denied_app)
     assert exc_denied.value.status == 403
-    assert exc_denied.value.code == 'denied'
+    assert exc_denied.value.code == 'folder_denied'
+
+    from studio.settings.music_picker import choose_track
+    with pytest.raises(DeskError) as exc_choose_denied:
+        choose_track(
+            denied_app,
+            return_to={'screen': 'cut', 'projectId': 'p1'},
+            track_id='a' * 64,
+        )
+    assert exc_choose_denied.value.status == 403
+    assert exc_choose_denied.value.code == 'folder_denied'
 
     unreadable_settings_app = _fake_music_app(tracks=[], egress_state='raise')
     listed = music_list(unreadable_settings_app)
     assert listed['tracks'] == []
     assert listed['settings']['egress']['state'] == 'unreadable'
+
+
+def test_music_picker_project_permission_error_returns_folder_denied():
+    from studio.desk.sessions import DeskError
+    from studio.settings.music_picker import choose_track
+
+    app = _fake_music_app(tracks=[])
+
+    def _deny_project(_project_id):
+        raise PermissionError('project folder denied')
+
+    app.store.get_project = _deny_project
+    with pytest.raises(DeskError) as exc_info:
+        choose_track(
+            app,
+            return_to={'screen': 'cut', 'projectId': 'p1'},
+            track_id='a' * 64,
+        )
+    assert exc_info.value.status == 403
+    assert exc_info.value.code == 'folder_denied'
 
 
 def test_music_page_module_has_required_blocks_and_picker_contract():
@@ -602,7 +635,8 @@ def test_music_page_module_has_required_blocks_and_picker_contract():
         assert f'data-design-id="{block}"' in text, block
     assert 'export function chooseTrack' in text
     assert 'mountBeatMap' in text
-    assert 'waveHeights' in text
+    assert 'waveHeights' not in text
+    assert 'mus-ic' in text
     assert '不选了，回去' in text
     assert '给《' in text
     assert '@media (hover:hover)' in text

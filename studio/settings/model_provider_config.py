@@ -596,8 +596,6 @@ def _safe_store_path(work_dir: Path, filename: object) -> Path:
         resolved.relative_to(work_dir)
     except (OSError, ValueError) as exc:
         raise ConfigStorageError("path_outside_workdir", "configuration file must stay inside the work directory") from exc
-    if candidate.exists() and candidate.is_dir():
-        raise ConfigStorageError("path_invalid", "configuration path is not a file")
     return candidate
 
 

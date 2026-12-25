@@ -98,7 +98,7 @@ _REF_TYPE_MAP = {
 }
 _BATCH_NOISE_TAIL = r"(?:那批|这批|那本|这本|那天拍的|那天|的)?"
 _TAG_SPLIT_RE = re.compile(r"[、/]+|\s+")
-_SAFE_TARGET_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+_SAFE_TARGET_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}(?:/[A-Za-z0-9_.:-]{1,128})?$")
 
 
 def normalize_scope(scope: str) -> str:
@@ -142,8 +142,9 @@ def _clean(value: str) -> str:
 
 def _norm_date(value: str, default_month: int | None = None) -> str:
     cleaned = _clean(value)
-    if _ISO_DATE_RE.match(cleaned):
-        return cleaned
+    cleaned_no_tail = re.sub(r"\s*拍的?$", "", cleaned).strip()
+    if _ISO_DATE_RE.match(cleaned_no_tail):
+        return cleaned_no_tail
     match = _CN_DATE_VAL_RE.match(cleaned)
     if not match:
         return cleaned
@@ -358,6 +359,43 @@ def save_target(
     return deepcopy(record)
 
 
+def _desk_has_state(plan_id: str) -> bool:
+    if not _HEX64_RE.fullmatch(plan_id):
+        return False
+    from media_ops.scan_media_manifest import staging_root
+    return (staging_root() / f"desk-state-{plan_id}.json").is_file()
+
+
+def _try_load_desk_target(ref: str, canonical_scope: str, ctx: Any) -> dict[str, Any] | None:
+    """Resolve ask/put/one targets from the live inbox desk, and library/* tags from the index."""
+    from types import SimpleNamespace
+    if canonical_scope == "tags" and ref.startswith("library/"):
+        asset_id = ref.split("/", 1)[1].strip()
+        if not asset_id:
+            return None
+        app = getattr(ctx, "app", None)
+        if app is None:
+            return None
+        try:
+            from scripts.intake import tag_categories
+        except ImportError:
+            from intake import tag_categories  # type: ignore
+        return tag_categories._told_target_for_asset(app, asset_id)
+    if canonical_scope not in ("ask", "put", "one"):
+        return None
+    base_plan_id = ref.split("/", 1)[0]
+    if not _HEX64_RE.fullmatch(base_plan_id):
+        return None
+    app = getattr(ctx, "app", None)
+    use_desk = (app is not None) or ("/" in ref) or _desk_has_state(base_plan_id)
+    if not use_desk:
+        return None
+    if app is None:
+        app = SimpleNamespace(store=None, asset_index_path=None)
+    from intake import inbox_desk
+    return inbox_desk._told_target(app, canonical_scope, ref)
+
+
 def load_target(
     target_ref: str,
     *,
@@ -367,15 +405,21 @@ def load_target(
 ) -> dict[str, Any] | None:
     """Read target state without writing anything."""
     ref = _validate_target_ref(target_ref)
+    canonical = normalize_scope(scope)
+    if canonical == "tags" and ref.startswith("library/"):
+        return _try_load_desk_target(ref, canonical, ctx)
     root = _store_root(state_dir, ctx)
     saved = _read_json(_target_path(root, ref))
     if saved is not None:
         return saved
+    desk_target = _try_load_desk_target(ref, canonical, ctx)
+    if desk_target is not None:
+        return desk_target
     name_path = _name_plan_path(ref)
     if name_path is not None:
         plan = _read_json(name_path)
         if plan is not None:
-            return _adapt_name_plan(ref, plan, normalize_scope(scope))
+            return _adapt_name_plan(ref, plan, canonical)
     return None
 
 
@@ -1136,17 +1180,34 @@ def apply_sentence(
     root = _store_root(state_dir, ctx)
     target_path = _target_path(root, ref)
     with _locked(target_path):
-        saved = _read_json(target_path)
+        saved = None
         linked_plan_id: str | None = None
         linked_snapshot: dict[str, Any] | None = None
+        desk_backed = False
+        library_asset_id: str | None = None
+        if canonical == "tags" and ref.startswith("library/"):
+            desk_target = _try_load_desk_target(ref, canonical, ctx)
+            if desk_target is not None:
+                saved = desk_target
+                library_asset_id = str(desk_target.get("_libraryAssetId") or ref.split("/", 1)[1])
+        else:
+            saved = _read_json(target_path)
         if saved is None:
-            name_path = _name_plan_path(ref)
-            if name_path is not None:
-                raw_name_plan = _read_json(name_path)
-                if raw_name_plan is not None:
-                    linked_plan_id = ref
-                    linked_snapshot = deepcopy(raw_name_plan)
-                    saved = _adapt_name_plan(ref, raw_name_plan, canonical)
+            desk_target = _try_load_desk_target(ref, canonical, ctx)
+            if desk_target is not None:
+                saved = desk_target
+                if library_asset_id is None and desk_target.get("_libraryAssetId"):
+                    library_asset_id = str(desk_target["_libraryAssetId"])
+                else:
+                    desk_backed = True
+            else:
+                name_path = _name_plan_path(ref)
+                if name_path is not None:
+                    raw_name_plan = _read_json(name_path)
+                    if raw_name_plan is not None:
+                        linked_plan_id = ref
+                        linked_snapshot = deepcopy(raw_name_plan)
+                        saved = _adapt_name_plan(ref, raw_name_plan, canonical)
         if saved is None:
             raise DeskError(404, "target_missing", "没找到要修改的这一批，请刷新再试。")
 
@@ -1238,9 +1299,33 @@ def apply_sentence(
             "applied": applied,
             "linkedPlanId": linked_plan_id,
             "linkedBefore": linked_snapshot,
+            "deskBacked": desk_backed,
+            "deskUndo": None,
+            "libraryAssetId": library_asset_id,
+            "libraryUndo": None,
             "undone": False,
         }
-        if linked_plan_id is not None:
+        if library_asset_id is not None:
+            try:
+                from scripts.intake import tag_categories
+            except ImportError:
+                from intake import tag_categories  # type: ignore
+            app = getattr(ctx, "app", None)
+            after_revision, lib_undo = tag_categories._apply_told_tags(
+                app, library_asset_id, applied, expected_revision=before_revision
+            )
+            result["revision"] = after_revision
+            undo_record["afterRevision"] = after_revision
+            undo_record["libraryUndo"] = lib_undo
+        elif desk_backed:
+            from types import SimpleNamespace
+            from intake import inbox_desk
+            app = getattr(ctx, "app", None) or SimpleNamespace(store=None, asset_index_path=None)
+            after_revision, desk_undo = inbox_desk._apply_told_fields(app, canonical, ref, applied)
+            result["revision"] = after_revision
+            undo_record["afterRevision"] = after_revision
+            undo_record["deskUndo"] = desk_undo
+        elif linked_plan_id is not None:
             linked_rev = _apply_to_linked_name_plan(
                 linked_plan_id, canonical, applied, expected_revision=before_revision, ctx=ctx
             )
@@ -1249,7 +1334,7 @@ def apply_sentence(
                 result["revision"] = after_revision
                 undo_record["afterRevision"] = after_revision
         write_json_atomic(_undo_path(root, undo_token), undo_record, random_temp=True, fsync=True, allow_nan=False)
-        if linked_plan_id is None:
+        if not desk_backed and linked_plan_id is None and library_asset_id is None:
             write_json_atomic(target_path, saved, random_temp=True, fsync=True, allow_nan=False)
         return result
 
@@ -1274,6 +1359,44 @@ def undo_sentence(
             raise DeskError(404, "undo_not_found", "找不到这次修改的撤回记录。")
         if record.get("undone"):
             raise DeskError(409, "undo_used", "这次修改已经撤回过了。")
+        if record.get("libraryAssetId") and isinstance(record.get("libraryUndo"), dict):
+            try:
+                from scripts.intake import tag_categories
+            except ImportError:
+                from intake import tag_categories  # type: ignore
+            app = getattr(ctx, "app", None)
+            restored_rev = tag_categories._restore_tags_snapshot(
+                app, record["libraryUndo"], expected_revision=record.get("afterRevision")
+            )
+            record["undone"] = True
+            write_json_atomic(upath, record, random_temp=True, fsync=True, allow_nan=False)
+            return {
+                "scope": record["scope"],
+                "targetRef": ref,
+                "undone": [
+                    {"key": item["key"], "name": item.get("name", item["key"]), "from": item["to"], "to": item["from"]}
+                    for item in record["applied"]
+                ],
+                "revision": restored_rev,
+                "undoToken": undo_token,
+            }
+        if record.get("deskBacked") and isinstance(record.get("deskUndo"), dict):
+            from types import SimpleNamespace
+            from intake import inbox_desk
+            app = getattr(ctx, "app", None) or SimpleNamespace(store=None, asset_index_path=None)
+            restored_rev = inbox_desk._restore_told_fields(app, record["deskUndo"])
+            record["undone"] = True
+            write_json_atomic(upath, record, random_temp=True, fsync=True, allow_nan=False)
+            return {
+                "scope": record["scope"],
+                "targetRef": ref,
+                "undone": [
+                    {"key": item["key"], "name": item.get("name", item["key"]), "from": item["to"], "to": item["from"]}
+                    for item in record["applied"]
+                ],
+                "revision": restored_rev,
+                "undoToken": undo_token,
+            }
         linked_plan_id = record.get("linkedPlanId")
         if linked_plan_id is not None:
             name_path = _name_plan_path(linked_plan_id)
@@ -1339,10 +1462,64 @@ def _handle_op(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str,
         return 503, {"ok": False, "error": {"code": "tell_unavailable", "message": "暂时没读懂这句话，原来的内容没有动。"}}
 
 
+def _quote_tell(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
+    if not value.get("allowModel"):
+        return None
+    from types import SimpleNamespace
+    from scripts.media import stable_json_hash
+
+    sd = getattr(getattr(app, "store", None), "state_dir", None)
+    if sd is None:
+        sd = getattr(app, "state_dir", None)
+    told_dir = (Path(sd) / "told_sentence") if sd is not None else None
+    try:
+        preview = hear_sentence(
+            value["scope"],
+            value["targetRef"],
+            value["text"],
+            revision=value.get("revision"),
+            allow_model=False,
+            state_dir=told_dir,
+            ctx=SimpleNamespace(app=app),
+        )
+    except DeskError:
+        return None
+    if not preview.get("needsModel"):
+        return None
+    model = getattr(app, "footage_text_model", None)
+    if model is None:
+        return None
+    via = getattr(model, "via", None) or getattr(model, "label", None) or getattr(model, "name", None) or "文字模型"
+    raw_cap = getattr(model, "cap", None)
+    cap = raw_cap if isinstance(raw_cap, (int, float)) and not isinstance(raw_cap, bool) and raw_cap > 0 else None
+    return {
+        "calls": 1,
+        "cap": cap,
+        "via": str(via),
+        "targets": [value["scope"], value["targetRef"]],
+        "digest": stable_json_hash([
+            "footage.tell",
+            value["scope"],
+            value["targetRef"],
+            value["text"],
+            preview.get("leftover") or [],
+            preview.get("revision"),
+        ]),
+        "revision": preview.get("revision", 0),
+    }
+
+
+def _handle_tell(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    return _handle_op(ctx, op, value)
+
+
+_handle_tell.quote = _quote_tell
+
+
 def footage_bindings():
     """Yield (spec, handler) pairs for footage.tell, footage.tell.apply, and footage.tell.undo."""
     text = {"type": "string", "minLength": 1, "maxLength": 2000}
-    target_ref = {"type": "string", "minLength": 1, "maxLength": 128}
+    target_ref = {"type": "string", "minLength": 1, "maxLength": 256}
     scope = {"type": "string", "enum": ["ask", "put", "one", "tags", "days", "dates", "batch", "item"]}
     integer = {"type": "integer", "minimum": 0}
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
@@ -1358,7 +1535,7 @@ def footage_bindings():
     tell_spec = {
         "op": "footage.tell",
         "authorization": "agent",
-        "cost": False,
+        "cost": True,
         "stoppable": False,
         "resumable": False,
         "parameters": {
@@ -1374,7 +1551,7 @@ def footage_bindings():
                 "key": {"type": "string", "maxLength": 128},
             },
         },
-        "responses": {"200": success("fields", "unheard", "revision", "needsModel", "leftover"), **error_codes},
+        "responses": {"200": success("fields", "unheard", "revision", "needsModel", "leftover"), "428": failure, **error_codes},
     }
     apply_field = {
         "type": "object",
@@ -1425,7 +1602,7 @@ def footage_bindings():
         },
         "responses": {"200": success("undone", "revision"), **error_codes},
     }
-    yield tell_spec, _handle_op
+    yield tell_spec, _handle_tell
     yield apply_spec, _handle_op
     yield undo_spec, _handle_op
 

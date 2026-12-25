@@ -677,7 +677,7 @@ def _window_sample_times(start_ms, end_ms, fps):
     adj_times = [min(max(start_sec, middle + (pos - 1) * step_frame), last_safe) for pos in range(3)]
     uniform_count = LONG_VIDEO_SHEET_CELLS - 3
     if span > 0:
-        uniform = [start_sec + (i + 0.5) * (span / uniform_count) for i in range(uniform_count)]
+        uniform = [min(start_sec + (i + 0.5) * (span / uniform_count), last_safe) for i in range(uniform_count)]
     else:
         uniform = [start_sec] * uniform_count
     tagged = [(t, False) for t in uniform] + [(t, True) for t in adj_times]
@@ -738,11 +738,20 @@ def _preview_sheet(row, sections):
     return sheets, motion
 
 
+def _verify_source_sha256(row):
+    from studio.desk.sessions import DeskError
+
+    try:
+        digest = file_sha256(Path(row["absolute_path"]))
+    except OSError as exc:
+        raise DeskError(409, "stale_batch", "原片有变化，请重新读取。") from exc
+    if digest != row["sha256"]:
+        raise DeskError(409, "stale_batch", "原片有变化，请重新读取。")
+
+
 def _review_payload(unit, note, *, window_slice=None, is_partial=False, part_index=0, part_count=1):
     row = unit["row"]
-    if file_sha256(Path(row["absolute_path"])) != row["sha256"]:
-        from studio.desk.sessions import DeskError
-        raise DeskError(409, "stale_batch", "原片有变化，请重新读取。")
+    _verify_source_sha256(row)
     if row["media_type"] == "image":
         sheets, motion = _preview_sheet(row, None)
         return dict(assetId=row["assetId"], image=sheets[0], images=sheets, note=note,
@@ -851,6 +860,46 @@ def _progress_error(message=REVIEW_PROGRESS_CORRUPTED_MESSAGE, *, is_symlink=Fal
     return err
 
 
+def _validate_saved_call_chunks(data):
+    has_any = any(k in data for k in ("callChunks", "targets", "totalFrames"))
+    if not has_any:
+        return None
+    raw_chunks = data.get("callChunks")
+    targets = data.get("targets")
+    total_frames = data.get("totalFrames")
+    if (not isinstance(raw_chunks, list) or not raw_chunks
+            or not isinstance(targets, list) or not targets
+            or not all(isinstance(t, str) and t for t in targets)
+            or type(total_frames) is not int or total_frames < 0):
+        raise _progress_error()
+    target_set = set(targets)
+    normalized = []
+    counted = 0
+    for chunk in raw_chunks:
+        if not isinstance(chunk, list) or not chunk:
+            raise _progress_error()
+        norm_chunk = []
+        for entry in chunk:
+            if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                raise _progress_error()
+            asset_id, window_slice = entry
+            if not isinstance(asset_id, str) or asset_id not in target_set:
+                raise _progress_error()
+            if window_slice is not None and (
+                not isinstance(window_slice, list)
+                or not all(isinstance(w, dict) for w in window_slice)
+            ):
+                raise _progress_error()
+            counted += 1 if window_slice is None else len(window_slice)
+            norm_chunk.append((asset_id, window_slice))
+        normalized.append(norm_chunk)
+    if counted != total_frames:
+        raise _progress_error()
+    if any(int(k) >= len(normalized) for k in data["completedCalls"]):
+        raise _progress_error()
+    return normalized
+
+
 def _read_review_progress(path, ask_id):
     import errno
     import os
@@ -880,7 +929,14 @@ def _read_review_progress(path, ask_id):
             or not all(isinstance(k, str) and k.isdigit() for k in data["completedCalls"])
             or not set(data["completedCalls"]).issubset(data["completedMotions"])):
         raise _progress_error()
+    normalized = _validate_saved_call_chunks(data)
+    if normalized is not None:
+        data = dict(data, callChunks=normalized)
     return data
+
+
+NO_CHARGE_ERROR_CODES = frozenset({"cli_missing", "not_logged_in", "quota_exhausted", "rate_limited"})
+KNOWN_VISION_ERROR_CODES = NO_CHARGE_ERROR_CODES | frozenset({"timeout", "invalid_output"})
 
 
 def _unreadable_recovery(ask_id, total_calls, total_frames):
@@ -891,6 +947,7 @@ def _unreadable_recovery(ask_id, total_calls, total_frames):
         "totalCalls": total_calls,
         "completedFrames": 0,
         "totalFrames": total_frames,
+        "mayDoubleCharge": True,
         "progressError": "progress_unreadable",
         "message": REVIEW_PROGRESS_CORRUPTED_MESSAGE,
     }
@@ -914,8 +971,14 @@ def _quarantine_bad_progress(path):
 
 
 def _review_recovery(ask_id, progress_path, call_chunks, total_frames):
-    total_calls = len(call_chunks)
     saved_progress = _read_review_progress(progress_path, ask_id)
+    if saved_progress is not None and "callChunks" in saved_progress:
+        effective_chunks = saved_progress["callChunks"]
+        effective_total_frames = saved_progress["totalFrames"]
+    else:
+        effective_chunks = call_chunks
+        effective_total_frames = total_frames
+    total_calls = len(effective_chunks)
     completed_calls = 0
     completed_frames = 0
     if saved_progress is not None:
@@ -926,20 +989,52 @@ def _review_recovery(ask_id, progress_path, call_chunks, total_frames):
         completed_calls = len(completed_keys)
         completed_frames = sum(
             1 if window_slice is None else len(window_slice)
-            for idx, chunk in enumerate(call_chunks)
+            for idx, chunk in enumerate(effective_chunks)
             if str(idx) in completed_keys
             for _, window_slice in chunk
         )
+    may_double_charge = True
+    message = REVIEW_CHARGE_UNKNOWN_MESSAGE
+    error_code = None
+    last_error = saved_progress.get("lastError") if saved_progress else None
+    if isinstance(last_error, dict):
+        raw_code = last_error.get("code")
+        raw_msg = last_error.get("message")
+        if isinstance(raw_code, str) and raw_code:
+            error_code = raw_code
+        if isinstance(raw_msg, str) and raw_msg.strip():
+            message = raw_msg.strip()
+        if raw_code in NO_CHARGE_ERROR_CODES and last_error.get("mayDoubleCharge") is False:
+            may_double_charge = False
     recovery = {
         "state": "charge_unknown",
         "askId": ask_id,
         "completedCalls": completed_calls,
         "totalCalls": total_calls,
         "completedFrames": completed_frames,
-        "totalFrames": total_frames,
-        "message": REVIEW_CHARGE_UNKNOWN_MESSAGE,
+        "totalFrames": effective_total_frames,
+        "mayDoubleCharge": may_double_charge,
+        "message": message,
     }
+    if error_code is not None and error_code != "unknown":
+        recovery["errorCode"] = error_code
     return recovery, saved_progress
+
+
+def _can_resume_without_ack(state_dir, ask_id):
+    progress_path = Path(state_dir) / "asks" / f"{ask_id}.progress.json"
+    try:
+        saved = _read_review_progress(progress_path, ask_id)
+    except DeskError:
+        return False
+    if not isinstance(saved, dict):
+        return False
+    last_error = saved.get("lastError")
+    return (
+        isinstance(last_error, dict)
+        and last_error.get("code") in NO_CHARGE_ERROR_CODES
+        and last_error.get("mayDoubleCharge") is False
+    )
 
 
 def _charge_unknown_error(recovery, message=None):
@@ -1003,45 +1098,94 @@ def _find_interrupted_desk_job(state_dir, plan_id):
     return None
 
 
+def _find_running_desk_job(state_dir, plan_id, *, exclude_job_id=None):
+    import logging
+    from studio.desk import jobs
+
+    folder = Path(state_dir) / "desk-jobs"
+    if not folder.is_dir():
+        return None
+    for path in sorted(folder.glob("*.json")):
+        if exclude_job_id and path.stem == exclude_job_id:
+            continue
+        try:
+            record = jobs._read(path)
+        except (jobs.JobError, OSError):
+            logging.getLogger(__name__).warning("无法读取任务记录 %s", path.stem, exc_info=True)
+            continue
+        if not record or record.get("state") not in ("queued", "running", "stopping"):
+            continue
+        progress = record.get("progress")
+        if not (isinstance(progress, dict) and progress.get("planId") == plan_id):
+            continue
+        if jobs._live(record.get("owner")):
+            return record["jobId"]
+    return None
+
+
+def _plan_id_for_value(value):
+    from studio.desk.sessions import DeskError
+    from studio.inbox_manifest import load_scan
+
+    scan_id = value["scanId"]
+    batch_id = value.get("batchId")
+    scan = load_scan(scan_id)
+    if scan is None:
+        raise DeskError(404, "scan_missing", "请先重新读取这一批。")
+    rows = _batch_rows(scan, batch_id)
+    return stable_json_hash([scan_id, batch_id, sorted((r["assetId"], r["sha256"]) for r in rows)])
+
+
 def _read_review_recovery(units, note, plan_id, revision, ctx):
     from studio.desk.approvals import ask_identity, read_ask
     from studio.desk.sessions import DeskError
 
-    if not units:
-        return None
     desk = ctx.approval_session() if ctx else None
     service = getattr(getattr(ctx, "app", None), "footage_vision", None)
     if desk is None or service is None:
         return None
-    plan = _build_review_plan(units, note, plan_id, revision, service)
-    ask_id = ask_identity(plan["current"]["actor"], plan["current"]["key"])
-    ask = read_ask(desk.state_dir, ask_id, creating=True)
     target_ask_id = None
-    if ask is not None and ask["state"] == "charge_unknown":
-        target_ask_id = ask["askId"]
-    else:
+    plan = None
+    if units:
+        plan = _build_review_plan(units, note, plan_id, revision, service)
+        ask_id = ask_identity(plan["current"]["actor"], plan["current"]["key"])
+        ask = read_ask(desk.state_dir, ask_id, creating=True)
+        if ask is not None and ask["state"] == "charge_unknown":
+            target_ask_id = ask["askId"]
+    if target_ask_id is None:
         found = _find_interrupted_desk_job(desk.state_dir, plan_id)
         if found is not None:
             target_ask_id = found[0]
     if target_ask_id is None:
         return None
     progress_path = desk.state_dir / "asks" / f"{target_ask_id}.progress.json"
+    fallback_chunks = plan["call_chunks"] if plan is not None else []
+    fallback_frames = plan["frames"] if plan is not None else 0
     try:
-        recovery, _ = _review_recovery(target_ask_id, progress_path, plan["call_chunks"], plan["frames"])
+        recovery, _ = _review_recovery(target_ask_id, progress_path, fallback_chunks, fallback_frames)
     except DeskError as exc:
         if exc.code != "progress_unreadable":
             raise
-        return _unreadable_recovery(target_ask_id, plan["total_calls"], plan["frames"])
+        return _unreadable_recovery(target_ask_id, plan["total_calls"] if plan is not None else 0, fallback_frames)
     return recovery
 
 
-def _save_review_progress(path, ask_id, execution_id, completed_calls, completed_motions, *, plan_id=None):
+def _save_review_progress(
+    path, ask_id, execution_id, completed_calls, completed_motions, *,
+    plan_id=None, call_chunks=None, targets=None, total_frames=None, last_error=None,
+):
     import os
     windows = _sys.platform == "win32"
     payload = dict(askId=ask_id, executionId=execution_id,
                    completedCalls=completed_calls, completedMotions=completed_motions)
     if plan_id is not None:
         payload["planId"] = plan_id
+    if call_chunks is not None:
+        payload["callChunks"] = call_chunks
+        payload["targets"] = list(targets) if targets is not None else []
+        payload["totalFrames"] = total_frames
+    if isinstance(last_error, dict):
+        payload["lastError"] = dict(last_error)
     write_json_atomic(path, payload, allow_nan=False, mode=None if windows else 0o600,
                       fsync=True, random_temp=True, cleanup="always")
     if windows:
@@ -1085,7 +1229,8 @@ def _merge_completed_chunks(call_chunks, targets, completed_calls, completed_mot
         chunk_result = completed_calls[key]
         chunk_motion = completed_motions[key]
         for asset_id, _ in chunk:
-            parts_by_asset[asset_id].append((chunk_result[asset_id], chunk_motion.get(asset_id, [])))
+            if asset_id in parts_by_asset:
+                parts_by_asset[asset_id].append((chunk_result[asset_id], chunk_motion.get(asset_id, [])))
     if complete_only:
         expected = Counter(asset_id for chunk in call_chunks for asset_id, _ in chunk)
         return {
@@ -1096,16 +1241,88 @@ def _merge_completed_chunks(call_chunks, targets, completed_calls, completed_mot
     return {asset_id: _merge_chunk_decisions(parts_by_asset[asset_id]) for asset_id in targets}
 
 
+def _resolve_asset_decision(unit, decision, note, service, execution_id):
+    row = unit["row"]
+    if row["media_type"] != "image" and _video_duration_ms(row) > LONG_VIDEO_SEGMENT_MAX_MS:
+        import logging
+        from studio.desk.sessions import DeskError
+
+        fps = float(Fraction(row.get("avg_frame_rate") or "30")) or 30
+        reask_failed = []
+
+        def reask(seg, _row=row, _fps=fps, _note=note, _failed=reask_failed):
+            win = dict(no=1, startMs=seg["startMs"], endMs=seg["endMs"])
+            transcript = _transcript_for_window(_row, seg["startMs"], seg["endMs"])
+            if transcript is not None:
+                win["transcript"] = transcript
+            sheet_bytes, motion = _window_sheet(Path(_row["absolute_path"]),
+                                                seg["startMs"], seg["endMs"], _fps)
+            reask_item = dict(
+                assetId=_row["assetId"], image=sheet_bytes, images=[sheet_bytes],
+                note=_note, annotations=_row.get("annotations", []),
+                durationMs=_video_duration_ms(_row),
+                sheetWindows=[win], segments=[win], motion=[motion],
+                resplit=True, rangeMs=[seg["startMs"], seg["endMs"]],
+            )
+            try:
+                retry_res = service.analyze(
+                    [reask_item],
+                    execution_id=f"{execution_id}-seg-{seg['startMs']}-{seg['endMs']}",
+                )
+            except (DeskError, OSError, ValueError, TypeError, RuntimeError) as exc:
+                logging.getLogger(__name__).warning(
+                    "long_video.reask_failed error=%s startMs=%s endMs=%s",
+                    type(exc).__name__,
+                    seg["startMs"],
+                    seg["endMs"],
+                )
+                _failed.append(True)
+                return None
+            entry = retry_res.get(_row["assetId"]) if isinstance(retry_res, dict) else None
+            return entry.get("segments") if isinstance(entry, dict) else None
+
+        resolved, mode, reason = _resolve_video_segments(
+            unit, decision.get("segments"), reask,
+            max_reasks=LONG_VIDEO_MAX_REASKS_PER_VIDEO,
+        )
+        decision["segments"] = resolved
+        decision["segmentMode"] = mode
+        decision["segmentReason"] = reason or ("有一段没能再切细，先整段留着" if reask_failed else "")
+    elif row["media_type"] != "image":
+        decision["segments"] = []
+        decision["segmentMode"] = None
+        decision["segmentReason"] = ""
+    return decision
+
+
 def _execute_review_chunks(
     units, call_chunks, chunk_meta, targets, note, service,
     ask_id, execution_id, progress_path, total_frames, *,
     plan_id=None, save_every_chunk=False, report_progress=None, should_stop=None,
+    on_chunk_complete=None, plan_metadata=None,
 ):
     by_asset = {u["row"]["assetId"]: u for u in units}
     total_calls = len(call_chunks)
     progress = _read_review_progress(progress_path, ask_id)
     completed_calls = dict(progress["completedCalls"]) if progress else {}
     completed_motions = dict(progress["completedMotions"]) if progress else {}
+    expected_counts = Counter(asset_id for chunk in call_chunks for asset_id, _ in chunk)
+    completed_asset_counts = Counter(
+        asset_id
+        for idx, chunk in enumerate(call_chunks)
+        if str(idx) in completed_calls
+        for asset_id, _ in chunk
+    )
+    resolved_decisions = {}
+    already_merged = set()
+    save_plan_kwargs = {}
+    if plan_metadata is not None:
+        meta_chunks, meta_targets, meta_total_frames = plan_metadata
+        save_plan_kwargs = dict(
+            call_chunks=meta_chunks,
+            targets=meta_targets,
+            total_frames=meta_total_frames,
+        )
 
     def emit(step="正在看图"):
         if report_progress is None:
@@ -1129,7 +1346,9 @@ def _execute_review_chunks(
             partial = _merge_completed_chunks(call_chunks, targets, completed_calls, completed_motions,
                                               complete_only=True)
             for asset_id, decision in partial.items():
-                if by_asset[asset_id]["row"]["media_type"] != "image":
+                if asset_id in resolved_decisions:
+                    partial[asset_id] = resolved_decisions[asset_id]
+                elif by_asset[asset_id]["row"]["media_type"] != "image":
                     decision.setdefault("segments", [])
                     decision.setdefault("segmentMode", None)
                     decision.setdefault("segmentReason", "")
@@ -1151,77 +1370,95 @@ def _execute_review_chunks(
         call_exec_id = f"{execution_id}-call-{idx}" if total_calls > 1 else execution_id
         try:
             chunk_result = service.analyze(chunk_payload, execution_id=call_exec_id)
-        except Exception:
+        except Exception as exc:
+            err_code = getattr(exc, "code", None)
+            if err_code in KNOWN_VISION_ERROR_CODES:
+                may_double_charge = err_code not in NO_CHARGE_ERROR_CODES
+                err_payload = {
+                    "code": err_code,
+                    "message": str(exc),
+                    "mayDoubleCharge": may_double_charge,
+                }
+                if save_every_chunk or total_calls > 1:
+                    _save_review_progress(
+                        progress_path, ask_id, execution_id,
+                        completed_calls, completed_motions,
+                        plan_id=plan_id, last_error=err_payload, **save_plan_kwargs,
+                    )
+                return "charge_unknown", {
+                    "errorCode": err_code,
+                    "errorMessage": str(exc),
+                    "mayDoubleCharge": may_double_charge,
+                }
+            if save_every_chunk or total_calls > 1:
+                _save_review_progress(
+                    progress_path, ask_id, execution_id,
+                    completed_calls, completed_motions,
+                    plan_id=plan_id,
+                    last_error={"code": "unknown", "message": REVIEW_CHARGE_UNKNOWN_MESSAGE, "mayDoubleCharge": True},
+                    **save_plan_kwargs,
+                )
             return "charge_unknown", None
         if not isinstance(chunk_result, dict) or set(chunk_result) != set(chunk_targets):
+            if save_every_chunk or total_calls > 1:
+                _save_review_progress(
+                    progress_path, ask_id, execution_id,
+                    completed_calls, completed_motions,
+                    plan_id=plan_id,
+                    last_error={"code": "unknown", "message": REVIEW_CHARGE_UNKNOWN_MESSAGE, "mayDoubleCharge": True},
+                    **save_plan_kwargs,
+                )
             return "charge_unknown", None
         for asset_id in chunk_targets:
             decision = chunk_result[asset_id]
             if not isinstance(decision, dict) or not isinstance(decision.get("picture"), str):
+                if save_every_chunk or total_calls > 1:
+                    _save_review_progress(
+                        progress_path, ask_id, execution_id,
+                        completed_calls, completed_motions,
+                        plan_id=plan_id,
+                        last_error={"code": "unknown", "message": REVIEW_CHARGE_UNKNOWN_MESSAGE, "mayDoubleCharge": True},
+                        **save_plan_kwargs,
+                    )
                 return "charge_unknown", None
         completed_calls[key] = chunk_result
         completed_motions[key] = {item["assetId"]: item["motion"] for item in chunk_payload}
+        for asset_id in chunk_targets:
+            completed_asset_counts[asset_id] += 1
         if save_every_chunk or total_calls > 1:
             _save_review_progress(progress_path, ask_id, execution_id,
-                                  completed_calls, completed_motions, plan_id=plan_id)
+                                  completed_calls, completed_motions,
+                                  plan_id=plan_id, last_error=None, **save_plan_kwargs)
+        if on_chunk_complete is not None:
+            newly_complete = [
+                asset_id for asset_id in dict.fromkeys(chunk_targets)
+                if asset_id not in already_merged
+                and completed_asset_counts[asset_id] == expected_counts[asset_id]
+            ]
+            if newly_complete:
+                ready_merged = _merge_completed_chunks(
+                    call_chunks, newly_complete, completed_calls, completed_motions,
+                )
+                ready_updates = {}
+                for asset_id in newly_complete:
+                    resolved = _resolve_asset_decision(
+                        by_asset[asset_id], ready_merged[asset_id], note, service, execution_id,
+                    )
+                    resolved_decisions[asset_id] = resolved
+                    already_merged.add(asset_id)
+                    ready_updates[asset_id] = resolved
+                on_chunk_complete(ready_updates)
         emit()
 
     merged = _merge_completed_chunks(call_chunks, targets, completed_calls, completed_motions)
     result = {}
     for asset_id in targets:
-        decision = merged[asset_id]
-        unit = by_asset[asset_id]
-        row = unit["row"]
-        if row["media_type"] != "image" and _video_duration_ms(row) > LONG_VIDEO_SEGMENT_MAX_MS:
-            import logging
-            from studio.desk.sessions import DeskError
-
-            fps = float(Fraction(row.get("avg_frame_rate") or "30")) or 30
-            reask_failed = []
-
-            def reask(seg, _row=row, _fps=fps, _note=note, _failed=reask_failed):
-                win = dict(no=1, startMs=seg["startMs"], endMs=seg["endMs"])
-                transcript = _transcript_for_window(_row, seg["startMs"], seg["endMs"])
-                if transcript is not None:
-                    win["transcript"] = transcript
-                sheet_bytes, motion = _window_sheet(Path(_row["absolute_path"]),
-                                                    seg["startMs"], seg["endMs"], _fps)
-                reask_item = dict(
-                    assetId=_row["assetId"], image=sheet_bytes, images=[sheet_bytes],
-                    note=_note, annotations=_row.get("annotations", []),
-                    durationMs=_video_duration_ms(_row),
-                    sheetWindows=[win], segments=[win], motion=[motion],
-                    resplit=True, rangeMs=[seg["startMs"], seg["endMs"]],
-                )
-                try:
-                    retry_res = service.analyze(
-                        [reask_item],
-                        execution_id=f"{execution_id}-seg-{seg['startMs']}-{seg['endMs']}",
-                    )
-                except (DeskError, OSError, ValueError, TypeError, RuntimeError) as exc:
-                    logging.getLogger(__name__).warning(
-                        "long_video.reask_failed error=%s startMs=%s endMs=%s",
-                        type(exc).__name__,
-                        seg["startMs"],
-                        seg["endMs"],
-                    )
-                    _failed.append(True)
-                    return None
-                entry = retry_res.get(_row["assetId"]) if isinstance(retry_res, dict) else None
-                return entry.get("segments") if isinstance(entry, dict) else None
-
-            resolved, mode, reason = _resolve_video_segments(
-                unit, decision.get("segments"), reask,
-                max_reasks=LONG_VIDEO_MAX_REASKS_PER_VIDEO,
+        if asset_id in resolved_decisions:
+            result[asset_id] = resolved_decisions[asset_id]
+        else:
+            result[asset_id] = _resolve_asset_decision(
+                by_asset[asset_id], merged[asset_id], note, service, execution_id,
             )
-            decision["segments"] = resolved
-            decision["segmentMode"] = mode
-            decision["segmentReason"] = reason or ("有一段没能再切细，先整段留着" if reask_failed else "")
-        elif row["media_type"] != "image":
-            decision["segments"] = []
-            decision["segmentMode"] = None
-            decision["segmentReason"] = ""
-        result[asset_id] = decision
     return "done", result
 
 
@@ -1290,8 +1527,7 @@ def _review(units, quote, note, plan_id, revision, ctx):
                 continue
             checked_assets.add(asset_id)
             row = by_asset[asset_id]["row"]
-            if file_sha256(Path(row["absolute_path"])) != row["sha256"]:
-                raise DeskError(409, "stale_batch", "原片有变化，请重新读取。")
+            _verify_source_sha256(row)
 
     chunk_meta = _chunk_part_meta(call_chunks, by_asset)
 
@@ -1402,8 +1638,13 @@ def content_decision(unit, manual, analysis, place, scene):
     auto = analysis.get(unit["leader"], {})
     user = manual.get(row["assetId"], {})
     picture = user.get("picture", auto.get("picture", ""))
-    location = user.get("place", place)
+    location = user.get("place", row.get("place") or place)
     day = unit["stamp"].strftime("%Y%m%d") if unit["stamp"] else ""
+    raw_user_date = user.get("date")
+    if isinstance(raw_user_date, str) and raw_user_date.strip():
+        digits = re.sub(r"[^0-9]", "", raw_user_date.strip())
+        if len(digits) == 8:
+            day = digits
     tags = user.get("tags", auto.get("tags", []))
     if not isinstance(picture, str) or not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
         raise ValueError("标签读不到")
@@ -1426,11 +1667,14 @@ def content_decision(unit, manual, analysis, place, scene):
     if not all(isinstance(v, str) for v in (*fields.values(), picture, location, auto.get("scene", ""),
                                            auto.get("reason", ""), auto.get("tierReason", ""))):
         raise ValueError("画面信息读不到")
+    tier_val = user.get("tier")
+    if tier_val not in ("特别好", "可能有用", "建议删"):
+        tier_val = auto.get("tier")
     return dict(assetId=row["assetId"], original=row["filename"], picture=picture, date=day, place=location,
                 placeBy="manual" if "place" in user else "batch",
                 scene=user.get("scene", scene or auto.get("scene", "")), tags=list(dict.fromkeys(tags)),
                 confidence=confidence, uncertain=uncertain, reason=auto.get("reason") or "还没说画面是什么",
-                tier=auto.get("tier"), tierReason=auto.get("tierReason"), motion=auto.get("motion", []),
+                tier=tier_val, tierReason=auto.get("tierReason"), motion=auto.get("motion", []),
                 changedBy="manual" if user else "model" if auto else "metadata",
                 tagSource="manual" if "tags" in user else "model" if auto else "metadata", **fields)
 
@@ -1564,6 +1808,36 @@ def _carry_forward(scan_id, rows, edits, analysis, *, save=False):
             write_json_atomic(path, saved, random_temp=True, allow_nan=False)
 
 
+def _is_stale_revision(old, plan_revision):
+    if plan_revision is None:
+        return False
+    revision = old["revision"]
+    if plan_revision == revision:
+        return False
+    if plan_revision < 0 or plan_revision > revision:
+        return True
+    manual_rev = old.get("manualRevision", revision)
+    return plan_revision < manual_rev
+
+
+def _plan_revision_meta(old, *, changed, author, has_user_edit):
+    revision = old["revision"]
+    if not changed:
+        return revision, old.get("manualRevision", revision), old["changedBy"]
+    new_rev = revision + 1
+    if author == "model" and not has_user_edit:
+        prev_manual_rev = old.get("manualRevision", revision if old.get("changedBy") != "metadata" else 0)
+        return new_rev, prev_manual_rev, "model"
+    return new_rev, new_rev, author
+
+
+def _public_plan(plan, names, units):
+    public = {k: v for k, v in plan.items() if k not in ("analysis", "manual", "manualRevision")}
+    thumbs = {u["row"]["assetId"]: u["thumbnail"] for u in units}
+    public["names"] = [dict(n, thumbnail=thumbs.get(n["assetId"])) for n in names]
+    return public
+
+
 def draft_names(scanId, place=None, note=None, scene=None, manual=(), quote=None, *,
                 batchId=None, planRevision=None, splitByTime=False, ctx=None, existing=()):
     """Preview only. Persist revisions and reviewed facts independently of the media."""
@@ -1576,12 +1850,45 @@ def draft_names(scanId, place=None, note=None, scene=None, manual=(), quote=None
     rows = _batch_rows(scan, batchId)
     plan_id = stable_json_hash([scanId, batchId, sorted((r["assetId"], r["sha256"]) for r in rows)])
     path = _cache("names-" + plan_id + ".json")
+    offer = None
+    reviewed = None
+    requesting = isinstance(quote, dict) and quote.get("action") == "request"
+    if quote is not None and not requesting:
+        with _locked(path):
+            old = load_name_plan(plan_id)
+            if old is None:
+                old = dict(revision=0, manual={}, analysis={}, scene="")
+            revision = old["revision"]
+            if _is_stale_revision(old, planRevision):
+                raise DeskError(409, "stale_revision", "名字已改过，请重新核对。")
+            units = _units(rows, split_by_time=bool(splitByTime))
+            prep_note = note if note is not None else old.get("note", next((r["note"] for r in rows if r.get("note")), ""))
+            prep_edits = {k:dict(v) for k,v in old["manual"].items()}
+            prep_analysis = dict(old["analysis"])
+            if not revision:
+                _carry_forward(scanId, rows, prep_edits, prep_analysis)
+            owners = {r["assetId"]:u["row"]["assetId"] for u in units for r in u["files"]}
+            for edit in manual:
+                if edit["assetId"] not in owners:
+                    raise DeskError(409, "stale_batch", "这份素材不在当前这批里。")
+                target = prep_edits.setdefault(owners[edit["assetId"]], {})
+                target.update({k:v for k,v in edit.items() if k != "assetId"})
+            pending = {}
+            for unit in units:
+                row = unit["row"]
+                if (not unit["raw"] and row["media_type"] != "metadata" and unit["leader"] not in prep_analysis
+                        and not prep_edits.get(row["assetId"], {}).get("picture")):
+                    pending.setdefault(unit["leader"], unit)
+            by_id = {u["row"]["assetId"]:u for u in units}
+            pending = [by_id[k] for k in pending if not prep_edits.get(k, {}).get("picture")]
+        # Run _review outside path's lock so file_sha256 and model calls never block edits.
+        reviewed, offer = _review(pending, quote, prep_note, plan_id, revision, ctx)
     with _locked(path):
         old = load_name_plan(plan_id)
         if old is None:
             old = dict(revision=0, manual={}, analysis={}, scene="")
         revision = old["revision"]
-        if planRevision is not None and planRevision != revision:
+        if reviewed is None and _is_stale_revision(old, planRevision):
             raise DeskError(409, "stale_revision", "名字已改过，请重新核对。")
         units = _units(rows, split_by_time=bool(splitByTime))
         place = place if place is not None else old.get("place", next((r["place"] for r in rows if r.get("place")), ""))
@@ -1606,10 +1913,7 @@ def draft_names(scanId, place=None, note=None, scene=None, manual=(), quote=None
         # If a representative was filled manually, its copies inherit the human description.
         by_id = {u["row"]["assetId"]:u for u in units}
         pending = [by_id[k] for k in pending if not edits.get(k, {}).get("picture")]
-        offer = None
-        requesting = isinstance(quote, dict) and quote.get("action") == "request"
-        if quote is not None and not requesting:
-            reviewed, offer = _review(pending, quote, note, plan_id, revision, ctx)
+        if reviewed is not None:
             analysis.update(reviewed)
         effective = {k:{**edits.get(u["leader"], {}), **edits.get(k, {})} for k,u in by_id.items()}
         records = [content_decision(u, effective, analysis, place, scene) for u in units]
@@ -1628,9 +1932,18 @@ def draft_names(scanId, place=None, note=None, scene=None, manual=(), quote=None
         for key in ("facts", "story", "fit"):
             plan[key] = {r["assetId"]:r[key] for r in records}
         changed = any(plan[k] != old.get(k) for k in plan)
+        has_user_edit = bool(
+            manual
+            or place != old.get("place", "")
+            or note != old.get("note", "")
+            or scene != old.get("scene", "")
+        )
         author = "model" if analysis != old["analysis"] else "manual" if (
             manual or place or note or scene or revision) else "metadata"
-        plan.update(revision=revision + int(changed), changedBy=author if changed else old["changedBy"])
+        new_rev, new_manual_rev, new_author = _plan_revision_meta(
+            old, changed=changed, author=author, has_user_edit=has_user_edit,
+        )
+        plan.update(revision=new_rev, manualRevision=new_manual_rev, changedBy=new_author)
         if changed and (manual or analysis != old["analysis"]):
             _carry_forward(scanId, rows, edits, analysis, save=True)
         if changed:
@@ -1640,9 +1953,7 @@ def draft_names(scanId, place=None, note=None, scene=None, manual=(), quote=None
             _, offer = _review(pending, quote, note, plan_id, plan["revision"], ctx)
         elif quote is None:
             recovery = _read_review_recovery(pending, note, plan_id, plan["revision"], ctx)
-        public = {k:v for k,v in plan.items() if k not in ("analysis", "manual")}
-        thumbs = {u["row"]["assetId"]:u["thumbnail"] for u in units}
-        public["names"] = [dict(n, thumbnail=thumbs.get(n["assetId"])) for n in names]
+        public = _public_plan(plan, names, units)
         public.update(quote=offer, reviewRecovery=recovery,
                       canReview=bool(pending and not offer and any(u["leader"] not in analysis for u in pending))
                       and getattr(getattr(ctx, "app", None), "footage_vision", None) is not None)
@@ -1664,7 +1975,7 @@ def _compute_draft_state(scan_id, batch_id, place=None, note=None, scene=None, m
     if old is None:
         old = dict(revision=0, manual={}, analysis={}, scene="")
     revision = old["revision"]
-    if plan_revision is not None and plan_revision != revision:
+    if _is_stale_revision(old, plan_revision):
         raise DeskError(409, "stale_revision", "名字已改过，请重新核对。")
     units = _units(rows, split_by_time=bool(split_by_time))
     place = place if place is not None else old.get("place", next((r["place"] for r in rows if r.get("place")), ""))
@@ -1695,7 +2006,7 @@ def _compute_draft_state(scan_id, batch_id, place=None, note=None, scene=None, m
     )
 
 
-def _persist_draft_plan(state, analysis_updates, *, manual, place, note, scene, existing, ctx):
+def _persist_draft_plan(state, analysis_updates, *, manual, place, note, scene, existing, ctx, model_only=False):
     analysis = dict(state["analysis"])
     analysis.update(analysis_updates)
     units, by_id, edits = state["units"], state["by_id"], state["edits"]
@@ -1720,9 +2031,22 @@ def _persist_draft_plan(state, analysis_updates, *, manual, place, note, scene, 
     for key in ("facts", "story", "fit"):
         plan[key] = {r["assetId"]: r[key] for r in records}
     changed = any(plan[k] != old.get(k) for k in plan)
-    author = "model" if analysis != old["analysis"] else "manual" if (
-        manual or place or note or scene or revision) else "metadata"
-    plan.update(revision=revision + int(changed), changedBy=author if changed else old["changedBy"])
+    if model_only:
+        author = "model"
+        has_user_edit = False
+    else:
+        has_user_edit = bool(
+            manual
+            or place != old.get("place", "")
+            or note != old.get("note", "")
+            or scene != old.get("scene", "")
+        )
+        author = "model" if analysis != old["analysis"] else "manual" if (
+            manual or place or note or scene or revision) else "metadata"
+    new_rev, new_manual_rev, new_author = _plan_revision_meta(
+        old, changed=changed, author=author, has_user_edit=has_user_edit,
+    )
+    plan.update(revision=new_rev, manualRevision=new_manual_rev, changedBy=new_author)
     if changed and (manual or analysis != old["analysis"]):
         _carry_forward(plan["scanId"], state["rows"], edits, analysis, save=True)
     if changed:
@@ -1735,6 +2059,9 @@ def _quote_draft(app, value):
 
     if not value.get("look"):
         return None
+    plan_id = _plan_id_for_value(value)
+    if _find_running_desk_job(app.store.state_dir, plan_id) is not None:
+        return None
     state = _compute_draft_state(
         value["scanId"], value.get("batchId"),
         place=value.get("place"), note=value.get("note"), scene=value.get("scene"),
@@ -1742,24 +2069,28 @@ def _quote_draft(app, value):
         split_by_time=bool(value.get("splitByTime")),
     )
     pending = state["pending"]
-    if not pending:
-        return None
+    note, revision = state["note"], state["revision"]
     service = getattr(app, "footage_vision", None)
-    if service is None:
-        raise DeskError(503, "vision_unavailable", "还没配好看图用的模型")
-    plan_id, note, revision = state["plan_id"], state["note"], state["revision"]
     interrupted = _find_interrupted_desk_job(app.store.state_dir, plan_id)
     if interrupted is not None:
+        if service is None:
+            raise DeskError(503, "vision_unavailable", "还没配好看图用的模型")
         ask_id, _ = interrupted
-        review_plan = _build_review_plan(pending, note, plan_id, revision, service)
+        if pending:
+            review_plan = _build_review_plan(pending, note, plan_id, revision, service)
+            fallback_chunks, fallback_frames, fallback_calls = (
+                review_plan["call_chunks"], review_plan["frames"], review_plan["total_calls"],
+            )
+        else:
+            fallback_chunks, fallback_frames, fallback_calls = [], 0, 0
         progress_path = Path(app.store.state_dir) / "asks" / f"{ask_id}.progress.json"
         ack_resume = value.get("resume") is True and value.get("ackDoubleCharge") is True
         try:
-            recovery, _ = _review_recovery(ask_id, progress_path, review_plan["call_chunks"], review_plan["frames"])
+            recovery, _ = _review_recovery(ask_id, progress_path, fallback_chunks, fallback_frames)
         except DeskError as exc:
             if exc.code != "progress_unreadable":
                 raise
-            recovery = _unreadable_recovery(ask_id, review_plan["total_calls"], review_plan["frames"])
+            recovery = _unreadable_recovery(ask_id, fallback_calls, fallback_frames)
             if not ack_resume or getattr(exc, "is_symlink", False) or progress_path.is_symlink():
                 err = DeskError(409, "progress_unreadable", recovery["message"])
                 err.review_recovery = recovery
@@ -1767,7 +2098,13 @@ def _quote_draft(app, value):
             return None
         if ack_resume:
             return None
+        if value.get("resume") is True and recovery.get("mayDoubleCharge") is False:
+            return None
         raise _charge_unknown_error(recovery)
+    if not pending:
+        return None
+    if service is None:
+        raise DeskError(503, "vision_unavailable", "还没配好看图用的模型")
     review_plan = _build_review_plan(pending, note, plan_id, revision, service)
     return {
         "calls": review_plan["total_calls"],
@@ -1783,111 +2120,179 @@ def _quote_draft(app, value):
 def _run_look_draft(ctx, value, desk_exec):
     from studio.desk import jobs
     from studio.desk.sessions import DeskError, _locked
+    from studio.inbox_manifest import _cache
 
     app = ctx.app
     state_dir = Path(app.store.state_dir)
     scan_id = value["scanId"]
     batch_id = value.get("batchId")
     manual = value.get("manual", ())
-    params_path = _compute_draft_state(
-        scan_id, batch_id,
-        place=value.get("place"), note=value.get("note"), scene=value.get("scene"),
-        manual=manual, plan_revision=value.get("planRevision"),
-        split_by_time=bool(value.get("splitByTime")),
-    )["path"]
-    with _locked(params_path):
+    split_by_time = bool(value.get("splitByTime"))
+    plan_id = _plan_id_for_value(value)
+    plan_path = _cache("names-" + plan_id + ".json")
+    ask_id = desk_exec["ask_id"]
+    execution_id = desk_exec["execution_id"]
+    job_id = desk_exec["job_id"]
+    progress_path = state_dir / "asks" / f"{ask_id}.progress.json"
+
+    with _locked(plan_path):
+        running = _find_running_desk_job(state_dir, plan_id, exclude_job_id=job_id)
+        if running is not None:
+            return 200, {"ok": True, "data": {"jobId": running}}
         state = _compute_draft_state(
             scan_id, batch_id,
             place=value.get("place"), note=value.get("note"), scene=value.get("scene"),
             manual=manual, plan_revision=value.get("planRevision"),
-            split_by_time=bool(value.get("splitByTime")),
+            split_by_time=split_by_time,
         )
         state["old"].setdefault("scanId", scan_id)
         state["old"]["batchId"] = batch_id
-        pending = state["pending"]
-        if not pending:
+        existing_job = jobs._read(jobs._path(app, job_id))
+        job_input_revision = existing_job["inputRevision"] if existing_job else state["revision"]
+        saved_progress = _read_review_progress(progress_path, ask_id)
+        has_saved_plan = saved_progress is not None and "callChunks" in saved_progress
+        has_request_edit = bool(
+            manual
+            or value.get("place") is not None
+            or value.get("note") is not None
+            or value.get("scene") is not None
+        )
+        if not state["pending"] and not has_saved_plan:
             plan, names = _persist_draft_plan(
                 state, {}, manual=manual, place=state["place"], note=state["note"],
                 scene=state["scene"], existing=(), ctx=ctx,
             )
-            public = {k: v for k, v in plan.items() if k not in ("analysis", "manual")}
-            thumbs = {u["row"]["assetId"]: u["thumbnail"] for u in state["units"]}
-            public["names"] = [dict(n, thumbnail=thumbs.get(n["assetId"])) for n in names]
+            public = _public_plan(plan, names, state["units"])
             public.update(quote=None, reviewRecovery=None, canReview=False)
             return 200, {"ok": True, "data": public}
         service = getattr(app, "footage_vision", None)
         if service is None:
             raise DeskError(503, "vision_unavailable", "还没配好看图用的模型")
-        plan_id, note, revision = state["plan_id"], state["note"], state["revision"]
-        review_plan = _build_review_plan(pending, note, plan_id, revision, service)
-        call_chunks = review_plan["call_chunks"]
-        frames = review_plan["frames"]
-        total_calls = review_plan["total_calls"]
-        targets = review_plan["targets"]
-        ask_id = desk_exec["ask_id"]
-        execution_id = desk_exec["execution_id"]
-        job_id = desk_exec["job_id"]
-        progress_path = state_dir / "asks" / f"{ask_id}.progress.json"
-        by_asset = {u["row"]["assetId"]: u for u in pending}
-        saved_progress = _read_review_progress(progress_path, ask_id)
-        completed_seed = dict(saved_progress["completedCalls"]) if saved_progress else {}
-        checked_assets = set()
-        for idx, chunk in enumerate(call_chunks):
-            if str(idx) in completed_seed:
-                continue
-            for asset_id, _ in chunk:
-                if asset_id in checked_assets:
-                    continue
-                checked_assets.add(asset_id)
-                row = by_asset[asset_id]["row"]
-                if file_sha256(Path(row["absolute_path"])) != row["sha256"]:
-                    raise DeskError(409, "stale_batch", "原片有变化，请重新读取。")
-        chunk_meta = _chunk_part_meta(call_chunks, by_asset)
-        outcome, payload = _execute_review_chunks(
-            pending, call_chunks, chunk_meta, targets, note, service,
-            ask_id, execution_id, progress_path, frames,
-            plan_id=plan_id, save_every_chunk=True,
-            report_progress=desk_exec["report_progress"],
-            should_stop=desk_exec["should_stop"],
-        )
-        if outcome == "stopped":
-            partial = payload["analysis"]
-            if partial:
-                _persist_draft_plan(
-                    state, partial, manual=manual, place=state["place"], note=note,
-                    scene=state["scene"], existing=(), ctx=ctx,
-                )
-            progress_path.unlink(missing_ok=True)
-            jobs.start_job(
-                app, kind="desk", inputRevision=revision, key=execution_id, jobId=job_id,
-                stepReceipt={
-                    "state": "stopped",
-                    "step": "已停下",
-                    "charged": bool(partial),
-                    "progress": {
-                        "done": payload["done"],
-                        "total": frames,
-                        "completedCalls": payload["completedCalls"],
-                        "totalCalls": total_calls,
-                        "askId": ask_id,
-                        "planId": plan_id,
-                    },
-                },
+        if has_request_edit:
+            _persist_draft_plan(
+                state, {}, manual=manual, place=state["place"], note=state["note"],
+                scene=state["scene"], existing=(), ctx=ctx,
             )
-            return 200, {"ok": True, "data": {"jobId": job_id, "stopped": True}}
-        if outcome == "charge_unknown":
-            recovery, _ = _review_recovery(ask_id, progress_path, call_chunks, frames)
-            raise _charge_unknown_error(recovery)
+            state = _compute_draft_state(
+                scan_id, batch_id,
+                place=None, note=None, scene=None, manual=(),
+                plan_revision=None, split_by_time=split_by_time,
+            )
+        note = state["note"]
+        all_by_asset = {u["row"]["assetId"]: u for u in state["units"]}
+        if has_saved_plan:
+            call_chunks = saved_progress["callChunks"]
+            targets = list(saved_progress["targets"])
+            frames = saved_progress["totalFrames"]
+            if any(aid not in all_by_asset for aid in targets):
+                raise _progress_error()
+        else:
+            review_plan = _build_review_plan(state["pending"], note, plan_id, state["revision"], service)
+            call_chunks = review_plan["call_chunks"]
+            targets = review_plan["targets"]
+            frames = review_plan["frames"]
+            if saved_progress is not None and any(int(k) >= len(call_chunks) for k in saved_progress["completedCalls"]):
+                raise _progress_error()
+        total_calls = len(call_chunks)
+        completed_seed = dict(saved_progress["completedCalls"]) if saved_progress else {}
+        chunk_units = [all_by_asset[aid] for aid in targets]
+        chunk_meta = _chunk_part_meta(call_chunks, all_by_asset)
+        plan_metadata = (call_chunks, targets, frames) if (saved_progress is None or has_saved_plan) else None
+
+    checked_assets = set()
+    for idx, chunk in enumerate(call_chunks):
+        if str(idx) in completed_seed:
+            continue
+        for asset_id, _ in chunk:
+            if asset_id in checked_assets:
+                continue
+            checked_assets.add(asset_id)
+            _verify_source_sha256(all_by_asset[asset_id]["row"])
+    if saved_progress is None:
+        _save_review_progress(
+            progress_path, ask_id, execution_id, {}, {},
+            plan_id=plan_id, call_chunks=call_chunks, targets=targets, total_frames=frames,
+        )
+    done_seed = _chunk_frame_count(call_chunks, set(completed_seed))
+    desk_exec["report_progress"](
+        done=done_seed, total=frames,
+        completedCalls=len(completed_seed), totalCalls=total_calls,
+        askId=ask_id, planId=plan_id, step="正在看图",
+    )
+
+    def merge_updates(updates):
+        if not updates:
+            return
+        with _locked(plan_path):
+            latest = _compute_draft_state(
+                scan_id, batch_id,
+                place=None, note=None, scene=None, manual=(),
+                plan_revision=None, split_by_time=split_by_time,
+            )
+            latest["old"].setdefault("scanId", scan_id)
+            latest["old"]["batchId"] = batch_id
+            _persist_draft_plan(
+                latest, updates, manual=(), place=latest["place"], note=latest["note"],
+                scene=latest["scene"], existing=(), ctx=ctx, model_only=True,
+            )
+
+    outcome, payload = _execute_review_chunks(
+        chunk_units, call_chunks, chunk_meta, targets, note, service,
+        ask_id, execution_id, progress_path, frames,
+        plan_id=plan_id, save_every_chunk=True,
+        report_progress=desk_exec["report_progress"],
+        should_stop=desk_exec["should_stop"],
+        on_chunk_complete=merge_updates,
+        plan_metadata=plan_metadata,
+    )
+    if outcome == "stopped":
+        partial = payload["analysis"]
+        if partial:
+            merge_updates(partial)
+        progress_path.unlink(missing_ok=True)
+        jobs.start_job(
+            app, kind="desk", inputRevision=job_input_revision, key=execution_id, jobId=job_id,
+            stepReceipt={
+                "state": "stopped",
+                "step": "已停下",
+                "charged": bool(partial),
+                "progress": {
+                    "done": payload["done"],
+                    "total": frames,
+                    "completedCalls": payload["completedCalls"],
+                    "totalCalls": total_calls,
+                    "askId": ask_id,
+                    "planId": plan_id,
+                },
+            },
+        )
+        return 200, {"ok": True, "data": {"jobId": job_id, "stopped": True}}
+    if outcome == "charge_unknown":
+        recovery, _ = _review_recovery(ask_id, progress_path, call_chunks, frames)
+        err_msg = payload.get("errorMessage") if isinstance(payload, dict) else None
+        if isinstance(err_msg, str) and err_msg.strip():
+            recovery["message"] = err_msg.strip()
+            recovery["errorCode"] = payload.get("errorCode")
+            if isinstance(payload.get("mayDoubleCharge"), bool):
+                recovery["mayDoubleCharge"] = payload["mayDoubleCharge"]
+            raise _charge_unknown_error(recovery, message=err_msg.strip())
+        raise _charge_unknown_error(recovery)
+    with _locked(plan_path):
+        latest = _compute_draft_state(
+            scan_id, batch_id,
+            place=None, note=None, scene=None, manual=(),
+            plan_revision=None, split_by_time=split_by_time,
+        )
+        latest["old"].setdefault("scanId", scan_id)
+        latest["old"]["batchId"] = batch_id
         plan, names = _persist_draft_plan(
-            state, payload, manual=manual, place=state["place"], note=note,
-            scene=state["scene"], existing=(), ctx=ctx,
+            latest, payload, manual=(), place=latest["place"], note=latest["note"],
+            scene=latest["scene"], existing=(), ctx=ctx, model_only=True,
         )
         progress_path.unlink(missing_ok=True)
-        public = {k: v for k, v in plan.items() if k not in ("analysis", "manual")}
-        thumbs = {u["row"]["assetId"]: u["thumbnail"] for u in state["units"]}
-        public["names"] = [dict(n, thumbnail=thumbs.get(n["assetId"])) for n in names]
+        public = _public_plan(plan, names, latest["units"])
         public.update(quote=None, reviewRecovery=None, canReview=False)
-        return 200, {"ok": True, "data": public}
+    return 200, {"ok": True, "data": public}
 
 
 def _resume_look_background(ctx, value):
@@ -1898,45 +2303,62 @@ def _resume_look_background(ctx, value):
     from studio.desk import jobs
     from studio.desk.policy import browser
     from studio.desk.runtime import _EXECUTION
-    from studio.desk.sessions import DeskError
+    from studio.desk.sessions import DeskError, _locked
+    from studio.inbox_manifest import _cache
 
     browser(ctx)
     app = ctx.app
-    state = _compute_draft_state(
-        value["scanId"], value.get("batchId"),
-        place=value.get("place"), note=value.get("note"), scene=value.get("scene"),
-        manual=value.get("manual", ()), plan_revision=value.get("planRevision"),
-        split_by_time=bool(value.get("splitByTime")),
-    )
-    plan_id, note, revision, pending = state["plan_id"], state["note"], state["revision"], state["pending"]
-    service = getattr(app, "footage_vision", None)
-    if service is None:
-        raise DeskError(503, "vision_unavailable", "还没配好看图用的模型")
-    found = _find_interrupted_desk_job(app.store.state_dir, plan_id)
-    if found is None:
-        raise DeskError(409, "ask_changed", "没有需要接着看的看图任务。")
-    ask_id, _ = found
-    progress_path = Path(app.store.state_dir) / "asks" / f"{ask_id}.progress.json"
-    review_plan = _build_review_plan(pending, note, plan_id, revision, service)
-    try:
-        _review_recovery(ask_id, progress_path, review_plan["call_chunks"], review_plan["frames"])
-    except DeskError as exc:
-        if exc.code != "progress_unreadable":
-            raise
-        if getattr(exc, "is_symlink", False) or progress_path.is_symlink():
-            err = DeskError(409, "progress_unreadable", "上次断了，看到哪也读不出来，要从头看，可能多花一次")
-            err.review_recovery = _unreadable_recovery(ask_id, review_plan["total_calls"], review_plan["frames"])
-            raise err from exc
-        _quarantine_bad_progress(progress_path)
+    state_dir = Path(app.store.state_dir)
+    plan_id = _plan_id_for_value(value)
+    plan_path = _cache("names-" + plan_id + ".json")
 
-    execution_id = uuid.uuid4().hex
-    job_id = "desk-" + execution_id
-    args = dict(kind="desk", inputRevision=revision, key=execution_id, jobId=job_id)
-    jobs.start_job(app, **args, owner={"pid": os.getpid()},
-                   stepReceipt={"state": "running", "step": "正在接着看图", "canStop": True})
+    with _locked(plan_path):
+        running = _find_running_desk_job(state_dir, plan_id)
+        if running is not None:
+            return 200, {"ok": True, "data": {"jobId": running}}
+        state = _compute_draft_state(
+            value["scanId"], value.get("batchId"),
+            place=value.get("place"), note=value.get("note"), scene=value.get("scene"),
+            manual=value.get("manual", ()), plan_revision=value.get("planRevision"),
+            split_by_time=bool(value.get("splitByTime")),
+        )
+        note, revision, pending = state["note"], state["revision"], state["pending"]
+        service = getattr(app, "footage_vision", None)
+        if service is None:
+            raise DeskError(503, "vision_unavailable", "还没配好看图用的模型")
+        found = _find_interrupted_desk_job(state_dir, plan_id)
+        if found is None:
+            raise DeskError(409, "ask_changed", "没有需要接着看的看图任务。")
+        ask_id, _ = found
+        progress_path = state_dir / "asks" / f"{ask_id}.progress.json"
+        if pending:
+            review_plan = _build_review_plan(pending, note, plan_id, revision, service)
+            fallback_chunks, fallback_frames, fallback_calls = (
+                review_plan["call_chunks"], review_plan["frames"], review_plan["total_calls"],
+            )
+        else:
+            fallback_chunks, fallback_frames, fallback_calls = [], 0, 0
+        try:
+            _review_recovery(ask_id, progress_path, fallback_chunks, fallback_frames)
+        except DeskError as exc:
+            if exc.code != "progress_unreadable":
+                raise
+            if getattr(exc, "is_symlink", False) or progress_path.is_symlink():
+                err = DeskError(409, "progress_unreadable", "上次断了，看到哪也读不出来，要从头看，可能多花一次")
+                err.review_recovery = _unreadable_recovery(ask_id, fallback_calls, fallback_frames)
+                raise err from exc
+            _quarantine_bad_progress(progress_path)
+
+        execution_id = uuid.uuid4().hex
+        job_id = "desk-" + execution_id
+        args = dict(kind="desk", inputRevision=revision, key=execution_id, jobId=job_id)
+        jobs.start_job(app, **args, owner={"pid": os.getpid()}, stepReceipt={
+            "state": "running", "step": "正在接着看图", "canStop": True,
+            "progress": {"planId": plan_id, "askId": ask_id},
+        })
     request = replace(ctx, headers={}, path=getattr(ctx, "path", "/api/desk/run/footage.draft"),
                       params={"op": "footage.draft"}, query="")
-    last_progress = {}
+    last_progress = {"planId": plan_id, "askId": ask_id}
 
     def report_progress(**progress):
         step = progress.pop("step", "正在看图")
@@ -1997,8 +2419,16 @@ def _draft(ctx, op, value):
         if value.get("look"):
             if desk_exec is not None:
                 return _run_look_draft(ctx, value, desk_exec)
-            if value.get("resume") is True and value.get("ackDoubleCharge") is True:
-                return _resume_look_background(ctx, value)
+            plan_id = _plan_id_for_value(value)
+            running_job = _find_running_desk_job(ctx.app.store.state_dir, plan_id)
+            if running_job is not None:
+                return 200, {"ok": True, "data": {"jobId": running_job}}
+            if value.get("resume") is True:
+                if value.get("ackDoubleCharge") is True:
+                    return _resume_look_background(ctx, value)
+                interrupted = _find_interrupted_desk_job(ctx.app.store.state_dir, plan_id)
+                if interrupted is not None and _can_resume_without_ack(ctx.app.store.state_dir, interrupted[0]):
+                    return _resume_look_background(ctx, value)
         return 200, {"ok": True, "data": draft_names(ctx=ctx, **params)}
     except DeskError as exc:
         status, code, message = exc.status, exc.code, str(exc)
@@ -2008,6 +2438,8 @@ def _draft(ctx, op, value):
             error["reviewRecovery"] = recovery
         return status, {"ok": False, "error": error}
     except (ValueError, OSError, KeyError, TypeError, AttributeError, ArithmeticError, subprocess.SubprocessError) as exc:
+        import logging
+        logging.getLogger(__name__).exception("footage.draft failed")
         if isinstance(exc, PermissionError) or isinstance(exc.__cause__, PermissionError):
             status, code, message = 403, "folder_denied", "没有读取文件夹的权限。"
         else:
@@ -2021,7 +2453,7 @@ _draft.quote = _quote_draft
 def footage_bindings():
     text = {"type": "string", "maxLength": 1000}
     manual = {"type": "object", "additionalProperties": False, "required": ["assetId"], "properties": {
-        **dict.fromkeys(("assetId", "place", "picture", "scene", "facts", "story", "fit"), text),
+        **dict.fromkeys(("assetId", "place", "picture", "scene", "facts", "story", "fit", "date"), text),
         "tags": {"type": "array", "items": text}, "confirmed": {"type": "boolean"}}}
     quote = {
         "type": "object",

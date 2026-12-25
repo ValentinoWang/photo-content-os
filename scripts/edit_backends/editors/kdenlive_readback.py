@@ -168,32 +168,39 @@ def audio_graph_differences(root, directory, audio_plan, audio_sources=None):
     return actual, mismatches
 
 
-def read_edl_project(root, directory, plan, receipt):
-    for item in plan["inputs"]:
-        if sha256_file(Path(item["path"])) != item["sha256"]:
-            raise BackendError("kdenlive_original_input_changed")
-    for item in plan['inputs']:
-        if sha256_file(Path(item['path'])) != item['sha256']:
-            raise BackendError('kdenlive_original_input_changed')
-    actual, mismatches = audio_graph_differences(root, directory, plan["audio_plan"], plan.get('audio_sources'))
-    approved = {str(Path(item["path"]).resolve()) for item in plan["inputs"] if item["role"] in ("edl_media", "prepared_audio")}
-    if any(sound["source"] not in approved for sound in actual):
-        raise BackendError("kdenlive_unapproved_project_asset")
+def read_edl_project(root, directory, plan, receipt, *, verify_inputs: bool = True):
+    if verify_inputs:
+        for item in plan["inputs"]:
+            if sha256_file(Path(item["path"])) != item["sha256"]:
+                raise BackendError("kdenlive_original_input_changed")
+        actual, mismatches = audio_graph_differences(root, directory, plan["audio_plan"], plan.get('audio_sources'))
+        approved = {str(Path(item["path"]).resolve()) for item in plan["inputs"] if item["role"] in ("edl_media", "prepared_audio")}
+        if any(sound["source"] not in approved for sound in actual):
+            raise BackendError("kdenlive_unapproved_project_asset")
+    else:
+        actual, mismatches = [], []
     profile = root.find("profile")
     fps = float(Fraction(int(profile.get("frame_rate_num")), int(profile.get("frame_rate_den"))))
     sequence = timeline_tractor(root)
     # Native projects add an editor-only blank tail and an inclusive wrapper
     # frame. The actual audio entries determine the audible content duration.
-    duration = max((s['timeline_end_sec'] for s in actual), default=0)
-    if fps != FPS or not same_frame_time(duration, plan["duration"], fps):
+    duration = max((s['timeline_end_sec'] for s in actual), default=plan.get("duration", 0))
+    if verify_inputs and (fps != FPS or not same_frame_time(duration, plan["duration"], fps)):
         mismatches.append("sequence:fps_or_duration")
+    sources = [
+        {"media": str(Path(item["path"]).resolve()), "path": str(Path(item["path"]).resolve()),
+         "sha256": item.get("sha256"), "role": item.get("role"), "proxy": None}
+        for item in plan.get("inputs", [])
+        if item.get("role") in ("edl_media", "prepared_audio")
+    ]
     return {"project_id": receipt["project_id"], "project_revision": receipt["project_revision"],
             "mode": "edl_audio", "audio_segments": actual, "audio_matches_plan": not mismatches,
             "audio_mismatches": mismatches, "duration": duration, "fps": fps,
+            "sources": sources,
             "engine_revision": sha256_file(directory / "timeline.kdenlive")}
 
 
-def read_project(project_dir: Path) -> dict:
+def read_project(project_dir: Path, *, verify_inputs: bool = True) -> dict:
     directory = project_dir.resolve()
     project = directory / 'timeline.kdenlive'
     if not project.is_file():
@@ -212,19 +219,22 @@ def read_project(project_dir: Path) -> dict:
         if root.tag != 'mlt' or identity.get('kdenlive:docproperties.projectid') != receipt['project_id'] or identity.get('content_os.project_revision') != str(receipt['project_revision']):
             raise BackendError('kdenlive_project_identity_mismatch')
         if plan.get("doc_type") == "edl_audio_kdenlive_plan":
-            return read_edl_project(root, directory, plan, receipt)
+            return read_edl_project(root, directory, plan, receipt, verify_inputs=verify_inputs)
         profile = root.find('profile')
         fps = float(Fraction(int(profile.get('frame_rate_num')), int(profile.get('frame_rate_den'))))
         if not math.isfinite(fps) or fps <= 0:
             raise BackendError('kdenlive_project_fps_invalid')
         originals = {Path(i['path']).resolve(): i for i in plan['inputs']}
         source = next(p for p, i in originals.items() if i['role'] == 'original_video')
-        for path, item in originals.items():
-            if item['role'] != 'source_subtitles' and sha256_file(path) != item['sha256']:
-                raise BackendError('kdenlive_original_input_changed')
-        source_info = probe_media(source)
-        video = next(s for s in source_info['streams'] if s['codec_type'] == 'video')
-        source_duration = float(video.get('duration') or source_info['format']['duration'])
+        if verify_inputs:
+            for path, item in originals.items():
+                if item['role'] != 'source_subtitles' and sha256_file(path) != item['sha256']:
+                    raise BackendError('kdenlive_original_input_changed')
+            source_info = probe_media(source)
+            video = next(s for s in source_info['streams'] if s['codec_type'] == 'video')
+            source_duration = float(video.get('duration') or source_info['format']['duration'])
+        else:
+            source_duration = None
         nodes = {n.get('id'): n for n in root if n.get('id')}
         sequence = timeline_tractor(root)
 
@@ -241,7 +251,7 @@ def read_project(project_dir: Path) -> dict:
         def resource(value):
             p = Path(value)
             p = (Path(root.get('root') or directory) / p).resolve() if not p.is_absolute() else p.resolve()
-            if p not in originals and not p.is_relative_to(directory):
+            if verify_inputs and p not in originals and not p.is_relative_to(directory):
                 raise BackendError('kdenlive_unapproved_project_asset')
             return p
 
@@ -285,6 +295,32 @@ def read_project(project_dir: Path) -> dict:
                          for p, a, b, at, _ in entries if p == source], key=lambda r: r['output_start'])
         if not ranges:
             raise BackendError('kdenlive_source_trace_missing')
+        if not verify_inputs:
+            sources = []
+            seen_src = set()
+            for p, _, _, _, producer in entries:
+                key = str(p)
+                if key in seen_src:
+                    continue
+                seen_src.add(key)
+                props = properties(producer)
+                item = originals.get(p) or {}
+                proxy = props.get('kdenlive:proxy') or props.get('proxy') or None
+                sources.append({
+                    'media': key,
+                    'path': key,
+                    'sha256': item.get('sha256'),
+                    'role': item.get('role'),
+                    'proxy': proxy,
+                })
+            duration = max(visited)/fps
+            return {
+                'time_map': ranges, 'fps': fps, 'duration': duration, 'frames': round(duration*fps),
+                'sources': sources,
+                'project_id': receipt['project_id'], 'project_revision': receipt['project_revision'],
+                'engine_revision': sha256_file(project),
+                'render_kwargs': {'source': source, 'project_id': receipt['project_id'], 'project_revision': receipt['project_revision']},
+            }
         cursor, output = 0., 0.
         cuts = []
         for r in [*ranges, {'source_start': round(source_duration*fps)/fps, 'source_end': round(source_duration*fps)/fps, 'output_start': output}]:
@@ -353,6 +389,59 @@ def read_project(project_dir: Path) -> dict:
         raise BackendError('kdenlive_saved_project_invalid') from exc
 
 
+def _verify_rendered_output(output: Path, *, expected_frames: int, expected_fps: float) -> None:
+    """Never trust melt exit code 0: verify frame count, black screen, and audible track."""
+    import subprocess
+    from creative.review_output_video import parse_volumedetect
+
+    if not output.is_file() or output.stat().st_size == 0:
+        raise BackendError('kdenlive_export_output_missing')
+    probe = subprocess.run(
+        ['ffprobe', '-v', 'error', '-count_frames', '-show_streams', '-show_format', '-of', 'json', str(output)],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    if probe.returncode != 0:
+        raise BackendError('kdenlive_export_probe_failed')
+    data = json.loads(probe.stdout)
+    streams = data.get('streams') or []
+    videos = [s for s in streams if s.get('codec_type') == 'video']
+    audios = [s for s in streams if s.get('codec_type') == 'audio']
+    if not videos:
+        raise BackendError('kdenlive_export_video_missing')
+    if not audios:
+        raise BackendError('kdenlive_export_audio_missing')
+    try:
+        frame_count = int(videos[0].get('nb_read_frames'))
+    except (TypeError, ValueError) as exc:
+        raise BackendError('kdenlive_export_frame_count_unreadable') from exc
+    if frame_count != expected_frames:
+        raise BackendError(f'kdenlive_export_frame_count_mismatch:{frame_count}!={expected_frames}')
+
+    duration = expected_frames / max(expected_fps, 1.0)
+    black_res = subprocess.run(
+        ['ffmpeg', '-nostdin', '-v', 'info', '-i', str(output),
+         '-vf', 'blackdetect=d=0.05:pix_th=0.10:pic_th=0.98', '-an', '-f', 'null', '-'],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    if black_res.returncode != 0:
+        raise BackendError('kdenlive_export_blackdetect_failed')
+    black_durations = [float(m) for m in re.findall(r'black_duration:([0-9.]+)', black_res.stderr)]
+    total_black = sum(black_durations)
+    if total_black >= max(0.2, duration * 0.5):
+        raise BackendError('kdenlive_export_black_screen')
+
+    vol_res = subprocess.run(
+        ['ffmpeg', '-nostdin', '-v', 'info', '-i', str(output),
+         '-vn', '-af', 'volumedetect', '-f', 'null', '-'],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    if vol_res.returncode != 0:
+        raise BackendError('kdenlive_export_audio_check_failed')
+    vol = parse_volumedetect(vol_res.stderr)
+    if vol['mean_volume_db'] is None or vol['max_volume_db'] is None or vol['max_volume_db'] < -60.0:
+        raise BackendError('kdenlive_export_audio_silent')
+
+
 def render_saved(*, project_dir, expected_revision, output_dir, timeout_seconds):
     """Render the read-back XML itself; rebuilding suggestions would lose edits."""
     import copy
@@ -360,23 +449,41 @@ def render_saved(*, project_dir, expected_revision, output_dir, timeout_seconds)
     import subprocess
     from atomic_write import atomic_write_log_stream
     from .kdenlive_render import melt_executable, write_json, review_module
-    if sha256_file(project_dir/'timeline.kdenlive') != expected_revision:
+    project_dir = Path(project_dir).resolve()
+    project = project_dir / 'timeline.kdenlive'
+    if sha256_file(project) != expected_revision:
         raise BackendError('kdenlive_project_changed_during_export')
+    # Check every referenced source file exists before invoking melt.
+    raw_info = read_project(project_dir, verify_inputs=False)
+    for item in raw_info.get('sources') or []:
+        src_path = Path(item['path'])
+        if not src_path.is_file() or not os.access(src_path, os.R_OK):
+            raise BackendError('kdenlive_missing_media')
+    original_plan = json.loads((project_dir / 'render-plan.json').read_text())
+    for item in original_plan.get('inputs') or []:
+        if item.get('role') == 'source_subtitles':
+            continue
+        src_path = Path(item['path'])
+        if not src_path.is_file() or not os.access(src_path, os.R_OK):
+            raise BackendError('kdenlive_missing_media')
     plan=read_project(project_dir)
+    executable = melt_executable()
+    if not executable:
+        raise BackendError('melt_unavailable')
     output_dir=output_dir.resolve()
     if output_dir.exists():
         raise BackendError('output_directory_already_exists')
     output_dir.mkdir()
-    project=project_dir/'timeline.kdenlive'
     output=output_dir/'candidate.mp4'
     try:
         log_path = output_dir/'melt.log'
         with atomic_write_log_stream(log_path) as log:
-            completed=subprocess.run([melt_executable(),str(project),'-consumer',f'avformat:{output}',
+            completed=subprocess.run([executable,str(project),'-consumer',f'avformat:{output}',
                 'vcodec=libx264','acodec=aac','pix_fmt=yuv420p','crf=20','ab=192k','ar=48000','real_time=-1','threads=2',f"out={plan['frames']-1}"],
                 stdin=subprocess.DEVNULL,stdout=log,stderr=log,env={**os.environ,'QT_QPA_PLATFORM':'offscreen'},timeout=timeout_seconds)
         if completed.returncode or sha256_file(project)!=expected_revision:
             raise BackendError('kdenlive_saved_export_failed')
+        _verify_rendered_output(output, expected_frames=plan['frames'], expected_fps=plan['fps'])
         original=json.loads((project_dir/'render-plan.json').read_text())
         inputs=[{**i,'sha256':sha256_file(Path(i['path']))} for i in original['inputs']]
         inputs.extend({'path':str(p),'sha256':sha256_file(p),'role':role} for p,role in [(project,'kdenlive_project_input'),(Path(plan['subtitles']),'rendered_subtitle_sidecar')])

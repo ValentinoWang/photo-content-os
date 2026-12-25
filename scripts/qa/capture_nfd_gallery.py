@@ -488,6 +488,93 @@ def _request_reopen_session_link(base_url: str) -> str:
     raise RuntimeError(STUDIO_NO_SESSION_MESSAGE)
 
 
+def _empty_demo_data_from_schema(schema: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Build an empty 200 payload solely from a registered op's 200 data schema."""
+    if not isinstance(schema, Mapping):
+        return {}
+    props = schema.get("properties")
+    data_schema = props.get("data") if isinstance(props, Mapping) else None
+    if not isinstance(data_schema, Mapping):
+        return {}
+    data_props = data_schema.get("properties")
+    if not isinstance(data_props, Mapping):
+        data_props = {}
+    defaults: dict[str, Any] = {
+        "scanId": "",
+        "planId": "",
+        "revision": 0,
+        "cutMode": "trash",
+        "naming": {"state": "none", "doneFrames": 0, "totalFrames": 0},
+        "counts": {"total": 0, "ask": 0, "put": 0, "cut": 0},
+        "lanes": {"ask": "todo", "put": "todo", "cut": "todo"},
+        "questions": [],
+        "albums": [],
+        "cutItems": [],
+        "cleanBox": {},
+        "goneItems": [],
+    }
+    payload: dict[str, Any] = {}
+    for key in data_schema.get("required") or ():
+        if key in defaults:
+            payload[key] = defaults[key]
+            continue
+        spec = data_props.get(key) if isinstance(data_props.get(key), Mapping) else {}
+        typ = spec.get("type")
+        if typ == "array" or (isinstance(typ, list) and "array" in typ):
+            payload[key] = []
+        elif typ == "object" or (isinstance(typ, list) and "object" in typ):
+            payload[key] = {}
+        elif typ == "integer" or (isinstance(typ, list) and "integer" in typ):
+            payload[key] = 0
+        elif typ == "boolean" or (isinstance(typ, list) and "boolean" in typ):
+            payload[key] = False
+        else:
+            payload[key] = ""
+    return payload
+
+
+def _demo_startup_handler(base_cls: type[Any], registry: Any) -> type[Any]:
+    """Return empty 200 shapes for registered read-only startup ops that have no demo batch yet."""
+    from studio.desk.runtime import _READ_ONLY_NO_RECEIPT
+
+    catalog = registry.catalog() if hasattr(registry, "catalog") else {}
+    read_only_schemas: dict[str, Any] = {}
+    for entry in catalog.get("operations") or ():
+        op = entry.get("op")
+        if op in _READ_ONLY_NO_RECEIPT:
+            responses = entry.get("responses")
+            read_only_schemas[op] = responses.get("200") if isinstance(responses, Mapping) else None
+
+    class DemoStartupHandler(base_cls):
+        def _json(self, status: int, value: Any) -> None:
+            raw_path = getattr(self, "path", "").split("?", 1)[0]
+            if (
+                int(status) == 404
+                and raw_path.startswith("/api/desk/run/")
+                and isinstance(value, Mapping)
+                and isinstance(value.get("error"), Mapping)
+                and value["error"].get("code") == "batch_missing"
+            ):
+                op = raw_path[len("/api/desk/run/"):]
+                if op in read_only_schemas:
+                    empty = _empty_demo_data_from_schema(read_only_schemas[op])
+                    super()._json(200, {"ok": True, "data": empty})
+                    return
+            super()._json(status, value)
+
+    return DemoStartupHandler
+
+
+def _real_desk_registry() -> Any:
+    """Build the real Desk operation registry without altering studio.server.serve."""
+    from studio.desk.bootstrap import _install
+    from studio.desk.registry import Registry
+
+    registry = Registry()
+    _install(registry)
+    return registry
+
+
 def _serve_demo(state_dir: Path, port: int, session_file: Path | None = None) -> None:
     """Run the real Studio on loopback for the isolated demo."""
     from launch_studio import _session_handler
@@ -500,6 +587,10 @@ def _serve_demo(state_dir: Path, port: int, session_file: Path | None = None) ->
         prepare_caches=True,
         on_ready=ready_url.append,
     ) as server:
+        if hasattr(server, "RequestHandlerClass"):
+            server.RequestHandlerClass = _demo_startup_handler(
+                server.RequestHandlerClass, _real_desk_registry()
+            )
         sessions = getattr(server, "desk_sessions", None)
         if sessions is not None:
             server.RequestHandlerClass = _session_handler(server.RequestHandlerClass, sessions)
@@ -825,7 +916,7 @@ def _capture_via_python_playwright(
             raw_title = title_el.text_content() if title_el.count() else piece_card.text_content()
             piece_title = (raw_title or "").strip() or "演示作品"
             piece_card.click()
-            wait_view_ready(page, "piece-", '[data-design-id="R208-STEPS"]')
+            wait_view_ready(page, "piece-", '[data-design-id="R208-STEPS"], [data-design-id$="-steps"], .wf-steps')
             transitions.append(
                 {
                     "from": "studio-home",
@@ -840,7 +931,7 @@ def _capture_via_python_playwright(
             captures.append(capture_segmented(page, "studio-project-detail"))
 
             # Verify breadcrumb back to projects
-            page.locator('#crumb button[data-go="projects"]').click()
+            page.locator(':is(#crumb, .wf-crumb, .crumb) button[data-go="projects"]:visible').click()
             wait_view_ready(page, "projects", '[data-design-id="R208-PROJECTS"]')
             transitions.append(
                 {

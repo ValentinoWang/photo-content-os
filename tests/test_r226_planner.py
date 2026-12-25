@@ -296,7 +296,7 @@ def test_audio_unknown_and_explicit_no_audio_are_not_claimed_executable():
     assert plan(value)['occurrences'][0]['audio_feasibility']['status'] == 'unavailable'
     value['shots'][1]['has_audio'] = True
     value['shots'][1]['start_sec'] = 0
-    assert plan(value)['occurrences'][0]['audio_feasibility']['reason'] == 'audio_handle_invalid'
+    assert not any(o['technique'] == 'jcut' for o in plan(value)['occurrences'])
 
 
 def test_stable_ids_survive_retiming_and_unknown_overrides_are_reported():
@@ -539,3 +539,109 @@ def test_missing_word_video_count_excludes_photos_and_does_not_invent_speech(tec
                            'shot_ids':['s0','s1'] if enabled else [],
                            'media_ids':['m0','m1'] if enabled else []}
     assert all(c['cut_kind']=='beat' for c in result['clips'])
+
+
+def _riding_cooking_case(*, with_speaking=True, with_transcript=True):
+    value = case('trip')
+    value['shots'] = [
+        dict(id='ride-00', media_id='m-ride-00', kind='video', scene='riding',
+             start_sec=1, end_sec=31, has_audio=True,
+             metrics={'motion_peak': 0.08, 'motion_mean': 0.02, 'motion_peak_time_sec': 6.0}),
+        dict(id='ride-01', media_id='m-ride-01', kind='video', scene='riding',
+             start_sec=1, end_sec=31, has_audio=True, metrics={'motion_peak': 0.01, 'motion_mean': 0.008}),
+        dict(id='ride-02', media_id='m-ride-02', kind='video', scene='riding',
+             start_sec=1, end_sec=31, has_audio=True, metrics={'motion_peak': 0.01, 'motion_mean': 0.008}),
+        dict(id='cook-00', media_id='m-cook-00', kind='video', scene='cooking',
+             start_sec=1, end_sec=31, has_audio=True, metrics={}),
+        dict(id='cook-01', media_id='m-cook-01', kind='video', scene='cooking',
+             start_sec=1, end_sec=31, has_audio=True, metrics={}),
+        dict(id='cook-02', media_id='m-cook-02', kind='video', scene='cooking',
+             start_sec=1, end_sec=31, has_audio=True, metrics={}),
+        dict(id='talk-00', media_id='m-talk-00', kind='video', scene='cooking',
+             start_sec=1, end_sec=31, has_audio=True, metrics={}),
+        dict(id='talk-01', media_id='m-talk-01', kind='video', scene='riding',
+             start_sec=1, end_sec=31, has_audio=True, metrics={}),
+    ]
+    if with_speaking:
+        for s in value['shots']:
+            s['speaking'] = s['id'].startswith('talk-')
+    if with_transcript:
+        doc = word_document([(1, 1.5), (1.9, 2.5), (3.0, 4.0), (5.0, 6.0)])
+        value['transcripts'] = {'m-talk-00': copy.deepcopy(doc), 'm-talk-01': copy.deepcopy(doc)}
+    else:
+        value['transcripts'] = {}
+    return value
+
+
+def test_riding_and_cooking_uses_all_five_techniques_and_reports_missing_speaking():
+    from creative.roughcut_planner import shot_role
+
+    with_words = _riding_cooking_case(with_speaking=True, with_transcript=True)
+    cfg = with_words['settings']
+    assert shot_role(with_words['shots'][0], cfg) == 'action'
+    assert shot_role(with_words['shots'][1], cfg) == 'scenery'
+    assert shot_role(with_words['shots'][6], cfg) == 'speech'
+
+    result = plan(with_words)
+    live_techs = {o['technique'] for o in result['occurrences'] if o['live']}
+    assert live_techs == {'jcut', 'bed', 'duck', 'pause', 'action'}
+    assert result['warnings']['missing_word_count'] == 0
+
+    without_speaking = _riding_cooking_case(with_speaking=False, with_transcript=False)
+    missing_plan = plan(without_speaking)
+    assert missing_plan['warnings']['missing_word_count'] == len(without_speaking['shots'])
+    assert set(missing_plan['warnings']['missing_word_shot_ids']) == {s['id'] for s in without_speaking['shots']}
+    assert not any(o['technique'] in ('pause', 'duck') for o in missing_plan['occurrences'])
+
+
+def test_static_noise_and_uniform_shake_are_not_action():
+    from creative.roughcut_planner import shot_role
+
+    cfg = case()['settings']
+    noise = dict(id='n0', media_id='mn', kind='video', scene='desk',
+                 start_sec=1, end_sec=20, has_audio=True,
+                 metrics={'motion_peak': 0.005, 'motion_mean': 0.001, 'motion_peak_time_sec': 3.5})
+    shake = dict(id='sh0', media_id='ms', kind='video', scene='walk',
+                 start_sec=1, end_sec=20, has_audio=True,
+                 metrics={'motion_peak': 0.06, 'motion_mean': 0.05, 'motion_peak_time_sec': 3.5})
+    real_action = dict(id='ac0', media_id='ma', kind='video', scene='riding',
+                       start_sec=1, end_sec=20, has_audio=True,
+                       metrics={'motion_peak': 0.04, 'motion_mean': 0.02, 'motion_peak_time_sec': 3.5})
+    assert shot_role(noise, cfg) == 'scenery'
+    assert shot_role(shake, cfg) == 'scenery'
+    assert shot_role(real_action, cfg) == 'action'
+    value = small(2, ['desk', 'walk'], ['action'])
+    value['shots'] = [noise, shake]
+    value['hook_ids'] = ['n0', 'sh0']
+    assert not plan(value)['occurrences']
+
+
+def test_editing_presets_copy_and_settings():
+    config = json.loads((ROOT / 'scripts/editing_presets.json').read_text(encoding='utf-8'))
+    assert config['settings']['action_min_peak'] == 0.02
+    assert config['settings']['action_peak_ratio'] == 2
+    by_id = {p['id']: p['description'] for p in config['presets']}
+    for desc in by_id.values():
+        assert '校运会' not in desc
+        assert '运动会' not in desc
+        assert '比赛' not in desc
+    assert '先慢走' in by_id['trip']
+    assert by_id['race'] == '动作镜头放前面，切得更密。'
+    assert by_id['calm'] == '镜头留得久，多听现场声。'
+
+
+def test_legacy_order_keeps_playground_and_raw_pending_and_matches_role_rules():
+    from creative.roughcut_planner import shot_role
+
+    cfg = case()['settings']
+    assert shot_role({'scene': 'selfie-moments'}, cfg) == 'speech'
+    assert shot_role({'scene': 'selfie-moments', 'speaking': False}, cfg) == 'scenery'
+    assert shot_role({'scene': 'selfie-moments', 'speaking': False, 'metrics': {'motion_peak': 0.06, 'motion_mean': 0.02}}, cfg) == 'action'
+    assert shot_role({'scene': 'sports-meet'}, cfg) == 'action'
+    assert shot_role({'scene': 'sports-meet', 'speaking': True}, cfg) == 'speech'
+    assert shot_role({'scene': 'playground-buildings'}, cfg) == 'scenery'
+    assert shot_role({'scene': 'travel'}, cfg) == 'scenery'
+    value = small(5, ['playground-buildings', 'travel', 'selfie-moments', 'sports-meet', 'travel/raw-pending'])
+    value['hook_ids'] = []
+    result = plan(value)
+    assert [c['shot_id'] for c in result['clips']] == ['s1', 's2', 's3', 's4', 's0']

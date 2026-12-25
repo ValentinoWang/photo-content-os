@@ -420,7 +420,7 @@ try {
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror',e=>errors.push(e.message));
-  let mode, fixture, drops;
+  let mode, fixture, deskFixture, drops, albumEdits, deskReadCount;
   await page.route('**/*', async route=>{
     const req = route.request();
     const path = new URL(req.url()).pathname;
@@ -447,6 +447,27 @@ try {
         assert.equal(args.jobId,'reading');
         return ok(mode==='stopped'?{...fixture,counts:{...fixture.counts,incomplete:true}}:fixture);
       }
+      if (path.endsWith('footage.desk.album')) {
+        const al = deskFixture.albums.find(a=>a.id===args.albumId);
+        assert.ok(al, `missing album ${args.albumId}`);
+        if (args.place !== undefined) al.place = args.place;
+        if (args.memo !== undefined) al.memo = args.memo;
+        deskFixture.revision += 1;
+        albumEdits.push({albumId: args.albumId, place: al.place, memo: al.memo});
+        return ok(deskFixture);
+      }
+      if (path.endsWith('footage.desk')) {
+        deskReadCount += 1;
+        if (mode==='empty') {
+          return route.fulfill({status:404,json:{ok:false,error:{code:'batch_missing',message:'还没有整理过素材。'}}});
+        }
+        if (mode==='denied') {
+          return route.fulfill({status:403,json:{ok:false,error:{code:'folder_denied',message:'没有读取文件夹的权限'}}});
+        }
+        if (mode==='offline') return route.abort();
+        if (mode==='error') return ok({});
+        return ok(deskFixture);
+      }
       if (mode==='denied') return route.fulfill({status:403,json:{ok:false,error:{code:'folder_denied',message:'没有读取文件夹的权限'}}});
       if (mode==='offline') return route.abort();
       if (mode==='error') return ok({});
@@ -463,20 +484,26 @@ try {
     return route.fulfill({contentType:path.endsWith('js')?'text/javascript':'text/css',body:await readFile(file)});
   });
   for (const width of [1440,1710,390]) {
-    mode='ready'; drops=[];
+    mode='empty'; drops=[]; albumEdits=[]; deskReadCount=0;
     await page.setViewportSize({width,height:width===390?844:900});
     await page.goto('http://127.0.0.1:8765/');
     const image = await page.evaluate(async ()=>{
       const {mountPage,configureDesk}=await import('/ui/desk.js');
-      configureDesk('test',['works.list','folders.pick','footage.add','footage.list','footage.job'].map(op=>({op})));
+      configureDesk('test',['works.list','folders.pick','footage.add','footage.list','footage.job','footage.desk','footage.desk.album'].map(op=>({op})));
       window.draft={};
-      window.view=mountPage('inbox',{draft,root:document.querySelector('main'),status:document.querySelector('#status'),
-        onFailure:e=>{
-          if(e.state!=='offline') throw e;
-          const banner=document.querySelector('#offline');
-          banner.hidden=false;banner.textContent=e.message;
-          document.querySelectorAll('button').forEach(b=>b.disabled=true);
-        }});
+      const mountInbox = () => {
+        const params = new URLSearchParams(location.hash.slice(1));
+        window.view?.dispose?.();
+        window.view=mountPage('inbox',{draft,tab:params.get('tab')||undefined,root:document.querySelector('main'),status:document.querySelector('#status'),
+          onFailure:e=>{
+            if(e.state!=='offline') throw e;
+            const banner=document.querySelector('#offline');
+            banner.hidden=false;banner.textContent=e.message;
+            document.querySelectorAll('button').forEach(b=>b.disabled=true);
+          }});
+      };
+      window.addEventListener('hashchange', mountInbox);
+      mountInbox();
       await view.ready;
       const canvas=document.createElement('canvas');
       const ctx=canvas.getContext('2d');ctx.fillStyle='#527862';ctx.fillRect(0,0,300,150);
@@ -485,9 +512,25 @@ try {
     function row(id,place,start) {
       return {id,place,note:'',start,end:start,groups:[{kind:'image',members:[id]}],members:[id],thumbnails:[image]};
     }
+    function mkAlbum(id,place,date,memo='') {
+      return {
+        id, date, place, title: place || date, count: 1, checked: true, committed: false, memo,
+        toWork: null, toOptions: [], coverFrame: image, sampleName: `${id}.jpg`, archiveDir: '2026',
+        longVideos: [], scenes: [{key: `${id}-s`, label: '画面', items: [{assetId: id, title: `${place || id} 画面`, frame: image}]}],
+      };
+    }
     fixture={scanId:'s',sourceLabel:'存储卡',places:[],counts:{total:4,batches:3,pending:1},
       batches:[row('a','山路','2026-05-15T13:00:00'),row('b','湖边','2026-05-14T10:00:00'),
         row('c','','2026-05-12T19:10:00')],pending:[row('d','',null)]};
+    deskFixture={
+      scanId:'s', planId:'p', revision:1, cutMode:'trash',
+      naming:{state:'done',doneFrames:4,totalFrames:4},
+      counts:{total:4,ask:0,put:3,cut:0},
+      lanes:{ask:'done',put:'todo',cut:'done'},
+      questions:[],
+      albums:[mkAlbum('a','山路','2026-05-15'),mkAlbum('b','湖边','2026-05-14'),mkAlbum('c','','2026-05-12')],
+      cutItems:[], cleanBox:{}, goneItems:[],
+    };
     const capture = async name=>{
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       await page.screenshot({path:join(dir,width+'-'+name+'.png'),fullPage:true});
@@ -495,56 +538,66 @@ try {
     const button = name=>page.getByRole('button',{name,exact:true});
     const state = name=>page.locator('[data-design-state="'+name+'"]').waitFor();
     await state('empty');await capture('empty');
+
+    // Import + loading progress bar + stop -> transitions to new hub
     mode='loading';
     await button('选文件夹').click();
-    await state('loading');
-    assert(await page.locator('.batchform').isHidden());
+    await page.locator('.hub-scanbar').waitFor({state:'visible'});
     await page.getByText(/看过 2 个，共 4 个.*50%/).waitFor();
-    if (width===390) await page.getByText(/还在读，已经 .* 秒/).waitFor({timeout:7000});
     await capture('loading');
     await button('停下').click();
-    const memo=page.locator('[data-memo]');
-    await memo.waitFor();
-    await page.getByText(/还没读完/).waitFor();
-    assert(await page.locator('[data-title]').evaluate(e=>e.getBoundingClientRect().bottom<=innerHeight));
-    await capture('stopped');
-    await button('接着读').click();
-    await button('接着读').waitFor({state:'hidden'});
-    for (const name of ['long','tiers','names','archive']) assert.equal(await page.locator('[data-slot="'+name+'"]').evaluate(e=>e.offsetHeight),0);
-    for (const [id,panel] of [['a','b2'],['b','b1'],['c','b3'],['d','b4']]) {
-      await page.locator('[data-batch="'+id+'"]').click();
-      await page.locator('[data-design-id="inbox-title-'+panel+'"]').waitFor();
-      await capture(panel);
-    }
-    await page.locator('[data-batch=a]').click();
+    await page.locator('[data-design-id="inbox-gate"]').waitFor({state:'visible'});
+    await capture('hub');
+
+    // Open put lane, edit memo via footage.desk.album, read back
+    await page.locator('[data-lane="put"]').first().click();
+    const firstAlbum = page.locator('[data-album="a"]');
+    await firstAlbum.waitFor({state:'visible'});
+    await firstAlbum.locator('[data-sep]').click();
+    const memo = firstAlbum.locator('[data-memo]');
+    await memo.waitFor({state:'visible'});
     await memo.fill('保留开头');
-    const saved=page.waitForResponse(r=>r.url().endsWith('/footage.add'));
-    await memo.press('Tab');await saved;
-    assert.equal(fixture.batches[0].note,'保留开头');
-    const dropped=page.waitForResponse(r=>r.url().endsWith('/footage.add'));
+    const saved = page.waitForResponse(r=>r.url().endsWith('/footage.desk.album'));
+    await memo.dispatchEvent('change');
+    await saved;
+    assert.equal(deskFixture.albums[0].memo,'保留开头');
+    assert.equal(albumEdits.at(-1)?.memo,'保留开头');
+    await capture('put');
+
+    // Return to hub, drop a folder onto inbox-hub, verify droppedPath and preserved memo readback
+    await page.getByRole('button',{name:/整理台/}).first().click();
+    await page.locator('[data-design-id="inbox-gate"]').waitFor({state:'visible'});
+    mode='ready';
+    const dropped=page.waitForResponse(r=>r.url().endsWith('/folders.pick'));
     await page.evaluate(()=>{
       const transfer=new DataTransfer();
       transfer.setData('text/uri-list','file:///synthetic/card');
-      document.querySelector('main').dispatchEvent(new DragEvent('drop',{dataTransfer:transfer,bubbles:true}));
+      document.querySelector('.inbox-hub').dispatchEvent(new DragEvent('drop',{dataTransfer:transfer,bubbles:true}));
     });
     await dropped;
     assert.deepEqual(drops,['/synthetic/card']);
-    assert.equal(await memo.inputValue(),'保留开头');
-    await page.evaluate(()=>window.draft.filter='未命中');
-    await button('重新分批').click(); await state('filtered');await capture('filtered');
-    await button('清掉条件').click();
+    await page.locator('[data-design-id="inbox-gate"]').waitFor({state:'visible'});
+    await page.locator('[data-lane="put"]').first().click();
+    await page.locator('[data-album="a"] [data-sep]').click();
+    assert.equal(await page.locator('[data-album="a"] [data-memo]').inputValue(),'保留开头');
+
+    // Return to hub and check error / denied / offline recovery via 更多 -> 重新分批
+    await page.getByRole('button',{name:/整理台/}).first().click();
+    await page.locator('[data-design-id="inbox-gate"]').waitFor({state:'visible'});
     for (const name of ['error','denied','offline']) {
       mode=name;
-      await button('重新分批').click();
-      if(name==='offline') await page.locator('#offline').waitFor();
-      else {
+      await page.locator('details.menu > summary').click();
+      await page.locator('[data-menu="rescan"]').click();
+      if(name==='offline') {
+        await page.locator('.hub-offbar').waitFor({state:'visible'});
+        assert(await page.locator('[data-start]').isDisabled());
+      } else {
         await state(name);
-        assert.match(await page.locator('[data-feedback]').innerText(),/这是 .* 读到的/);
       }
-      assert.equal(await memo.inputValue(),'保留开头');
+      assert.equal(deskFixture.albums[0].memo,'保留开头');
       await capture(name);
     }
-    assert(await button('导入').isDisabled());
+    assert.equal(deskFixture.albums[0].memo,'保留开头');
   }
   assert.deepEqual(errors,[]);
 } finally { await browser.close(); }

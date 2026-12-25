@@ -560,7 +560,7 @@ try {
   await page.locator('[data-generate]').click();
   await dialog.waitFor();
   const directText = await dialog.innerText();
-  assert(directText.includes('开始之前，先跟你说一声'), 'self-triggered modal shows user-facing eyebrow');
+  assert(directText.includes('等你点头'), 'self-triggered modal shows user-facing eyebrow');
   assert(!directText.includes('本机助手想做这件事'), 'self-triggered modal must not blame 本机助手');
   assert(directText.includes('直出'), 'direct title shown');
   assert(directText.includes('会花钱，多少现在算不出来'), 'null cap must not say 不花钱');
@@ -576,7 +576,7 @@ try {
   assert.deepEqual(botSvgAttrs, {
     fill: 'none',
     stroke: 'currentColor',
-    strokeWidth: '2',
+    strokeWidth: '1.9',
     strokeLinecap: 'round',
     strokeLinejoin: 'round',
   }, 'BOT_ICON svg must carry inline stroke attributes');

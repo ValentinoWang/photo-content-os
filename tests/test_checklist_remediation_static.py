@@ -77,7 +77,11 @@ class ChecklistRemediationStaticTests(unittest.TestCase):
         self.assertIn("二次确认", app)
         self.assertIn("本地功能保持完整", app)
         self.assertIn("ChatCut Desktop MCP", app)
-        self.assertIn("结构化剪辑方案是唯一机器执行依据", app)
+        script_page = (ROOT / "studio" / "static" / "pages" / "script.js").read_text(encoding="utf-8")
+        plan_page = (ROOT / "studio" / "static" / "pages" / "plan.js").read_text(encoding="utf-8")
+        self.assertIn("view:'script'", app)
+        self.assertIn("data-lock", script_page)
+        self.assertIn("plan-table", plan_page)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,911 @@
+diff --git a/src/crates/concat/src/launch.rs b/src/crates/concat/src/launch.rs
+index cbee131..1e8cae3 100644
+--- a/src/crates/concat/src/launch.rs
++++ b/src/crates/concat/src/launch.rs
+@@ -72,6 +72,42 @@ pub enum Launch {
+     Worker(String),
+ }
+ 
++/// Extracts an optional `--studio-url <URL>` (or `--studio-url=<URL>`) flag
++/// from desktop launch arguments and validates that it targets
++/// `http://127.0.0.1:<port>`. Remaining arguments are returned in order for
++/// [`parse`].
++pub fn extract_studio_url(
++    args: impl IntoIterator<Item = OsString>,
++) -> Result<(Option<String>, Vec<OsString>), String> {
++    let mut iter = args.into_iter();
++    let mut studio_url: Option<String> = None;
++    let mut rest = Vec::new();
++    while let Some(arg) = iter.next() {
++        let value = if arg == "--studio-url" {
++            let Some(next) = iter.next() else {
++                return Err("--studio-url requires an http://127.0.0.1:<port> URL".into());
++            };
++            Some(next)
++        } else if let Some(text) = arg.to_str() {
++            text.strip_prefix("--studio-url=").map(OsString::from)
++        } else {
++            None
++        };
++        if let Some(raw_os) = value {
++            if studio_url.is_some() {
++                return Err("--studio-url may only be given once".into());
++            }
++            let raw = raw_os
++                .into_string()
++                .map_err(|_| "--studio-url must be valid UTF-8".to_string())?;
++            studio_url = Some(concat::validate_studio_url(&raw)?);
++        } else {
++            rest.push(arg);
++        }
++    }
++    Ok((studio_url, rest))
++}
++
+ /// No arguments preserves the launch screen; a project names its directory.
+ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
+     let mut args = args.into_iter();
+@@ -231,4 +267,39 @@ mod tests {
+             Launch::Normal(Some(PathBuf::from(path)))
+         );
+     }
++
++    #[test]
++    fn extracts_and_validates_loopback_studio_url() {
++        let (url, rest) = extract_studio_url(
++            ["--project", "demo", "--studio-url", "http://127.0.0.1:4123/desk"]
++                .into_iter()
++                .map(OsString::from),
++        )
++        .unwrap();
++        assert_eq!(url.as_deref(), Some("http://127.0.0.1:4123/desk"));
++        assert_eq!(parse(rest).unwrap(), Launch::Normal(Some(PathBuf::from("demo"))));
++
++        let (url, rest) = extract_studio_url(
++            ["--studio-url=http://127.0.0.1:8080/"]
++                .into_iter()
++                .map(OsString::from),
++        )
++        .unwrap();
++        assert_eq!(url.as_deref(), Some("http://127.0.0.1:8080/"));
++        assert_eq!(parse(rest).unwrap(), Launch::Normal(None));
++
++        for bad in [
++            vec!["--studio-url"],
++            vec!["--studio-url", "https://127.0.0.1:8080/"],
++            vec!["--studio-url", "http://localhost:8080/"],
++            vec!["--studio-url", "http://127.0.0.1/"],
++            vec!["--studio-url", "http://127.0.0.1:0/"],
++            vec!["--studio-url", "http://127.0.0.1:8080@evil.example/"],
++            vec!["--studio-url", "http://127.0.0.1:8080/", "--studio-url", "http://127.0.0.1:8081/"],
++        ] {
++            assert!(
++                extract_studio_url(bad.into_iter().map(OsString::from)).is_err()
++            );
++        }
++    }
+ }
+diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
+index 25eede7..e17f832 100644
+--- a/src/crates/concat/src/lib.rs
++++ b/src/crates/concat/src/lib.rs
+@@ -173,6 +173,16 @@ pub fn report_startup_failure(error: &slint::PlatformError) {
+     platform::report_startup_failure(&error);
+ }
+ 
++/// Validates that a `--studio-url` value targets `http://127.0.0.1:<port>`.
++pub fn validate_studio_url(raw: &str) -> Result<String, String> {
++    platform::validate_studio_url(raw)
++}
++
++/// Configures the optional embedded Studio chrome URL before the window opens.
++pub fn set_studio_url(url: Option<String>) -> Result<(), String> {
++    platform::set_studio_url(url)
++}
++
+ /// Builds the window, binds it to the engine, and runs it until it closes.
+ pub fn run() -> Result<(), slint::PlatformError> {
+     run_with_project(None)
+diff --git a/src/crates/concat/src/main.rs b/src/crates/concat/src/main.rs
+index ed597a8..ab74cf0 100644
+--- a/src/crates/concat/src/main.rs
++++ b/src/crates/concat/src/main.rs
+@@ -17,7 +17,16 @@ fn main() -> Result<(), slint::PlatformError> {
+     // but an exit code (#326). It writes to standard error until the log
+     // opens, and to both after.
+     concat_host::crash::catch();
+-    let launch = launch::parse(std::env::args_os().skip(1));
++    let (studio_url, raw_args) = match launch::extract_studio_url(std::env::args_os().skip(1)) {
++        Ok(parsed) => parsed,
++        Err(error) => {
++            concat::open_logging(None);
++            let err = slint::PlatformError::Other(error);
++            concat::report_startup_failure(&err);
++            return Err(err);
++        }
++    };
++    let launch = launch::parse(raw_args);
+     // Before the log, the GPU and the window: all this proves is that the
+     // executable and the libraries it links were loaded, and it should
+     // prove nothing else. A write that fails - a closed pipe, a GUI build
+@@ -112,6 +121,18 @@ fn main() -> Result<(), slint::PlatformError> {
+     let launch = launch
+         .map_err(slint::PlatformError::Other)
+         .inspect_err(concat::report_startup_failure)?;
++    if studio_url.is_some() && !matches!(launch, Launch::Normal(_) | Launch::Software) {
++        let err = slint::PlatformError::Other(
++            "--studio-url can only be used when opening the editor window".into(),
++        );
++        concat::report_startup_failure(&err);
++        return Err(err);
++    }
++    if let Some(url) = studio_url {
++        concat::set_studio_url(Some(url))
++            .map_err(slint::PlatformError::Other)
++            .inspect_err(concat::report_startup_failure)?;
++    }
+     match launch {
+         Launch::Normal(project) => {
+             concat::run_with_project(project).inspect_err(concat::report_startup_failure)
+diff --git a/src/crates/concat/src/platform.rs b/src/crates/concat/src/platform.rs
+index c8c547e..48e8242 100644
+--- a/src/crates/concat/src/platform.rs
++++ b/src/crates/concat/src/platform.rs
+@@ -23,6 +23,114 @@ use slint::winit_030::{CustomApplicationHandler, EventResult};
+ 
+ use crate::gpu::Gpu;
+ 
++/// Left width (in logical points, never physical pixels) reserved for the
++/// embedded Studio chrome when `--studio-url` is passed.
++pub const STUDIO_LEFT_PT: f64 = 60.0;
++
++/// Top height (in logical points, never physical pixels) reserved for the
++/// embedded Studio chrome when `--studio-url` is passed.
++pub const STUDIO_TOP_PT: f64 = 56.0;
++
++/// Validated `--studio-url` for the process; unset means stock Concat layout.
++static STUDIO_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
++
++/// Validates that `raw` is an `http://127.0.0.1:<port>` URL with no userinfo,
++/// whitespace, control characters or backslashes.
++pub fn validate_studio_url(raw: &str) -> Result<String, String> {
++    if raw.is_empty()
++        || raw.chars().any(|ch| ch.is_whitespace() || ch.is_control() || ch == '\\')
++    {
++        return Err("studio url must be http://127.0.0.1:<port>/...".into());
++    }
++    const PREFIX: &str = "http://127.0.0.1:";
++    let Some(rest) = raw.strip_prefix(PREFIX) else {
++        return Err("studio url must use http://127.0.0.1:<port>".into());
++    };
++    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
++    let port_str = &rest[..end];
++    if port_str.is_empty()
++        || port_str.contains('@')
++        || !port_str.bytes().all(|b| b.is_ascii_digit())
++    {
++        return Err("studio url must include a numeric port on 127.0.0.1".into());
++    }
++    let port: u16 = port_str
++        .parse()
++        .map_err(|_| "studio url port is out of range".to_string())?;
++    if port == 0 {
++        return Err("studio url port must be non-zero".into());
++    }
++    Ok(raw.to_owned())
++}
++
++/// Returns the `http://127.0.0.1:<port>` origin prefix for a validated URL.
++fn studio_origin(url: &str) -> Option<String> {
++    let valid = validate_studio_url(url).ok()?;
++    let prefix = "http://127.0.0.1:";
++    let rest = &valid[prefix.len()..];
++    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
++    Some(valid[..prefix.len() + end].to_owned())
++}
++
++/// Sets the validated embedded Studio URL before the event loop starts.
++pub fn set_studio_url(url: Option<String>) -> Result<(), String> {
++    let Some(raw) = url else {
++        return Ok(());
++    };
++    let valid = validate_studio_url(&raw)?;
++    match STUDIO_URL.set(valid.clone()) {
++        Ok(()) => Ok(()),
++        Err(_) if STUDIO_URL.get().map(String::as_str) == Some(valid.as_str()) => Ok(()),
++        Err(_) => Err("studio url is already set to a different value".into()),
++    }
++}
++
++fn studio_url() -> Option<&'static str> {
++    STUDIO_URL.get().map(String::as_str)
++}
++
++fn should_disable_activate(has_studio_url: bool, env_value: Option<&std::ffi::OsStr>) -> bool {
++    has_studio_url && env_value == Some(std::ffi::OsStr::new("1"))
++}
++
++fn studio_no_activate() -> bool {
++    should_disable_activate(
++        studio_url().is_some(),
++        std::env::var_os("CONCAT_NO_ACTIVATE").as_deref(),
++    )
++}
++
++/// Editor subview frame `(x, y, width, height)` in AppKit bottom-left logical
++/// points when Studio chrome reserves 60pt on the left and 56pt at the top.
++pub fn editor_frame_points(window_width: f64, window_height: f64) -> (f64, f64, f64, f64) {
++    let width = (window_width - STUDIO_LEFT_PT).max(0.0);
++    let height = (window_height - STUDIO_TOP_PT).max(0.0);
++    (STUDIO_LEFT_PT, 0.0, width, height)
++}
++
++/// Converts an editor subview size in AppKit logical points into the logical
++/// size Slint expects (`points * screen_scale / slint_scale`). Falls back to
++/// `screen_scale` when `slint_scale` is zero, negative, or non-finite.
++pub fn editor_slint_logical_size(
++    width_pt: f64,
++    height_pt: f64,
++    screen_scale: f64,
++    slint_scale: f64,
++) -> (f32, f32) {
++    let valid_screen = if screen_scale.is_finite() && screen_scale > 0.0 {
++        screen_scale
++    } else {
++        1.0
++    };
++    let effective_slint = if slint_scale.is_finite() && slint_scale > 0.0 {
++        slint_scale
++    } else {
++        valid_screen
++    };
++    let ratio = valid_screen / effective_slint;
++    ((width_pt * ratio) as f32, (height_pt * ratio) as f32)
++}
++
+ /// The interface scale the person chose, as a percent of the display's
+ /// own; 0 follows the display. See [`apply_ui_scale`].
+ static UI_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+@@ -70,6 +178,9 @@ pub fn apply_ui_scale(window: &slint::Window) {
+     };
+     let factor = (native * chosen) as f32;
+     if (window.scale_factor() - factor).abs() < 1e-3 {
++        // Keep the inset editor size synced even when the scale factor itself
++        // did not change (e.g. after ScaleFactorChanged reset it to full window).
++        sync_studio_embed(window);
+         return;
+     }
+     log::info!(
+@@ -82,6 +193,7 @@ pub fn apply_ui_scale(window: &slint::Window) {
+     window.dispatch_event(slint::platform::WindowEvent::Resized {
+         size: physical.to_logical(factor),
+     });
++    sync_studio_embed(window);
+ }
+ 
+ /// [`apply_ui_scale`] on the open window, once the event in hand is done:
+@@ -90,7 +202,9 @@ pub fn apply_ui_scale(window: &slint::Window) {
+ fn reapply_ui_scale(delay: std::time::Duration) {
+     slint::Timer::single_shot(delay, || {
+         crate::host::Shell::with(|_, app| {
+-            apply_ui_scale(slint::ComponentHandle::window(&app));
++            let window = slint::ComponentHandle::window(&app);
++            apply_ui_scale(window);
++            sync_studio_embed(window);
+         });
+     });
+ }
+@@ -134,6 +248,8 @@ struct DropHandler {
+     /// Whether the window has been held to its screen yet: once, at its
+     /// first event.
+     fitted: bool,
++    /// Whether the optional embedded Studio WKWebView has been attached.
++    studio_embed_tried: bool,
+     /// Where the pointer last was, in logical pixels of the window: winit
+     /// says where it moved, and a press says only that it happened.
+     cursor: Option<(f32, f32)>,
+@@ -204,6 +320,7 @@ impl DropHandler {
+             wayland: None,
+             wayland_tried: false,
+             fitted: false,
++            studio_embed_tried: false,
+             cursor: None,
+             on_pressed_away: Box::new(on_pressed_away),
+             on_focused: Box::new(on_focused),
+@@ -261,6 +378,11 @@ impl CustomApplicationHandler for DropHandler {
+             self.wayland_tried = true;
+             self.wayland = listen_for_wayland_drops(window, &self.arrived);
+         }
++        if !self.studio_embed_tried
++            && let (Some(window), Some(url)) = (winit_window, studio_url())
++        {
++            self.studio_embed_tried = macos_embed::attach(window, url, slint_window);
++        }
+         // Safe start's two signs that the launch got its window: Slint
+         // draws the frame as it handles this redraw, and a person presses
+         // only what they can see. Before the match, whose arms may return.
+@@ -279,7 +401,31 @@ impl CustomApplicationHandler for DropHandler {
+             _ => {}
+         }
+         match event {
+-            WindowEvent::ScaleFactorChanged { .. } => reapply_ui_scale(std::time::Duration::ZERO),
++            WindowEvent::ScaleFactorChanged { .. } => {
++                // Ordering on display scale change:
++                // 1) Schedule reapply_ui_scale(0) to run after winit finishes
++                //    this event (and its follow-up whole-window Resized).
++                // 2) sync(..., true) now shrinks contentView immediately, though
++                //    slint_window.scale_factor() has not updated yet, so this
++                //    intermediate Resized can be slightly stale.
++                // 3) When reapply_ui_scale runs, apply_ui_scale updates Slint's
++                //    scale factor and calls sync_studio_embed (on both normal
++                //    and early-return paths); reapply_ui_scale also calls
++                //    sync_studio_embed unconditionally afterwards (covering
++                //    SLINT_SCALE_FACTOR), so the final reported logical size
++                //    always uses the updated Slint scale.
++                reapply_ui_scale(std::time::Duration::ZERO);
++                if studio_url().is_some()
++                    && let Some(window) = winit_window
++                {
++                    macos_embed::sync(window, slint_window, true);
++                }
++            }
++            WindowEvent::Resized(_) | WindowEvent::RedrawRequested if studio_url().is_some() => {
++                if let Some(window) = winit_window {
++                    macos_embed::sync(window, slint_window, false);
++                }
++            }
+             WindowEvent::DroppedFile(path) => self.pending.push(path.clone()),
+             // Back at the front, after Explorer or the file manager: what a
+             // dropped file is to an import, a return is to a look for one
+@@ -527,11 +673,30 @@ pub fn select_backend(
+     #[cfg(target_os = "macos")]
+     {
+         use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
++        if studio_no_activate() {
++            use slint::winit_030::winit::event_loop::EventLoop;
++            use slint::winit_030::winit::platform::macos::EventLoopBuilderExtMacOS;
++            let mut event_loop_builder =
++                EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
++            event_loop_builder.with_activate_ignoring_other_apps(false);
++            selector = selector.with_winit_event_loop_builder(event_loop_builder);
++            log::info!("embed: CONCAT_NO_ACTIVATE=1; launch will not ignore other apps");
++        }
+         selector = selector.with_winit_window_attributes_hook(|attributes| {
+-            attributes
++            // Keep macOS traffic lights intact over the title strip whether or
++            // not `--studio-url` embeds WKWebView chrome underneath.
++            let attrs = attributes
+                 .with_titlebar_transparent(true)
+                 .with_title_hidden(true)
+-                .with_fullsize_content_view(true)
++                .with_fullsize_content_view(true);
++            if studio_url().is_some() {
++                log::info!(
++                    "embed: studio chrome enabled (left={}pt, top={}pt)",
++                    STUDIO_LEFT_PT,
++                    STUDIO_TOP_PT
++                );
++            }
++            attrs
+         });
+     }
+     #[cfg(target_os = "windows")]
+@@ -613,6 +778,462 @@ pub fn minimize(window: &slint::Window) {
+     });
+ }
+ 
++/// Synchronizes the embedded Studio WKWebView and inset editor view when
++/// `--studio-url` is active. No-op otherwise.
++pub fn sync_studio_embed(window: &slint::Window) {
++    if studio_url().is_none() {
++        return;
++    }
++    use slint::winit_030::WinitWindowAccessor;
++    window.with_winit_window(|winit| {
++        macos_embed::sync(winit, Some(window), true);
++    });
++}
++
++#[cfg(not(target_os = "macos"))]
++mod macos_embed {
++    use super::*;
++
++    pub fn attach(_window: &WinitWindow, _url: &str, _slint: Option<&slint::Window>) -> bool {
++        false
++    }
++
++    pub fn sync(_window: &WinitWindow, _slint: Option<&slint::Window>, _force: bool) {}
++}
++
++#[cfg(target_os = "macos")]
++mod macos_embed {
++    //! Embeds a `WKWebView` behind winit's untouched `contentView` using the
++    //! system WebKit framework loaded on demand (no extra Cargo dependencies).
++    //!
++    //! # winit 0.30.13 invariants and coordinate mapping
++    //!
++    //! 1. **`contentView` is never replaced or reparented.**
++    //!    `winit 0.30.13` `window_delegate.rs:804-806` casts
++    //!    `self.window().contentView().unwrap()` straight to `WinitView`
++    //!    without checking its class. It is called from
++    //!    `windowDidResignKey:` (`:225` `reset_modifiers`), `makeFirstResponder`
++    //!    (`:863`), `set_ime_cursor_area` (`:1561`), `set_ime_allowed` (`:1566`),
++    //!    `raw_window_handle_rwh_{04,05,06}` (`:1632,1641,1655`), and others.
++    //!    Replacing `contentView` crashes with SIGSEGV when focus is lost.
++    //!    We insert `WKWebView` into `contentView.superview` (`NSThemeFrame`)
++    //!    ordered below `contentView` via `addSubview:positioned:relativeTo:`
++    //!    (`NSWindowBelow = -1`). Traffic light buttons live in AppKit's
++    //!    `NSTitlebarContainerView` sibling above `contentView`, so keeping
++    //!    `superview.autoresizesSubviews` untouched keeps them visible and
++    //!    clickable.
++    //! 2. **Editor size vs `contentRectForFrameRect`.**
++    //!    `window_delegate.rs:827,929,945,974,996` read
++    //!    `window.contentRectForFrameRect(window.frame())` (the whole window
++    //!    under `FullSizeContentView`), and `handle_scale_factor_changed`
++    //!    (`:844`) emits a whole-window `WindowEvent::Resized`. Meanwhile
++    //!    `view.rs:181-200` (`frameDidChange:`) reads `self.frame().size`
++    //!    (the inset `WinitView` size) and emits `WindowEvent::Resized`.
++    //!    `sync()` checks the actual `contentView.frame` on every `Resized`,
++    //!    `RedrawRequested`, and `ScaleFactorChanged` so if AppKit resets it,
++    //!    we shrink it back to `(60, 0, w - 60, h - 56)`. `reapply_ui_scale`
++    //!    also calls `sync_studio_embed` after `ScaleFactorChanged` so Slint
++    //!    stays at the inset size instead of the whole-window size.
++    //! 3. **Mouse coordinates.**
++    //!    `view.rs:160-163` overrides `isFlipped() -> true`. `view.rs:1061-1086`
++    //!    converts `event.locationInWindow()` with
++    //!    `self.convertPoint_fromView(window_point, None)` and bounds-checks
++    //!    against `self.frame().size` (the inset view's own size). Coordinates
++    //!    inside the editor therefore map cleanly from `(0, 0)` at the editor's
++    //!    top-left, while the uncovered left 60pt / top 56pt strips hit-test
++    //!    directly to `WKWebView` (or the traffic light buttons above it).
++    //!    (Known winit quirk: `view.rs:172,188` passes `self.frame()` instead
++    //!    of `self.bounds()` to `addTrackingRect_owner_userData_assumeInside`,
++    //!    which only shifts `mouseEntered:`/`mouseExited:`, not `mouseMoved:`
++    //!    or clicks.)
++    //! 4. **IME candidate box.**
++    //!    `view.rs:377-390` (`firstRectForCharacterRange:actualRange:`) returns
++    //!    `self.window().convertRectToScreen(self.convertRect_toView(rect, None))`,
++    //!    so AppKit applies `contentView`'s `(60, 0)` origin offset
++    //!    automatically and places the candidate window at the editor caret.
++    use super::*;
++    use std::cell::RefCell;
++    use std::ffi::{CStr, CString, c_char, c_void};
++    use std::sync::atomic::{AtomicBool, Ordering};
++    use std::sync::OnceLock;
++
++    type Id = *mut c_void;
++    type Sel = *const c_void;
++    type Class = *mut c_void;
++    type Imp = *const c_void;
++
++    #[repr(C)]
++    #[derive(Clone, Copy, Debug, PartialEq)]
++    struct CGPoint {
++        x: f64,
++        y: f64,
++    }
++
++    #[repr(C)]
++    #[derive(Clone, Copy, Debug, PartialEq)]
++    struct CGSize {
++        width: f64,
++        height: f64,
++    }
++
++    #[repr(C)]
++    #[derive(Clone, Copy, Debug, PartialEq)]
++    struct CGRect {
++        origin: CGPoint,
++        size: CGSize,
++    }
++
++    #[repr(C)]
++    struct BlockLiteral {
++        isa: *const c_void,
++        flags: i32,
++        reserved: i32,
++        invoke: extern "C" fn(*mut BlockLiteral, isize),
++    }
++
++    unsafe extern "C" {
++        fn objc_getClass(name: *const c_char) -> Class;
++        fn sel_registerName(name: *const c_char) -> Sel;
++        fn objc_msgSend();
++        fn objc_allocateClassPair(superclass: Class, name: *const c_char, extra: usize) -> Class;
++        fn objc_registerClassPair(cls: Class);
++        fn class_addMethod(cls: Class, name: Sel, imp: Imp, types: *const c_char) -> bool;
++    }
++
++    struct EmbedState {
++        superview: Id,
++        editor_view: Id,
++        webview: Id,
++        _delegate: Id,
++        last_bounds: CGSize,
++    }
++
++    thread_local! {
++        static EMBED: RefCell<Option<EmbedState>> = const { RefCell::new(None) };
++    }
++
++    static ALLOWED_ORIGIN: OnceLock<String> = OnceLock::new();
++    static IN_SYNC: AtomicBool = AtomicBool::new(false);
++
++    const NS_VIEW_WIDTH_SIZABLE: usize = 2;
++    const NS_VIEW_HEIGHT_SIZABLE: usize = 16;
++    const NS_WINDOW_BELOW: isize = -1;
++    const WK_POLICY_CANCEL: isize = 0;
++    const WK_POLICY_ALLOW: isize = 1;
++
++    unsafe fn sel(name: &CStr) -> Sel {
++        unsafe { sel_registerName(name.as_ptr()) }
++    }
++
++    unsafe fn cls(name: &CStr) -> Class {
++        unsafe { objc_getClass(name.as_ptr()) }
++    }
++
++    unsafe fn msg_id0(obj: Id, s: Sel) -> Id {
++        let f: unsafe extern "C" fn(Id, Sel) -> Id =
++            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
++        unsafe { f(obj, s) }
++    }
++
++    unsafe fn msg_id_id(obj: Id, s: Sel, a: Id) -> Id {
++        let f: unsafe extern "C" fn(Id, Sel, Id) -> Id =
++            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
++        unsafe { f(obj, s, a) }
++    }
++
++    unsafe fn msg_id_cstr(obj: Id, s: Sel, a: *const c_char) -> Id {
++        let f: unsafe extern "C" fn(Id, Sel, *const c_char) -> Id =
++            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
++        unsafe { f(obj, s, a) }
++    }
++
++    unsafe fn msg_cstr0(obj: Id, s: Sel) -> *const c_char {
++        let f: unsafe extern "C" fn(Id, Sel) -> *const c_char =
++            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
++        unsafe { f(obj, s) }
++    }
++
++    unsafe fn msg_id_rect_id(obj: Id, s: Sel, r: CGRect, a: Id) -> Id {
++        let f: unsafe extern "C" fn(Id, Sel, CGRect, Id) -> Id =
++            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
++        unsafe { f(obj, s, r, a) }
++    }
++
++    unsafe fn msg_rect0(obj: Id, s: Sel) -> CGRect {
++        let f: unsafe extern "C" fn(Id, Sel) -> CGRect =
++            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
++        unsafe { f(obj, s) }
++    }
++
++    unsafe fn msg_void_rect(obj: Id, s: Sel, r: CGRect) {
++        let f: unsafe extern "C" fn(Id, Sel, CGRect) =
++            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
++        unsafe { f(obj, s, r) };
++    }
++
++    unsafe fn msg_void_id(obj: Id, s: Sel, a: Id) {
++        let f: unsafe extern "C" fn(Id, Sel, Id) =
++            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
++        unsafe { f(obj, s, a) };
++    }
++
++    unsafe fn msg_void_id_isize_id(obj: Id, s: Sel, a: Id, b: isize, c: Id) {
++        let f: unsafe extern "C" fn(Id, Sel, Id, isize, Id) =
++            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
++        unsafe { f(obj, s, a, b, c) };
++    }
++
++    unsafe fn msg_void_usize(obj: Id, s: Sel, a: usize) {
++        let f: unsafe extern "C" fn(Id, Sel, usize) =
++            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
++        unsafe { f(obj, s, a) };
++    }
++
++    unsafe fn msg_bool_id(obj: Id, s: Sel, a: Id) -> bool {
++        let f: unsafe extern "C" fn(Id, Sel, Id) -> bool =
++            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
++        unsafe { f(obj, s, a) }
++    }
++
++    fn is_allowed_navigation(target: &str) -> bool {
++        if target == "about:blank" {
++            return true;
++        }
++        let Some(allowed) = ALLOWED_ORIGIN.get() else {
++            return false;
++        };
++        studio_origin(target).as_ref() == Some(allowed)
++    }
++
++    extern "C" fn decide_policy(
++        _self: Id,
++        _cmd: Sel,
++        _webview: Id,
++        action: Id,
++        handler: *mut BlockLiteral,
++    ) {
++        let mut policy = WK_POLICY_CANCEL;
++        unsafe {
++            if !action.is_null() {
++                let req = msg_id0(action, sel(c"request"));
++                if !req.is_null() {
++                    let url = msg_id0(req, sel(c"URL"));
++                    if !url.is_null() {
++                        let abs = msg_id0(url, sel(c"absoluteString"));
++                        if !abs.is_null() {
++                            let ptr = msg_cstr0(abs, sel(c"UTF8String"));
++                            if !ptr.is_null()
++                                && let Ok(text) = CStr::from_ptr(ptr).to_str()
++                                && is_allowed_navigation(text)
++                            {
++                                policy = WK_POLICY_ALLOW;
++                            }
++                        }
++                    }
++                }
++            }
++            if !handler.is_null() {
++                ((*handler).invoke)(handler, policy);
++            }
++        }
++    }
++
++    unsafe fn nav_delegate_instance() -> Id {
++        unsafe {
++            let name = c"ConcatStudioNavDelegate";
++            let mut delegate_cls = cls(name);
++            if delegate_cls.is_null() {
++                let super_cls = cls(c"NSObject");
++                delegate_cls = objc_allocateClassPair(super_cls, name.as_ptr(), 0);
++                if !delegate_cls.is_null() {
++                    class_addMethod(
++                        delegate_cls,
++                        sel(c"webView:decidePolicyForNavigationAction:decisionHandler:"),
++                        decide_policy as *const c_void,
++                        c"v@:@@@?".as_ptr(),
++                    );
++                    objc_registerClassPair(delegate_cls);
++                }
++            }
++            if delegate_cls.is_null() {
++                return std::ptr::null_mut();
++            }
++            msg_id0(msg_id0(delegate_cls, sel(c"alloc")), sel(c"init"))
++        }
++    }
++
++    fn editor_rect(bounds: CGSize) -> CGRect {
++        let (x, y, width, height) = editor_frame_points(bounds.width, bounds.height);
++        CGRect {
++            origin: CGPoint { x, y },
++            size: CGSize { width, height },
++        }
++    }
++
++    fn rect_close(a: CGRect, b: CGRect) -> bool {
++        (a.origin.x - b.origin.x).abs() < 1e-3
++            && (a.origin.y - b.origin.y).abs() < 1e-3
++            && (a.size.width - b.size.width).abs() < 1e-3
++            && (a.size.height - b.size.height).abs() < 1e-3
++    }
++
++    pub fn attach(window: &WinitWindow, url: &str, slint_window: Option<&slint::Window>) -> bool {
++        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
++        if EMBED.with(|slot| slot.borrow().is_some()) {
++            return true;
++        }
++        let Some(origin) = studio_origin(url) else {
++            log::warn!("embed: rejected non-loopback studio URL");
++            return true;
++        };
++        let Ok(handle) = window.window_handle() else {
++            return false;
++        };
++        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
++            return true;
++        };
++        let ns_view: Id = appkit.ns_view.as_ptr();
++        if ns_view.is_null() {
++            return false;
++        }
++        unsafe {
++            let ns_window = msg_id0(ns_view, sel(c"window"));
++            if ns_window.is_null() {
++                return false;
++            }
++            let lib = libc::dlopen(
++                c"/System/Library/Frameworks/WebKit.framework/WebKit".as_ptr(),
++                libc::RTLD_NOW | libc::RTLD_GLOBAL,
++            );
++            if lib.is_null() {
++                log::warn!("embed: failed to load WebKit.framework");
++                return true;
++            }
++            let _ = ALLOWED_ORIGIN.set(origin);
++            let editor_view = msg_id0(ns_window, sel(c"contentView"));
++            if editor_view.is_null() {
++                return false;
++            }
++            let superview = msg_id0(editor_view, sel(c"superview"));
++            if superview.is_null() {
++                log::warn!("embed: contentView has no superview; opening as normal window");
++                return true;
++            }
++            let host_bounds = msg_rect0(superview, sel(c"bounds"));
++            let wk_cls = cls(c"WKWebView");
++            let cfg_cls = cls(c"WKWebViewConfiguration");
++            if wk_cls.is_null() || cfg_cls.is_null() {
++                log::warn!("embed: WebKit classes unavailable");
++                return true;
++            }
++
++            let cfg = msg_id0(msg_id0(cfg_cls, sel(c"alloc")), sel(c"init"));
++            let webview = msg_id_rect_id(
++                msg_id0(wk_cls, sel(c"alloc")),
++                sel(c"initWithFrame:configuration:"),
++                host_bounds,
++                cfg,
++            );
++            msg_void_usize(
++                webview,
++                sel(c"setAutoresizingMask:"),
++                NS_VIEW_WIDTH_SIZABLE | NS_VIEW_HEIGHT_SIZABLE,
++            );
++            let delegate = nav_delegate_instance();
++            if !delegate.is_null() {
++                msg_void_id(webview, sel(c"setNavigationDelegate:"), delegate);
++            }
++
++            // Place WKWebView in contentView.superview ordered below winit's
++            // own contentView so contentView is never replaced or reparented.
++            msg_void_rect(webview, sel(c"setFrame:"), host_bounds);
++            msg_void_id_isize_id(
++                superview,
++                sel(c"addSubview:positioned:relativeTo:"),
++                webview,
++                NS_WINDOW_BELOW,
++                editor_view,
++            );
++
++            let editor = editor_rect(host_bounds.size);
++            msg_void_rect(editor_view, sel(c"setFrame:"), editor);
++            msg_void_usize(editor_view, sel(c"setAutoresizingMask:"), 0);
++            let _ = msg_bool_id(ns_window, sel(c"makeFirstResponder:"), editor_view);
++
++            if let Ok(c_url) = CString::new(url) {
++                let ns_str = msg_id_cstr(
++                    cls(c"NSString"),
++                    sel(c"stringWithUTF8String:"),
++                    c_url.as_ptr(),
++                );
++                let ns_url = msg_id_id(cls(c"NSURL"), sel(c"URLWithString:"), ns_str);
++                let req = msg_id_id(cls(c"NSURLRequest"), sel(c"requestWithURL:"), ns_url);
++                let _ = msg_id_id(webview, sel(c"loadRequest:"), req);
++            }
++
++            EMBED.with(|slot| {
++                *slot.borrow_mut() = Some(EmbedState {
++                    superview,
++                    editor_view,
++                    webview,
++                    _delegate: delegate,
++                    last_bounds: CGSize {
++                        width: -1.0,
++                        height: -1.0,
++                    },
++                });
++            });
++        }
++        sync(window, slint_window, true);
++        true
++    }
++
++    pub fn sync(window: &WinitWindow, slint_window: Option<&slint::Window>, force: bool) {
++        if IN_SYNC.swap(true, Ordering::SeqCst) {
++            return;
++        }
++        let resized = EMBED.with(|slot| {
++            let mut guard = slot.borrow_mut();
++            let Some(state) = guard.as_mut() else {
++                return None;
++            };
++            let bounds = unsafe { msg_rect0(state.superview, sel(c"bounds")) };
++            let editor = editor_rect(bounds.size);
++            let cur_editor = unsafe { msg_rect0(state.editor_view, sel(c"frame")) };
++            let bounds_unchanged = (bounds.size.width - state.last_bounds.width).abs() < 1e-3
++                && (bounds.size.height - state.last_bounds.height).abs() < 1e-3;
++            let editor_unchanged = rect_close(cur_editor, editor);
++            if bounds_unchanged && editor_unchanged && !force {
++                return None;
++            }
++            state.last_bounds = bounds.size;
++            unsafe {
++                if !bounds_unchanged || force {
++                    msg_void_rect(state.webview, sel(c"setFrame:"), bounds);
++                }
++                if !editor_unchanged {
++                    msg_void_rect(state.editor_view, sel(c"setFrame:"), editor);
++                }
++            }
++            Some(editor.size)
++        });
++        IN_SYNC.store(false, Ordering::SeqCst);
++        if let (Some(size), Some(slint)) = (resized, slint_window) {
++            // Convert AppKit points to Slint logical size using the display
++            // scale divided by Slint's own UI scale.
++            let (width, height) = editor_slint_logical_size(
++                size.width,
++                size.height,
++                window.scale_factor(),
++                f64::from(slint.scale_factor()),
++            );
++            slint.dispatch_event(slint::platform::WindowEvent::Resized {
++                size: slint::LogicalSize::new(width, height),
++            });
++        }
++    }
++}
++
+ /// Maximises a window that opened larger than its screen. The window asks
+ /// for 1400 by 900 and may not shrink past 900 by 560, both in logical
+ /// pixels, and a 1920 by 1080 laptop at 150 % has 1280 by 720 of them less
+@@ -734,6 +1355,55 @@ pub fn reveal(path: &str) -> Result<(), String> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn studio_url_allows_only_loopback_with_port_and_insets_in_points() {
++        assert_eq!(
++            validate_studio_url("http://127.0.0.1:8080/desk").unwrap(),
++            "http://127.0.0.1:8080/desk"
++        );
++        assert_eq!(
++            studio_origin("http://127.0.0.1:8080/desk?x=1").as_deref(),
++            Some("http://127.0.0.1:8080")
++        );
++        for bad in [
++            "",
++            "https://127.0.0.1:8080/",
++            "http://localhost:8080/",
++            "http://127.0.0.1/",
++            "http://127.0.0.1:0/",
++            "http://127.0.0.1:65536/",
++            "http://127.0.0.1:8080@evil.com/",
++            "http://127.0.0.1:8080/a b",
++            "http://127.0.0.1:8080\\x",
++        ] {
++            assert!(validate_studio_url(bad).is_err(), "{bad}");
++        }
++        assert_eq!(editor_frame_points(1440.0, 900.0), (60.0, 0.0, 1380.0, 844.0));
++        assert_eq!(editor_frame_points(40.0, 20.0), (60.0, 0.0, 0.0, 0.0));
++        assert!(should_disable_activate(true, Some(std::ffi::OsStr::new("1"))));
++        assert!(!should_disable_activate(false, Some(std::ffi::OsStr::new("1"))));
++        assert!(!should_disable_activate(true, Some(std::ffi::OsStr::new("0"))));
++        assert!(!should_disable_activate(true, None));
++    }
++
++    #[test]
++    fn editor_slint_logical_size_accounts_for_ui_scale() {
++        let close = |actual: (f32, f32), expected: (f32, f32)| {
++            assert!((actual.0 - expected.0).abs() < 1e-3, "{actual:?} != {expected:?}");
++            assert!((actual.1 - expected.1).abs() < 1e-3, "{actual:?} != {expected:?}");
++        };
++        // 2x screen, no UI zoom (Slint scale = 2.0): equals AppKit points.
++        close(editor_slint_logical_size(1380.0, 844.0, 2.0, 2.0), (1380.0, 844.0));
++        // 2x screen, 125% UI zoom (Slint scale = 2.5): 1380 * 2.0 / 2.5 = 1104.
++        close(editor_slint_logical_size(1380.0, 844.0, 2.0, 2.5), (1104.0, 675.2));
++        // 1x screen, 150% UI zoom (Slint scale = 1.5): 1380 * 1.0 / 1.5 = 920.
++        close(editor_slint_logical_size(1380.0, 844.0, 1.0, 1.5), (920.0, 562.6667));
++        // Unreadable Slint scale (0, negative, NaN, inf) falls back to screen scale.
++        for bad in [0.0, -2.0, f64::NAN, f64::INFINITY] {
++            close(editor_slint_logical_size(1380.0, 844.0, 2.0, bad), (1380.0, 844.0));
++        }
++    }
++
+     /// A menu row names the keys the way the platform it runs on does:
+     /// the Mac's glyphs there, Ctrl and Shift spelled out everywhere else.
+     #[test]

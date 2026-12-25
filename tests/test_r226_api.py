@@ -424,7 +424,7 @@ def test_shared_missing_transcript_is_read_once_per_snapshot(setup,monkeypatch):
         return original(path,*a,**kw)
     monkeypatch.setattr(service.reader,'read',counted)
     service._context(identity,transcripts=True)
-    assert len(calls)==len(set(calls))==5
+    assert len(calls)==len(set(calls))==24
 
 
 def test_photo_is_excluded_from_missing_word_count(setup):
@@ -483,3 +483,252 @@ def test_track_identity_cannot_be_a_private_path(setup):
         service.command(identity,body(service,identity,dict(type='select_music',track_ids=[path])))
     assert path not in json.dumps(exc.value.response())
     assert exc.value.code=='roughcut_command_invalid'
+
+
+def _make_riding_cooking_setup(tmp_path, monkeypatch):
+    from scripts.atomic_write import write_json_atomic
+    monkeypatch.setenv('LOCAL_MEDIA_ROOT', str(tmp_path / 'media'))
+    root = tmp_path / 'media/ride-cook/work'
+    root.mkdir(parents=True)
+    specs = [
+        ('ride-00', 'riding', {'motion_peak': 0.08, 'motion_mean': 0.02, 'motion_peak_time_sec': 6.0}),
+        ('ride-01', 'riding', {'motion_peak': 0.01, 'motion_mean': 0.008}),
+        ('ride-02', 'riding', {'motion_peak': 0.01, 'motion_mean': 0.008}),
+        ('cook-00', 'cooking', {}),
+        ('cook-01', 'cooking', {}),
+        ('cook-02', 'cooking', {}),
+        ('talk-00', 'cooking', {}),
+        ('talk-01', 'riding', {}),
+    ]
+    rows, items = [], []
+    for sid, scene, metrics in specs:
+        mid = f'm-{sid}'
+        rel = f'{scene}/{mid}.mp4'
+        src = root / rel
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_bytes(f'video-{sid}'.encode())
+        rows.append(dict(id=sid, media_id=mid, kind='video', scene=scene,
+                         start_sec=1, end_sec=31, has_audio=True, metrics=metrics,
+                         source_relative_path=rel, frames=[], status='selected', model_decision='精选'))
+        items.append(dict(media_id=mid, relative_path=rel, media_type='video', created_at='2026-02-01T00:00:00Z'))
+    write_json_atomic(root / 'ai-analysis/media-manifest.json', dict(items=items))
+    write_json_atomic(root / 'ai-analysis/shots/shots.json', dict(shots=rows, run_status='complete', hook_candidates=[]))
+    app = StudioApplication(ProjectStore(tmp_path / 'state'))
+    project = app.store.create_project(title='骑车做饭', local_workspace=str(root))
+    view = app.media_review.shots(project['id'])
+    write_json_atomic(root / 'ai-analysis/shots/decisions.json', dict(
+        version=1, shots={}, confirmation=dict(confirmed_at='2026-02-01T00:00:00Z',
+        selection_digest=view['selection_digest'], evidence_digest=view['evidence_digest'])))
+    app.doctor_checks = [dict(id='concat', status='ready'), dict(id='kdenlive', status='ready')]
+    app.doctor_checked_at = '2026-12-25T00:00:00Z'
+    service = RoughcutService(app, beat_loader=lambda tid, media_root=None: copy.deepcopy(FIXTURE['beat_maps'][tid]),
+                              start_jobs=False, poll_interval=.01)
+    for track in FIXTURE['beat_maps']:
+        path = root / 'music' / f'{track}.wav'
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b'synthetic-audio')
+    app.media_review.music_audio = lambda track: root / 'music' / f'{track}.wav'
+    service.preview_renderer = fake_generated
+    service.draft_generator = fake_generated
+    service.music_resolver = app.media_review.music_audio
+    app.roughcut = service
+    return service, app, project['id'], root
+
+
+def test_riding_and_cooking_transcribe_and_rearrange(tmp_path, monkeypatch):
+    from pipeline.transcribe_audio import transcript_document
+    from scripts.atomic_write import write_json_atomic
+
+    service, app, identity, root = _make_riding_cooking_setup(tmp_path, monkeypatch)
+    try:
+        value = arrange(service, identity)
+        assert value['warnings']['missing_word_count'] == 8
+        assert set(value['warnings']['missing_word_shot_ids']) == {
+            'ride-00', 'ride-01', 'ride-02', 'cook-00', 'cook-01', 'cook-02', 'talk-00', 'talk-01'
+        }
+        assert value['display']['speech']['eligible_video_count'] == 8
+
+        class SyntheticASR:
+            def run(self, context, media_ids, cancelled):
+                for mid in media_ids:
+                    if mid in ('m-talk-00', 'm-talk-01'):
+                        doc = transcript_document(
+                            media_id=mid, audio_ref=f'ai-analysis/audio/{mid}.wav',
+                            provider='funasr', model='synthetic', language='zh',
+                            segments=[dict(start_sec=1, end_sec=7, text='骑车做饭', words=[
+                                dict(start=1.0, end=1.5, text='骑'),
+                                dict(start=1.9, end=2.5, text='车'),
+                                dict(start=3.0, end=4.0, text='做'),
+                                dict(start=5.0, end=6.0, text='饭'),
+                            ])],
+                        )
+                    else:
+                        doc = transcript_document(
+                            media_id=mid, audio_ref=f'ai-analysis/audio/{mid}.wav',
+                            provider='funasr', model='synthetic', language='zh', segments=[],
+                        )
+                    write_json_atomic(root / 'ai-analysis/transcripts' / f'{mid}.transcript.json', doc)
+
+        service.transcriber = SyntheticASR()
+        accepted = service.transcribe(identity, dict(
+            expectedRevision=value['revision'],
+            selectionDigest=value['source_summary']['selection_digest'],
+            shot_ids=value['warnings']['missing_word_shot_ids'],
+        ))
+        service.jobs.run(accepted['job_id'])
+        follow = service.job(accepted['job_id'])['result']['transcription']['rearrange_job_id']
+        assert follow
+        service.jobs.run(follow)
+        after = service.state(identity)
+        assert after['warnings']['missing_word_count'] == 0
+        live_techs = {o['technique'] for o in after['plan']['occurrences'] if o['live']}
+        assert live_techs == {'jcut', 'bed', 'duck', 'pause', 'action'}
+    finally:
+        service.close()
+        app.review_jobs.close()
+        app.video_workflow.close()
+
+
+def test_relocate_after_move_keeps_confirmation_and_plan(setup):
+    import hashlib
+    from scripts.atomic_write import write_json_atomic
+
+    service, app, identity, root = setup
+    doc = json.loads((root / 'ai-analysis/shots/shots.json').read_text())
+    usage_items = []
+    for shot in doc['shots']:
+        rel = shot['source_relative_path']
+        src = root / rel
+        data = src.read_bytes()
+        aid = f'asset-{shot["id"]}'
+        shot['assetId'] = aid
+        usage_items.append(dict(
+            assetId=aid,
+            sha256=hashlib.sha256(data).hexdigest(),
+            size=len(data),
+            relPath=rel,
+            ranges=[],
+            receiptIds=[],
+        ))
+    write_json_atomic(root / 'ai-analysis/material-usage.json', dict(schema_version=1, revision=1, updated_at=None, items=usage_items))
+    reconfirm(app, identity, root, doc)
+    before = arrange(service, identity)
+    assert before['source_summary']['selection_confirmed'] is True
+    assert before['status'] == 'ready'
+
+    # 挪动并改名第一个精选素材（保持内容与 mtime 不变）
+    target = doc['shots'][0]
+    old_path = root / target['source_relative_path']
+    new_rel = f'moved/{target["id"]}-renamed.mp4'
+    new_path = root / new_rel
+    new_path.parent.mkdir(parents=True, exist_ok=True)
+    old_path.rename(new_path)
+
+    after = service.state(identity)
+    assert after['source_summary']['selection_confirmed'] is True
+    assert after['status'] == 'ready'
+    assert after['plan'] == before['plan']
+
+
+def _fake_concat_generated(**kwargs):
+    from scripts.atomic_write import write_json_atomic
+    from studio.roughcut.drafts import compile_roughcut_edl
+    edl = compile_roughcut_edl(**{k: kwargs[k] for k in ('plan', 'planner_inputs', 'sources_by_media', 'music_sources', 'project_id', 'project_revision')})
+    directory = kwargs['workspace'] / 'draft-project/roughcut' / str(kwargs['plan_revision']) / uuid.uuid4().hex
+    concat_dir = directory / 'concat'
+    project_dir = concat_dir / 'concat-project'
+    project_dir.mkdir(parents=True)
+    write_json_atomic(directory / '06_edit_decision_list.json', edl)
+    (directory / 'preview.mp4').write_bytes(b'synthetic-preview-video')
+    write_json_atomic(project_dir / 'concat.json', dict(version=1, timeline={'tracks': [], 'clips': []}))
+    write_json_atomic(concat_dir / 'concat-receipt.json', dict(
+        editor_backend='concat',
+        status='candidate',
+        project_id=kwargs['project_id'],
+        project_revision=kwargs['project_revision'],
+        project_dir=str(project_dir.resolve()),
+    ))
+    (directory / '剪辑交接说明.md').write_text('剪辑交接说明\n', encoding='utf-8')
+    specs = [
+        ('preview.mp4', 'preview', 'video/mp4'),
+        ('06_edit_decision_list.json', 'draft', 'application/json'),
+        ('concat/concat-project/concat.json', 'draft', 'application/vnd.concat.project+json'),
+        ('剪辑交接说明.md', 'guide', 'text/markdown; charset=utf-8'),
+    ]
+    artifacts, index = [], {}
+    for name, kind, mime in specs:
+        aid = 'test-' + uuid.uuid4().hex
+        artifacts.append(dict(id=aid, kind=kind, content_type=mime, revision=kwargs['plan_revision'],
+                              shot_id=None, url=f'/api/review/pieces/{kwargs["project_id"]}/roughcut/media/{aid}'))
+        index[aid] = dict(relative_path=(directory / name).relative_to(kwargs['workspace']).as_posix(),
+                          allowed_root=directory.relative_to(kwargs['workspace']).as_posix(), content_type=mime)
+    result = dict(editor='concat', method='external', project_revision=kwargs['project_revision'],
+                  edl_digest=hashlib.sha256((directory / '06_edit_decision_list.json').read_bytes()).hexdigest(),
+                  artifact_ids=[a['id'] for a in artifacts], checks=[dict(id='source_ranges', status='passed')])
+    return dict(result=result, artifacts=artifacts, artifact_index=index, directory=str(directory),
+                receipt_path=str(directory / 'receipt.json'), duration_sec=kwargs['plan']['metrics']['duration_sec'])
+
+
+def test_open_draft_concat_allows_saved_changes_and_rejects_foreign_project(setup):
+    import os
+    from scripts.atomic_write import write_json_atomic
+
+    service, app, identity, root = setup
+    app.doctor_checks = [dict(id='concat', status='ready'), dict(id='kdenlive', status='ready')]
+    app.video_editor_choice(identity, dict(editor='concat', method='external', revision=1))
+    service.draft_generator = _fake_concat_generated
+    state = arrange(service, identity)
+    req = dict(expectedRevision=state['revision'], projectRevision=state['project_revision'],
+               editorChoiceRevision=2, edlDigest=state['plan_input_binding']['edl_digest'])
+    accepted = service.draft(identity, req)
+    service.jobs.run(accepted['job_id'])
+    state = service.state(identity)
+    assert state['draft']['status'] == 'ready'
+
+    # 模拟用户在 Concat 里修改并保存了 concat.json（文件大小与 mtime 都变）
+    record = service.store.read_state(identity)
+    draft = record['draft_published']
+    item = draft['artifact_index'][draft['project_artifact_id']]
+    native_path = root / item['relative_path']
+    receipt_path = native_path.parent.parent / 'concat-receipt.json'
+    write_json_atomic(native_path, dict(version=1, timeline={'tracks': [{'id': 't1'}], 'clips': [{'id': 'c1'}]}, saved_note='user edit'))
+    stat_now = native_path.stat()
+    os.utime(native_path, ns=(stat_now.st_atime_ns, stat_now.st_mtime_ns + 5_000_000_000))
+
+    seen = []
+    def custom_opener(*, project_dir):
+        seen.append(project_dir)
+        return dict(editor_backend='concat', opened=True, local_only=True)
+
+    open_req = dict(expectedRevision=state['revision'], projectRevision=state['project_revision'],
+                    editorChoiceRevision=2, edlDigest=state['draft']['edl_digest'])
+    resp = service.open_draft(identity, open_req, opener=custom_opener)
+    check('open_draft_response', resp)
+    assert seen == [native_path.parent]
+
+    # 换成别的作品的工程：拒绝
+    receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+    write_json_atomic(receipt_path, {**receipt, 'project_id': 'other-project'})
+    with pytest.raises(RoughcutError) as exc:
+        service.open_draft(identity, open_req, opener=custom_opener)
+    assert exc.value.code == 'roughcut_inputs_stale'
+
+    # 版本不一致：拒绝
+    write_json_atomic(receipt_path, {**receipt, 'project_revision': receipt['project_revision'] + 1})
+    with pytest.raises(RoughcutError) as exc:
+        service.open_draft(identity, open_req, opener=custom_opener)
+    assert exc.value.code == 'roughcut_inputs_stale'
+
+    # concat.json 自身带了别的作品号：拒绝
+    write_json_atomic(receipt_path, receipt)
+    write_json_atomic(native_path, dict(version=1, project_id='foreign-piece', timeline={}))
+    with pytest.raises(RoughcutError) as exc:
+        service.open_draft(identity, open_req, opener=custom_opener)
+    assert exc.value.code == 'roughcut_inputs_stale'
+
+    # 损坏的 concat.json：拒绝
+    from scripts.atomic_write import atomic_write_text
+    atomic_write_text(native_path, '{bad json')
+    with pytest.raises(RoughcutError) as exc:
+        service.open_draft(identity, open_req, opener=custom_opener)
+    assert exc.value.code == 'roughcut_inputs_stale'

@@ -20,17 +20,58 @@ export function mountBeatMap(container, options) {
  const localTime=(song,t)=>t-song.start+(song.offset||0);
  const songAt=t=>opts.songs.find(s=>s.start<=t&&t<s.end)||opts.songs.at(-1);
  const pct=t=>100*t/opts.duration;
+ function buildSvgWave() {
+  const loudCls=esc(opts.loudClass||'loud');
+  const normSongs=opts.songs.map(song=>{
+   const raw=Array.isArray(song.peaks)?song.peaks.map(Number):[];
+   if(!raw.length||raw.some(n=>!Number.isFinite(n)))return {song,norm:[]};
+   const clamped=raw.map(n=>Math.max(0,n)),hi=Math.max(...clamped);
+   return {song,norm:hi>0?clamped.map(n=>n/hi):clamped.map(()=>0)};
+  });
+  const s0=normSongs[0];
+  const singleFull=normSongs.length===1&&s0.norm.length>0&&s0.norm.length<=240
+   &&Math.abs(s0.song.start||0)<1e-6&&Math.abs((s0.song.end??opts.duration)-opts.duration)<1e-6
+   &&Math.abs(s0.song.offset||0)<1e-6&&Math.abs((s0.song.beatMap?.duration_seconds||opts.duration)-opts.duration)<1e-3;
+  const count=singleFull?s0.norm.length:Math.max(1,Number(opts.waveBars)||170);
+  const rects=[];
+  for(let i=0;i<count;i++){
+   let v=0;
+   const tMid=(i+.5)/count*opts.duration;
+   if(singleFull){v=s0.norm[i];}
+   else{
+    const t0=i/count*opts.duration,t1=(i+1)/count*opts.duration;
+    const entry=normSongs.find(e=>e.song.start<=tMid&&tMid<e.song.end)||normSongs.at(-1);
+    if(entry&&entry.norm.length){
+     const s=entry.song,off=s.offset||0,tot=s.beatMap?.duration_seconds||off+(s.end-s.start);
+     if(tot>0){
+      const a=Math.max(0,Math.floor((Math.max(s.start,t0)-s.start+off)/tot*entry.norm.length));
+      const b=Math.min(entry.norm.length,Math.max(a+1,Math.ceil((Math.min(s.end,t1)-s.start+off)/tot*entry.norm.length)));
+      for(let j=a;j<b;j++)if(entry.norm[j]>v)v=entry.norm[j];
+     }
+    }
+   }
+   const bh=Math.max(2,Math.round(v*40*10)/10),y=Math.round(((40-bh)/2)*10)/10;
+   rects.push(`<rect x="${i*4}" y="${y}" width="2.4" height="${bh}" rx="1"${v>.62?` class="${loudCls}"`:''} data-t="${tMid.toFixed(3)}"/>`);
+  }
+  return `<svg viewBox="0 0 ${count*4} 40" preserveAspectRatio="none" aria-hidden="true">${rects.join('')}</svg>`;
+ }
  function paint() {
   const names=Object.fromEntries((opts.taxonomy?.sections||[]).map(k=>[k.id,k.name]));
   container.innerHTML=`<div class="bm-overview" data-design-id="R223-BEAT-overview"><div class="bars" id="bars"></div>${opts.songs.length>1?'<div class="bm-song-names"></div>':''}<div class="bm-band"></div><div class="bm-cuts"></div><i class="bm-head"></i></div>${opts.lane?'<div class="bm-lane" data-design-id="R223-BEAT-lane" aria-label="播放位置前后 8 秒的拍子"></div>':''}`;
   overview=container.querySelector('.bm-overview');overview.dataset.multi=String(opts.songs.length>1);head=overview.querySelector('.bm-head');lane=container.querySelector('.bm-lane');
   const wave=overview.querySelector('.bars'),band=overview.querySelector('.bm-band'),cuts=overview.querySelector('.bm-cuts');bars=[];
+  if(opts.svgWave&&opts.songs.some(s=>Array.isArray(s.peaks)&&s.peaks.length)){
+   wave.innerHTML=buildSvgWave();
+   bars=[...wave.querySelectorAll('rect')];
+  }
   opts.songs.forEach((song,index)=>{
    const offset=song.offset||0,length=song.end-song.start,map=song.beatMap||{},peaks=song.peaks||[],total=map.duration_seconds||offset+length;
-   waveHeights(peaks).forEach((height,i)=>{
-    const local=(i+.5)/peaks.length*total,t=local-offset+song.start;if(t<song.start||t>=song.end)return;
-    const node=document.createElement('i');node.style.cssText=`position:absolute;left:${pct(t)}%;width:${100*total/peaks.length/opts.duration*.8}%;height:${height}%`;node.dataset.t=t;wave.append(node);bars.push(node);
-   });
+   if(!opts.svgWave){
+    waveHeights(peaks).forEach((height,i)=>{
+     const local=(i+.5)/peaks.length*total,t=local-offset+song.start;if(t<song.start||t>=song.end)return;
+     const node=document.createElement('i');node.style.cssText=`position:absolute;left:${pct(t)}%;width:${100*total/peaks.length/opts.duration*.8}%;height:${height}%`;node.dataset.t=t;wave.append(node);bars.push(node);
+    });
+   }
    (map.sections||[]).forEach(section=>{
     const a=Math.max(song.start,song.start+section.start-offset),b=Math.min(song.end,song.start+section.end-offset);if(b<=a)return;
     const node=document.createElement('i');node.className=section.kind;node.style.cssText=`left:calc(${pct(a)}% + 1px);width:calc(${pct(b-a)}% - 2px)`;node.dataset.sectionKind=section.kind;node.dataset.start=a;node.dataset.end=b;

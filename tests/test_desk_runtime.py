@@ -862,18 +862,29 @@ def test_free_approval_registered_op_browser_direct_agent_428(root):
 
 
 def test_readonly_ops_skip_desk_receipts_and_static_cost_keeps_503(root):
-    with _live_studio(root) as (server, app, port, csrf, web, _):
-        for op_name in ("footage.desk", "footage.clean.list", "footage.tell"):
-            if app.registry.specification(op_name) is not None:
-                continue
-            spec = dict(
-                op=op_name, authorization="agent", cost=False, stoppable=False, resumable=False,
-                parameters={"type": "object", "additionalProperties": False,
-                            "properties": {"allowModel": {"type": "boolean"}, "key": {"type": "string"}}},
-                responses={"200": {"type": "object", "required": ["ok", "data"]}},
-            )
-            assert app.registry.register("test", spec, lambda *_: (200, {"ok": True, "data": {"ok": True}}))[0] == 200
+    import json
+    from scripts.atomic_write import write_text_atomic
+    from scripts.intake import told_sentence
+    from scripts.media import stable_json_hash
+    from scripts.media_ops.scan_media_manifest import staging_root
 
+    scan_id = "9" * 64
+    sroot = staging_root()
+    sroot.mkdir(parents=True, exist_ok=True)
+    scan_doc = {"scanId": scan_id, "sourceKind": "local", "items": []}
+    plan_id = stable_json_hash([scan_id, None, []])
+    write_text_atomic(sroot / f"{scan_id}.json", json.dumps(scan_doc, ensure_ascii=False))
+    write_text_atomic(sroot / f"names-{plan_id}.json", json.dumps({
+        "planId": plan_id, "scanId": scan_id, "batchId": None, "members": [],
+        "names": [], "manual": {}, "analysis": {}, "uncertain": [], "revision": 0, "changedBy": "metadata",
+    }, ensure_ascii=False))
+    told_sentence.save_target(
+        "rd-ask",
+        {"scope": "ask", "targetRef": "rd-ask", "revision": 1, "fields": {"place": {"name": "地点", "kind": "place", "value": ""}}},
+        state_dir=root / "told_sentence",
+    )
+
+    with _live_studio(root) as (server, app, port, csrf, web, _):
         missing_spec = dict(
             op="test.unquoted_paid", authorization="agent", cost=True, stoppable=False, resumable=False,
             parameters={"type": "object", "additionalProperties": False, "properties": {}},
@@ -884,17 +895,33 @@ def test_readonly_ops_skip_desk_receipts_and_static_cost_keeps_503(root):
         receipts_dir = root / "desk-receipts"
         before = set(receipts_dir.glob("*.json")) if receipts_dir.exists() else set()
         for op_name, body in (
-            ("footage.desk", {"key": "rd-1"}),
+            ("footage.desk", {"scanId": scan_id, "planId": plan_id, "key": "rd-1"}),
             ("footage.clean.list", {"key": "rd-2"}),
-            ("footage.tell", {"key": "rd-3"}),
+            ("footage.tell", {"scope": "ask", "targetRef": "rd-ask", "text": "地点是山路", "key": "rd-3"}),
         ):
             status, resp = _raw_http(port, "POST", f"/api/desk/run/{op_name}", body=body, headers=web)
             assert status == 200, resp
         after = set(receipts_dir.glob("*.json")) if receipts_dir.exists() else set()
         assert after == before
 
-        # footage.tell with allowModel=True DOES write a receipt when key is provided.
-        status, resp = _raw_http(port, "POST", "/api/desk/run/footage.tell", body={"key": "rd-4", "allowModel": True}, headers=web)
+        # footage.tell with allowModel=True and leftover requiring model returns 428 quote before running.
+        fake_model = lambda prompt: "{}"
+        fake_model.via = "假文字模型"
+        fake_model.cap = 0.05
+        app.footage_text_model = fake_model
+        status, resp = _raw_http(
+            port, "POST", "/api/desk/run/footage.tell",
+            body={"scope": "ask", "targetRef": "rd-ask", "text": "这里当时有点冷而且风很大", "key": "rd-4", "allowModel": True},
+            headers=web,
+        )
+        assert status == 428 and resp["error"]["code"] == "approval_required", (status, resp)
+
+        # Non-read-only free op with key DOES write a receipt.
+        status, resp = _raw_http(
+            port, "POST", "/api/desk/run/footage.desk.answer",
+            body={"scanId": scan_id, "planId": plan_id, "action": "complete", "key": "rd-5"},
+            headers=web,
+        )
         assert status == 200, resp
         assert len(set(receipts_dir.glob("*.json")) - before) == 1
 

@@ -469,19 +469,21 @@ def script_alignment(document: TranscriptDocument, handoff: SpokenHandoff | None
     return receipt, suggestions, protected
 
 
-def generate_suggestions(audio: Path, transcript: TranscriptDocument, *, animations: list[AnimationSpec] | None = None,
-                         filler_words: list[str] | None = None,
-                         threshold_db: float = -35, min_silence: float = 0.4,
-                         max_repeat_gap: float = 8, min_repeat_chars: int = 4,
-                         handoff: SpokenHandoff | None = None, min_script_alignment: float = 0.8) -> EditSuggestionsPayload:
-    audio = audio.expanduser().resolve(strict=True)
-    digest = source_sha256(audio)
-    duration = probe_duration(audio)
-    document = validate_transcript(transcript, duration=duration)
-    alignment, script_suggestions, protected = script_alignment(document, handoff,
-        threshold=min_script_alignment, min_chars=min_repeat_chars)
+def silence_candidates(audio: Path, document: TranscriptDocument, *,
+                       duration: float | None = None,
+                       threshold_db: float = -35,
+                       min_silence: float = 0.4,
+                       protected: list[tuple[float, float]] | None = None,
+                       keep_seconds: float = 0.0) -> list[EditCandidate]:
+    """Find silence intervals intersected with acoustic word gaps.
+
+    When ``keep_seconds`` is positive, leave that margin on each side of a
+    silence interval so cuts preserve natural breathing room.
+    """
+    keep_seconds = positive_number(keep_seconds, "keep_seconds", allow_zero=True)
+    duration = probe_duration(audio) if duration is None else duration
     silences = detect_silences(audio, threshold_db=threshold_db, min_duration=min_silence, duration=duration)
-    suggestions = detect_filler_candidates(document, filler_words)
+    results: list[EditCandidate] = []
     for start, end in silences:
         overlaps = [word for word in document["words"] if word["start"] < end and word["end"] > start]
         safe_ranges = []
@@ -496,13 +498,39 @@ def generate_suggestions(audio: Path, transcript: TranscriptDocument, *, animati
         # Intersect with acoustic word gaps rather than weakening overlap checks.
         exact = document["auto_cut_allowed"] and bool(safe_ranges)
         for begin, finish in safe_ranges if exact else [(start, end)]:
-            if alignment["mode"] == "script" and any(a < finish and b > begin for a, b in protected):
+            if protected is not None and any(a < finish and b > begin for a, b in protected):
                 continue
-            suggestions.append(candidate("silence", begin, finish,
+            cut_start, cut_end = begin, finish
+            if exact and keep_seconds > 0:
+                cut_start = begin + keep_seconds
+                cut_end = finish - keep_seconds
+                if cut_end <= cut_start + 1e-9:
+                    continue
+            results.append(candidate("silence", cut_start, cut_end,
                 "".join(word["text"] for word in overlaps), 1.0, reason="ffmpeg_silencedetect",
                 basis="silence",
                 auto_cut_allowed=exact, detected_range={"start": start, "end": end},
                 threshold_db=threshold_db, min_duration=min_silence))
+    return results
+
+
+def generate_suggestions(audio: Path, transcript: TranscriptDocument, *, animations: list[AnimationSpec] | None = None,
+                         filler_words: list[str] | None = None,
+                         threshold_db: float = -35, min_silence: float = 0.4,
+                         max_repeat_gap: float = 8, min_repeat_chars: int = 4,
+                         handoff: SpokenHandoff | None = None, min_script_alignment: float = 0.8) -> EditSuggestionsPayload:
+    audio = audio.expanduser().resolve(strict=True)
+    digest = source_sha256(audio)
+    duration = probe_duration(audio)
+    document = validate_transcript(transcript, duration=duration)
+    alignment, script_suggestions, protected = script_alignment(document, handoff,
+        threshold=min_script_alignment, min_chars=min_repeat_chars)
+    suggestions = detect_filler_candidates(document, filler_words)
+    suggestions.extend(silence_candidates(
+        audio, document, duration=duration,
+        threshold_db=threshold_db, min_silence=min_silence,
+        protected=protected if alignment["mode"] == "script" else None,
+    ))
     if alignment["mode"] == "script":
         suggestions.extend(script_suggestions)
     else:

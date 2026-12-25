@@ -178,6 +178,8 @@ def _parse_iso_datetime(raw: object) -> datetime | None:
     text = raw.strip()
     if not text:
         return None
+    if re.fullmatch(r"\d{8}", text):
+        text = f"{text[:4]}-{text[4:6]}-{text[6:8]}"
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     try:
@@ -1752,6 +1754,63 @@ def _part_filename(stem: str, no: int, total: int, suffix: str) -> str:
     return f"{stem}_part{no:0{width}d}{suffix}"
 
 
+def _orientation_label(width: object, height: object) -> str | None:
+    if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
+        return None
+    if width > height:
+        return "横屏"
+    if height > width:
+        return "竖屏"
+    return "方形"
+
+
+def _shifted_rows(rows: Any, start_ms: int, end_ms: int, *, require_text: bool = False) -> list[dict[str, Any]]:
+    if not isinstance(rows, list):
+        return []
+    shifted: list[dict[str, Any]] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        item_start = item.get("startMs")
+        item_end = item.get("endMs")
+        if type(item_start) is not int or type(item_end) is not int:
+            continue
+        if item_start >= end_ms or item_end <= start_ms:
+            continue
+        clipped_start = max(item_start, start_ms) - start_ms
+        clipped_end = min(item_end, end_ms) - start_ms
+        if clipped_end <= clipped_start:
+            continue
+        if require_text and not (isinstance(item.get("text"), str) and item["text"].strip()):
+            continue
+        shifted.append({**deepcopy(item), "startMs": clipped_start, "endMs": clipped_end})
+    shifted.sort(key=lambda r: (r["startMs"], r["endMs"]))
+    return shifted
+
+
+def _part_captured_at(source_captured: object, start_ms: int) -> str:
+    if not isinstance(source_captured, str) or not source_captured.strip():
+        return ""
+    text = source_captured.strip()
+    has_time = len(text) >= 16 or "T" in text or ":" in text
+    has_z = text.endswith("Z")
+    norm = f"{text[:4]}-{text[4:6]}-{text[6:8]}" if re.fullmatch(r"\d{8}", text) else text
+    if has_z:
+        norm = norm[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(norm)
+    except ValueError:
+        return ""
+    if not has_time:
+        return dt.strftime("%Y-%m-%d")
+    shifted = dt + timedelta(milliseconds=start_ms)
+    if has_z:
+        return _format_iso_datetime(shifted)
+    if dt.tzinfo is not None:
+        return shifted.isoformat(timespec="seconds")
+    return shifted.strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def _update_index_for_split(
     index_path: Path,
     source_asset_id: str,
@@ -1763,6 +1822,19 @@ def _update_index_for_split(
         source_entry = asset_library_index.get_asset(index, source_asset_id)
         if source_entry is None:
             return [], None
+        source_versions = source_entry.get("versions") if isinstance(source_entry.get("versions"), list) else []
+        source_latest = source_versions[-1] if source_versions and isinstance(source_versions[-1], dict) else {}
+        source_segments = source_latest.get("segments") if isinstance(source_latest.get("segments"), list) else source_entry.get("segments")
+        source_speech = source_latest.get("speech") if isinstance(source_latest.get("speech"), list) else source_entry.get("speech")
+        source_facts = source_latest.get("facts") or source_entry.get("facts") or ""
+        source_place = source_entry.get("place") or ""
+        source_width = source_entry.get("width")
+        source_height = source_entry.get("height")
+        source_orientation = source_entry.get("orientation") or _orientation_label(source_width, source_height)
+        source_captured = source_entry.get("capturedAt") or source_entry.get("captured_at") or ""
+        raw_status = source_entry.get("public_status")
+        part_status = raw_status if raw_status in ("可以", "先别公开") else "还没定"
+
         added_ids: list[str] = []
         updated = deepcopy(index)
         source_project = source_entry.get("source_project")
@@ -1771,11 +1843,18 @@ def _update_index_for_split(
             if source_project:
                 part["assetId"] = asset_library_index.stable_asset_id(source_project, rel_path)
             card_path = f"cards/{part['assetId']}.asset.md"
-            part_entry = {
+            start_ms = int(part["startMs"])
+            end_ms = int(part["endMs"])
+            duration_ms = part.get("durationMs") if type(part.get("durationMs")) is int and part["durationMs"] >= 0 else max(0, end_ms - start_ms)
+            captured_at = part.get("capturedAt") or _part_captured_at(source_captured, start_ms)
+            width = part.get("width") if type(part.get("width")) is int and part["width"] > 0 else source_width
+            height = part.get("height") if type(part.get("height")) is int and part["height"] > 0 else source_height
+            orientation = part.get("orientation") or _orientation_label(width, height) or source_orientation
+            part_entry: dict[str, Any] = {
                 "asset_id": part["assetId"],
                 "title": f"{source_entry['title']} (第{part['no']}段)",
                 "category": source_entry["category"],
-                "public_status": source_entry["public_status"],
+                "public_status": part_status,
                 "card_path": card_path,
                 "icloud_copy": None,
                 "source_project": source_project,
@@ -1787,13 +1866,26 @@ def _update_index_for_split(
                 "tags": list(source_entry.get("tags") or []),
                 "uses": list(source_entry.get("uses") or []),
                 "cuts": [],
+                "durationMs": duration_ms,
+                "place": source_place,
+                "facts": source_facts,
+                "segments": _shifted_rows(source_segments, start_ms, end_ms),
+                "speech": _shifted_rows(source_speech, start_ms, end_ms, require_text=True),
                 "originalAssetId": source_asset_id,
                 "part": {
                     "no": part["no"],
-                    "startMs": part["startMs"],
-                    "endMs": part["endMs"],
+                    "startMs": start_ms,
+                    "endMs": end_ms,
                 },
             }
+            if captured_at:
+                part_entry["capturedAt"] = captured_at
+            if type(width) is int and width > 0:
+                part_entry["width"] = width
+            if type(height) is int and height > 0:
+                part_entry["height"] = height
+            if orientation:
+                part_entry["orientation"] = orientation
             updated, changed = asset_library_index.upsert_asset(updated, part_entry)
             if changed:
                 added_ids.append(part["assetId"])
@@ -1982,6 +2074,12 @@ def split_long_video(
             part_bytes = staged_path.stat().st_size
             part_asset_id = hashlib.sha256(f"{source_asset_id}:part:{no}:{part_sha}".encode("utf-8")).hexdigest()[:12]
             rel_path = final_path.relative_to(target_dir).as_posix()
+            src_video = next((s for s in probe.streams if s.codec_type == "video"), None)
+            part_width = src_video.width if src_video and src_video.width > 0 else None
+            part_height = src_video.height if src_video and src_video.height > 0 else None
+            if part_width and part_height and src_video and src_video.rotation % 180 == 90:
+                part_width, part_height = part_height, part_width
+            part_orientation = _orientation_label(part_width, part_height)
 
             staged_records.append({
                 "stagedPath": staged_path,
@@ -1999,6 +2097,10 @@ def split_long_video(
                     "frameCount": ef - sf,
                     "startMs": seg["startMs"],
                     "endMs": seg["endMs"],
+                    "durationMs": seg["durationMs"],
+                    "width": part_width,
+                    "height": part_height,
+                    "orientation": part_orientation,
                     "leadMs": lead_ms,
                     "bytes": part_bytes,
                     "sha256": part_sha,

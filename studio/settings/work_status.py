@@ -1,13 +1,12 @@
 """Read-only home projection shared by the browser and desk status."""
 from __future__ import annotations
 
-import json
+import math
 
-from scripts.media import utc_now_datetime
 from studio._project_paths import ProjectStoreError
-from studio.desk import approvals
 from studio.desk.device import device_status
 from studio.desk.sessions import DeskError
+from studio.settings import work_facts
 
 
 def _text(value):
@@ -39,51 +38,16 @@ def _pending(asks, selections):
     return len(pending)
 
 
-def _action(piece, review, job, versions, handoff):
-    status = piece['status']
-    if status not in ('running', 'confirmed', 'partial', 'review', 'not_started'):
-        raise ValueError('invalid work state')
-    state = job['state'] if job is not None else None
-    if state not in (None, 'queued', 'running', 'stopping', 'stopped', 'failed', 'interrupted', 'done'):
-        raise ValueError('invalid job state')
-    ids = set()
-    if review is not None:
-        selected = review['selected']
-        if (not isinstance(selected, list) or type(review['confirmed']) is not bool
-                or type(review['partial']) is not bool):
-            raise ValueError('invalid shot decision')
-        ids = {_text(identifier) for identifier in selected}
-        status = ('partial' if review['partial'] else 'confirmed' if review['confirmed']
-                  else 'review' if ids or review.get('shots') else 'not_started')
-    elif status == 'review' or piece.get('pending'):
-        # The aggregate selected count cannot prove which shots still belong to this cut.
-        raise ValueError('missing shot decisions')
-
-    def step(group, number, screen, action, count=0):
-        return group, number, dict(screen=screen, projectId=piece['id'], action=action, count=count)
-
-    if state in ('queued', 'running', 'stopping') or (state is None and piece['status'] == 'running'):
-        return step('active', 2, 'shots', '查看挑镜头进度')
-    if state in ('failed', 'interrupted', 'stopped') or status == 'partial':
-        return step('waiting', 2, 'shots', '继续挑镜头')
-    if status == 'review' and ids:
-        return step('waiting', 2, 'shots', f'确认 {len(ids)} 个精选', len(ids))
-    if versions:
-        return step('active', 5, 'film', '看成片')
-    if handoff is not None:
-        if handoff['state'] == 'check-failed':
-            return step('waiting', 4, 'relay', '查看交来的稿子')
-        if handoff['candidate']:
-            return step('waiting', 4, 'direct' if handoff.get('line') == 'direct' else 'edit', '去精修')
-        return step('active', 1, 'relay', '查看交来的稿子')
-    if status == 'confirmed':
-        return step('active', 3, 'cut', '去配乐卡点')
-    if status == 'review' or piece['videos'] or piece['photos']:
-        return step('active', 2, 'shots', '去挑镜头')
-    return step('empty', 1, 'shots', '选文件夹')
+def _action(piece, review, job, versions, handoff, **kwargs):
+    group, number, action, _facts = work_facts.evaluate_work(
+        piece, review, job, versions, handoff, **kwargs
+    )
+    return group, number, action
 
 
-def work_status(catalog, jobStates, decisions, versions, selections, *, asks, handoffs=None):
+def work_status(catalog, jobStates, decisions, versions, selections, *, asks, handoffs=None,
+                fromDesk=None, sourceModes=None, films=None, filmSecs=None, cutSecs=None, unreadable=None,
+                inboxPending=False):
     """Use the catalog's recency order inside each priority group. Never publish raw records."""
     groups = {key: [] for key in ('waiting', 'active', 'empty')}
     seen = set()
@@ -100,67 +64,147 @@ def work_status(catalog, jobStates, decisions, versions, selections, *, asks, ha
         if work['cover'] is not None and not _text(work['cover']).startswith('/api/review/pieces/'):
             raise ValueError('invalid cover')
         review = decisions.get(pid)
-        group, number, action = _action(piece, review, jobStates.get(pid), work['versions'],
-                                        (handoffs or {}).get(pid))
+        piece_flags = frozenset((unreadable or {}).get(pid, ()))
+        eval_piece = dict(piece, sourceMode=sourceModes[pid]) if sourceModes and pid in sourceModes else piece
+        pending_ask = work_facts.find_pending_ask(asks, pid)
+        group, number, action, facts = work_facts.evaluate_work(
+            eval_piece,
+            review,
+            jobStates.get(pid),
+            work['versions'],
+            (handoffs or {}).get(pid),
+            pending_ask=pending_ask,
+            from_desk=bool((fromDesk or {}).get(pid, piece.get('fromDesk', False))),
+            films=(films or {}).get(pid),
+            film_sec=(filmSecs or {}).get(pid),
+            cut_sec=(cutSecs or {}).get(pid),
+            unreadable=piece_flags,
+        )
         if group == 'waiting' and action['count']:
             frames = {}
+            frame_durations = {}
             for shot in review.get('shots', []):
                 if shot['status'] == 'selected' and shot.get('frames'):
                     frame = _text(shot['frames'][0])
-                    if frame.startswith('/api/review/pieces/'):
-                        frames.setdefault(shot['id'], frame)
+                    if frame.startswith('/api/review/pieces/') and shot['id'] not in frames:
+                        frames[shot['id']] = frame
+                        dur = shot.get('duration')
+                        frame_durations[shot['id']] = (
+                            round(float(dur), 3)
+                            if not isinstance(dur, bool) and isinstance(dur, (int, float))
+                            and math.isfinite(dur) and dur > 0
+                            else None
+                        )
                     if len(frames) == 18:
                         break
             work['frames'] = list(frames.values())
+            work['frameDurations'] = [frame_durations[k] for k in frames]
+            raw_total = review.get('duration')
+            if (not isinstance(raw_total, bool) and isinstance(raw_total, (int, float))
+                    and math.isfinite(raw_total) and raw_total > 0):
+                work['selectedDurationSec'] = round(float(raw_total), 3)
+            else:
+                summed = 0.0
+                for shot in review.get('shots', []):
+                    if shot['status'] == 'selected':
+                        d = shot.get('duration')
+                        if (not isinstance(d, bool) and isinstance(d, (int, float))
+                                and math.isfinite(d) and d > 0):
+                            summed += float(d)
+                work['selectedDurationSec'] = round(summed, 3) if summed > 0 else None
+            progress = review.get('progress')
+            finished = (
+                progress.get('finished_at')
+                if isinstance(progress, dict) and progress.get('status') in ('complete', 'done')
+                else None
+            )
+            work['pickFinishedAt'] = finished.strip() if isinstance(finished, str) and finished.strip() else None
             if frames and not work['cover']:
                 work['cover'] = work['frames'][0]
-        work.update(step=number, next=action)
+        work.update(step=number, next=action, facts=facts)
         groups[group].append(work)
+    # Keep the first non-pending-ask work as the hero card, followed by pending-ask works, then remaining waiting works.
+    non_ask = [work for work in groups['waiting'] if not work['facts']['note'].startswith('等你点头，再')]
+    ask_items = [work for work in groups['waiting'] if work['facts']['note'].startswith('等你点头，再')]
+    if non_ask:
+        groups['waiting'] = [non_ask[0], *ask_items, *non_ask[1:]]
+    else:
+        groups['waiting'] = ask_items
     first = next((work['next'] for key in ('waiting', 'active') for work in groups[key]), None)
     return dict(groups=[dict(id=key, works=items) for key, items in groups.items() if items],
-                next=first, askCount=_pending(asks, selections))
+                next=first, askCount=_pending(asks, selections) + (1 if inboxPending else 0))
 
 
 def _asks(state_dir):
-    directory = state_dir / 'asks'
-    try:
-        paths = list(directory.iterdir())
-    except FileNotFoundError:
-        return []
-    now = utc_now_datetime().timestamp()
-    result = []
-    for path in paths:
-        if path.suffix != '.json':
-            continue
-        record = approvals._read(path)
-        if record['state'] != 'pending' or record['expiresAt'] <= now:
-            continue
-        quote = json.loads(record['quote'])
-        approvals._quote(quote)
-        targets = quote['targets']
-        request = next((t['requestId'] for t in targets if isinstance(t, dict) and 'requestId' in t), None)
-        result.append(dict(askId=record['askId'], state='pending', requestId=request))
-    return result
+    return work_facts.read_pending_asks(state_dir)
 
 
 def _snapshot(app):
     catalog = app.review_catalog_projection()
+    if not isinstance(catalog, dict) or not isinstance(catalog.get('pieces'), list):
+        raise ValueError('invalid catalog')
     cards = app.project_selection.list_cards()
     bound = {card['projectId'] for card in cards if card['cardState'] == 'confirmed'}
+    from_desk = {}
+    source_modes = {}
+    list_projects = getattr(getattr(app, 'store', None), 'list_projects', None)
+    if callable(list_projects):
+        try:
+            projects = list_projects()
+            if isinstance(projects, list):
+                for p in projects:
+                    if isinstance(p, dict) and isinstance(p.get('id'), str):
+                        from_desk[p['id']] = bool(p.get('selectionId'))
+                        ws_conn = bool((p.get('local_workspace') or {}).get('connected'))
+                        mode = p.get('sourceMode', 'workspace' if ws_conn else 'script')
+                        if mode in ('selection', 'workspace', 'script'):
+                            source_modes[p['id']] = mode
+        except (ProjectStoreError, OSError, ValueError, TypeError):
+            from_desk = {}
+            source_modes = {}
     reviews, jobs, handoffs = {}, {}, {}
+    films_map, film_secs, cut_secs, unreadable = {}, {}, {}, {}
     for piece in catalog['pieces']:
         pid = piece['id']
+        flags = set()
         if pid in bound:
-            handoffs[pid] = app.video_handoff_projection(pid)
+            try:
+                handoffs[pid] = app.video_handoff_projection(pid)
+            except (ProjectStoreError, OSError, ValueError, TypeError, KeyError):
+                flags.add('handoff')
         if piece['status'] in ('review', 'partial', 'running') or piece['pending']:
-            review = reviews[pid] = app.media_review.shots(pid)
-            progress = review['progress']
-            if progress is not None:
-                state = progress['status']
-                jobs[pid] = dict(state='done' if state == 'complete' else state)
+            try:
+                review = reviews[pid] = app.media_review.shots(pid)
+                progress = review['progress']
+                if progress is not None:
+                    state = progress['status']
+                    jobs[pid] = dict(state='done' if state == 'complete' else state)
+            except (ProjectStoreError, OSError):
+                flags.add('review')
+        film_count, film_sec, film_bad = work_facts.read_films_summary(app, pid)
+        if film_bad:
+            flags.add('films')
+        elif film_count is not None:
+            films_map[pid] = film_count
+            film_secs[pid] = film_sec
+        cut_sec, cut_bad = work_facts.read_cut_sec(app, pid)
+        if cut_bad:
+            flags.add('cut')
+        else:
+            cut_secs[pid] = cut_sec
+        if flags:
+            unreadable[pid] = frozenset(flags)
     versions = {p['id']: p['versions'] for p in catalog['pieces']}
-    result = work_status(catalog, jobs, reviews, versions, cards, asks=_asks(app.store.state_dir),
-                         handoffs=handoffs)
+    from scripts.intake import inbox_desk
+    inbox_pending, inbox_unreadable = inbox_desk.cached_inbox_pending(app)
+    result = work_status(
+        catalog, jobs, reviews, versions, cards, asks=_asks(app.store.state_dir),
+        handoffs=handoffs, fromDesk=from_desk, sourceModes=source_modes,
+        films=films_map, filmSecs=film_secs, cutSecs=cut_secs, unreadable=unreadable,
+        inboxPending=inbox_pending,
+    )
+    if inbox_unreadable:
+        result['inboxUnreadable'] = True
     try:
         running = device_status(app.store.state_dir)['running']
     except DeskError as exc:

@@ -51,6 +51,16 @@ def _quote(data):
             if via is not None and not isinstance(via, str):
                 raise _changed()
             values["via"] = via
+        if "billing" in data:
+            billing = data["billing"]
+            if billing is not None and (not isinstance(billing, str) or billing not in {"quota", "metered", "free"}):
+                raise _changed()
+            values["billing"] = billing
+        if "skipped" in data:
+            skipped = data["skipped"]
+            if not isinstance(skipped, list) or any(not isinstance(entry, dict) for entry in skipped):
+                raise _changed()
+            values["skipped"] = skipped
         return json.dumps(values, sort_keys=True, allow_nan=False)
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise _changed() from exc
@@ -149,7 +159,7 @@ def list_asks(state_dir: Path):
             if not isinstance(quote, dict) or _quote(quote) != record["quote"]:
                 raise _unreadable()
             item = {name: quote[name] for name in ("actor", "op", "targets", "revision", "calls", "cap")}
-            for opt in ("frames", "via"):
+            for opt in ("frames", "via", "billing", "skipped"):
                 if opt in quote:
                     item[opt] = quote[opt]
             item.update(_result(record), expiresAt=record["expiresAt"])

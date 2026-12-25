@@ -101,6 +101,17 @@ def scene_name(scene):
     return ' · '.join('待选素材' if part == 'raw-pending' else SCENE_NAMES.get(part, part) for part in scene.split('/'))
 
 
+def _shot_display_name(file_name):
+    from media_ops.project_files import _parse_title_and_no
+    raw_name, no = _parse_title_and_no(file_name)
+    name = raw_name.strip() or Path(file_name).stem
+    if re.fullmatch(r'\d+', name):
+        label = f'镜头 {name}'
+        return label, label
+    title = name[:-(len(no) + 1)].rstrip() if no and name.endswith(f' {no}') else name
+    return name, (title or name)
+
+
 def safe_file(path, root):
     # Check every component without following symlinks; do not hide I/O errors.
     path, root = Path(path), Path(root)
@@ -216,15 +227,22 @@ class MediaReview:
         if document is not None and (not isinstance(document, dict) or not isinstance(document.get('shots'), list)):
             raise ProjectStoreError('review_unreadable', '无法读取挑镜头结果')
         document = document or {'shots': [], 'hook_candidates': [], 'run_status': 'not_started'}
+        evidence_digest = digest(document)
+        if document['shots']:
+            from intake.project_usage import UsageUnreadable
+            from pipeline.shot_segments import relocate
+            try:
+                relocated_document, missing_ids = relocate(document, root)
+            except UsageUnreadable as exc:
+                raise ProjectStoreError('usage_unreadable', '没读到作品用了哪些素材，先没动') from exc
+        else:
+            relocated_document, missing_ids = document, set()
         index = self._evidence_index(folder, document)
         capture_times = _manifest_summary(_manifest(root))[1] if _capture_times is ... else _capture_times
         rows = []
-        by_scene = {}
-        for row in document['shots']:
-            by_scene.setdefault(row['scene'], set()).add(Path(row['source_relative_path']).stem)
-        prefixes = {scene: os.path.commonprefix(sorted(names)) if len(names) > 1 else '' for scene, names in by_scene.items()}
+        scenes = {row['scene'] for row in relocated_document['shots']}
         partial = document['run_status'] not in ('complete', 'not_started')
-        for row in document['shots']:
+        for raw_row, row in zip(document['shots'], relocated_document['shots']):
             status = row['status']
             if status != 'rejected':
                 status = decisions['shots'].get(row['id'], {}).get('status')
@@ -232,38 +250,47 @@ class MediaReview:
                     status = row['status'] if row['status'] in STATES else None
             if status not in (*STATES, None):
                 raise ProjectStoreError('review_unreadable', '无法读取镜头结论')
-            name = Path(row['source_relative_path']).stem
-            prefix = prefixes[row['scene']]
-            if len(prefix) >= 3 and len(name) > len(prefix):
-                name = name[len(prefix):].lstrip('_ -')
+            file_name = Path(row['source_relative_path']).name
+            shot_name, shot_title = _shot_display_name(file_name)
             identifier = row['id']
             frame_ids = [f'/api/review/pieces/{identity}/media/frame/{identifier}-{i}'
                          for i in range(len(row['frames']))
                          if self._shot_file(root, folder, index, 'frame', f'{identifier}-{i}')]
             source = root / row['source_relative_path']
             try:
-                timestamp = capture_times.get(row['source_relative_path'])
+                timestamp = capture_times.get(row['source_relative_path']) or capture_times.get(raw_row['source_relative_path'])
                 captured = datetime.fromisoformat(timestamp.replace('Z', '+00:00')).timestamp() if timestamp else source.stat().st_mtime
             except FileNotFoundError:
                 captured = 0
             rows.append({**{key: value for key, value in row.items() if key not in ('frames', 'source_relative_path')},
-                         'status': status, 'name': name.replace('_', ' · '), 'scene_name': scene_name(row['scene']),
-                         'filename': Path(row['source_relative_path']).name, 'captured': captured,
+                         'status': status, 'name': shot_name, 'title': shot_title, 'scene_name': scene_name(row['scene']),
+                         'filename': file_name, 'captured': captured,
                          'frames': frame_ids, 'duration': 2.5 if row['kind'] == 'photo' else (row.get('duration_sec') or 0),
+                         'visual': row.get('visual'), 'speaking': row.get('speaking'), 'missing': identifier in missing_ids,
                          'preview': (f'/api/review/pieces/{identity}/media/shot/{identifier}' if self._shot_file(root, folder, index, 'shot', identifier) else None) if row['kind'] == 'video' else (frame_ids[0] if frame_ids else None)})
-        earliest = {scene: min(r['captured'] for r in rows if r['scene'] == scene) for scene in by_scene}
+        earliest = {scene: min(r['captured'] for r in rows if r['scene'] == scene) for scene in scenes}
+        # Preserve legacy filename order for selected and selection_digest so confirmed projects stay valid.
         rows.sort(key=lambda r: (earliest[r['scene']], r['scene'], r['filename'], r.get('start_sec') or 0))
         selected = [row['id'] for row in rows if row['status'] == 'selected']
         selection_digest = digest(selected)
+        # Page display order within each scene: capture time ascending (missing last), then filename and start_sec.
+        rows.sort(key=lambda r: (
+            earliest[r['scene']],
+            r['scene'],
+            r['captured'] <= 0,
+            r['captured'] if r['captured'] > 0 else 0,
+            r['filename'],
+            r.get('start_sec') or 0,
+        ))
         confirmation = decisions.get('confirmation')
-        confirmed = bool(confirmation and confirmation.get('selection_digest') == selection_digest and confirmation.get('evidence_digest') == digest(document))
+        confirmed = bool(confirmation and confirmation.get('selection_digest') == selection_digest and confirmation.get('evidence_digest') == evidence_digest)
         return dict(shots=rows, counts={s: sum(r['status'] == s for r in rows) for s in STATES},
                     duration=sum(r['duration'] for r in rows if r['status'] == 'selected'),
                     selected=selected, version=decisions['version'], confirmed=confirmed,
                     confirmation=confirmation if confirmed else None, partial=partial,
                     run_status=document['run_status'], hook_candidates=document.get('hook_candidates', []),
                     median=document.get('blur_project_median'), model_progress={'completed': sum(c.get('status') == 'ok' and c.get('id', '').startswith('select-') for c in document.get('model_calls', [])), 'total': len(document.get('sheets', []))}, selection_digest=selection_digest,
-                    evidence_digest=digest(document), progress=read_json(folder / 'progress.json', optional=True))
+                    evidence_digest=evidence_digest, progress=read_json(folder / 'progress.json', optional=True))
 
     def decide(self, identity, value):
         folder = self.workspace(identity) / 'ai-analysis/shots'
@@ -399,9 +426,71 @@ class MediaReview:
                 return self.media(identity, 'frame', frame.rsplit('/', 1)[-1])
         return None
 
+    def _safe_film_file(self, stored):
+        if not isinstance(stored, str) or not stored:
+            return None
+        candidate = Path(stored)
+        films_root = self.store.state_dir / 'films'
+        for root in (films_root, films_root.resolve()):
+            try:
+                candidate.relative_to(root)
+            except ValueError:
+                continue
+            found = safe_file(candidate, root)
+            if found is not None:
+                return found
+        return None
+
+    def _film_file(self, identity, version_id):
+        from studio.roughcut import film_store
+        try:
+            record = film_store.show_film(
+                self.store.state_dir,
+                project_id=identity,
+                version_id=version_id,
+                include_stored_path=True,
+            )
+        except film_store.FilmStoreError as exc:
+            if exc.status == 404 or exc.code in ('film_not_found', 'film_invalid'):
+                return None
+            raise ProjectStoreError('review_unreadable', '无法读取成片记录') from exc
+        return self._safe_film_file(record.get('storedPath'))
+
+    def _film_poster(self, film_path):
+        poster = film_path.parent / 'poster.jpg'
+        cached = safe_file(poster, film_path.parent)
+        if cached is not None:
+            return cached
+        fd, staging = tempfile.mkstemp(dir=film_path.parent, suffix='.jpg')
+        os.close(fd)
+        try:
+            for seek in ('1', '0'):
+                proc = subprocess.run(
+                    ['ffmpeg', '-v', 'error', '-y', '-ss', seek, '-i', str(film_path),
+                     '-frames:v', '1', '-vf', 'scale=540:-2', staging],
+                    capture_output=True,
+                    check=False,
+                    timeout=30,
+                )
+                if proc.returncode == 0 and Path(staging).is_file() and Path(staging).stat().st_size > 0:
+                    os.replace(staging, poster)
+                    return safe_file(poster, film_path.parent)
+            return None
+        except (OSError, subprocess.SubprocessError):
+            return None
+        finally:
+            Path(staging).unlink(missing_ok=True)
+
     def media(self, identity, kind, identifier):
         if not re.fullmatch(r'[A-Za-z0-9_-]+', identifier):
             return None
+        if kind in ('film', 'filmposter'):
+            film_path = self._film_file(identity, identifier)
+            if film_path is None:
+                return None
+            if kind == 'film':
+                return film_path
+            return self._film_poster(film_path)
         root = self.workspace(identity)
         folder = root / 'ai-analysis/shots'
         if kind in ('frame', 'shot'):

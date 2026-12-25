@@ -202,7 +202,8 @@ STUDIO_VIEW_READY_JS = r"""
   if (!root) return false;
   if (modular) {
     const current = document.querySelector('.nav [aria-current="page"]')?.dataset.nav;
-    if (current && current !== prefix.split('-')[0]) return false;
+    const expectedNav = prefix === 'piece-' ? 'projects' : prefix.split('-')[0];
+    if (current && current !== expectedNav) return false;
     if (root.innerText.includes('读取中') ||
         [...document.querySelectorAll(':is(#desk-page, #desk-status) [data-design-state="loading"]')].some(visible)) {
       return false;
@@ -216,7 +217,7 @@ STUDIO_VIEW_READY_JS = r"""
     if (diagnose) throw new Error('Studio rendered empty page: ' + prefix);
     return false;
   }
-  if (!modular && !target) return false;
+  if ((!modular || prefix === 'piece-') && !target) return false;
   return [...root.querySelectorAll('img')].every(img => img.complete && img.naturalWidth > 0);
 }
 """
@@ -395,7 +396,7 @@ try {
   const titleEl = pieceCard.locator('b, .ty-row-title').first();
   const pieceTitle = (((await titleEl.count()) ? await titleEl.textContent() : await pieceCard.textContent()) || '').trim() || '演示作品';
   await pieceCard.click();
-  await waitViewReady(page, 'piece-', '[data-design-id="R208-STEPS"]');
+  await waitViewReady(page, 'piece-', '[data-design-id="R208-STEPS"], [data-design-id$="-steps"], .wf-steps');
   transitions.push({
     from: 'studio-home',
     to: 'studio-project-detail',
@@ -407,7 +408,7 @@ try {
   });
   captures.push(await captureSegmented(page, 'studio-project-detail'));
 
-  await page.locator('#crumb button[data-go="projects"]').click();
+  await page.locator(':is(#crumb, .wf-crumb, .crumb) button[data-go="projects"]:visible').click();
   await waitViewReady(page, 'projects', '[data-design-id="R208-PROJECTS"]');
   transitions.push({
     from: 'studio-project-detail',
@@ -1113,6 +1114,7 @@ PATH_KEYS = {'path', 'paths', 'file', 'files', 'frame', 'frames', 'source', 'tar
 
 # --- openclaw_product_contract.py ---
 SNAPSHOT_PATH = Path(__file__).resolve().parent.parent / "schemas" / "openclaw-media-contract-snapshot.json"
+SUPPORTED_WHEEL_VERSIONS = ("0.3.0", "0.4.0")
 P1A_OPERATIONS = frozenset({
     "requestCreationVideoProjectSelection", "video_project_selection_list",
     "video_project_selection_confirm", "cancelCreationVideoProjectSelection",
@@ -1406,6 +1408,7 @@ DEFAULT_OPENAI_MODEL = "gpt-4o-mini-transcribe"
 DEFAULT_DASHSCOPE_MODEL = "paraformer-v2"
 DEFAULT_DASHSCOPE_ENDPOINT = "https://dashscope.aliyuncs.com/compatible-mode/v1/audio/transcriptions"
 DEFAULT_FUNASR_MODEL = "paraformer-zh"
+FUN_ASR_YUAN_PER_SECOND = 0.00022
 
 # --- transcript_to_srt.py ---
 TRANSCRIPT_TO_SRT_SCHEMA_VERSION = "audio_transcript_v1"

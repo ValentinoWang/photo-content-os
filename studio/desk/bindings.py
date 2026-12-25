@@ -12,9 +12,10 @@ from studio.direct.handoff_contract import local_file
 
 
 class SelectionError(RuntimeError, ValueError):
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, message: str | None = None) -> None:
         super().__init__(code)
         self.code = code
+        self.message = message
         self.status = 409 if code in ('video_identity_stale', 'video_selection_expired') else 422
 
 
@@ -130,7 +131,7 @@ def freeze_selection(project_root: Path, takes=None, *, state_dir=None):
             takes = [p.name for p in files if p.suffix.lower() in VIDEO_SUFFIXES]
             if len(takes) != 1:
                 raise SelectionError('video_source_unavailable')
-        if not isinstance(takes, list) or not takes:
+        if not isinstance(takes, list):
             raise SelectionError('video_source_unavailable')
         indexed = any(isinstance(t, dict) and 'assetId' in t for t in takes)
         assets = _assets(state_dir) if indexed and state_dir is not None else {}
@@ -158,7 +159,9 @@ def source_plan(project_root: Path, takes=None, *, state_dir=None, frozen=None):
     if frozen is not None and current != frozen:
         raise SelectionError('video_identity_stale')
     refs = [take['ref'] for take in current['takes']]
-    kwargs = {'source': {'local_ref': refs[0]}, 'output_dir': '$output_root'}
+    kwargs = {'output_dir': '$output_root'}
+    if refs:
+        kwargs['source'] = {'local_ref': refs[0]}
     for name, ref in current['extras'].items():
         kwargs[name] = {'local_ref': ref}
         if name == 'subtitles':

@@ -1,73 +1,210 @@
-import {glyph, sheet, statusBadge} from '/components.js';
-import {mediaSummary} from '/review-common.js';
+import {glyph, sheet} from '/components.js';
 import {esc} from '/review-view.js';
+import {progressBar} from '/ui/workbar.js';
+
+const plusIcon = '<svg class="pj-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+const rightIcon = '<svg class="pj-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
+
+function mediaCounts(w) {
+  const videos = w.facts ? w.facts.videos : w.videos;
+  const photos = w.facts ? w.facts.photos : w.photos;
+  return {videos, photos};
+}
+
+function filmCount(w) {
+  if (w.facts && (w.facts.films === null || Number.isInteger(w.facts.films))) return w.facts.films;
+  return Number.isInteger(w.versions) ? w.versions : null;
+}
+
+function hasMedia(w) {
+  const {videos, photos} = mediaCounts(w);
+  return (videos ?? 0) > 0 || (photos ?? 0) > 0;
+}
+
+function commaSummary(videos, photos) {
+  const parts = [];
+  if (videos > 0) parts.push(`${videos} 段视频`);
+  if (photos > 0) parts.push(`${photos} 张照片`);
+  if (parts.length) return parts.join('，');
+  if (videos === null || photos === null) return '状态没读到';
+  return '还没有素材';
+}
+
+function fmtDuration(sec) {
+  if (sec == null || !Number.isFinite(sec) || sec <= 0) return null;
+  const total = Math.round(sec);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function cornerText(work) {
+  const f = work.facts;
+  const films = filmCount(work);
+  if (films != null && films > 0) {
+    const dur = fmtDuration(f?.filmSec);
+    const done = f?.step === 5 && !f?.waiting && !f?.running;
+    if (done) return dur || `第 ${films} 版`;
+    return dur ? `第 ${films} 版 ${dur}` : `第 ${films} 版`;
+  }
+  const cutDur = fmtDuration(f?.cutSec);
+  if (cutDur) return cutDur;
+  const {videos, photos} = mediaCounts(work);
+  if (videos != null && videos > 0) return `${videos} 段`;
+  if (photos != null && photos > 0) return `${photos} 张`;
+  return '';
+}
+
+function workNote(work) {
+  if (work.facts?.note) return work.facts.note;
+  if (work.sourceMode === 'selection') return '去整理台选素材';
+  if (work.status === 'unreadable') return '状态没读到';
+  if (work.pending) return '等你挑镜头';
+  if (work.status === 'running') return '正在挑镜头';
+  if ((work.versions ?? 0) > 0) return `出过 ${work.versions} 版，能接着改`;
+  return commaSummary(work.videos, work.photos);
+}
+
+function isDoing(w) {
+  if (!w.connected || !hasMedia(w)) return false;
+  if (w.facts) return Number.isInteger(w.facts.step) && w.facts.step < 5;
+  return (w.versions ?? 0) === 0 || Boolean(w.pending) || w.status === 'running';
+}
 
 const filters = {
   all:['全部', () => true],
-  you:['等你', w => w.pending],
-  doing:['在做', w => w.status === 'running'],
-  done:['出过片', w => w.versions > 0],
-  pd:['策划台交来', w => w.fromDesk],
+  you:['等你', w => Boolean(w.facts ? w.facts.waiting : w.pending)],
+  doing:['在做', isDoing],
+  done:['出过片', w => (filmCount(w) ?? 0) > 0],
+  pd:['策划台交来', w => Boolean(w.facts ? w.facts.fromDesk : w.fromDesk)],
   empty:['没放素材', w => !w.connected],
 };
 
 const styles = `
+.work-list{--pj-glass:rgba(13,19,20,.66)}
 .work-list :is(h1,h2,p){margin:0;overflow-wrap:anywhere}
-.work-list header,.work-list summary,.work-list li{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.work-list header>div:first-child{min-width:0}
-.work-list .btn{flex:none}
-.work-list .bare{border:none;background:transparent;box-shadow:none;padding-inline:8px}
-.work-list .pills{display:flex;gap:6px;overflow-x:auto;padding:3px;margin:16px 0 22px}
-.work-list .pills button{flex:none;min-height:32px;padding:6px 12px;border:1px solid var(--rule);background:var(--panel);font-family:inherit}
-.work-list .pills button[aria-pressed=true]{background:var(--ac-bg);border-color:var(--ac-2);color:var(--ac-soft)}
-.work-list .pills i{font-style:normal;margin-left:5px}
-.work-list .groups{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:34px 16px}
-.work-list .grp{--cols:4;grid-column:span var(--cols);min-width:0}
-.work-list .grp[data-cols="2"]{--cols:2}
-.work-list .grp[data-cols="3"]{--cols:3}
-.work-list .wall{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:22px 16px;margin-top:12px}
-.work-list :is(.work,.mats){width:100%;align-self:start;padding:0;border:0;background:none;text-align:left;overflow-wrap:anywhere}
-.work-list .cv{display:grid;place-items:center;aspect-ratio:16/10;border-radius:var(--r-md);overflow:hidden;background:var(--raise);color:var(--ink-3)}
-.work-list .cv img{width:100%;height:100%;object-fit:cover;min-height:0}
-.work-list .cv .ic{width:32px;height:32px}
-.work-list .mos{background:var(--ac-bg);color:var(--ac-soft)}
-.work-list .mos.multi{grid-template-columns:1.6fr 1fr;gap:3px}
-.work-list .mos[data-rows="2"]{grid-template-rows:repeat(2,1fr)}
-.work-list .mos[data-rows="3"]{grid-template-rows:repeat(3,1fr)}
-.work-list .mos.multi img:first-child{grid-row:1/-1}
-.work-list :is(.work,.mats)>.ty-row-title{display:block;margin:10px 0 2px}
+.work-list .pj-hd{display:flex;align-items:flex-end;justify-content:space-between;gap:12px 16px;margin-bottom:20px}
+.work-list .pj-hd>div:first-child{min-width:0}
+.work-list .pj-hd .ty-note{margin-top:4px;color:var(--ink-3)}
+.work-list .pj-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:0 0 auto}
+.work-list .pj-acts .btn{flex:none;min-height:38px;padding:7px 14px;border-radius:10px}
+.work-list .pj-acts .btn.pj-bare,.work-list .pj-bare{border-color:transparent;background:none;box-shadow:none;color:var(--ac-soft);padding:7px 8px}
+@media (hover:hover){
+  .work-list .pj-bare:not(:disabled):hover{border-color:transparent;background:none;color:var(--ac-hover)}
+}
+.work-list .pj-acts .btn.pri{background:var(--ac-soft);border-color:var(--ac-soft);color:var(--on-ac)}
+@media (hover:hover){
+  .work-list .pj-acts .btn.pri:not(:disabled):hover{background:var(--ac-hover);border-color:var(--ac-hover);color:var(--on-ac)}
+}
+.work-list .pj-pills{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:1px}
+.work-list .pj-pills::-webkit-scrollbar{display:none}
+.work-list .pj-pills button{flex:0 0 auto;min-height:32px;padding:6px 12px;border:0;border-radius:99px;color:var(--ink-3);background:var(--panel);box-shadow:inset 0 0 0 1px var(--rule);font-family:inherit}
+.work-list .pj-pills i{font-style:normal;margin-left:5px}
+.work-list .pj-pills button[aria-pressed=true]{background:var(--ac-bg);color:var(--ac-soft);box-shadow:var(--inset-ac)}
+.work-list .pj-groups{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:34px 16px;margin-top:24px}
+.work-list .pj-grp{--pj-n:4;grid-column:span var(--pj-n);min-width:0}
+.work-list .pj-grp[data-cols="2"]{--pj-n:2}
+.work-list .pj-grp[data-cols="3"]{--pj-n:3}
+.work-list .pj-grp>header{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:12px}
+.work-list .pj-grp>header>div:first-child{min-width:0}
+.work-list .pj-grp>header .ty-note{margin-top:3px;color:var(--ink-3)}
+.work-list .pj-grp>header>.pj-bare{margin-right:-8px;display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:7px 8px;border-radius:10px;flex:none}
+.work-list .pj-grp>header>.pj-bare .pj-ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.work-list .pj-wall{display:grid;grid-template-columns:repeat(var(--pj-n),minmax(0,1fr));gap:22px 16px}
+.work-list :is(.work,.mats){display:block;width:100%;min-width:0;align-self:start;padding:0;border:0;background:none;text-align:left;overflow-wrap:anywhere}
+.work-list .work>span:not(.pj-cv):not(.wb-p5),.work-list .mats>span:not(.pj-mos):not(.pj-sc){display:block}
+.work-list .pj-cv{position:relative;display:grid;place-items:center;aspect-ratio:16/10;border-radius:12px;overflow:hidden;background:var(--raise);color:var(--ink-3)}
+.work-list .pj-cv:after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgba(21,32,33,.08);pointer-events:none}
+.work-list .pj-cv img{width:100%;height:100%;object-fit:cover;display:block;min-height:0;transition:transform .3s}
+@media (hover:hover){.work-list .work:hover .pj-cv img{transform:scale(1.03)}}
+.work-list .pj-cv .ic{width:32px;height:32px}
+.work-list .pj-tl{position:absolute;left:8px;top:8px;z-index:1}
+.work-list .pj-tc{position:absolute;right:8px;bottom:8px;z-index:1;width:max-content;padding:3px 7px;border-radius:6px;background:var(--pj-glass);color:#fff}
+.work-list .pj-tag{display:inline-flex;align-items:center;padding:3px 8px;border-radius:99px;background:var(--raise);color:var(--ink-3);white-space:nowrap}
+.work-list .pj-tag.pj-you{background:var(--warn-bg);color:var(--warn-ink)}
+.work-list .pj-tag.pj-ac{background:var(--ac-bg);color:var(--ac-soft)}
+.work-list :is(.work,.mats)>.ty-row-title{margin-top:10px;display:block;color:var(--ink)}
+.work-list .work>.ty-note{margin-top:2px;color:var(--ink-3);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden;word-break:break-all}
+.work-list .pj-mos{position:relative;display:grid;grid-template-columns:1.6fr 1fr;grid-template-rows:1fr 1fr 1fr;gap:3px;aspect-ratio:16/10;border-radius:12px;overflow:hidden;background:var(--bg)}
+.work-list .pj-mos>span{display:grid;place-items:center;overflow:hidden;min-height:0;background:var(--raise);color:var(--ink-3)}
+.work-list .pj-mos>span:first-child{grid-row:1/4}
+.work-list .pj-mos img{width:100%;height:100%;object-fit:cover;display:block;min-height:0}
+.work-list .pj-mos .ic{width:24px;height:24px}
+.work-list .pj-mos.pj-single{display:grid;grid-template-columns:1fr;grid-template-rows:1fr}
+.work-list .pj-mos.pj-single>span:first-child{grid-row:auto}
+.work-list .mats>.ty-note{margin-top:2px;color:var(--ink-3)}
+.work-list .pj-sc{display:flex;flex-wrap:wrap;gap:4px;margin-top:7px;min-height:22px}
+.work-list .pj-sc[hidden]{display:none}
+.work-list .pj-sc:empty{visibility:hidden}
+.work-list .pj-fold{margin-top:32px;border-radius:14px;background:var(--panel);box-shadow:var(--shadow-card)}
+.work-list .pj-fold summary{display:flex;align-items:center;gap:10px;min-height:52px;padding:12px 18px;cursor:pointer;list-style:none}
+.work-list .pj-fold summary::-webkit-details-marker{display:none}
+.work-list .pj-fold summary .pj-ic{width:18px;height:18px;margin-left:auto;color:var(--ink-4);transition:transform .2s;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.work-list .pj-fold[open] summary .pj-ic{transform:rotate(90deg)}
+.work-list .pj-lines{list-style:none;padding:0;margin:0}
+.work-list .pj-lines li{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:59px;padding:13px 18px;border-top:1px solid var(--rule);overflow-wrap:anywhere}
+.work-list .pj-lines li .btn.sm{flex:none;min-height:32px;padding:5px 11px;border-radius:10px;color:var(--ink-2)}
 .work-list .ty-note,.work-form .ty-note{color:var(--ink-3)}
-.work-list .fold{margin-top:24px;padding:16px;background:var(--panel);border-radius:var(--r-lg)}
-.work-list summary{cursor:pointer}
-.work-list ul{padding:0;margin:0}
-.work-list li{border-top:1px solid var(--rule);margin-top:12px;padding-top:12px;overflow-wrap:anywhere}
 dialog:has(.work-form){background:var(--panel);color:var(--ink)}
 .work-form{display:grid;gap:16px;overflow-wrap:anywhere}
 .work-form input{display:block;width:100%;padding:12px;margin-top:6px;border:1px solid var(--rule-2);border-radius:var(--r-md);background:var(--bg);color:var(--ink)}
 .work-form .drop{display:grid;justify-items:center;gap:10px;padding:24px 12px;border:1px dashed var(--ac);border-radius:var(--r-lg);background:var(--ac-bg)}
 .work-form [role=alert]{color:var(--warn)}
+@media(max-width:1180px){
+  .work-list .pj-groups{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .work-list .pj-grp{grid-column:1/-1}
+  .work-list .pj-grp>.pj-wall{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
 @media(max-width:860px){
-  .work-list>header{flex-wrap:wrap}
-  .work-list .desk-actions{gap:6px}
-  .work-list .groups{display:block}
-  .work-list .grp+.grp{margin-top:30px}
-  .work-list .wall{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 12px}
+  .work-list .pj-hd{flex-wrap:wrap;align-items:flex-start;margin-bottom:16px}
+  .work-list .pj-hd>div:first-child{flex:1 1 100%}
+  .work-list .pj-acts{flex:1 1 100%;justify-content:flex-start;gap:8px}
+  /* Small buttons keep the drawn height; the invisible edge around them takes the finger. */
+  .work-list .pj-acts .btn,.work-list .pj-pills button,.work-list .pj-grp>header>.pj-bare,.work-list .pj-lines li .btn.sm{position:relative}
+  .work-list .pj-acts .btn::after,.work-list .pj-grp>header>.pj-bare::after{content:"";position:absolute;inset:-4px 0}
+  .work-list .pj-pills button::after{content:"";position:absolute;inset:-5px 0}
+  .work-list .pj-lines li .btn.sm::after{content:"";position:absolute;inset:-6px 0}
+  .work-list .pj-pills{margin:-4px -16px;padding:5px 16px}
+  .work-list .pj-groups{display:block;margin-top:18px}
+  .work-list .pj-grp+.pj-grp{margin-top:30px}
+  .work-list .pj-grp>.pj-wall{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 12px}
+  .work-list .pj-fold{margin-top:28px}
 }
 `;
 
-function cover(work) {
-  return work.cover?.startsWith('/api/review/pieces/')
-    ? `<img src="${esc(work.cover)}" loading="lazy" alt="">` : '';
+function safeImgSrc(src) {
+  return typeof src === 'string' && (src.startsWith('/api/review/pieces/') || src.startsWith('/api/footage/frame/'))
+    ? src : null;
+}
+
+function coverImg(src) {
+  const safe = safeImgSrc(src);
+  return safe ? `<img src="${esc(safe)}" loading="lazy" alt="">` : '';
 }
 
 function workcard(work) {
-  const note = work.sourceMode === 'selection' ? '去整理台选素材' :
-    work.pending ? '等你挑镜头' : work.status === 'running' ? '正在挑镜头' :
-    work.versions ? `已出 ${work.versions} 版` : mediaSummary(work);
+  const f = work.facts;
+  const waiting = Boolean(f ? f.waiting : work.pending);
+  const fromDesk = Boolean(f ? f.fromDesk : work.fromDesk);
+  const badge = waiting
+    ? '<span class="pj-tl pj-tag pj-you ty-label">等你</span>'
+    : fromDesk
+      ? '<span class="pj-tl pj-tag pj-ac ty-label">策划台</span>'
+      : '';
+  const corner = cornerText(work);
+  const note = workNote(work);
   return `<button type="button" class="work" data-work="${esc(work.projectId)}">
-    <span class="cv">${cover(work) || glyph('video')}</span>
+    <span class="pj-cv">${coverImg(work.cover) || glyph('video')}${badge}${corner ? `<span class="pj-tc ty-label">${esc(corner)}</span>` : ''}</span>
     <span class="ty-row-title">${esc(work.title)}</span>
-    ${work.pending ? statusBadge(note,'warn') : `<span class="ty-note">${esc(note)}</span>`}</button>`;
+    <span class="ty-note">${esc(note)}</span>
+    ${progressBar(f)}</button>`;
+}
+
+function mosaicHtml(urls) {
+  const list = [...new Set(urls.filter(u => safeImgSrc(u)))].slice(0, 4);
+  if (!list.length) {
+    return `<span class="pj-mos pj-single"><span>${glyph('photo')}</span></span>`;
+  }
+  const slots = [0, 1, 2, 3].map(i => `<span>${list[i] ? coverImg(list[i]) : ''}</span>`).join('');
+  return `<span class="pj-mos">${slots}</span>`;
 }
 
 function groupRows(works) {
@@ -81,25 +218,69 @@ function groupRows(works) {
   return [...groups.values()];
 }
 
-function groupBlock(works, index) {
+function groupBlock(works, index, summaries, hasSummaryOp) {
   const first = works[0];
   const id = ['projects-mountain','projects-night','projects-graduation'][index] || `projects-group-${index}`;
-  const images = works.map(cover).filter(Boolean).slice(0,4);
-  const total = field => works.reduce((n,w) => n + (w[field] ?? 0),0);
-  const videos = total('videos'), photos = total('photos');
+  const summary = summaries.get(first.projectId);
+  const hasGoodSummary = summary && !summary.error;
+  const fallbackImages = works.map(w => safeImgSrc(w.cover)).filter(Boolean).slice(0, 4);
+  const images = hasGoodSummary && Array.isArray(summary.mosaic) && summary.mosaic.length
+    ? summary.mosaic : fallbackImages;
   const source = first.sourceMode === 'selection';
-  return `<section class="grp" data-cols="${Math.min(4,works.length+1)}">
+  let titleText = '选择素材';
+  let noteText = '去整理台';
+  if (!source) {
+    if (hasSummaryOp) {
+      if (!summary) {
+        titleText = '素材';
+        noteText = '正在数';
+      } else if (summary.error) {
+        titleText = '素材';
+        noteText = '素材数量没读到';
+      } else {
+        titleText = Number.isInteger(summary.total) ? `素材 ${summary.total} 个` : '素材';
+        noteText = Number.isInteger(summary.videos) && Number.isInteger(summary.photos)
+          ? commaSummary(summary.videos, summary.photos)
+          : '素材数量没读到';
+      }
+    } else {
+      const sumField = field => works.reduce((n, w) => n + (w[field] ?? 0), 0);
+      const allCountsUnreadable = works.every(w => w.videos === null && w.photos === null);
+      const videos = allCountsUnreadable ? null : sumField('videos');
+      const photos = allCountsUnreadable ? null : sumField('photos');
+      const totalCount = allCountsUnreadable ? null : (videos + photos);
+      titleText = totalCount === null ? '素材没读到' : `素材 ${totalCount} 个`;
+      noteText = commaSummary(videos, photos);
+    }
+  }
+  const tagsHtml = hasGoodSummary ? summaryTags(summary) : '';
+  const scHidden = source || !tagsHtml ? ' hidden' : '';
+  return `<section class="pj-grp" data-cols="${Math.min(4, works.length + 1)}" data-summary-pid="${source ? '' : esc(first.projectId)}">
     <header data-design-id="${id}-head" data-design-component="screen-head">
       <div><h2 class="sec-title ty-secondary-page-title">${esc(first.groupTitle || first.workspaceLabel)}</h2>
       <small class="ty-note">${works.length} 件作品</small></div>
-      <button class="btn bare" data-new="${esc(first.projectId)}">＋ 添加作品</button></header>
-    <div class="wall" data-design-id="${id}" data-design-component="workcard">
-      <button class="mats" data-design-id="${id}-files" data-design-component="card" data-files="${esc(first.projectId)}">
-        <span class="cv mos ${images.length>1?'multi':''}" data-rows="${images.length-1}">${images.join('') || glyph('photo')}</span>
-        <span class="ty-row-title">${source?'选择素材':`素材 ${videos+photos} 个`}</span>
-        <span class="ty-note">${source?'去整理台':mediaSummary({videos,photos})}</span></button>
+      <button type="button" class="btn ty-body pj-bare pj-add" data-new="${esc(first.projectId)}">${plusIcon}添加作品</button></header>
+    <div class="pj-wall" data-design-id="${id}" data-design-component="workcard">
+      <button type="button" class="mats" data-design-id="${id}-files" data-design-component="card" data-files="${esc(first.projectId)}">
+        ${mosaicHtml(images)}
+        <span class="ty-row-title">${esc(titleText)}</span>
+        <span class="ty-note">${esc(noteText)}</span>
+        <span class="pj-sc"${scHidden}>${tagsHtml}</span></button>
       ${works.map(workcard).join('')}
     </div></section>`;
+}
+
+function summaryTags(summary) {
+  const parts = [];
+  for (const scene of summary.scenes || []) {
+    if (scene && typeof scene.name === 'string' && Number.isInteger(scene.count)) {
+      parts.push(`<span class="pj-tag ty-label">${esc(scene.name)} ${scene.count}</span>`);
+    }
+  }
+  if (Number.isInteger(summary.needs) && summary.needs > 0) {
+    parts.push(`<span class="pj-tag pj-you ty-label">${summary.needs} 个要处理</span>`);
+  }
+  return parts.join('');
 }
 
 function dropPath(transfer) {
@@ -176,7 +357,7 @@ function openWork(ctx, work, defaultTitle, trigger, transfer) {
     } finally { lock(false); }
   }
   const choose = droppedPath => perform(async () => {
-    const {data} = await ctx.run('folders.pick',{droppedPath},{timeout:125000});
+    const {data} = await ctx.run('folders.pick',droppedPath ? {droppedPath} : {},{timeout:125000});
     if (!dialog.open || data.cancelled) return;
     if (!data.folderRef || !data.workspaceLabel) throw new Error();
     folder = data;
@@ -224,7 +405,7 @@ function openWork(ctx, work, defaultTitle, trigger, transfer) {
 }
 
 export function mount(ctx) {
-  const {root,draft} = ctx;
+  const {root,draft,signal} = ctx;
   const css = new CSSStyleSheet();
   css.replaceSync(styles);
   document.adoptedStyleSheets.push(css);
@@ -232,18 +413,157 @@ export function mount(ctx) {
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter(item => item !== css);
   });
   root.innerHTML = `<div class="work-list">
-    <header data-design-id="projects-head" data-design-component="screen-head">
+    <header class="pj-hd" data-design-id="projects-head" data-design-component="screen-head">
       <div><h1 class="ty-page-title">项目</h1><small class="ty-note"></small></div>
-      <div class="desk-actions"><button class="btn bare" data-recent>最近删除</button>
-        <button class="btn" data-select>选择</button>
-        <button class="btn btn--pri" data-new>新建作品</button></div>
+      <div class="pj-acts"><button type="button" class="btn ty-body pj-bare" data-recent>最近删除</button>
+        <button type="button" class="btn ty-body" data-select>选择</button>
+        <button type="button" class="btn ty-row-title pri" data-new>新建作品</button></div>
     </header>
     <div data-design-id="projects-filter" data-design-component="chip">
-      <div class="pills" role="group" aria-label="只看"></div></div>
+      <div class="pj-pills" role="group" aria-label="只看"></div></div>
     <div data-feedback></div><div data-results></div></div>`;
   const feedback = root.querySelector('[data-feedback]'), results = root.querySelector('[data-results]');
   const select = root.querySelector('[data-select]');
-  let works, defaultTitle, choosing = false;
+  let works, defaultTitle, choosing = false, paintGen = 0, loadGen = 0;
+  let observer = null;
+  const summaries = new Map();
+  const inFlight = new Set();
+  const queued = new Set();
+  let flushTimer = null;
+
+  function canSummarize() {
+    return Array.isArray(ctx.catalog) && ctx.catalog.some(op => op.op === 'footage.files.summary');
+  }
+
+  function applySummaryToCard(pid, item) {
+    const grp = results.querySelector(`.pj-grp[data-summary-pid="${CSS.escape(pid)}"]`);
+    if (!grp) return;
+    const card = grp.querySelector('.mats');
+    if (!card) return;
+    const sc = card.querySelector('.pj-sc');
+    const titleEl = card.querySelector(':scope > .ty-row-title');
+    const noteEl = card.querySelector(':scope > .ty-note');
+    if (!item || item.error) {
+      if (titleEl) titleEl.textContent = '素材';
+      if (noteEl) noteEl.textContent = '素材数量没读到';
+      if (sc) {
+        sc.innerHTML = '';
+        sc.hidden = true;
+      }
+      return;
+    }
+    if (Array.isArray(item.mosaic) && item.mosaic.length) {
+      const oldMos = card.querySelector('.pj-mos');
+      if (oldMos) {
+        const temp = document.createElement('div');
+        temp.innerHTML = mosaicHtml(item.mosaic);
+        oldMos.replaceWith(temp.firstElementChild);
+      }
+    }
+    if (titleEl) {
+      titleEl.textContent = Number.isInteger(item.total) ? `素材 ${item.total} 个` : '素材';
+    }
+    if (noteEl) {
+      noteEl.textContent = Number.isInteger(item.videos) && Number.isInteger(item.photos)
+        ? commaSummary(item.videos, item.photos)
+        : '素材数量没读到';
+    }
+    if (sc) {
+      const html = summaryTags(item);
+      sc.innerHTML = html;
+      sc.hidden = !html;
+    }
+  }
+
+  async function flushSummaries() {
+    flushTimer = null;
+    if (signal.aborted || !queued.size) return;
+    const batch = [];
+    for (const pid of queued) {
+      if (batch.length >= 12) break;
+      queued.delete(pid);
+      if (!summaries.has(pid) && !inFlight.has(pid)) {
+        batch.push(pid);
+        inFlight.add(pid);
+      }
+    }
+    if (!batch.length) return;
+    const gen = paintGen;
+    const reqLoadGen = loadGen;
+    try {
+      const {data} = await ctx.run('footage.files.summary', {projectIds: batch}, {signal});
+      if (signal.aborted || reqLoadGen !== loadGen) return;
+      const items = Array.isArray(data?.items) ? data.items : [];
+      const seen = new Set();
+      for (const item of items) {
+        if (!item || typeof item.projectId !== 'string') continue;
+        seen.add(item.projectId);
+        summaries.set(item.projectId, item);
+        if (gen === paintGen) applySummaryToCard(item.projectId, item);
+      }
+      for (const pid of batch) {
+        if (!seen.has(pid)) {
+          const errItem = {projectId: pid, error: 'files_unreadable'};
+          summaries.set(pid, errItem);
+          if (gen === paintGen) applySummaryToCard(pid, errItem);
+        }
+      }
+    } catch {
+      if (signal.aborted || reqLoadGen !== loadGen) return;
+      for (const pid of batch) {
+        const errItem = {projectId: pid, error: 'files_unreadable'};
+        summaries.set(pid, errItem);
+        if (gen === paintGen) applySummaryToCard(pid, errItem);
+      }
+    } finally {
+      for (const pid of batch) inFlight.delete(pid);
+      if (queued.size && !signal.aborted) flushTimer = setTimeout(flushSummaries, 0);
+    }
+  }
+
+  function scheduleSummary(pid) {
+    if (!pid || summaries.has(pid) || inFlight.has(pid) || queued.has(pid)) return;
+    queued.add(pid);
+    if (!flushTimer) flushTimer = setTimeout(flushSummaries, 0);
+  }
+
+  function observeGroups() {
+    observer?.disconnect();
+    observer = null;
+    if (!canSummarize()) return;
+    const nodes = [...results.querySelectorAll('.pj-grp[data-summary-pid]')].filter(el => el.dataset.summaryPid);
+    if (!nodes.length) return;
+    if (typeof IntersectionObserver !== 'function') {
+      for (const el of nodes) scheduleSummary(el.dataset.summaryPid);
+      return;
+    }
+    observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const pid = entry.target.dataset.summaryPid;
+        observer?.unobserve(entry.target);
+        scheduleSummary(pid);
+      }
+    }, {rootMargin: '120px 0px'});
+    for (const el of nodes) {
+      const pid = el.dataset.summaryPid;
+      if (summaries.has(pid)) {
+        applySummaryToCard(pid, summaries.get(pid));
+      } else {
+        observer.observe(el);
+      }
+    }
+  }
+
+  ctx.onDispose(() => {
+    observer?.disconnect();
+    observer = null;
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+  });
+
   function readSource(work) {
     return ctx.read(feedback, async signal => {
       const {data} = await ctx.run('works.show',{projectId:work.projectId},{signal});
@@ -254,10 +574,11 @@ export function mount(ctx) {
     }, {allow:() => openWork(ctx,work,null,select),label:'选文件夹'});
   }
   let filter = Object.hasOwn(filters,draft.filter) ? draft.filter : 'all';
-  const pills = root.querySelector('.pills');
+  const pills = root.querySelector('.pj-pills');
   pills.innerHTML = Object.entries(filters).map(([key,[text]]) =>
-    `<button type="button" class="chip ty-note" data-pill="${key}">${text}<i></i></button>`).join('');
+    `<button type="button" class="ty-note" data-pill="${key}">${text}<i></i></button>`).join('');
   function paint() {
+    paintGen += 1;
     for (const chip of pills.children) {
       const key = chip.dataset.pill;
       chip.setAttribute('aria-pressed',String(key===filter));
@@ -270,11 +591,15 @@ export function mount(ctx) {
     root.querySelector('header small').textContent = choosing ? '选择要连接文件夹的作品' : `${groupRows(works).length} 个项目，${works.length} 件作品`;
     if (!works.length) results.innerHTML = ctx.stateBlock('empty',{action:'new'});
     else if (!visible.length) results.innerHTML = ctx.stateBlock('filtered',{filter:filters[filter][0]});
-    else results.innerHTML = `<div class="groups">${groupRows(visible).map(groupBlock).join('')}</div>
-      ${empty.length ? `<details class="fold" data-design-id="projects-empty" data-design-component="empty" ${filter==='empty'||choosing?'open':''}>
-        <summary class="ty-row-title">${empty.length} 件还没放素材 ${glyph('down')}</summary>
-        <ul>${empty.map(w=>`<li><b class="ty-row-title">${esc(w.title)}</b>
-          <button class="btn" data-work="${esc(w.projectId)}">开始做</button></li>`).join('')}</ul></details>` : ''}`;
+    else results.innerHTML = `<div class="pj-groups">${groupRows(visible).map((g, i) => groupBlock(g, i, summaries, canSummarize())).join('')}</div>
+      ${empty.length ? `<details class="pj-fold" data-design-id="projects-empty" data-design-component="empty" ${filter==='empty'||choosing?'open':''}>
+        <summary class="ty-row-title">${empty.length} 件还没放素材 ${rightIcon}</summary>
+        <ul class="pj-lines">${empty.map(w=>`<li><b class="ty-row-title">${esc(w.title)}</b>
+          <button type="button" class="btn sm ty-note" data-work="${esc(w.projectId)}">开始做</button></li>`).join('')}</ul></details>` : ''}`;
+    observeGroups();
+  }
+  function validCount(v) {
+    return v === null || (Number.isInteger(v) && v >= 0);
   }
   function load() {
     return ctx.read(feedback, async signal => {
@@ -284,19 +609,23 @@ export function mount(ctx) {
         !Number.isInteger(w.revision) || typeof w.connected!=='boolean' ||
         (w.cover != null && typeof w.cover !== 'string') ||
         (w.connected && w.sourceMode==='workspace' &&
-          ![w.videos,w.photos,w.versions].every(n=>Number.isInteger(n) && n>=0)))) throw new Error();
+          ![w.videos,w.photos,w.versions].every(validCount)))) throw new Error();
       return data;
     }, data => {
       ({works,defaultTitle} = data);
+      loadGen += 1;
+      summaries.clear();
+      queued.clear();
+      inFlight.clear();
       paint();
     }, {stoppable:true, detail:'已打开的作品还能继续使用。'});
   }
-  root.addEventListener('dragover', event => event.preventDefault(), {signal:ctx.signal});
+  root.addEventListener('dragover', event => event.preventDefault(), {signal});
   root.addEventListener('drop', event => {
     event.preventDefault();
     const trigger = root.querySelector('header [data-new]');
     if (!trigger.disabled) openWork(ctx,null,defaultTitle,trigger,event.dataTransfer);
-  }, {signal:ctx.signal});
+  }, {signal});
   root.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button) return;
@@ -317,11 +646,11 @@ export function mount(ctx) {
       const work = works.find(w => w.projectId === (d.work || d.files));
       if (!work.connected || choosing) openWork(ctx,work,null,button);
       else if (work.sourceMode==='selection') readSource(work);
-      else ctx.go(d.files?'files':work.versions?'film':'shots',{projectId:work.projectId});
+      else ctx.go(d.files?'files':((filmCount(work) ?? 0) > 0 ? 'film' : 'shots'),{projectId:work.projectId});
     }
-  }, {signal:ctx.signal});
+  }, {signal});
   paint();
   load();
-  window.addEventListener('pageshow', event => { if (event.persisted) load(); },{signal:ctx.signal});
+  window.addEventListener('pageshow', event => { if (event.persisted) load(); },{signal});
   return {get data(){ return works; }};
 }

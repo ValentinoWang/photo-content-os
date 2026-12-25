@@ -104,6 +104,8 @@ def test_single_hdr_signal_protects_ten_bits(metadata):
 
 
 def _protocol(monkeypatch, source, *, native=False, bad_rate=False, drop_captions=False):
+    from concat_contract import check_call
+
     recorded = {}
     parent = _make_fake_concat_mcp(source, 1.0, recorded)
 
@@ -113,10 +115,15 @@ def _protocol(monkeypatch, source, *, native=False, bad_rate=False, drop_caption
 
         def _request(self, method, params, **kwargs):
             assert method == "tools/list"
-            fields = "text trackId start duration color offsetY fontSize".split() if native else ["text"]
-            return {"tools": [{"name": "title_add", "inputSchema": {"properties": dict.fromkeys(fields, {})}}]}
+            if native:
+                return {"tools": [{"name": "title_add", "inputSchema": {"properties": {
+                    "path": {}, "trackId": {}, "start": {}, "duration": {}, "offsetY": {},
+                    "style": {"anyOf": [{"properties": {"content": {}, "color": {}, "fontSize": {}}}, {"type": "null"}]},
+                }}}]}
+            return {"tools": [{"name": "title_add", "inputSchema": {"properties": {"text": {}}}}]}
 
         def call(self, tool, args, **kwargs):
+            check_call(tool, args)
             if tool == "project_save":
                 project = Path(args["path"])
                 project.mkdir()
@@ -124,8 +131,9 @@ def _protocol(monkeypatch, source, *, native=False, bad_rate=False, drop_caption
             if tool == "track_add":
                 return {"createdId": "titles"}
             if tool == "title_add":
-                assert args["color"] == "#FFFF00" and args["offsetY"] < 0
-                self._captions.append({"kind": "text", "track": args["trackId"], "text": args["text"],
+                style = args["style"]
+                assert style["color"] == "#FFFF00" and args["offsetY"] < 0
+                self._captions.append({"kind": "text", "track": args["trackId"], "text": style["content"],
                                        "start": args["start"], "end": args["start"] + args["duration"]})
                 return {"createdId": "title1"}
             if tool == "export_wait":
@@ -193,8 +201,8 @@ def test_render_forwards_delivery_and_probes_actual_file(tmp_path, hlg, monkeypa
     plan.write_text(json.dumps({"delivery_spec": SPEC, "suggestions": []}))
     result = concat.Backend().render(source=hlg, suggestions_path=plan, output_dir=tmp_path / "render")
     args = next(args for tool, args in recorded["calls"] if tool == "export_start")
-    assert args["fps"] == 60 and args["hdr"] is True
-    assert args["colorTransfer"] == "arib-std-b67" and args["bitDepth"] == 10
+    assert (args["rateNum"], args["rateDen"]) == (60, 1)
+    assert args["hdr"] is True and args["tenBit"] is True
     assert result["fps"] == 60 and result["status"] == "candidate"
 
 

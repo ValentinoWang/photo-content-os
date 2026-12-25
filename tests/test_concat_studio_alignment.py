@@ -9,7 +9,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
 
+from concat_contract import check_call
 from scripts.creative.roughcut_capabilities import capabilities_for_choice
 from edit_backends.editors import concat_adapter
 from edit_backends.interface import BackendError
@@ -112,6 +114,7 @@ def test_concat_adapter_multi_source_edl_relink_and_readonly_readback(tmp_path, 
             return False
 
         def call(self, tool, args, **kwargs):
+            check_call(tool, args)
             calls.append((tool, args))
             if tool == "project_create":
                 proj = Path(args["location"]) / args["name"]
@@ -153,13 +156,13 @@ def test_concat_adapter_multi_source_edl_relink_and_readonly_readback(tmp_path, 
     out_dir = tmp_path / "out"
     receipt = concat_adapter.Backend().generate_from_edl(
         edl_path=edl_path, output_dir=out_dir, media_root=tmp_path / "media",
-        project_id="p-vlog", project_revision=2, return_nonce="nonce-123",
+        project_id="p-vlog", project_revision=2,
     )
     assert receipt["status"] == "candidate"
     assert len(receipt["readback"]["pictures"]) == 2
     assert any(t == "keyframe_set" and a["property"] == "volume" for t, a in calls)
-    manifest = json.loads((out_dir / "concat-project/.studio-return.json").read_text(encoding="utf-8"))
-    assert manifest["nonce"] == "nonce-123"
+    # Adapter no longer writes .studio-return.json directly; Studio issues export tickets.
+    assert not (out_dir / "concat-project/.studio-return.json").exists()
 
     # Test relink_overlay calls media_relink
     relinked = concat_adapter.Backend().relink_overlay(project_dir=out_dir, clip_id="c1", file=overlay_v2)
@@ -175,40 +178,46 @@ def test_concat_adapter_multi_source_edl_relink_and_readonly_readback(tmp_path, 
 
 
 def test_studio_concat_return_loopback_endpoint(tmp_path, monkeypatch):
-    from http.server import ThreadingHTTPServer
     import subprocess
-    import threading
+    import time
     import urllib.error
     import urllib.request
-    from studio.project_store import ProjectStore
-    from studio.server import StudioApplication
+    from studio.roughcut.export_ticket import issue_export, tickets_for
+    from studio.roughcut.film_store import list_films
+    from studio.server import serve
 
     media_root = tmp_path / "media"
     monkeypatch.setenv("LOCAL_MEDIA_ROOT", str(media_root))
-    (media_root / "projects/demo").mkdir(parents=True)
     proj_dir = media_root / "projects/demo/concat-project"
     proj_dir.mkdir(parents=True)
-    mp4 = media_root / "projects/demo/studio-return.mp4"
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=1",
-         "-f", "lavfi", "-i", "sine=f=440:d=1", "-c:v", "libx264", "-c:a", "aac", str(mp4)],
-        check=True,
-    )
-    (proj_dir / ".studio-return.json").write_text(json.dumps({
-        "projectId": "demo-p1", "projectRevision": 3, "nonce": "secret-nonce-42",
-        "outputFile": str(mp4),
-    }), encoding="utf-8")
 
-    app = StudioApplication(ProjectStore(tmp_path / "state"))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), app.handler())
+    server = serve(state_dir=tmp_path / "state", host="127.0.0.1", port=0)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = __import__("threading").Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        app = type("_AppRef", (), {"store": server.desk_sessions and __import__("studio.project_store", fromlist=["ProjectStore"]).ProjectStore(tmp_path / "state"), "server": server})()
+        ticket = issue_export(
+            app,
+            project_dir=proj_dir,
+            project_id="demo-p1",
+            revision=3,
+            origin="cut",
+        )
+        mp4 = Path(ticket["outputPath"])
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=1",
+             "-f", "lavfi", "-i", "sine=f=440:d=1", "-c:v", "libx264", "-c:a", "aac", str(mp4)],
+            check=True,
+        )
         url = f"http://127.0.0.1:{port}/api/concat/return"
         payload = json.dumps({
-            "projectId": "demo-p1", "projectRevision": 3,
-            "nonce": "secret-nonce-42", "outputPath": str(mp4),
+            "origin": "cut",
+            "projectId": "demo-p1",
+            "revision": 3,
+            "exportId": ticket["exportId"],
+            "nonce": ticket["nonce"],
+            "outputPath": str(mp4),
         }).encode("utf-8")
         # Bad nonce must be rejected
         bad_req = urllib.request.Request(
@@ -219,19 +228,27 @@ def test_studio_concat_return_loopback_endpoint(tmp_path, monkeypatch):
             urllib.request.urlopen(bad_req, timeout=5)
         assert exc.value.code == 403
 
-        # Valid nonce succeeds and writes ffprobe-verified receipt
+        # Valid nonce returns 202 immediately and registers film version asynchronously
         ok_req = urllib.request.Request(
             url, data=payload, method="POST",
-            headers={"Content-Type": "application/json", "X-Concat-Return-Nonce": "secret-nonce-42"},
+            headers={"Content-Type": "application/json", "X-Concat-Return-Nonce": ticket["nonce"]},
         )
         with urllib.request.urlopen(ok_req, timeout=10) as resp:
-            assert resp.status == 200
+            assert resp.status == 202
             data = json.loads(resp.read().decode("utf-8"))
         assert data["ok"] is True
-        assert data["receipt"]["checks"]["playable"] == "passed"
-        assert data["receipt"]["checks"]["video_stream"] == "passed"
-        assert data["receipt"]["checks"]["audio_stream"] == "passed"
-        assert (media_root / "projects/demo/concat-return-receipt.json").is_file()
+        assert data["exportId"] == ticket["exportId"]
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            rows = tickets_for(app, "demo-p1")
+            cur = next((r for r in rows if r["exportId"] == ticket["exportId"]), None)
+            if cur and cur["state"] == "registered":
+                break
+            time.sleep(0.1)
+        films = list_films(tmp_path / "state", project_id="demo-p1")
+        assert len(films["versions"]) == 1
+        assert films["versions"][0]["sourceKind"] == "native"
+        assert films["versions"][0]["exportId"] == ticket["exportId"]
     finally:
         server.shutdown()
         server.server_close()

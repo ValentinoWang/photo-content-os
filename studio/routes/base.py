@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from studio.desk import approvals, device, jobs
+from studio.desk.sessions import DeskError
+from studio.settings import desk_device
 
 
 def _selection(ctx, value):
@@ -31,11 +33,25 @@ def _handle(ctx, op, value):
     elif op == "inbox.submit":
         data = _selection(ctx, value)
     elif op == "agent.show":
-        data = device.device_status(root)
+        data = desk_device.agent_view(root)
     elif op == "agent.pair":
-        data = device.pair_device(root, target=value["target"], deviceGrant=value["deviceGrant"])
+        try:
+            data = device.pair_device(root, target=value["target"], deviceGrant=value["deviceGrant"])
+        except DeskError as exc:
+            if exc.code == "device_offline":
+                raise DeskError(503, "agent_unavailable", "暂时无法确认策划台连接状态。") from exc
+            raise
+        if isinstance(data, dict) and "destination" in data:
+            data = desk_device.normalize_agent_state(data)
     elif op in {"agent.open", "agent.stop"}:
-        data = device.control_agent(root, verb="start" if op == "agent.open" else "stop")
+        try:
+            data = device.control_agent(root, verb="start" if op == "agent.open" else "stop")
+        except DeskError as exc:
+            if exc.code == "device_offline":
+                raise DeskError(503, "agent_unavailable", "暂时无法确认策划台连接状态。") from exc
+            raise
+        if isinstance(data, dict) and "destination" in data:
+            data = desk_device.normalize_agent_state(data)
     else:
         operation = {"jobs.show": jobs.show_job, "jobs.stop": jobs.stop_job,
                      "jobs.settle": jobs.settle_job, "jobs.resume": jobs.resume_job}[op]
@@ -55,7 +71,7 @@ def _bindings():
     job = {"jobId": text}
     selection = {"requestId": text, "selectionRevision": number, "projectId": text, "title": text,
                  "projectRevision": number, "expectedBinding": {"type": ["object", "null"]},
-                 "editor": text, "takes": {"type": "array", "minItems": 1}}
+                 "editor": text, "takes": {"type": "array"}}
     definitions = (
         ("jobs.show", "agent", job, ["jobId"]),
         ("jobs.stop", "agent", job, ["jobId"]),

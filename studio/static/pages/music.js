@@ -1,12 +1,11 @@
-import {mountBeatMap, beatMetrics, sectionAt, barAt, laneStart, formatBeatTime as mmss} from '/beat-map.js';
-import {waveHeights} from '/review-music.js';
+import {mountBeatMap, beatMetrics, sectionAt, barAt, formatBeatTime as mmss} from '/beat-map.js';
 import {glyph, openDialog} from '/components.js';
 import {isBlank} from '/review-common.js';
-import {delayedLoading, go, request, run, stateBlock} from '/ui/desk.js';
+import {bindExpired, delayedLoading, go, request, run, stateBlock} from '/ui/desk.js';
 
 const PICKER_KEY = 'desk:music-picker-active';
 const PICKER_RESULT_PREFIX = 'desk:music-picker-result:';
-const ALLOWED_SOURCES = new Set(['cut', 'direct']);
+const ALLOWED_SOURCES = new Set(['cut', 'direct', 'plan']);
 const SOURCE_LABELS = {qishui: '汽水', netease: '网易云', netease_client: '网易云', local: '本机文件'};
 const SOURCE_LONG = {qishui: '汽水音乐', netease: '网易云音乐', netease_client: '网易云音乐', local: '本机文件'};
 const SAFE_ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
@@ -15,109 +14,112 @@ const sheet = new CSSStyleSheet();
 sheet.replaceSync(`
 .mus{color:var(--ink);overflow-wrap:anywhere}
 .mus [hidden]{display:none!important}
-.mus :is(h1,h2,h3,p,dl,dd,dt){margin:0}
+.mus :where(h1,h2,h3,p,dl,dd,dt){margin:0}
 .mus .mus-pick-bar{position:static;transform:none;display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 14px;padding:10px 14px;border-radius:var(--r-lg);background:var(--ac-bg);border:1px solid var(--ac-2);color:var(--ink)}
 .mus .mus-pick-bar strong{display:flex;align-items:center;gap:8px;min-width:0}
-.mus .mus-pick-bar .ic{width:16px;height:16px;color:var(--ac-soft);flex:none}
+.mus .mus-pick-bar svg{width:16px;height:16px;color:var(--ac-soft);flex:none}
 .mus .mus-pick-bar .btn{flex:none;background:var(--panel);border:1px solid var(--rule-2);color:var(--ink);border-radius:var(--r-md);padding:7px 14px;min-height:36px}
-.mus .hd{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:16px}
-.mus .pp{display:block;color:var(--ink-3);margin-top:3px}
+.mus .hd{display:flex;align-items:flex-end;justify-content:space-between;gap:12px 16px;margin-bottom:20px}
+.mus .pp{display:block;color:var(--ink-3);margin-top:4px}
 .mus .note-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 12px;padding:10px 14px;border-radius:var(--r-md);background:var(--warn-bg);border:1px solid var(--warn-line);color:var(--warn)}
 .mus .note-bar.ok{background:var(--ac-bg);border-color:var(--ac-2);color:var(--ac-soft)}
 .mus .note-bar p{margin:0}
 .mus .note-bar .btn{flex:none;min-height:34px;padding:5px 12px;border-radius:var(--r-sm)}
 .mus .offline-bar{display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:10px 14px;border-radius:var(--r-md);background:var(--warn-bg);border:1px solid var(--warn-line);color:var(--warn)}
-.mus .offline-bar .ic{width:16px;height:16px;flex:none}
-.mus .drop{display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:8px;border-radius:18px;background:var(--panel);box-shadow:var(--shadow-card);border:1px solid var(--rule)}
-.mus .drop input{flex:1;min-width:0;border:0;border-radius:var(--r-md);background:transparent;color:var(--ink);padding:9px 12px;min-height:40px;outline-offset:0}
+.mus .offline-bar svg{width:16px;height:16px;flex:none}
+.mus .mus-ic{width:18px;height:18px;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.mus .drop{display:flex;align-items:center;gap:8px;margin:0 0 16px;padding:8px 8px 8px 6px;border-radius:18px;background:var(--panel);border:0;box-shadow:var(--shadow-card)}
+.mus .drop input{flex:1;min-width:0;border:1px solid transparent;border-radius:10px;background:var(--panel);color:var(--ink);padding:6px 12px;min-height:38px;font-size:var(--ty-body-size);line-height:var(--ty-body-lh);box-shadow:none;outline-offset:0}
 .mus .drop input::placeholder{color:var(--ink-4)}
-.mus .drop .btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:0 14px;border:1px solid var(--rule-2);border-radius:var(--r-md);background:var(--panel);color:var(--ink);box-shadow:none;white-space:nowrap}
-.mus .drop .btn .ic{width:16px;height:16px;flex:none;color:var(--ink-2)}
-.mus .under{display:flex;align-items:center;gap:8px;margin:-4px 0 16px;padding:0 4px;color:var(--ink-3)}
+.mus .drop .btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;padding:7px 14px;border:1px solid var(--rule-2);border-radius:10px;background:var(--panel);color:var(--ink-2);box-shadow:none;white-space:nowrap}
+.mus .drop .btn .mus-ic{width:16px;height:16px;flex:none;color:var(--ink-2)}
+.mus .under{display:flex;align-items:center;gap:8px;margin:-6px 0 14px;padding:0 4px;color:var(--ink-3)}
+.mus .under>span{min-width:0}
 .mus .dot{width:7px;height:7px;border-radius:50%;background:var(--ink-4);flex:none}
 .mus .dot.warn{background:var(--warn)}
 .mus .dot.ok{background:var(--ok)}
-.mus .bare{background:none;border:0;box-shadow:none;color:var(--ac-soft);padding:2px 6px;border-radius:var(--r-sm)}
+.mus .bare{flex:none;min-height:32px;padding:5px 11px;border:1px solid transparent;border-radius:10px;background:none;box-shadow:none;color:var(--ac-soft);white-space:nowrap}
 .mus .two{display:grid;grid-template-columns:minmax(0,1fr) 332px;gap:20px;align-items:start}
 .mus .stack{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0;align-content:start}
 .mus .np{padding:18px 20px 16px;border-radius:16px;background:var(--media-bg);color:var(--media-ink)}
 .mus .np header{display:flex;align-items:center;gap:14px;margin-bottom:16px}
 .mus .np header>div{flex:1;min-width:0}
 .mus .np header h2{color:var(--media-ink);overflow-wrap:anywhere}
-.mus .np header .pp{color:var(--media-muted);margin-top:2px}
-.mus .np .play-big{display:grid;place-items:center;flex:none;width:46px;height:46px;border:0;border-radius:50%;background:var(--on-ac);color:var(--media-bg);padding:0}
-.mus .np .play-big .ic{width:18px;height:18px;fill:currentColor;stroke:currentColor;stroke-width:1.4}
-.mus .np .play-big .ic.play-tri{margin-left:3px}
-.mus .np .btn.pri{flex:none;background:var(--hi);border:1px solid var(--hi);color:var(--media-bg);border-radius:var(--r-md);padding:9px 16px;min-height:38px;box-shadow:none;white-space:nowrap}
-.mus .np .bm-overview{position:relative;height:100px;padding-bottom:16px;cursor:pointer;outline-offset:4px}
+.mus .np header .pp{color:var(--media-muted);margin-top:0}
+.mus .np .play-big{display:grid;place-items:center;flex:none;width:46px;height:46px;border:0;border-radius:50%;background:rgba(255,255,255,.94);color:var(--media-bg);padding:0;box-shadow:none}
+.mus .np .play-big .mus-ic{width:18px;height:18px;fill:currentColor;stroke:currentColor;stroke-width:1.4}
+.mus .np .play-big .mus-ic.play-tri{margin-left:3px}
+.mus .np .btn.pri{flex:none;background:var(--hi);border:1px solid var(--hi);color:var(--media-bg);border-radius:10px;padding:7px 14px;min-height:38px;box-shadow:none;white-space:nowrap}
+.mus .np .bm-overview{position:relative;height:84px;padding-bottom:0;cursor:pointer;outline-offset:4px}
 .mus .np .bm-overview .bars{position:relative;width:100%;height:84px;overflow:hidden}
-.mus .np .bm-overview .bars i{position:absolute;top:50%;transform:translateY(-50%);border-radius:1px;background:color-mix(in srgb,var(--hi) 38%,var(--media-bg))}
-.mus .np .bm-overview .bars i.on,.mus .np .bm-overview .bars i.peak{background:var(--hi)}
-.mus .np .bm-band{position:absolute;left:0;right:0;bottom:0;height:6px;pointer-events:none}
-.mus .np .bm-band i{position:absolute;top:0;height:6px;border-radius:2px;background:color-mix(in srgb,var(--hi) 34%,var(--media-bg))}
-.mus .np .bm-band i.build{background:color-mix(in srgb,var(--hi) 58%,var(--media-bg))}
-.mus .np .bm-band i.peak{background:var(--hi)}
-.mus .np .bm-cuts,.mus .np .bm-head{position:absolute;top:0;bottom:16px;pointer-events:none}
-.mus .np .bm-head{width:2px;background:var(--on-ac);border-radius:1px;z-index:2}
-.mus .np .bm-bar-line{position:absolute;top:0;bottom:0;width:1px;background:color-mix(in srgb,var(--media-ink) 12%,transparent)}
-.mus .np .bm-details{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:10px;color:var(--media-muted)}
-.mus .np .bm-legend{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;color:var(--media-muted)}
-.mus .np .bm-legend span{display:inline-flex;align-items:center;gap:6px}
-.mus .np .sw{display:inline-block;width:12px;height:7px;border-radius:2px;background:color-mix(in srgb,var(--hi) 34%,var(--media-bg))}
-.mus .np .sw--build{background:color-mix(in srgb,var(--hi) 58%,var(--media-bg))}
-.mus .np .sw--peak{background:var(--hi)}
-.mus .np .bm-time{white-space:nowrap;color:var(--media-muted)}
-.mus .np .bm-lane{position:relative;height:48px;margin:14px 0 8px;border-top:0;border-bottom:1px solid color-mix(in srgb,var(--media-ink) 18%,transparent);overflow:hidden}
-.mus .np .bm-lane .bl{position:absolute;top:0;bottom:0;width:1px;background:color-mix(in srgb,var(--media-ink) 12%,transparent)}
-.mus .np .bm-lane .bn{position:absolute;top:0;margin-left:0;transform:translateX(4px);color:var(--media-muted);font-family:var(--f-ui);font-size:var(--ty-label-size);line-height:var(--ty-label-lh)}
-.mus .np .bm-lane .bc{position:absolute;bottom:0;width:calc((100% / 32) - 4px);min-width:6px;max-width:22px;margin-left:0;transform:translateX(-50%);border-radius:2px 2px 0 0;background:color-mix(in srgb,var(--hi) 38%,var(--media-bg))}
-.mus .np .bm-lane .bc.down,.mus .np .bm-lane .bc.hit{width:calc((100% / 32) - 4px);min-width:6px;max-width:22px;margin-left:0;background:var(--hi)}
-.mus .np .bm-lane .ph{position:absolute;top:0;bottom:0;width:2px;margin-left:0;background:var(--on-ac);opacity:.85}
-.mus .np .bm-lane .ph[hidden]{display:none}
-.mus .np .bm-lane .none{position:absolute;inset:0;display:grid;place-items:center;color:var(--media-muted);font-size:var(--ty-note-size)}
-.mus .np .lane-cap{color:var(--media-muted)}
-.mus .np .bm-state-box{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:var(--r-md);background:color-mix(in srgb,var(--media-ink) 8%,var(--media-bg));color:var(--media-ink);margin-top:8px}
+.mus .np .bm-overview .bars svg.w{display:block;width:100%;height:84px}
+.mus .np .bm-band,.mus .np .bm-cuts{display:none}
+.mus .np .bm-head{position:absolute;top:0;bottom:0;width:2px;background:#fff;border-radius:1px;z-index:2;pointer-events:none}
+.mus .np .mus-wv-empty{display:grid;place-items:center;width:100%;height:84px;border-radius:8px;background:rgba(255,255,255,.04);color:var(--media-muted)}
+.mus .np .secs{display:flex;gap:0;margin-top:10px}
+.mus .np .secs i{height:6px;border-radius:2px;min-width:0;box-sizing:border-box}
+.mus .np .secs i:not(:first-child){border-left:1px solid var(--media-bg)}
+.mus .np .secs i:not(:last-child){border-right:1px solid var(--media-bg)}
+.mus .np .secs i.quiet,.mus .np .secs i.q{background:#40585B}
+.mus .np .secs i.build,.mus .np .secs i.b{background:#4B9AA1}
+.mus .np .secs i.peak,.mus .np .secs i.k{background:var(--hi)}
+.mus .np .lg{display:flex;align-items:center;gap:6px;margin-top:8px;color:var(--media-muted)}
+.mus .np .lg i{display:inline-block;width:12px;height:7px;border-radius:2px;flex:none;background:#40585B}
+.mus .np .lg i:not(:first-child){margin-left:10px}
+.mus .np .lg i.quiet,.mus .np .lg i.q{background:#40585B}
+.mus .np .lg i.build,.mus .np .lg i.b{background:#4B9AA1}
+.mus .np .lg i.peak,.mus .np .lg i.k{background:var(--hi)}
+.mus .np .lg .mus-bm-time{margin-left:auto;white-space:nowrap;color:var(--media-muted)}
+.mus .np .beats{display:flex;align-items:flex-end;gap:4px;height:44px;margin:14px 0 8px;border-bottom:1px solid rgba(255,255,255,.1)}
+.mus .np .beats i{flex:1;min-width:0;border-radius:2px 2px 0 0;background:#40585B}
+.mus .np .beats i.hd1{background:var(--hi)}
+.mus .np .lane-cap{display:block;color:var(--media-muted);margin-top:0}
+.mus .np .bm-state-box{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:var(--r-md);background:color-mix(in srgb,var(--media-ink) 8%,var(--media-bg));color:var(--media-ink);margin-top:10px}
 .mus .np .bm-state-box p{color:var(--media-muted);margin-top:2px}
-.mus .np .bm-state-box .btn{flex:none;background:var(--panel);color:var(--ink);border:0;border-radius:var(--r-sm);padding:6px 12px}
-.mus .np .bm-attn{color:var(--media-ink);background:color-mix(in srgb,var(--warn) 22%,var(--media-bg));border:1px solid color-mix(in srgb,var(--warn-line) 45%,transparent)}
-.mus .np .bm-attn p{color:var(--media-ink)}
+.mus .np .bm-state-box .btn{flex:none;background:var(--panel);color:var(--ink);border:0;border-radius:var(--r-sm);padding:6px 12px;box-shadow:none}
+.mus .np .mus-bm-attn{color:var(--media-ink);background:color-mix(in srgb,var(--warn) 22%,var(--media-bg));border:1px solid color-mix(in srgb,var(--warn-line) 45%,transparent)}
+.mus .np .mus-bm-attn p{color:var(--media-ink)}
 .mus .sift{display:grid;grid-template-columns:1fr 1fr;gap:8px 20px;align-items:center}
 .mus .sift>div{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px;min-width:0}
 .mus .sift small{color:var(--ink-3);white-space:nowrap}
-.mus .pills{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:2px 1px;min-width:0}
+.mus .pills{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:5px 1px;margin:-4px 0;min-width:0}
 .mus .pills::-webkit-scrollbar{display:none}
-.mus .pills button{flex:none;min-height:32px;padding:5px 12px;border:0;border-radius:var(--r-pill);color:var(--ink-3);background:var(--panel);box-shadow:inset 0 0 0 1px var(--rule);white-space:nowrap}
-.mus .pills i{font-style:normal;margin-left:5px;color:var(--ink-4)}
+.mus .pills button{position:relative;flex:none;min-height:32px;padding:6px 12px;border:0;border-radius:99px;color:var(--ink-3);background:var(--panel);box-shadow:inset 0 0 0 1px var(--rule);white-space:nowrap}
+.mus .pills button::after{content:"";position:absolute;inset:-4px 0}
+.mus .pills i{font-style:normal;margin-left:5px;color:inherit}
 .mus .pills button[aria-pressed=true]{background:var(--ac-bg);color:var(--ac-soft);box-shadow:var(--inset-ac)}
-.mus .pills button[aria-pressed=true] i{color:var(--ac-soft)}
-.mus .box{background:var(--panel);border-radius:var(--r-lg);border:1px solid var(--rule);box-shadow:var(--shadow-card);overflow:hidden;min-width:0}
-.mus .trk{display:grid;grid-template-columns:40px minmax(112px,156px) minmax(0,1fr) auto auto;align-items:center;gap:16px;padding:13px 18px;border-top:1px solid var(--rule);cursor:pointer}
+.mus .box{background:var(--panel);border-radius:16px;border:0;box-shadow:var(--shadow-card);overflow:hidden;min-width:0}
+.mus .trk{display:grid;grid-template-columns:40px minmax(112px,148px) minmax(0,1fr) auto auto;align-items:center;gap:16px;padding:13px 18px;border-top:1px solid var(--rule);cursor:pointer}
 .mus .trk:first-child{border-top:0}
 .mus .trk.on{background:var(--ac-bg)}
-.mus .trk .pl{display:grid;place-items:center;width:40px;height:40px;border:0;border-radius:50%;background:var(--raise);color:var(--ink-2);padding:0;flex:none}
-.mus .trk.on .pl{background:var(--ac-soft);color:var(--on-ac)}
-.mus .trk .pl .ic{width:15px;height:15px;fill:currentColor;stroke:currentColor;stroke-width:1.4}
-.mus .trk .pl .ic.play-tri{margin-left:2px}
+.mus .trk.on:first-child{border-radius:16px 16px 0 0}
+.mus .trk.on:last-child{border-radius:0 0 16px 16px}
+.mus .trk.on:only-child{border-radius:16px}
+.mus .trk .mus-pl{display:grid;place-items:center;width:40px;height:40px;border:0;border-radius:50%;background:var(--raise);color:var(--ink);padding:0;box-shadow:none;flex:none}
+.mus .trk.on .mus-pl{background:var(--ac-soft);color:#fff}
+.mus .trk .mus-pl .mus-ic{width:15px;height:15px;fill:currentColor;stroke:currentColor;stroke-width:1.75}
+.mus .trk .mus-pl .mus-ic.play-tri{margin-left:2px}
 .mus .trk .meta-col{min-width:0}
 .mus .trk .meta-col b{display:block;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mus .trk .meta-col .pp{margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mus .trk .meta-col .pp{margin-top:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mus .trk svg.w{width:100%;height:40px;display:block}
+.mus .trk .mus-wv-empty-sm{display:grid;place-items:center;width:100%;height:40px;border-radius:6px;background:var(--panel-2);color:var(--ink-4)}
 .mus .trk .mt2{white-space:nowrap;color:var(--ink-3)}
-.mus .trk .pick-btn{flex:none;min-height:34px;padding:5px 12px;border:1px solid var(--rule-2);border-radius:var(--r-sm);background:var(--panel);color:var(--ink-2);white-space:nowrap}
-.mus .trk.on .pick-btn{background:var(--panel);color:var(--ink)}
+.mus .trk .pick-btn{flex:none;min-height:32px;padding:5px 11px;border:1px solid var(--rule-2);border-radius:10px;background:var(--panel);color:var(--ink-2);box-shadow:none;white-space:nowrap}
+.mus .trk.on .pick-btn{background:var(--panel);color:var(--ink-2)}
 .mus .pad2{padding:16px 18px 12px}
 .mus .pad2 .pp{margin-top:3px}
 .mus .fx{padding:0 18px}
 .mus .fx>div{display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;align-items:baseline;padding:10px 0;border-top:1px solid var(--rule)}
-.mus .fx dt small{color:var(--ink-4)}
+.mus .fx dt small{color:var(--ink-3)}
 .mus .fx dd{color:var(--ink);overflow-wrap:anywhere}
 .mus .fx dd em{font-style:normal;color:var(--ink-3)}
-.mus .fx dd .link{display:inline;margin-left:8px;color:var(--ac-soft);text-decoration:underline;text-underline-offset:2px}
+.mus .fx dd .mus-link{display:inline;padding:6px 0;margin:-6px 0 -6px 10px;color:var(--ac-soft);font-size:var(--ty-body-size);line-height:var(--ty-body-lh);text-decoration:underline;text-underline-offset:3px}
 .mus .fx-state{padding:12px 18px;border-top:1px solid var(--rule);color:var(--ink-3)}
 .mus .fx-warn{margin:0 18px 12px;padding:10px 12px;border-radius:var(--r-md);background:var(--warn-bg);border:1px solid var(--warn-line);color:var(--warn)}
 .mus .fx-warn p{margin-top:3px;color:var(--ink-2)}
-.mus .pad2.acts{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:14px 18px 18px;border-top:1px solid var(--rule)}
-.mus .pad2.acts .btn{min-height:34px;padding:5px 12px;border:1px solid var(--rule-2);border-radius:var(--r-sm);background:var(--panel);color:var(--ink-2)}
+.mus .pad2.acts{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:19px 18px 12px;border-top:0}
+.mus .pad2.acts .btn{min-height:32px;padding:5px 11px;border:1px solid var(--rule-2);border-radius:10px;background:var(--panel);color:var(--ink-2);box-shadow:none}
 .mus .state-wrap{padding:36px 20px;display:grid;place-items:center}
 .mus .skel-now{height:238px;border-radius:16px;background:var(--media-bg);opacity:.9}
 .mus .skel-row{height:66px;border-top:1px solid var(--rule);background:var(--raise)}
@@ -132,7 +134,7 @@ dialog.mus-works .wk-item small{color:var(--ink-3)}
 @media (hover:hover){
   .mus .trk:hover:not(.on){background:var(--panel-2)}
   .mus .pills button:hover:not([aria-pressed=true]){background:var(--panel-2);color:var(--ink)}
-  .mus .drop .btn:hover:not(:disabled),.mus .trk .pick-btn:hover:not(:disabled),.mus .pad2.acts .btn:hover:not(:disabled){background:var(--panel-2)}
+  .mus .drop .btn:hover:not(:disabled),.mus .trk .pick-btn:hover:not(:disabled),.mus .pad2.acts .btn:hover:not(:disabled){background:var(--panel-2);border-color:var(--ac-2);color:var(--ink)}
   .mus .np .btn.pri:hover:not(:disabled){opacity:.92}
   .mus .bare:hover{text-decoration:underline;text-underline-offset:2px}
   dialog.mus-works .wk-item:hover{background:var(--ac-bg);border-color:var(--ac-2)}
@@ -141,24 +143,31 @@ dialog.mus-works .wk-item small{color:var(--ink-3)}
   .mus .two{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:860px){
+  .mus .hd{margin-bottom:16px}
   .mus .mus-pick-bar{flex-wrap:wrap}
-  .mus .drop{flex-wrap:wrap}
-  .mus .drop input{flex:1 1 100%;font-size:var(--ty-card-title-size)}
-  .mus .drop .btn{flex:1 1 calc(50% - 4px);min-height:42px}
+  .mus .drop{flex-wrap:wrap;padding:7px 8px 7px 6px}
+  .mus .drop input{flex:1 1 100%;min-height:40px;font-size:var(--ty-body-size);line-height:var(--ty-body-lh)}
+  .mus .drop .btn{flex:1;min-height:38px}
   .mus .under{flex-wrap:nowrap;align-items:center}
-  .mus .under .bare{flex:none;min-height:40px;white-space:nowrap}
+  .mus .under .bare{flex:none;min-height:32px;white-space:nowrap}
   .mus .np header{flex-wrap:wrap}
-  .mus .np header .btn.pri{flex:1 1 100%;min-height:42px}
-  .mus .np .bm-details{flex-direction:column;align-items:flex-start;gap:4px}
-  .mus .np .bm-lane .bc{width:calc((100% / 32) - 2px);min-width:4px}
-  .mus .np .bm-lane .bc.down,.mus .np .bm-lane .bc.hit{width:calc((100% / 32) - 2px);min-width:4px}
-  .mus .sift{grid-template-columns:minmax(0,1fr)}
-  .mus .pills button{min-height:40px;padding:6px 14px}
-  .mus .trk{grid-template-columns:40px minmax(0,1fr) auto;gap:10px 12px;padding:14px 16px}
-  .mus .trk svg.w{grid-column:1/-1;grid-row:2}
+  .mus .np header .pp{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mus .np header .btn.pri{flex:1 1 100%;min-height:38px}
+  .mus .np .lg{flex-wrap:nowrap}
+  .mus .np .lg .mus-bm-time{display:none!important}
+  .mus .sift{grid-template-columns:minmax(0,1fr);gap:8px}
+  .mus .pills button{min-height:32px;padding:6px 12px}
+  .mus .trk{grid-template-columns:40px minmax(0,1fr) auto;gap:8px 12px;padding:14px 16px}
+  .mus .trk svg.w,.mus .trk .mus-wv-empty-sm{grid-column:1/-1;grid-row:2}
   .mus .trk .mt2{display:none}
-  .mus .trk .pick-btn{min-height:40px;padding:6px 12px}
-  .mus .pad2.acts .btn{min-height:40px;padding:6px 14px}
+  .mus .trk .pick-btn{min-height:32px;padding:5px 11px}
+  .mus .pad2.acts .btn{min-height:32px;padding:5px 11px}
+  .mus .drop .btn,.mus .np header .btn.pri{position:relative}
+  .mus .drop .btn::after,.mus .np header .btn.pri::after{content:"";position:absolute;inset:-2px 0}
+  .mus .under .bare,.mus .trk .pick-btn,.mus .pad2.acts .btn{position:relative}
+  .mus .under .bare::after,.mus .trk .pick-btn::after,.mus .pad2.acts .btn::after{content:"";position:absolute;inset:-5px 0}
+  .mus .fx dd .mus-link{position:relative;display:inline-block;padding:0;margin:0 0 0 10px}
+  .mus .fx dd .mus-link::after{content:"";position:absolute;inset:-10px 0}
   .mus .mus-pick-bar .btn,.mus .note-bar .btn,.mus .np .bm-state-box .btn{min-height:40px}
 }
 @media (prefers-reduced-motion:reduce){
@@ -169,9 +178,9 @@ dialog.mus-works .wk-item small{color:var(--ink-3)}
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c =>
   ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const playIcon = playing => playing
-  ? '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>'
-  : '<svg class="ic play-tri" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>';
-const folderPlusIcon = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/><path d="M12 10v6M9 13h6"/></svg>';
+  ? '<svg class="mus-ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>'
+  : '<svg class="mus-ic play-tri" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>';
+const folderPlusIcon = '<svg class="mus-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/><path d="M12 10v6M9 13h6"/></svg>';
 
 function ensureStyles() {
   if (!document.adoptedStyleSheets.includes(sheet)) {
@@ -236,7 +245,7 @@ export function readMusicPickerResult(token) {
 export function chooseTrack(options = {}) {
   const returnTo = validatePickerReturn(options.returnTo);
   if (!returnTo) {
-    throw Object.assign(new Error('只支持从配乐卡点或脚本直出进来选歌'), {state: 'error', code: 'invalid_return_to'});
+    throw Object.assign(new Error('只支持从配乐卡点、脚本直出或剪辑方案进来选歌'), {state: 'error', code: 'invalid_return_to'});
   }
   const previous = readStoredToken();
   if (previous) clearMusicPickerToken();
@@ -288,30 +297,112 @@ function rowHint(track) {
   return track.artist || SOURCE_LONG[track.platform] || '本机音频';
 }
 
-function miniWaveSvg(track, active) {
-  const raw = Array.isArray(track.peaks) && track.peaks.length ? track.peaks : [];
-  const heights = raw.length ? waveHeights(raw) : [];
-  const bars = 88;
-  const width = 440;
-  const step = width / bars;
-  const peakSet = new Set();
-  const duration = Number(track.duration_seconds) || 0;
-  const sections = track.beat?.status === 'done' && Array.isArray(track.beat.sections) ? track.beat.sections : [];
+function normalizePeaks(track) {
+  if (!Array.isArray(track?.peaks) || !track.peaks.length) return [];
+  const raw = track.peaks.map(Number);
+  if (raw.some(v => !Number.isFinite(v))) return [];
+  const clamped = raw.map(v => Math.max(0, v));
+  const maxVal = Math.max(...clamped);
+  if (maxVal <= 0) return clamped.map(() => 0);
+  return clamped.map(v => v / maxVal);
+}
+
+function draftWaveSvg(track, bars, h, brightColor, quietColor, emptyClass) {
+  const peaks = normalizePeaks(track);
+  if (!peaks.length) {
+    return `<div class="${emptyClass}" role="status">波形没读到</div>`;
+  }
+  const step = peaks.length / bars;
+  const w = 4;
   const rects = [];
   for (let i = 0; i < bars; i++) {
-    const ratio = i / bars;
-    const sample = heights.length ? heights[Math.min(heights.length - 1, Math.floor(ratio * heights.length))] : 24 + Math.round(Math.abs(Math.sin(i * 0.43)) * 56);
-    const h = Math.max(4, Math.round(sample * 0.36));
-    const y = ((40 - h) / 2).toFixed(1);
-    const t = ratio * duration;
-    const inPeak = sections.some(s => s.kind === 'peak' && t >= s.start && t < s.end);
-    if (inPeak) peakSet.add(i);
-    const color = active
-      ? (inPeak ? 'var(--ac)' : 'color-mix(in srgb,var(--ac) 65%,var(--bg))')
-      : (inPeak ? 'color-mix(in srgb,var(--ac) 85%,var(--bg))' : 'color-mix(in srgb,var(--ac) 52%,var(--bg))');
-    rects.push(`<rect x="${(i * step).toFixed(1)}" y="${y}" width="${(step * 0.62).toFixed(1)}" height="${h}" rx="1" fill="${color}"/>`);
+    const start = Math.floor(i * step);
+    const end = Math.max(start + 1, Math.floor((i + 1) * step));
+    let v = 0;
+    for (let j = start; j < end && j < peaks.length; j++) {
+      if (peaks[j] > v) v = peaks[j];
+    }
+    const bh = Math.max(2, Math.round(v * h * 10) / 10);
+    const y = Math.round(((h - bh) / 2) * 10) / 10;
+    const fill = v > 0.62 ? brightColor : quietColor;
+    rects.push(`<rect x="${i * w}" y="${y}" width="2.4" height="${bh}" rx="1" fill="${fill}"/>`);
   }
-  return `<svg class="w" viewBox="0 0 ${width} 40" preserveAspectRatio="none" aria-hidden="true">${rects.join('')}</svg>`;
+  return `<svg class="w" viewBox="0 0 ${bars * w} ${h}" preserveAspectRatio="none" aria-hidden="true">${rects.join('')}</svg>`;
+}
+
+function miniWaveSvg(track) {
+  return draftWaveSvg(track, 150, 40, 'var(--sec-peak)', 'var(--sec-quiet)', 'mus-wv-empty-sm ty-note');
+}
+
+function hasValidBeatEnergy(beat) {
+  return Array.isArray(beat?.beats) && beat.beats.length > 0 &&
+    Array.isArray(beat?.beat_energy) &&
+    beat.beat_energy.length === beat.beats.length &&
+    beat.beat_energy.every(v => typeof v === 'number' && Number.isFinite(v));
+}
+
+function isDownbeat(beatTime, downbeats) {
+  return downbeats.some(d => Math.abs(d - beatTime) < 1e-4);
+}
+
+function resolveBeatWindow(beat, t, barCount, prevWindow) {
+  const downbeats = Array.isArray(beat?.downbeats) ? beat.downbeats : [];
+  const totalBars = downbeats.length;
+  if (!totalBars) return null;
+  const size = Math.min(totalBars, barCount);
+  if (t <= 0) {
+    const firstPeak = (beat.sections || []).find(s => s.kind === 'peak' && s.start > 0);
+    if (firstPeak) {
+      const peakBar = Math.max(1, Math.min(totalBars, downbeats.filter(d => d <= firstPeak.start + 0.05).length || 1));
+      const endBar = Math.min(totalBars, Math.max(size, peakBar));
+      const startBar = Math.max(1, endBar - size + 1);
+      return {startBar, endBar};
+    }
+    return {startBar: 1, endBar: size};
+  }
+  const curBar = Math.max(1, Math.min(totalBars, barAt(beat, t) || 1));
+  if (prevWindow && curBar >= prevWindow.startBar && curBar <= prevWindow.endBar &&
+      (prevWindow.endBar - prevWindow.startBar + 1) === size) {
+    return prevWindow;
+  }
+  let startBar;
+  if (prevWindow && curBar > prevWindow.endBar && curBar <= prevWindow.endBar + size) {
+    startBar = prevWindow.endBar + 1;
+  } else {
+    startBar = Math.floor((curBar - 1) / size) * size + 1;
+  }
+  if (startBar + size - 1 > totalBars) {
+    startBar = Math.max(1, totalBars - size + 1);
+  }
+  return {startBar, endBar: Math.min(totalBars, startBar + size - 1)};
+}
+
+function laneCaption(track, win, hasEnergy) {
+  if (track.beat?.status !== 'done' || !Array.isArray(track.beat.downbeats) || !track.beat.downbeats.length) {
+    return '分析好以后会标出每一小节的拍子';
+  }
+  if (!hasEnergy) {
+    return win ? `第 ${win.startBar} 到 ${win.endBar} 小节，这首没测到每拍的强弱` : '这首没测到每拍的强弱';
+  }
+  if (!win) return '换镜头会优先落在高的那几拍';
+  return `第 ${win.startBar} 到 ${win.endBar} 小节，换镜头会优先落在高的那几拍`;
+}
+
+function sectionBarsHtml(beat, duration) {
+  const sections = Array.isArray(beat?.sections) ? beat.sections : [];
+  if (!sections.length) return '';
+  const items = sections.map(s => {
+    const span = Math.max(0, (Number(s.end) || 0) - (Number(s.start) || 0));
+    const kind = s.kind === 'peak' ? 'peak' : (s.kind === 'build' ? 'build' : 'quiet');
+    return `<i class="${kind}" data-flex="${span}"></i>`;
+  }).join('');
+  return `<div class="secs" aria-hidden="true">${items}</div>`;
+}
+
+function metaText(m, t, showClock, narrow) {
+  const dur = formatDurationClock(m.duration_seconds);
+  const timePart = (narrow && showClock) ? `${mmss(t)} / ${dur}` : dur;
+  return [m.artist, timePart, speedText(m)].filter(Boolean).join('，');
 }
 
 function sourceKey(track) {
@@ -329,20 +420,6 @@ function summarizeHead(tracks) {
   if (busy) parts.push(`${busy} 首在分析`);
   if (failed) parts.push(`${failed} 首没标出来`);
   return parts.join('，');
-}
-
-function laneCaption(track, t = 0) {
-  if (track.beat?.status !== 'done' || !Array.isArray(track.beat.downbeats) || !track.beat.downbeats.length) {
-    return '分析好以后会标出每一小节的拍子';
-  }
-  const start = laneStart(t, track.duration_seconds || 0);
-  const end = start + 8;
-  const nums = [];
-  track.beat.downbeats.forEach((b, i) => {
-    if (b >= start - 0.05 && b <= end + 0.05) nums.push(i + 1);
-  });
-  if (!nums.length) return '换镜头会优先落在高的那几拍';
-  return `第 ${nums[0]} 到 ${nums[nums.length - 1]} 小节，换镜头会优先落在高的那几拍`;
 }
 
 function safeUrl(value) {
@@ -418,8 +495,12 @@ export function mount(ctx) {
   let pollTimer = null;
   let rafId = null;
   let beatMap = null;
+  let beatWindow = null;
+  let renderedBeatKey = null;
+  let lastPlayingId = null;
   let loadAbort = null;
   let disposed = false;
+  const narrowMedia = window.matchMedia('(max-width: 860px)');
   const optimistic = new Map();
 
   root.innerHTML = `<div class="mus ty-body" data-screen-owner="music">
@@ -461,6 +542,9 @@ export function mount(ctx) {
     rafId = null;
     beatMap?.destroy();
     beatMap = null;
+    beatWindow = null;
+    renderedBeatKey = null;
+    lastPlayingId = null;
   }
 
   function applyOptimistic(list) {
@@ -586,7 +670,7 @@ export function mount(ctx) {
         return loadTracks();
       }
       loadState = error?.state || 'error';
-      loadDetail = error?.message || '';
+      loadDetail = typeof error?.told === 'string' ? error.told.trim() : '';
       paint();
     }
   }
@@ -632,7 +716,7 @@ export function mount(ctx) {
       ? '音乐下载设置读不出来，粘贴链接先用不了；文件夹里的歌照常能收'
       : '音乐下载还没配好，粘贴链接先用不了；文件夹里的歌照常能收';
     const actionText = isUnreadable ? '去看看' : '去配好';
-    hint.innerHTML = `<i class="dot warn" aria-hidden="true"></i><span>${text}</span><button class="btn ty-note bare" type="button" data-go-settings>${actionText}</button>`;
+    hint.innerHTML = `<i class="dot warn" aria-hidden="true"></i><span>${text}</span><button class="btn ty-note bare sm" type="button" data-go-settings>${actionText}</button>`;
     hint.querySelector('[data-go-settings]').onclick = () => go('settings');
   }
 
@@ -645,8 +729,13 @@ export function mount(ctx) {
     if (importBanner) {
       bars.push(`<div class="note-bar ${importBanner.tone === 'ok' ? 'ok' : ''}" role="${importBanner.tone === 'ok' ? 'status' : 'alert'}"><p>${esc(importBanner.text)}</p></div>`);
     }
-    if (loadState === 'error' && tracks.length) {
-      bars.push(`<div class="note-bar" role="alert"><p>音乐没读到，收过的歌还在${lastSuccessTime ? `（这是 ${esc(lastSuccessTime)} 读到的）` : ''}</p><button class="btn ty-note" type="button" data-retry-load>再试一次</button></div>`);
+    if (loadState !== 'ready' && loadState !== 'loading' && tracks.length) {
+      const msg = loadState === 'denied'
+        ? '音乐库所在的文件夹不让读，刚才的歌还在'
+        : loadState === 'expired'
+          ? '网页配对已过期，刚才的歌还在'
+          : `音乐没读到，收过的歌还在${lastSuccessTime ? `（这是 ${esc(lastSuccessTime)} 读到的）` : ''}`;
+      bars.push(`<div class="note-bar" role="alert"><p>${msg}</p><button class="btn ty-note" type="button" data-retry-load>再试一次</button></div>`);
     }
     host.innerHTML = bars.join('');
     host.querySelector('[data-retry-load]')?.addEventListener('click', () => loadTracks());
@@ -675,8 +764,7 @@ export function mount(ctx) {
       const keys = (cat.tags || [])
         .filter(t => t.status === 'active')
         .map(t => ({id: t.id, n: base.filter(m => tagIds(m, g).includes(t.id)).length}))
-        .filter(({id, n}) => n > 0 || selectedTags.has(id))
-        .sort((a, b) => b.n - a.n);
+        .filter(({id, n}) => n > 0 || selectedTags.has(id));
       if (!keys.length) continue;
       const hasSelected = [...selectedTags].some(id => id.split('.')[0] === g);
       groups.push(`<div><small class="ty-note">${esc(cat.name)}</small><div class="pills" role="group" aria-label="${esc(cat.name)}"><button class="ty-note" type="button" data-clear-group="${esc(g)}" aria-pressed="${!hasSelected}">全部<i>${base.length}</i></button>${
@@ -693,23 +781,27 @@ export function mount(ctx) {
     const text = unreadable
       ? '这首的音频文件读不出来，换一个文件再收进来试试。'
       : '分析到一半出错了，可以再试一次。';
-    return `<div class="bm-state-box bm-attn" role="alert"><div><strong class="ty-row-title">节拍没分析出来</strong><p class="ty-note">${text}</p></div>${
+    return `<div class="bm-state-box mus-bm-attn" role="alert"><div><strong class="ty-row-title">节拍没分析出来</strong><p class="ty-note">${text}</p></div>${
       unreadable ? '' : '<button class="btn ty-note" type="button" data-retry-part="beat">重新找拍子</button>'
     }</div>`;
   }
 
   function nowPlayingHtml(m) {
     const playing = Boolean(player && player.dataset.id === m.file_sha256 && !player.paused);
-    const meta = [m.artist, formatDurationClock(m.duration_seconds), speedText(m)].filter(Boolean).join('，');
+    const meta = metaText(m, 0, false, narrowMedia.matches);
     const actionLabel = pickerContext ? '用在这件作品里' : '用在作品里';
+    const done = m.beat?.status === 'done' && Array.isArray(m.beat.beats) && m.beat.beats.length > 0;
+    const win = done ? resolveBeatWindow(m.beat, 0, narrowMedia.matches ? 4 : 8, null) : null;
+    const hasEnergy = done && hasValidBeatEnergy(m.beat);
     return `<section class="np" data-design-id="music-now" data-design-component="nowplaying">
       <header>
         <button class="play-big" type="button" data-toggle-music aria-label="${playing ? '暂停' : '播放'}${esc(m.title)}">${playIcon(playing)}</button>
-        <div><h2 class="sec-title ty-secondary-page-title">${esc(m.title)}</h2><small class="pp ty-note">${esc(meta)}</small></div>
+        <div><h2 class="sec-title ty-secondary-page-title">${esc(m.title)}</h2><small class="pp ty-note" data-np-meta>${esc(meta)}</small></div>
         <button class="btn ty-row-title pri" type="button" data-use-track="${esc(m.file_sha256)}"${loadState === 'offline' ? ' disabled' : ''}>${actionLabel}</button>
       </header>
       <div class="bm-host"></div>
-      <small class="pp ty-note lane-cap" data-lane-cap>${esc(laneCaption(m, 0))}</small>
+      <div class="beats" data-beats-lane aria-hidden="true"${done ? '' : ' hidden'}></div>
+      <small class="pp ty-note lane-cap" data-lane-cap${done ? '' : ' hidden'}>${esc(laneCaption(m, win, hasEnergy))}</small>
     </section>`;
   }
 
@@ -719,11 +811,11 @@ export function mount(ctx) {
       const active = currentTrack?.file_sha256 === track.file_sha256;
       const playing = Boolean(player && player.dataset.id === track.file_sha256 && !player.paused);
       return `<div class="trk${active ? ' on' : ''}" data-track="${esc(track.file_sha256)}" data-selected="${active}">
-        <button class="pl" type="button" data-play="${esc(track.file_sha256)}" aria-label="${playing ? '暂停' : '试听'}${esc(track.title)}">${playIcon(playing)}</button>
+        <button class="mus-pl" type="button" data-play="${esc(track.file_sha256)}" aria-label="${playing ? '暂停' : '试听'}${esc(track.title)}">${playIcon(playing)}</button>
         <div class="meta-col"><b class="ty-row-title">${esc(track.title)}</b><small class="pp ty-note">${esc(rowHint(track))}</small></div>
-        ${miniWaveSvg(track, active)}
+        ${miniWaveSvg(track)}
         <small class="mt2 ty-note">${esc(formatDurationClock(track.duration_seconds))}，${esc(speedText(track))}</small>
-        <button class="btn ty-note pick-btn" type="button" data-use-track="${esc(track.file_sha256)}"${loadState === 'offline' ? ' disabled' : ''}>${actionLabel}</button>
+        <button class="btn ty-note sm pick-btn" type="button" data-use-track="${esc(track.file_sha256)}"${loadState === 'offline' ? ' disabled' : ''}>${actionLabel}</button>
       </div>`;
     }).join('');
     return `<section class="box" data-design-id="music-list" data-design-component="songlist">${rows}</section>`;
@@ -751,7 +843,7 @@ export function mount(ctx) {
         } else {
           const ids = tagIds(m, g);
           if (ids.length) {
-            const labels = ids.map(id => names[id] || id).join('，');
+            const labels = ids.map(id => names[id] || id).join(g === 'instrument' ? '、' : '，');
             const styleSuffix = g === 'genre' && m.tags?.style ? `，${m.tags.style}` : '';
             value = esc(labels + styleSuffix);
           } else {
@@ -762,7 +854,7 @@ export function mount(ctx) {
       }).join('');
       const origin = safeUrl(m.original_url);
       const sourceRow = `<div><dt><small class="ty-note">来源</small></dt><dd class="ty-body">${esc(SOURCE_LONG[m.platform] || '本机文件')}${
-        origin ? `<a class="link ty-body" href="${esc(origin)}" target="_blank" rel="noopener noreferrer">打开原页面</a>` : ''
+        origin ? `<a class="mus-link ty-body" href="${esc(origin)}" target="_blank" rel="noopener noreferrer">打开原页面</a>` : ''
       }</dd></div>`;
       body = `<dl class="fx">${items}${sourceRow}</dl>`;
     }
@@ -773,39 +865,106 @@ export function mount(ctx) {
       <div class="pad2"><h2 class="sec-title ty-card-title">${esc(taxonomy.display?.panel_title || '这首歌的标签')}</h2><small class="pp ty-note">AI 听过以后写的</small></div>
       ${body}
       <div class="pad2 acts">
-        <button class="btn ty-note" type="button" data-retry-part="beat"${busyBeat || off ? ' disabled' : ''}>${busyBeat ? '正在找拍子' : '重新找拍子'}</button>
-        <button class="btn ty-note" type="button" data-retry-part="tags"${busyTags || off ? ' disabled' : ''}>${busyTags ? '正在标注' : '重新标注'}</button>
+        <button class="btn ty-note sm" type="button" data-retry-part="beat"${busyBeat || off ? ' disabled' : ''}>${busyBeat ? '正在找拍子' : '重新找拍子'}</button>
+        <button class="btn ty-note sm" type="button" data-retry-part="tags"${busyTags || off ? ' disabled' : ''}>${busyTags ? '正在标注' : '重新标注'}</button>
       </div>
     </aside>`;
+  }
+
+  function renderBeatLane(m, t) {
+    const laneEl = $('[data-beats-lane]');
+    const cap = $('[data-lane-cap]');
+    if (!laneEl || !m) return;
+    const done = m.beat?.status === 'done' && Array.isArray(m.beat.beats) && m.beat.beats.length > 0;
+    if (!done) {
+      laneEl.hidden = true;
+      if (cap) cap.hidden = true;
+      renderedBeatKey = null;
+      beatWindow = null;
+      return;
+    }
+    laneEl.hidden = false;
+    if (cap) cap.hidden = false;
+    const barCount = narrowMedia.matches ? 4 : 8;
+    const hasEnergy = hasValidBeatEnergy(m.beat);
+    const downbeats = Array.isArray(m.beat.downbeats) ? m.beat.downbeats : [];
+    const nextWin = resolveBeatWindow(m.beat, t, barCount, beatWindow);
+    const nextKey = nextWin
+      ? `${m.file_sha256}|${barCount}|${nextWin.startBar}-${nextWin.endBar}|${hasEnergy ? 1 : 0}`
+      : `${m.file_sha256}|${barCount}|nobar|${hasEnergy ? 1 : 0}`;
+    if (nextKey === renderedBeatKey) return;
+    beatWindow = nextWin;
+    renderedBeatKey = nextKey;
+    laneEl.dataset.beatWindow = nextWin ? `${nextWin.startBar}-${nextWin.endBar}` : '';
+    laneEl.dataset.energyMissing = hasEnergy ? '0' : '1';
+
+    let indices = [];
+    if (nextWin && downbeats.length) {
+      const startTime = downbeats[nextWin.startBar - 1];
+      const endTime = nextWin.endBar < downbeats.length ? downbeats[nextWin.endBar] : Infinity;
+      m.beat.beats.forEach((b, i) => {
+        if (b >= startTime - 1e-4 && b < endTime - 1e-4) indices.push(i);
+      });
+    } else {
+      indices = m.beat.beats.slice(0, barCount * 4).map((_, i) => i);
+    }
+
+    laneEl.innerHTML = indices.map(i => {
+      const b = m.beat.beats[i];
+      const energy = hasEnergy ? Math.max(0, Math.min(1, m.beat.beat_energy[i])) : null;
+      const pct = energy === null ? 50 : Math.round((28 + 72 * energy) * 10) / 10;
+      const cls = isDownbeat(b, downbeats) ? ' class="hd1"' : '';
+      const eAttr = energy === null ? '' : ` data-energy="${energy.toFixed(4)}"`;
+      return `<i${cls} data-beat-index="${i}"${eAttr} data-height="${pct}"></i>`;
+    }).join('');
+    laneEl.querySelectorAll('[data-height]').forEach(el => {
+      el.style.height = `${el.dataset.height}%`;
+    });
+    if (cap) cap.textContent = laneCaption(m, nextWin, hasEnergy);
   }
 
   function paintProgress() {
     const m = current();
     if (!m || disposed) return;
-    const t = player && player.dataset.id === m.file_sha256 ? player.currentTime : 0;
+    const isCurrent = Boolean(player && player.dataset.id === m.file_sha256);
+    const t = isCurrent ? (Number(player.currentTime) || 0) : 0;
+    const playing = Boolean(isCurrent && !player.paused);
+    const showClock = t > 0 || playing;
+    const narrow = narrowMedia.matches;
     beatMap?.setTime(t);
-    const ph = $('.bm-lane .ph');
-    if (ph) ph.hidden = t === 0;
     const timeEl = $('[data-bm-time]');
     if (timeEl) {
-      const section = m.beat?.status === 'done' ? sectionAt(m.beat, t) : null;
-      const bar = m.beat?.status === 'done' ? barAt(m.beat, t) : 0;
-      const label = (taxonomy.sections || []).find(s => s.id === section?.kind)?.name || '';
-      timeEl.textContent = `${mmss(t)} / ${mmss(m.duration_seconds)}${bar ? ` · 第 ${bar} 小节` : ''}${label ? ` · ${label}` : ''}`;
+      if (showClock && !narrow) {
+        const section = m.beat?.status === 'done' ? sectionAt(m.beat, t) : null;
+        const bar = m.beat?.status === 'done' ? barAt(m.beat, t) : 0;
+        const label = (taxonomy.sections || []).find(s => s.id === section?.kind)?.name || '';
+        timeEl.textContent = `${mmss(t)} / ${mmss(m.duration_seconds)}${bar ? ` · 第 ${bar} 小节` : ''}${label ? ` · ${label}` : ''}`;
+        timeEl.hidden = false;
+      } else {
+        timeEl.hidden = true;
+        timeEl.textContent = '';
+      }
     }
-    const cap = $('[data-lane-cap]');
-    if (cap) cap.textContent = laneCaption(m, t);
-    const playing = Boolean(player && player.dataset.id === m.file_sha256 && !player.paused);
-    const toggle = $('[data-toggle-music]');
-    if (toggle) {
-      toggle.innerHTML = playIcon(playing);
-      toggle.setAttribute('aria-label', `${playing ? '暂停' : '播放'}${m.title}`);
+    const metaEl = $('[data-np-meta]');
+    if (metaEl) {
+      const nextMeta = metaText(m, t, showClock, narrow);
+      if (metaEl.textContent !== nextMeta) metaEl.textContent = nextMeta;
     }
-    $$('[data-play]').forEach(btn => {
-      const isThis = Boolean(player && player.dataset.id === btn.dataset.play && !player.paused);
-      btn.innerHTML = playIcon(isThis);
-      btn.setAttribute('aria-label', `${isThis ? '暂停' : '试听'}`);
-    });
+    renderBeatLane(m, t);
+    const nextPlayingId = playing ? m.file_sha256 : null;
+    if (nextPlayingId !== lastPlayingId) {
+      lastPlayingId = nextPlayingId;
+      const toggle = $('[data-toggle-music]');
+      if (toggle) {
+        toggle.innerHTML = playIcon(playing);
+        toggle.setAttribute('aria-label', `${playing ? '暂停' : '播放'}${m.title}`);
+      }
+      $$('[data-play]').forEach(btn => {
+        const isThis = Boolean(player && player.dataset.id === btn.dataset.play && !player.paused);
+        btn.innerHTML = playIcon(isThis);
+        btn.setAttribute('aria-label', `${isThis ? '暂停' : '试听'}`);
+      });
+    }
   }
 
   function tick() {
@@ -858,49 +1017,59 @@ export function mount(ctx) {
     const host = $('.bm-host');
     if (!host || !m) return;
     const done = m.beat?.status === 'done' && Array.isArray(m.beat.beats) && m.beat.beats.length > 0;
-    const duration = Number(m.duration_seconds) || 0;
+    const duration = Math.max(Number(m.duration_seconds) || 0, 1);
     const firstPeak = done ? (m.beat.sections || []).find(s => s.kind === 'peak' && s.start > 0) : null;
     beatMap = mountBeatMap(host, {
-      duration: Math.max(duration, 1),
+      duration,
       songs: [{
         id: m.file_sha256,
         title: m.title,
         start: 0,
-        end: Math.max(duration, 1),
+        end: duration,
         offset: 0,
-        beatMap: {duration_seconds: Math.max(duration, 1), ...(m.beat || {})},
-        peaks: Array.isArray(m.peaks) ? m.peaks : [],
+        beatMap: {duration_seconds: duration, beats: [], downbeats: [], beat_energy: [], sections: []},
+        peaks: [],
       }],
-      lane: done,
+      lane: false,
       taxonomy,
       onSeek: seek,
     });
-    if (done && Array.isArray(m.beat.sections)) {
-      const peaks = m.beat.sections.filter(s => s.kind === 'peak');
-      host.querySelectorAll('.bm-overview .bars i').forEach(node => {
-        const t = Number(node.dataset.t);
-        if (peaks.some(s => t >= s.start && t < s.end)) node.classList.add('peak');
-      });
+    const barsEl = host.querySelector('.bm-overview .bars');
+    if (barsEl) {
+      barsEl.innerHTML = draftWaveSvg(m, 190, 84, 'var(--hi)', '#40585B', 'mus-wv-empty ty-note');
     }
 
-    const details = document.createElement('div');
-    details.className = 'bm-details ty-note';
     if (done) {
+      const secsMarkup = sectionBarsHtml(m.beat, duration);
+      if (secsMarkup) {
+        const secsWrap = document.createElement('div');
+        secsWrap.innerHTML = secsMarkup;
+        const secsEl = secsWrap.firstElementChild;
+        secsEl.querySelectorAll('[data-flex]').forEach(el => {
+          el.style.flex = el.dataset.flex;
+        });
+        host.append(secsEl);
+      }
       const legendItems = (taxonomy.sections || []).map(s => {
         const extra = s.id === 'peak' && firstPeak ? `，${formatDurationClock(firstPeak.start)} 第一次进来` : '';
-        return `<span><i class="sw sw--${esc(s.id)}"></i>${esc(s.name)}${esc(extra)}</span>`;
+        return `<i class="${esc(s.id)}"></i>${esc(s.name)}${esc(extra)}`;
       }).join('');
-      details.innerHTML = `<div class="bm-legend">${legendItems}</div><span class="bm-time" data-bm-time></span>`;
-      host.insertBefore(details, host.querySelector('.bm-lane'));
+      const lg = document.createElement('small');
+      lg.className = 'pp lg ty-note';
+      lg.innerHTML = `${legendItems}<span class="mus-bm-time" data-bm-time hidden></span>`;
+      host.append(lg);
     } else if (m.beat?.status === 'queued') {
-      details.innerHTML = `<div class="bm-state-box"><div><strong class="ty-row-title">排队等分析</strong><p class="ty-note">前面还有歌在算拍子，算好会自动出现。</p></div></div>`;
-      host.append(details);
+      const box = document.createElement('div');
+      box.innerHTML = `<div class="bm-state-box"><div><strong class="ty-row-title">排队等分析</strong><p class="ty-note">前面还有歌在算拍子，算好会自动出现。</p></div></div>`;
+      host.append(box.firstElementChild);
     } else if (m.beat?.status === 'analyzing') {
-      details.innerHTML = `<div class="bm-state-box"><div><strong class="ty-row-title">正在找拍子和高潮</strong><p class="ty-note">大约 20 秒，算好会自动更新。</p></div></div>`;
-      host.append(details);
+      const box = document.createElement('div');
+      box.innerHTML = `<div class="bm-state-box"><div><strong class="ty-row-title">正在找拍子和高潮</strong><p class="ty-note">大约 20 秒，算好会自动更新。</p></div></div>`;
+      host.append(box.firstElementChild);
     } else {
-      details.innerHTML = beatFailureHtml(m.beat);
-      host.append(details);
+      const box = document.createElement('div');
+      box.innerHTML = beatFailureHtml(m.beat);
+      host.append(box.firstElementChild);
     }
     paintProgress();
   }
@@ -915,23 +1084,40 @@ export function mount(ctx) {
     const bodyHost = $('[data-body-host]');
     const headSub = $('[data-head-sub]');
 
+    if (loadState === 'loading' && !tracks.length) {
+      headSub.textContent = '正在读取曲目';
+      bodyHost.innerHTML = `<div class="two"><div class="stack"><div class="skel-now" aria-hidden="true"></div><div class="box"><div class="skel-row"></div><div class="skel-row"></div><div class="skel-row"></div></div></div><div class="skel-side" aria-hidden="true"></div></div>`;
+      return;
+    }
+
     if (loadState === 'denied' && !tracks.length) {
       headSub.textContent = '需要允许读取音乐库';
-      bodyHost.innerHTML = `<div class="state-wrap">${stateBlock('denied', {screen: 'music', detail: loadDetail})}</div>`;
+      const title = '请先在这台电脑上允许访问';
+      const detail = loadDetail && loadDetail !== title ? loadDetail : '';
+      bodyHost.innerHTML = `<div class="state-wrap">${stateBlock('denied', {screen: 'music', title, detail})}</div>`;
       bodyHost.querySelector('[data-state-action]')?.addEventListener('click', () => go('settings'));
       return;
     }
 
-    if (loadState === 'error' && !tracks.length) {
-      headSub.textContent = '曲目没读到';
-      bodyHost.innerHTML = `<div class="state-wrap">${stateBlock('error', {screen: 'music', lastSuccess: lastSuccessTime})}</div>`;
-      bodyHost.querySelector('[data-state-action]')?.addEventListener('click', () => loadTracks());
+    if (loadState === 'expired' && !tracks.length) {
+      headSub.textContent = '网页配对已过期';
+      const wrap = document.createElement('div');
+      wrap.className = 'state-wrap';
+      bodyHost.replaceChildren(wrap);
+      bindExpired(wrap, () => loadTracks());
       return;
     }
 
     if (loadState === 'offline' && !tracks.length) {
       headSub.textContent = '制作台停了';
       bodyHost.innerHTML = `<div class="state-wrap">${stateBlock('offline', {screen: 'music'})}</div>`;
+      return;
+    }
+
+    if (loadState !== 'ready' && !tracks.length) {
+      headSub.textContent = '曲目没读到';
+      bodyHost.innerHTML = `<div class="state-wrap">${stateBlock('error', {screen: 'music', lastSuccess: lastSuccessTime})}</div>`;
+      bodyHost.querySelector('[data-state-action]')?.addEventListener('click', () => loadTracks());
       return;
     }
 
@@ -1208,12 +1394,14 @@ export function mount(ctx) {
   const onPlay = () => { cancelAnimationFrame(rafId); tick(); };
   const onPause = () => { cancelAnimationFrame(rafId); paintProgress(); };
   const onTimeUpdate = () => paintProgress();
+  const onNarrowChange = () => paintProgress();
   if (player) {
     player.addEventListener('play', onPlay);
     player.addEventListener('pause', onPause);
     player.addEventListener('ended', onPause);
     player.addEventListener('timeupdate', onTimeUpdate);
   }
+  narrowMedia.addEventListener?.('change', onNarrowChange);
 
   const dispose = () => {
     disposed = true;
@@ -1222,6 +1410,7 @@ export function mount(ctx) {
     stopMedia();
     folderForm?.removeEventListener('submit', onFolderSubmit);
     folderDialog?.querySelector('[data-close-folder]')?.removeEventListener('click', onCloseFolder);
+    narrowMedia.removeEventListener?.('change', onNarrowChange);
     if (player) {
       player.removeEventListener('play', onPlay);
       player.removeEventListener('pause', onPause);

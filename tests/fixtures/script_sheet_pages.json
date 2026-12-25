@@ -1,0 +1,623 @@
+{
+  "scriptPage": {
+    "projectId": "demo-3f2a9c1b7d",
+    "page": "script",
+    "title": "断更一个月的复盘",
+    "group": "其他作品",
+    "version": 5,
+    "readAt": "2026-12-25T22:00:00+08:00",
+    "link": {
+      "state": "same",
+      "pending": 0,
+      "clashes": [],
+      "why": null,
+      "openUrl": "https://desk.example/works/w_demo"
+    },
+    "canEdit": {
+      "script": true,
+      "board": false,
+      "plan": false
+    },
+    "tabs": {
+      "script": {
+        "version": 5
+      },
+      "board": {
+        "shots": 7,
+        "missing": 1,
+        "due": 0
+      },
+      "plan": {
+        "seconds": 32.1
+      }
+    },
+    "steps": [
+      {
+        "key": "script",
+        "state": "cur",
+        "note": "口播稿第 5 版"
+      },
+      {
+        "key": "takes",
+        "state": "todo",
+        "note": "录好了放进来"
+      },
+      {
+        "key": "first",
+        "state": "todo",
+        "note": "放好就自动剪"
+      },
+      {
+        "key": "edit",
+        "state": "todo",
+        "note": "还没开始"
+      },
+      {
+        "key": "film",
+        "state": "todo",
+        "note": "还没出片"
+      }
+    ],
+    "script": {
+      "seconds": 32.1,
+      "affects": [
+        2,
+        3
+      ],
+      "renamed": {},
+      "segments": [
+        {
+          "no": 1,
+          "id": "sg_a1",
+          "text": "断更一个月，我以为是懒。",
+          "locked": true,
+          "proposal": null
+        },
+        {
+          "no": 2,
+          "id": "sg_b2",
+          "text": "其实是怕：怕发出去没人看。",
+          "locked": false,
+          "proposal": {
+            "askId": "ask_01",
+            "text": "其实是怕。上周我录好一条，改了九遍，最后没发。",
+            "invented": [
+              "改了九遍"
+            ],
+            "moved": false,
+            "runs": [
+              {
+                "t": "其实是怕。"
+              },
+              {
+                "t": "上周我录好一条，改了九遍，最后没发。",
+                "new": true
+              }
+            ]
+          }
+        },
+        {
+          "no": 3,
+          "id": "sg_c3",
+          "text": "后来我翻了后台，最差的那条也有八百人看过。",
+          "locked": false,
+          "proposal": {
+            "askId": "ask_01",
+            "text": "后来我去翻后台。最差的那条，也有八百个人看完了开头。",
+            "invented": [],
+            "moved": false,
+            "runs": [
+              {
+                "t": "后来我"
+              },
+              {
+                "t": "去翻",
+                "new": true
+              },
+              {
+                "t": "后台。最差的那条，也有八百个人"
+              },
+              {
+                "t": "看完了开头",
+                "new": true
+              },
+              {
+                "t": "。"
+              }
+            ]
+          }
+        },
+        {
+          "no": 4,
+          "id": "sg_d4",
+          "text": "八百人，坐满一个小剧场。",
+          "locked": false,
+          "proposal": null
+        },
+        {
+          "no": 5,
+          "id": "sg_e5",
+          "text": "所以这个月我只定一条规矩：周三录，周四发。",
+          "locked": true,
+          "proposal": null
+        },
+        {
+          "no": 6,
+          "id": "sg_f6",
+          "text": "做得不好，也先发出去。",
+          "locked": false,
+          "proposal": null
+        }
+      ]
+    },
+    "board": null,
+    "plan": null,
+    "ai": {
+      "state": "idle",
+      "askId": null,
+      "targets": [
+        "sg_b2",
+        "sg_c3"
+      ],
+      "payer": "desk",
+      "via": null,
+      "estimateCny": "0.02",
+      "spentCny": null,
+      "dayCapCny": "5.00",
+      "daySpentCny": "0.34",
+      "openUrl": null,
+      "why": null
+    },
+    "talk": {
+      "earlierLabel": "昨天在策划台说过 3 句",
+      "earlier": [
+        {
+          "who": "me",
+          "text": "开头别太丧，像跟朋友说话"
+        },
+        {
+          "who": "ai",
+          "text": "第 1 段去掉了「失败」两个字。"
+        },
+        {
+          "who": "me",
+          "text": "中间加一个数字"
+        },
+        {
+          "who": "ai",
+          "text": "加了「最差的那条也有八百人看过」。"
+        },
+        {
+          "who": "me",
+          "text": "结尾说清下次哪天发"
+        },
+        {
+          "who": "ai",
+          "text": "改成「周三录，周四发」。"
+        }
+      ],
+      "now": [
+        {
+          "who": "me",
+          "text": "口语一点，第 2 段加一个具体例子"
+        },
+        {
+          "who": "ai",
+          "text": "改好了 2 段，新写的字下面画了绿线。「改了九遍」是我编的，你有真的就换掉。"
+        }
+      ]
+    },
+    "versions": [
+      {
+        "version": 5,
+        "at": "2026-12-25T20:15:00+08:00",
+        "where": "策划台",
+        "by": null,
+        "what": "改了结尾",
+        "kept": null
+      },
+      {
+        "version": 4,
+        "at": "2026-12-25T19:52:00+08:00",
+        "where": "agent",
+        "by": "Claude Code",
+        "what": "起草的",
+        "kept": null
+      },
+      {
+        "version": 3,
+        "at": "2026-12-24T22:10:00+08:00",
+        "where": null,
+        "by": null,
+        "what": null,
+        "kept": null
+      }
+    ],
+    "finalVersion": 5,
+    "refs": [
+      {
+        "id": "r1",
+        "kind": "brief",
+        "title": "选题说明",
+        "note": "讲给想做号又不敢发的人。第 2 版",
+        "url": "https://desk.example/works/w_demo/brief"
+      },
+      {
+        "id": "r2",
+        "kind": "link",
+        "title": "对标的一条",
+        "note": "开头三秒先认错，留的人多",
+        "url": "https://example.com/v/1"
+      },
+      {
+        "id": "r3",
+        "kind": "image",
+        "title": "后台截图",
+        "note": "最差那条的播放，800",
+        "url": "https://desk.example/refs/r3"
+      }
+    ]
+  },
+  "board": {
+    "version": 5,
+    "followsScript": 5,
+    "seconds": 32.1,
+    "missing": [
+      6
+    ],
+    "due": [],
+    "shots": [
+      {
+        "no": 1,
+        "id": "sh_1",
+        "seconds": 4.2,
+        "title": "一开口就认",
+        "visual": "坐在窗边没动，屏幕慢慢暗下去",
+        "narration": "断更一个月，我以为是懒。",
+        "segmentIds": [
+          "sg_a1"
+        ],
+        "nextNarration": null,
+        "due": false,
+        "asset": {
+          "assetId": "a-1",
+          "version": 1,
+          "label": "窗边 02",
+          "startMs": 3000,
+          "endMs": 7200
+        },
+        "image": null,
+        "reshoot": false,
+        "screenText": "断更 31 天",
+        "sound": "现场声，先不放音乐",
+        "unread": [],
+        "proposal": null
+      },
+      {
+        "no": 2,
+        "id": "sh_2",
+        "seconds": 6.0,
+        "title": "把「怕」说具体",
+        "visual": "俯拍桌面，标题打了又删",
+        "narration": "其实是怕：怕发出去没人看。",
+        "segmentIds": [
+          "sg_b2"
+        ],
+        "nextNarration": null,
+        "due": false,
+        "asset": {
+          "assetId": "a-2",
+          "version": 1,
+          "label": "改稿的桌面 01",
+          "startMs": 5000,
+          "endMs": 11000
+        },
+        "image": null,
+        "reshoot": false,
+        "screenText": "改了 9 遍",
+        "sound": "键盘声，音乐轻轻进",
+        "unread": [],
+        "proposal": null
+      },
+      {
+        "no": 3,
+        "id": "sh_3",
+        "seconds": 5.1,
+        "title": "拿数字打脸",
+        "visual": "后台曲线推近，最低点停一下",
+        "narration": "后来我翻了后台，最差的那条也有八百人看过。",
+        "segmentIds": [
+          "sg_c3"
+        ],
+        "nextNarration": null,
+        "due": false,
+        "asset": {
+          "assetId": "a-3",
+          "version": 1,
+          "label": "后台数字 01",
+          "startMs": 2000,
+          "endMs": 7100
+        },
+        "image": null,
+        "reshoot": false,
+        "screenText": "最差的一条：800",
+        "sound": "音乐压低",
+        "unread": [],
+        "proposal": null
+      },
+      {
+        "no": 4,
+        "id": "sh_4",
+        "seconds": 3.8,
+        "title": "让八百人看得见",
+        "visual": "满场灯光，前排有人举手",
+        "narration": "八百人，坐满一个小剧场。",
+        "segmentIds": [
+          "sg_d4"
+        ],
+        "nextNarration": null,
+        "due": false,
+        "asset": {
+          "assetId": "a-4",
+          "version": 1,
+          "label": "满场灯光 02",
+          "startMs": 4000,
+          "endMs": 7800
+        },
+        "image": null,
+        "reshoot": false,
+        "screenText": "800 人",
+        "sound": "人声推高再落下",
+        "unread": [],
+        "proposal": null
+      },
+      {
+        "no": 5,
+        "id": "sh_5",
+        "seconds": 4.6,
+        "title": "立一条规矩",
+        "visual": "拿起相机，挂到脖子上",
+        "narration": "所以这个月我只定一条规矩：周三录，周四发。",
+        "segmentIds": [
+          "sg_e5"
+        ],
+        "nextNarration": null,
+        "due": false,
+        "asset": {
+          "assetId": "a-5",
+          "version": 1,
+          "label": "手里的相机 01",
+          "startMs": null,
+          "endMs": null
+        },
+        "image": null,
+        "reshoot": false,
+        "screenText": "周三录，周四发",
+        "sound": "鼓点进",
+        "unread": [],
+        "proposal": null
+      },
+      {
+        "no": 6,
+        "id": "sh_6",
+        "seconds": 5.0,
+        "title": "按下去",
+        "visual": "手机近景，拇指按下「发布」",
+        "narration": "做得不好，也先发出去。",
+        "segmentIds": [
+          "sg_f6"
+        ],
+        "nextNarration": null,
+        "due": false,
+        "asset": null,
+        "image": null,
+        "reshoot": false,
+        "screenText": "发出去了",
+        "sound": "按下的一声",
+        "unread": [],
+        "proposal": null
+      },
+      {
+        "no": 7,
+        "id": "sh_7",
+        "seconds": 3.4,
+        "title": "出门",
+        "visual": "坐在草地上伸直腿，起身走出画面",
+        "narration": "",
+        "segmentIds": [],
+        "nextNarration": null,
+        "due": false,
+        "asset": {
+          "assetId": "a-7",
+          "version": 1,
+          "label": "草地歇脚 01",
+          "startMs": 0,
+          "endMs": 3400
+        },
+        "image": null,
+        "reshoot": false,
+        "screenText": "周四见",
+        "sound": "音乐收尾",
+        "unread": [],
+        "proposal": null
+      }
+    ]
+  },
+  "plan": {
+    "version": 5,
+    "seconds": 32.1,
+    "note": null,
+    "unread": [],
+    "rows": [
+      {
+        "no": 1,
+        "id": "sh_1",
+        "start": 0,
+        "seconds": 4.2,
+        "how": "直接进，不要片头",
+        "howNote": "说完停半拍",
+        "screenText": "断更 31 天",
+        "subtitle": "断更一个月，我以为是懒。",
+        "sound": "现场声，先不放音乐",
+        "asset": {
+          "assetId": "a-1",
+          "version": 1,
+          "label": "窗边 02",
+          "startMs": 3000,
+          "endMs": 7200
+        },
+        "image": null,
+        "assetState": "ok",
+        "differs": null,
+        "proposal": null
+      },
+      {
+        "no": 2,
+        "id": "sh_2",
+        "start": 4.2,
+        "seconds": 6.0,
+        "how": "切近，三刀快切",
+        "howNote": "每刀约 1.5 秒，跟着键盘声",
+        "screenText": "改了 9 遍",
+        "subtitle": "其实是怕：怕发出去没人看。",
+        "sound": "键盘声，音乐轻轻进",
+        "asset": {
+          "assetId": "a-2",
+          "version": 1,
+          "label": "改稿的桌面 01",
+          "startMs": 5000,
+          "endMs": 11000
+        },
+        "image": null,
+        "assetState": "ok",
+        "differs": null,
+        "proposal": null
+      },
+      {
+        "no": 3,
+        "id": "sh_3",
+        "start": 10.2,
+        "seconds": 5.1,
+        "how": "推近到数字",
+        "howNote": "数字出来时停一下",
+        "screenText": "最差的一条：800",
+        "subtitle": "后来我翻了后台，最差的那条也有八百人看过。",
+        "sound": "音乐压低",
+        "asset": {
+          "assetId": "a-3",
+          "version": 1,
+          "label": "后台数字 01",
+          "startMs": 2000,
+          "endMs": 7100
+        },
+        "image": null,
+        "assetState": "ok",
+        "differs": null,
+        "proposal": null
+      },
+      {
+        "no": 4,
+        "id": "sh_4",
+        "start": 15.3,
+        "seconds": 3.8,
+        "how": "硬切全景",
+        "howNote": "踩着鼓点进",
+        "screenText": "800 人",
+        "subtitle": "八百人，坐满一个小剧场。",
+        "sound": "人声推高再落下",
+        "asset": {
+          "assetId": "a-4",
+          "version": 1,
+          "label": "满场灯光 02",
+          "startMs": 4000,
+          "endMs": 7800
+        },
+        "image": null,
+        "assetState": "ok",
+        "differs": null,
+        "proposal": null
+      },
+      {
+        "no": 5,
+        "id": "sh_5",
+        "start": 19.1,
+        "seconds": 4.6,
+        "how": "接上一镜举手的动作",
+        "howNote": "中间不加转场",
+        "screenText": "周三录，周四发",
+        "subtitle": "所以这个月我只定一条规矩：周三录，周四发。",
+        "sound": "鼓点进",
+        "asset": {
+          "assetId": "a-5",
+          "version": 1,
+          "label": "手里的相机 01",
+          "startMs": null,
+          "endMs": null
+        },
+        "image": null,
+        "assetState": "ok",
+        "differs": null,
+        "proposal": null
+      },
+      {
+        "no": 6,
+        "id": "sh_6",
+        "start": 23.7,
+        "seconds": 5.0,
+        "how": "近景，按下去就切黑",
+        "howNote": "黑场留半秒",
+        "screenText": "发出去了",
+        "subtitle": "做得不好，也先发出去。",
+        "sound": "按下的一声",
+        "asset": null,
+        "image": null,
+        "assetState": "missing",
+        "differs": null,
+        "proposal": null
+      },
+      {
+        "no": 7,
+        "id": "sh_7",
+        "start": 28.7,
+        "seconds": 3.4,
+        "how": "慢慢拉远",
+        "howNote": "最后一秒留给标题",
+        "screenText": "周四见",
+        "subtitle": null,
+        "sound": "音乐收尾",
+        "asset": {
+          "assetId": "a-7",
+          "version": 1,
+          "label": "草地歇脚 01",
+          "startMs": 0,
+          "endMs": 3400
+        },
+        "image": null,
+        "assetState": "ok",
+        "differs": null,
+        "proposal": null
+      }
+    ],
+    "facts": {
+      "music": {
+        "text": "夏夜公路，说话时自动压低",
+        "trackId": "demo-track",
+        "title": "夏夜公路",
+        "state": "ok"
+      },
+      "subtitle": {
+        "text": "跟着口播出，一行不超过 14 个字",
+        "proposal": null
+      },
+      "cover": {
+        "text": "用第 4 镜，写「断更一个月」",
+        "shotId": "sh_4",
+        "proposal": null
+      },
+      "checks": {
+        "count": 5,
+        "text": "声音、画面、字幕等 5 项，自动查"
+      }
+    }
+  }
+}

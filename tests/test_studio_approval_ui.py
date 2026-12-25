@@ -22,11 +22,14 @@ def test_home_asks_and_approval_browser(capsys):
     )
     assert result.returncode == 0, result.stderr[-2500:]
     out = Path.home() / '.photo-content-os/evidence/pdesk-solid-h05'
+    l26_out = Path.home() / '.photo-content-os/evidence/pdesk-l26'
     out.mkdir(parents=True, exist_ok=True)
+    l26_out.mkdir(parents=True, exist_ok=True)
     for line in result.stdout.splitlines():
         if line.startswith('PNG '):
             _, name, png = line.split(' ', 2)
-            atomic_write_bytes(out / f'{name}.png', base64.b64decode(png))
+            target = l26_out if name.startswith('l26-') else out
+            atomic_write_bytes(target / f'{name}.png', base64.b64decode(png))
     if os.getenv('STUDIO_HOME_CAPTURE') == '1':
         with capsys.disabled():
             print('\nH05-PNG ' + result.stdout.replace('\n', '|'), flush=True)
@@ -369,7 +372,10 @@ try {
   await askDialog.waitFor({state: 'detached'});
   assert.equal(state.decided.length, 2);
   assert.equal(state.decided[1].decision, 'reject');
-  assert(await page.locator('[data-ask-id="' + 'b'.repeat(64) + '"]').innerText().then(t => t.includes('已回绝')));
+  assert.equal(await page.locator('[data-ask-id="' + 'a'.repeat(64) + '"]').count(), 0, 'completed ask leaves home-asks');
+  assert.equal(await page.locator('[data-ask-id="' + 'b'.repeat(64) + '"]').count(), 0, 'rejected ask leaves home-asks');
+  assert.equal(await page.locator('[data-design-id="home-asks"] .nods > li').count(), 4);
+  assert.equal(await page.locator('#home-count').textContent(), '4', 'badge drops after approve and reject');
 
   // Unreadable ask (BE-11)
   await page.locator('[data-open-ask="ask:' + 'c'.repeat(64) + '"]').click();
@@ -456,8 +462,10 @@ try {
   targetCard.bindingId = 'bind-new-001';
   targetCard.bindingGeneration = 1;
   await page.goto(origin + '/?case=confirmed#view=home');
-  await page.locator('[data-ask-id="req-new-1"]').waitFor();
-  assert((await page.locator('[data-ask-id="req-new-1"]').innerText()).includes('放好了'));
+  await page.locator('[data-design-id="home-asks"] .nods > li').first().waitFor();
+  assert.equal(await page.locator('[data-ask-id="req-new-1"]').count(), 0, 'confirmed card leaves home-asks');
+  assert.equal(await page.locator('[data-design-id="home-asks"] .nods > li').count(), 5);
+  assert.equal(await page.locator('#home-count').textContent(), '5', 'badge drops after card is confirmed');
 
   // 6) Existing binding update sends expectedBinding + 428 approval_required handshake
   resetBase();
@@ -524,6 +532,90 @@ try {
   state.inboxMode = 'offline';
   await page.goto(origin + '/?case=offline#view=home');
   await page.locator('#offline').waitFor();
+
+  // 10) L26: direct no-video option in selection dialog + 3 states x 2 viewports (2x DPR)
+  for (const [w, h] of [[1594, 884], [390, 844]]) {
+    resetBase();
+    state.works.push({projectId: 'proj-empty', revision: 1, title: '空文件夹作品', editor: 'concat', sourceMode: 'workspace', connected: true, videos: 0});
+    const ctx2x = await browser.newContext({viewport: {width: w, height: h}, deviceScaleFactor: 2, reducedMotion: 'reduce'});
+    const p2 = await ctx2x.newPage();
+    p2.on('pageerror', e => errors.push(e.message));
+    await p2.route('http://127.0.0.1:8765/**', async r => {
+      const url = new URL(r.request().url());
+      const path = url.pathname;
+      if (path === '/api/desk/catalog') {
+        return r.fulfill({json: {ok: true, operations: [
+          {op: 'status', slots},
+          {op: 'asks.list'},
+          {op: 'asks.decide'},
+          {op: 'inbox.list'},
+          {op: 'inbox.submit'},
+          {op: 'works.list'},
+        ]}});
+      }
+      if (path === '/api/desk/run/status') return r.fulfill({json: statusPayload()});
+      if (path === '/api/desk/run/asks.list') return r.fulfill({json: {ok: true, data: {items: state.asks}}});
+      if (path === '/api/desk/run/inbox.list') return r.fulfill({json: {ok: true, data: {items: state.cards}}});
+      if (path === '/api/desk/run/works.list') return r.fulfill({json: {ok: true, data: {works: state.works, defaultTitle: null}}});
+      if (path === '/api/desk/run/inbox.submit') {
+        const body = JSON.parse(r.request().postData() || '{}');
+        state.submitted.push({body, idemKey: r.request().headers()['idempotency-key']});
+        return r.fulfill({json: {ok: true, data: {requestId: body.requestId, cardState: 'awaitingAck'}}});
+      }
+      if (path.startsWith('/api/review/pieces/')) return r.fulfill({contentType: 'image/svg+xml', body: svg});
+      if (path.startsWith('/api/')) return r.fulfill({json: {ok: true, csrfToken: 'test-csrf', projects: [], settings: {upstream: {upstream_features_available: false}}, diagnostics: {checks: []}, tasks: [], egress: {state: 'missing'}}});
+      if (path === '/typography-tokens.css') return r.fulfill({path: 'design/generated/typography-tokens.css'});
+      return r.fulfill({path: 'studio/static' + (path === '/' ? '/index.html' : path)});
+    });
+    const shoot = async tag => {
+      assert(await p2.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow at ${w} ${tag}`);
+      const png = await p2.screenshot({fullPage: false});
+      console.log('PNG', `l26-${tag}-${w}`, png.toString('base64'));
+    };
+    await p2.goto(origin + `/?case=l26-${w}#view=home`);
+    await p2.locator('[data-open-ask="selection:req-new-1"]').click();
+    const dlg = p2.locator('dialog[data-design-id="home-approve-desk"]');
+    await dlg.waitFor();
+
+    // State 1: has video (default unchecked, no hint)
+    await dlg.locator('[data-target]').selectOption('proj-lake');
+    const cb = dlg.locator('[data-no-video]');
+    assert.equal(await cb.isChecked(), false, 'no-video checkbox must default unchecked');
+    assert.equal(await dlg.locator('[data-no-video-hint]').count(), 0, 'no empty hint when work has videos');
+    assert((await dlg.innerText()).includes('脚本直出，不用录像'));
+    await shoot('has-video');
+
+    // State 2: no video (shows hint + checkbox + go-inbox)
+    await dlg.locator('[data-target]').selectOption('proj-empty');
+    assert.equal(await dlg.locator('[data-no-video-hint]').isVisible(), true);
+    assert((await dlg.locator('[data-no-video-hint]').innerText()).includes('这件作品里还没有录像'));
+    assert.equal(await dlg.locator('[data-no-video]').isChecked(), false);
+    assert.equal(await dlg.locator('[data-go-inbox]').isVisible(), true);
+    await shoot('no-video');
+
+    // State 3: checked no-video (switches button to 放进去)
+    await dlg.locator('[data-no-video]').check();
+    assert.equal(await dlg.locator('[data-no-video]').isChecked(), true);
+    assert.equal(await dlg.locator('[data-confirm]').isVisible(), true);
+    assert.equal(await dlg.locator('[data-no-video-hint]').isVisible(), true);
+    await shoot('checked-no-video');
+
+    // Switching target resets checkbox back to unchecked
+    await dlg.locator('[data-target]').selectOption('proj-lake');
+    assert.equal(await dlg.locator('[data-no-video]').isChecked(), false, 'switching work must reset no-video checkbox');
+
+    if (w === 1594) {
+      // Submitting with no-video checked sends takes: []
+      state.submitted = [];
+      await dlg.locator('[data-target]').selectOption('proj-empty');
+      await dlg.locator('[data-no-video]').check();
+      await dlg.locator('[data-confirm]').click();
+      await dlg.waitFor({state: 'detached'});
+      assert.equal(state.submitted.length, 1);
+      assert.deepEqual(state.submitted[0].body.takes, [], 'checked no-video must submit takes: []');
+    }
+    await ctx2x.close();
+  }
 
   assert.deepEqual(errors, [], 'no page errors or external requests');
 } finally {

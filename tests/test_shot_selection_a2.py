@@ -80,11 +80,82 @@ def test_prompt_binds_context_and_visible_only_reasoning(tmp_path):
     r=row()
     prompt=selector.selection_prompt(tmp_path,[r])
     assert '只描述画面' in prompt and '据文件名' in prompt
-    assert '不推断场所功能' in prompt and '运动和身体类镜头优先' in prompt
+    assert '不推断场所功能' in prompt
+    assert '短跑' not in prompt and '身体' not in prompt and '训练' not in prompt
+    assert '运动和身体类镜头优先' not in prompt
+    assert '"visual"' in prompt and '"reason"' in prompt
     assert 'scene/clip.mp4' in prompt
     assert '不得把同组其他镜头' in prompt
-    (tmp_path/'readme.md').write_text('账号人设：短跑运动员\n剪辑目标：记录训练\n')
-    assert '短跑运动员' in selector.selection_prompt(tmp_path,[r])
+    (tmp_path/'readme.md').write_text('账号人设：骑行博主\n剪辑目标：记录城市骑车与做饭日常\n')
+    with_ctx=selector.selection_prompt(tmp_path,[r])
+    assert '骑行博主' in with_ctx and '做饭日常' in with_ctx
+
+
+def test_visual_field_optional_for_old_answers_and_validated_when_present():
+    old_answer={'decisions':[{'id':'S1','decision':'可用','reason':'主体清楚',
+                              'has_title_or_sticker':False,'has_watermark':False,'has_occlusion':False}]}
+    assert selector.validate_model_answer(old_answer,{'S1'})[0]['decision']=='可用'
+    r=row()
+    selector.apply_model_decision(r,old_answer['decisions'][0]|{'id':r['id']})
+    assert r.get('visual') is None
+
+    new_answer={'decisions':[{'id':'S1','decision':'精选','visual':'锅里正在翻炒青菜','reason':'动作连贯适合开场',
+                              'has_title_or_sticker':False,'has_watermark':False,'has_occlusion':False}]}
+    parsed=selector.validate_model_answer(new_answer,{'S1'})
+    assert parsed[0]['visual']=='锅里正在翻炒青菜'
+    selector.apply_model_decision(r,parsed[0]|{'id':r['id']})
+    assert r['visual']=='锅里正在翻炒青菜'
+    assert r['model_reason']=='动作连贯适合开场'
+
+    bad_empty={'decisions':[{'id':'S1','decision':'精选','visual':'   ','reason':'好',
+                             'has_title_or_sticker':False,'has_watermark':False,'has_occlusion':False}]}
+    with pytest.raises(ValueError):
+        selector.validate_model_answer(bad_empty,{'S1'})
+    bad_type={'decisions':[{'id':'S1','decision':'精选','visual':123,'reason':'好',
+                            'has_title_or_sticker':False,'has_watermark':False,'has_occlusion':False}]}
+    with pytest.raises(ValueError):
+        selector.validate_model_answer(bad_type,{'S1'})
+
+
+def test_resume_skips_reviewed_pages_and_existing_hooks(tmp_path,monkeypatch):
+    rows=[selector.empty_row(f'S{i:010d}','photo',f'kitchen/{i}.jpg') for i in range(2)]
+    for r in rows:
+        r['status']='usable'
+        r['visual_flags']={'has_title_or_sticker':False,'has_watermark':False,'has_occlusion':False}
+    sheets=[{'ids':[rows[0]['id']],'path':'s1.jpg','detail_paths':[]},
+            {'ids':[rows[1]['id']],'path':'s2.jpg','detail_paths':[]}]
+    doc={'shots':rows,'sheets':sheets,'model_calls':[],'hook_candidates':[]}
+    calls=[]
+    prompts=[]
+    def fake_call(document,project,output,images,prompt,call_id,allowed,model,provider):
+        calls.append(call_id); prompts.append(prompt)
+        document['model_calls'].append({'id':call_id,'status':'ok'})
+        if call_id=='select-002' and calls.count('select-002')==1:
+            raise RuntimeError('simulated crash on page 2')
+        if call_id=='hooks':
+            return {'hooks':[{'id':sorted(allowed)[0],'reason':'开场清楚'}]}
+        return {'decisions':[{'id':sid,'decision':'精选','visual':'自行车车轮转动','reason':'主体稳定',
+                              'has_title_or_sticker':False,'has_watermark':False,'has_occlusion':False}
+                             for sid in sorted(allowed)]}
+    monkeypatch.setattr(selector,'call_model',fake_call)
+    monkeypatch.setattr(selector,'progress',lambda *a: None)
+    monkeypatch.setattr(selector,'write_json',lambda *a: None)
+    config=dict(selector.DEFAULT_CONFIG,hook_count=1)
+    with pytest.raises(RuntimeError,match='simulated crash'):
+        selector.model_selection(doc,tmp_path,tmp_path,config,'fake','fake')
+    assert calls==['select-001','select-002']
+    assert rows[0]['model_decision']=='精选' and rows[0]['visual']=='自行车车轮转动'
+    assert rows[1]['model_decision'] is None
+
+    # Resume: page 1 must NOT be called again; page 2 and hooks run once.
+    selector.model_selection(doc,tmp_path,tmp_path,config,'fake','fake')
+    assert calls==['select-001','select-002','select-002','hooks']
+    assert all('短跑' not in p and '身体' not in p and '运动和身体类镜头优先' not in p for p in prompts)
+    assert len(doc['hook_candidates'])==1
+
+    # Resume again with hook_candidates present: zero new calls!
+    selector.model_selection(doc,tmp_path,tmp_path,config,'fake','fake')
+    assert calls==['select-001','select-002','select-002','hooks']
 
 
 def test_codex_env_python_uses_running_runtime(tmp_path,monkeypatch):

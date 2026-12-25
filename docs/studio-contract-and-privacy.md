@@ -2,13 +2,13 @@
 
 ## 1. 产品对象
 
-系统以 `CreativeProject` 为中心，而不是以某个素材文件夹为中心。一个项目串联：
+系统以 `CreativeProject` 为中心，而不是以某个素材文件夹为中心。一个项目按三条做法推进（见 `studio/static/ui/scriptframe.js` 与 `studio/roughcut/desk_steps.py`）：
 
-```text
-研究与参考 → Brief → Script → 本地素材 → Storyboard / EDL → Delivery → 发布与复盘
-```
+- 按素材剪：素材 → 挑镜头 → 配乐卡点 → 精修 → 成片
+- 按脚本做：稿子 → 放原片 → 出初版 → 精修 → 成片
+- 脚本直出：分镜 → 逐镜写画面 → 成片
 
-Studio 允许按区块修改和锁定文档，AI 只能修改本次明确选中的未锁定区块。每次修改产生不可覆盖的版本；回滚会生成新版本，并将依赖当前内容的下游产物标记为失效，避免旧交付物继续冒充最新结果。
+口播稿页将稿子拆成带编号的段落（`studio/script_sheet/segments.py`），支持逐段锁定与解锁（`studio/script_sheet/service.py` 的 `set_lock` 调用 `studio/project_store.py` 的 `set_block_lock`；锁住多行块时先拆成单段并记录原因 `lock_split`）。人工保存或改写（`save_draft` / `save_blocks` / `patch_document`）及 AI 改稿（`studio/script_sheet/ai.py`）都会拒绝修改或删除已锁定段落并返回 `block_locked`（HTTP 409）；AI 改稿只针对本次明确选中的未锁定段落或条目。每次正文保存、AI 改写或退回都会递增文档版本号并在 `history` 中追加新记录，不覆盖旧历史；`compare` / `document_diff` 支持任意两版逐段对比（新增、改动、不变、删除）。退回（`restore` / `rollback_document`）会生成新版本：整篇退回保留当前已锁定段落的内容和锁定状态，未锁定段落恢复到目标版本并置为未锁定；单段退回若该段当前已锁定同样拒绝并返回 `block_locked`。每次文档更新、补丁或退回都会调用 `_invalidate`，把 `DOWNSTREAM` 里对应的下游文档及已开始的 `delivery` 标记为 `stale` 并写入 `stale_sources`（上游版本、摘要与失效时间），避免旧产物继续冒充最新结果。
 
 ## 2. 本地与云端职责
 

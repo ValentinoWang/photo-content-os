@@ -42,8 +42,9 @@ def test_status_uses_current_work_and_only_one_step_per_project(desk):
     app.project_selection.list_cards.return_value = [dict(requestId='draft', cardState='confirmed', projectId='己')]
     app.video_handoff_projection.return_value = dict(state='returned', candidate={'status': 'candidate'})
     app.media_review.shots.side_effect = lambda pid: dict(
-        progress={'status': 'running'} if pid == '丁' else None, confirmed=False, partial=False,
-        selected=['one', 'one', 'two'], shots=[dict(id='one', status='selected',
+        progress={'status': 'running'} if pid == '丁' else {'status': 'complete', 'finished_at': '2026-12-24T13:00:00Z'},
+        confirmed=False, partial=False, duration=62.5,
+        selected=['one', 'one', 'two'], shots=[dict(id='one', status='selected', duration=3.2,
             frames=['/api/review/pieces/sample/media/frame/one-0'])])
     status, body = read()
     assert status == 200, body
@@ -56,9 +57,62 @@ def test_status_uses_current_work_and_only_one_step_per_project(desk):
     assert data['next'] == works[0]['next']
     assert data['next']['count'] == 2
     assert works[0]['cover'] == works[0]['frames'][0]
+    assert works[0]['frameDurations'] == [3.2]
+    assert works[0]['selectedDurationSec'] == 62.5
+    assert works[0]['pickFinishedAt'] == '2026-12-24T13:00:00Z'
     assert works[3]['next']['count'] == 0
     assert app.media_review.shots.call_count == 2
     app.video_handoff_projection.assert_called_once_with('己')
+
+
+def test_status_pick_finished_at_only_when_complete_and_works_cards_unreadable(desk, tmp_path):
+    from studio.project_store import ProjectStore
+    from studio.settings import works as works_mod
+
+    stopped_data = home.work_status(
+        {'pieces': [piece('甲', 2, 'review')]},
+        {},
+        {'甲': dict(
+            progress={'status': 'stopped', 'finished_at': '2026-12-24T13:00:00Z'},
+            confirmed=False, partial=False, selected=['a'],
+            shots=[dict(id='a', status='selected', duration=4.5,
+                        frames=['/api/review/pieces/甲/media/frame/a-0'])],
+        )},
+        {},
+        [],
+        asks=[],
+    )
+    w = stopped_data['groups'][0]['works'][0]
+    assert w['pickFinishedAt'] is None
+    assert w['frameDurations'] == [4.5]
+    assert w['selectedDurationSec'] == 4.5
+
+    store = ProjectStore(tmp_path)
+    ws = tmp_path / 'media' / 'p1'
+    ws.mkdir(parents=True)
+    proj = store.create_project(title='测试作品', local_workspace=str(ws))
+    broken_app = SimpleNamespace(
+        store=store,
+        media_review=SimpleNamespace(
+            piece=lambda p: dict(id=p['id'], title=p['title'], videos=3, photos=0, versions=1,
+                                 pending=False, status='not_started', cover=None,
+                                 group_id='g1', group_title='测试'),
+            shots=lambda pid: {},
+        ),
+        project_selection=SimpleNamespace(
+            list_cards=Mock(side_effect=OSError('cards broken')),
+            list_pending=lambda: [],
+        ),
+        _video_editor_choice=lambda pid, *a: {'editor': 'concat', 'method': 'external', 'revision': 1},
+    )
+    bound, unreadable = works_mod._safe_cards_bound(broken_app)
+    assert bound == set() and unreadable is True
+    listed = works_mod._list(broken_app, None)
+    assert listed['works'][0]['projectId'] == proj['id']
+    assert listed['works'][0]['facts']['note'] == '状态没读到'
+
+    empty_app = SimpleNamespace(project_selection=SimpleNamespace(list_cards=lambda: [], list_pending=lambda: []))
+    assert works_mod._safe_cards_bound(empty_app) == (set(), False)
 
 
 def test_pending_union_uses_the_frozen_request_and_refuses_unreadable_files(desk, tmp_path):
@@ -85,6 +139,62 @@ def test_status_distinguishes_empty_denied_and_broken_data(desk):
     assert read() == (503, {'ok': False, 'error': {'code': 'status_unreadable'}})
     app.review_catalog_projection.return_value = {'pieces': None}
     assert read() == (503, {'ok': False, 'error': {'code': 'status_unreadable'}})
+
+
+def test_status_ask_count_includes_cached_inbox_pending_and_flags_unreadable(desk, tmp_path, monkeypatch):
+    import time
+    from scripts.atomic_write import write_json_atomic
+    from scripts.intake import inbox_desk
+
+    app, read = desk
+    app.scan_loader = None
+    app.asset_index_path = None
+    media_root = tmp_path / 'media'
+    inbox_dir = media_root / '.inbox'
+    inbox_dir.mkdir(parents=True)
+    monkeypatch.setenv('LOCAL_MEDIA_ROOT', str(media_root))
+
+    # Empty inbox: askCount stays 0 and inboxUnreadable is absent.
+    st, body = read()
+    assert st == 200
+    assert body['data']['askCount'] == 0
+    assert 'inboxUnreadable' not in body['data']
+
+    # Add 1 pending ask + 1 scan with 2 unarchived assets -> askCount == 2 (1 ask + 1 inbox).
+    request_ask(tmp_path, actor='test', op='shots.draft', targets=[{'projectId': 'p1'}],
+                digest='d1', revision=1, key='k1', calls=1, cap=1)
+    scan_id = 'a' * 64
+    scan_path = inbox_dir / f'{scan_id}.json'
+    write_json_atomic(scan_path, {
+        'manifest_version': 2,
+        'items': [
+            {'assetId': 'asset-1', 'media_type': 'video', 'sha256': '1' * 64},
+            {'assetId': 'asset-2', 'media_type': 'photo', 'sha256': '2' * 64},
+        ],
+    })
+    st, body = read()
+    assert st == 200
+    assert body['data']['askCount'] == 2
+    assert 'inboxUnreadable' not in body['data']
+
+    # Second call hits mtime cache without re-reading scan JSON and finishes in < 50ms.
+    orig_load_scan = inbox_desk.load_scan
+    monkeypatch.setattr(inbox_desk, 'load_scan', Mock(side_effect=AssertionError('should hit mtime cache')))
+    t0 = time.perf_counter()
+    st2, body2 = read()
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert st2 == 200
+    assert body2['data']['askCount'] == 2
+    assert elapsed_ms < 50, f'cached status took {elapsed_ms:.1f}ms'
+    monkeypatch.setattr(inbox_desk, 'load_scan', orig_load_scan)
+
+    # Corrupt scan JSON -> not counted in askCount, and inboxUnreadable is True.
+    time.sleep(0.01)
+    atomic_write_text(scan_path, '{corrupt')
+    st3, body3 = read()
+    assert st3 == 200
+    assert body3['data']['askCount'] == 1
+    assert body3['data'].get('inboxUnreadable') is True
 
 
 def test_home_browser(desk, capsys):
@@ -192,8 +302,8 @@ try {
    await hero.waitFor();
    await root.locator('[data-mounted="selection"]').waitFor({state:'attached'});
    assert(await root.locator('.desk-asks').isVisible());
-   assert.equal(await root.locator('button[data-project-id]').count(),10);
-   assert.equal(await root.locator('button[data-project-id="选集-7"]').count(),1);
+   assert.equal(await root.locator('button[data-project-id]').count(),13);
+   assert.equal(await root.locator('button[data-project-id="选集-7"]').count(),2);
    assert.equal(await root.locator('[data-slot][data-mounted][data-project-id="选集-7"]').count(),2);
    assert.equal(await page.locator('#home-count').textContent(),'1');
    assert.match(await root.locator('[data-runtime]').innerText(),/后台接稿已停止/);
@@ -213,7 +323,7 @@ try {
    await capture('unreadable');
    mode='ready'; await state('error').getByRole('button').click();
    await state('error').waitFor({state:'detached'});
-   await hero.getByRole('button',{name:'确认 2 个精选'}).click();
+   await hero.getByRole('button',{name:'去过目'}).click();
    await root.locator('output').waitFor();
    assert.deepEqual(JSON.parse(await root.innerText()),['shots','选集-7','selected']);
    mode='empty'; await page.goto(origin+'/?empty='+width);

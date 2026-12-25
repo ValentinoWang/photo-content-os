@@ -6,6 +6,7 @@ import subprocess
 import os
 import signal
 import secrets
+import sys
 import threading
 from pathlib import Path
 
@@ -65,9 +66,17 @@ class ReviewJobs:
                         pass
                 self._checkpoint(identity, folder, progress, after_unlock)
 
-    def shots(self, identity, action, *, inputRevision=None, key=None, jobId=None):
-        if action not in ('start', 'restart', 'resume', 'stop'):
+    def shots(self, identity, action, *, inputRevision=None, key=None, jobId=None, assetIndex=None, approvedLook=None):
+        if action not in ('start', 'restart', 'resume', 'stop', 'local', 'look'):
             raise ProjectStoreError('review_action_invalid', '挑镜头操作无效')
+        index_path = (
+            Path(assetIndex)
+            if assetIndex is not None
+            else (self.review.store.state_dir / 'asset-library' / 'index.json')
+        )
+        if action == 'look':
+            from studio.roughcut.shots import register_shots_on_done
+            register_shots_on_done(self.review.store.state_dir, index_path, media_review=self.review)
         folder = self.review.workspace(identity) / 'ai-analysis/shots'
         path = folder / 'progress.json'
         with ExitStack() as after_unlock, self.lock, directory_lock(folder):
@@ -120,16 +129,23 @@ class ReviewJobs:
             if running and running.poll() is None:
                 raise ProjectStoreError('revision_conflict', '正在挑镜头')
             script = Path(__file__).resolve().parents[1] / 'scripts/pipeline/select_shots.py'
-            python = Path(__file__).resolve().parents[1] / '.venv/bin/python'
+            venv_python = Path(__file__).resolve().parents[1] / '.venv/bin/python'
+            python = venv_python if venv_python.is_file() else Path(sys.executable)
             if not python.is_file():
                 raise ProjectStoreError('runtime_unavailable', '本机运行环境不可用')
             args = [str(python), str(script), str(self.review.workspace(identity))]
             if action == 'resume':
                 args.append('--resume')
+            elif action == 'local':
+                args.extend(['--skip-llm', '--asset-index', str(index_path)])
+            elif action == 'look':
+                args.extend(['--resume', '--asset-index', str(index_path)])
             folder.mkdir(parents=True, exist_ok=True)
-            initial = dict(status='running', phase='local', completed=0, total=0, started_at=now(),
+            initial = dict(status='running', phase='model' if action == 'look' else 'local', completed=0, total=0, started_at=now(),
                            job_id=job_id, inputRevision=job_id if inputRevision is None else inputRevision,
                            requestHash=stable_json_hash([identity, key if key is not None else job_id]))
+            if action == 'look' and isinstance(approvedLook, dict):
+                initial['approved_look'] = approvedLook
             if action == 'resume' and jobId is not None:
                 document = read_json(folder / 'shots.json', optional=True)
                 if not isinstance(document, dict) or not document.get('sheets'):
@@ -232,7 +248,9 @@ class ReviewJobs:
     def prepare(self):
         repo_root = Path(__file__).resolve().parents[1]
         script = repo_root / 'scripts/pipeline/prepare_studio_media.py'
-        self.preparation = self.spawn([str(repo_root / '.venv/bin/python'), str(script), '--state-dir', str(self.review.store.state_dir)],
+        venv_python = repo_root / '.venv/bin/python'
+        python = venv_python if venv_python.is_file() else Path(sys.executable)
+        self.preparation = self.spawn([str(python), str(script), '--state-dir', str(self.review.store.state_dir)],
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
     def close(self):

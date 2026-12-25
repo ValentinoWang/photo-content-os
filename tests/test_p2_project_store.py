@@ -12,7 +12,7 @@ from threading import Barrier
 SYSTEM = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SYSTEM))
 
-from studio.project_store import ProjectStore, ProjectStoreError  # noqa: E402
+from studio.project_store import ProjectStore, ProjectStoreError, _text  # noqa: E402
 
 
 class ProjectStoreTests(unittest.TestCase):
@@ -274,6 +274,116 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(compatible["documents"]["brief"]["stale_sources"], [])
         self.assertIn("consumer_surface_digest", compatible["documents"]["brief"]["history"][0])
         self.assertEqual(compatible["documents"]["brief"]["authority_bridge"]["export_state"], "pending_export")
+
+
+    def test_text_omits_heading_for_untitled_blocks(self):
+        blocks = [
+            {"id": "a", "title": "开头钩子", "body": "第一段", "locked": False},
+            {"id": "b", "title": "", "body": "第二段", "locked": False},
+            {"id": "c", "title": "   ", "body": "第三段", "locked": False},
+        ]
+        rendered = _text(blocks)
+        self.assertEqual(rendered, "## 开头钩子\n\n第一段\n\n第二段\n\n第三段\n")
+        self.assertNotIn("## \n", rendered)
+        self.assertNotIn("sg_", rendered)
+
+    def test_save_blocks_checks_base_version_and_protects_locks(self):
+        script_v1 = self.project["documents"]["script"]
+        blocks = [
+            {"id": "sg_1", "title": "开头钩子", "body": "第一段", "locked": False},
+            {"id": "sg_2", "title": "", "body": "第二段", "locked": False},
+            {"id": "sg_3", "title": "", "body": "第三段", "locked": False},
+        ]
+        saved = self.store.save_blocks(
+            self.project["id"], "script", blocks,
+            base_version=script_v1["version"], actor="user", reason="split_init",
+        )
+        doc = saved["documents"]["script"]
+        self.assertEqual(doc["version"], 2)
+        self.assertEqual([b["id"] for b in doc["blocks"]], ["sg_1", "sg_2", "sg_3"])
+        self.assertTrue(saved["documents"]["storyboard"]["stale"])
+        self.assertEqual(doc["history"][-1]["reason"], "split_init")
+
+        # Stale base_version rejected
+        with self.assertRaisesRegex(ProjectStoreError, "version_conflict"):
+            self.store.save_blocks(
+                self.project["id"], "script", blocks,
+                base_version=1, actor="user", reason="stale",
+            )
+
+        # Lock block 2
+        locked = self.store.set_block_lock(self.project["id"], "script", "sg_2", True)
+
+        # Modifying locked block fails
+        tampered = copy.deepcopy(locked["documents"]["script"]["blocks"])
+        tampered[1]["body"] = "篡改内容"
+        with self.assertRaisesRegex(ProjectStoreError, "block_locked"):
+            self.store.save_blocks(
+                self.project["id"], "script", tampered,
+                base_version=2, actor="user", reason="tamper",
+            )
+
+        # Dropping locked block fails
+        dropped = [b for b in locked["documents"]["script"]["blocks"] if b["id"] != "sg_2"]
+        with self.assertRaisesRegex(ProjectStoreError, "block_locked"):
+            self.store.save_blocks(
+                self.project["id"], "script", dropped,
+                base_version=2, actor="user", reason="drop",
+            )
+
+        # Editing unlocked block keeps locked block intact
+        edited = copy.deepcopy(locked["documents"]["script"]["blocks"])
+        edited[0]["body"] = "改过第一段"
+        after = self.store.save_blocks(
+            self.project["id"], "script", edited,
+            base_version=2, actor="agent", reason="edit_unlocked",
+        )
+        self.assertEqual(after["documents"]["script"]["version"], 3)
+        self.assertEqual(after["documents"]["script"]["blocks"][1]["body"], "第二段")
+        self.assertTrue(after["documents"]["script"]["blocks"][1]["locked"])
+
+    def test_rollback_preserves_current_locks_and_drops_old_locks(self):
+        # v1: default 3 blocks (script-hook, script-body, script-ending), all unlocked
+        # v2: patch script-hook + script-body
+        v2 = self.store.patch_document(
+            self.project["id"], "script",
+            {"script-hook": "旧版开头", "script-body": "旧版正文"},
+            selected_block_ids=["script-hook", "script-body"],
+            expected_revision=self.project["revision"],
+        )
+        # Lock script-hook in v2 snapshot (history records locked=True)
+        locked_v2 = self.store.set_block_lock(v2["id"], "script", "script-hook", True)
+        # Save v3 with script-hook still locked, plus a new block sg_extra between hook and body
+        v3_blocks = [
+            {"id": "script-hook", "title": "开头钩子", "body": "旧版开头", "locked": True},
+            {"id": "sg_extra", "title": "", "body": "新增锁定段", "locked": False},
+            {"id": "script-body", "title": "主体推进", "body": "新版正文", "locked": False},
+            {"id": "script-ending", "title": "结尾与行动", "body": "新版结尾", "locked": False},
+        ]
+        v3 = self.store.save_blocks(
+            locked_v2["id"], "script", v3_blocks, base_version=2, actor="user", reason="add_extra",
+        )
+        # Unlock script-hook, lock script-ending (in v1) and sg_extra (not in v1)
+        u = self.store.set_block_lock(v3["id"], "script", "script-hook", False)
+        u = self.store.set_block_lock(u["id"], "script", "script-ending", True)
+        u = self.store.set_block_lock(u["id"], "script", "sg_extra", True)
+
+        # Rollback to v2 (where script-hook was locked=True, script-ending was empty, sg_extra absent)
+        rolled = self.store.rollback_document(u["id"], "script", 2)
+        blocks = rolled["documents"]["script"]["blocks"]
+        by_id = {b["id"]: b for b in blocks}
+
+        # Old lock on script-hook must NOT come back
+        self.assertFalse(by_id["script-hook"]["locked"])
+        # Current lock on script-ending keeps both text and lock
+        self.assertTrue(by_id["script-ending"]["locked"])
+        self.assertEqual(by_id["script-ending"]["body"], "新版结尾")
+        # Current lock on sg_extra (absent from v2) stays in place with text and lock
+        self.assertTrue(by_id["sg_extra"]["locked"])
+        self.assertEqual(by_id["sg_extra"]["body"], "新增锁定段")
+        self.assertEqual(blocks[1]["id"], "sg_extra")
+        # Unlocked script-body rolled back to v2 text
+        self.assertEqual(by_id["script-body"]["body"], "旧版正文")
 
 
 class WorkspaceManifestTitleTests(unittest.TestCase):

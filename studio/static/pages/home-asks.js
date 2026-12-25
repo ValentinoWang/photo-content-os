@@ -1,5 +1,5 @@
 import {formatTime, glyph, openDialog} from '/components.js';
-import {delayedLoading} from '/ui/desk.js';
+import {delayedLoading, withFrameWidth} from '/ui/desk.js';
 import {esc} from '/review-view.js';
 import {confirmSelection, decideAsk, describeOp, ensureSignoffSheet, hasMissingMedia, isOutsideDialog, labelActor, normalizeBinding} from '/ui/approval.js';
 
@@ -15,14 +15,14 @@ const styles = `
 .home-asks .btn-more[hidden]{display:none}
 .home-asks .nods{display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;
   scroll-snap-type:x proximity;margin:0;padding:0;list-style:none;scrollbar-width:thin}
-.home-asks .nods>li{flex:1 0 calc(100% / 3);min-width:290px;max-width:440px;scroll-snap-align:start;
-  display:grid;grid-template-columns:48px minmax(0,1fr) auto;gap:12px;align-items:center;
+.home-asks .nods>li{flex:1 0 0;min-width:0;max-width:none;scroll-snap-align:start;
+  display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:12px;align-items:center;
   margin:0;padding:0 20px;border:0;border-left:1px solid var(--rule);overflow-wrap:anywhere}
 .home-asks .nods:has(> li:nth-child(4))>li{flex:0 0 calc((100% - 40px) / 3);min-width:290px;max-width:440px}
 .home-asks .nods>li:first-child{margin:0;padding-left:0;border-left:0}
 .home-asks .nods>li:last-child{padding-right:0}
 .home-asks .nods>li:only-child{flex:0 1 440px;max-width:100%}
-.home-asks .th{width:48px;height:48px;border-radius:var(--r-md);overflow:hidden;
+.home-asks .th{width:52px;height:52px;border-radius:11px;overflow:hidden;
   display:grid;place-items:center;background:var(--raise);color:var(--ac-soft);flex:none}
 .home-asks .th img{width:100%;height:100%;object-fit:cover;display:block}
 .home-asks .th.is-warn{background:var(--warn-bg);color:var(--warn)}
@@ -32,18 +32,28 @@ const styles = `
 .home-asks .tx .ty-note{display:block;margin-top:2px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .home-asks .tx .ty-note.is-warn{color:var(--warn)}
 .home-asks .tx .ty-note.is-ok{color:var(--ok)}
-.home-asks .nods .btn{min-width:58px;white-space:nowrap}
+.home-asks .nods .btn{min-width:58px;min-height:32px;padding:5px 11px;white-space:nowrap;color:var(--ink-2)}
+@media(hover:hover){.home-asks .nods .btn:not(:disabled):hover{color:var(--ink)}}
 .home-asks .partial-note{margin-top:12px;border-top:1px solid var(--rule);padding-top:10px}
 .home-asks .partial-note .desk-state{margin:4px auto;padding:8px 12px}
-@media(max-width:860px){
-  .home-asks{padding:14px 16px 8px}
-  .home-asks>header{margin-bottom:4px}
+@media(min-width:1441px){
+  .home-asks .nods{display:flex;justify-content:space-between;gap:24px}
+  .home-asks .nods>li,.home-asks .nods>li:first-child,.home-asks .nods>li:last-child,.home-asks .nods>li:only-child{
+    flex:0 1 auto;max-width:380px;grid-template-columns:72px minmax(0,auto) auto;padding:0;border-left:0}
+  .home-asks .nods:has(> li:nth-child(4))>li{flex:0 0 380px;max-width:380px}
+  .home-asks .th{width:72px;height:72px;border-radius:12px}
+}
+@media(max-width:960px){
   .home-asks .btn-more{display:none}
   .home-asks .nods{flex-direction:column;overflow-x:visible}
   .home-asks .nods>li,.home-asks .nods:has(> li:nth-child(4))>li,.home-asks .nods>li:first-child,.home-asks .nods>li:last-child,.home-asks .nods>li:only-child{
     flex:none;min-width:0;max-width:none;margin:0;padding:11px 0;border:0;border-top:1px solid var(--rule)}
   .home-asks .nods>li:first-child{border-top:0}
   .home-asks .nods .btn{min-height:40px}
+}
+@media(max-width:760px){
+  .home-asks{padding:14px 16px 6px}
+  .home-asks>header{margin-bottom:2px}
 }
 `;
 
@@ -96,9 +106,115 @@ function saveDraft(requestId, value) {
 function thumbMarkup(cover, iconName, tone = '') {
   const cls = tone ? ` is-${tone}` : '';
   if (safeImage(cover)) {
-    return `<span class="th${cls}"><img src="${esc(cover)}" alt="" loading="lazy"></span>`;
+    return `<span class="th${cls}"><img src="${esc(withFrameWidth(cover, 320))}" alt="" loading="lazy"></span>`;
   }
   return `<span class="th${cls}" aria-hidden="true">${glyph(iconName)}</span>`;
+}
+
+function findWorkForAsk(ask, works) {
+  if (!Array.isArray(works) || !works.length) return null;
+  if (typeof ask?.projectId === 'string') {
+    const hit = works.find(w => w.projectId === ask.projectId);
+    if (hit) return hit;
+  }
+  if (Array.isArray(ask?.targets)) {
+    for (const t of ask.targets) {
+      const pid = typeof t === 'string' ? t : t?.projectId;
+      if (typeof pid === 'string') {
+        const hit = works.find(w => w.projectId === pid);
+        if (hit) return hit;
+      }
+    }
+  }
+  return null;
+}
+
+function findInboxCover(desk) {
+  if (Array.isArray(desk?.pile)) {
+    for (const item of desk.pile) {
+      if (safeImage(item?.frame)) return item.frame;
+    }
+  }
+  if (Array.isArray(desk?.questions)) {
+    for (const q of desk.questions) {
+      if (Array.isArray(q?.frames)) {
+        for (const f of q.frames) {
+          if (safeImage(f)) return f;
+        }
+      }
+      if (safeImage(q?.frame)) return q.frame;
+    }
+  }
+  if (Array.isArray(desk?.albums)) {
+    for (const a of desk.albums) {
+      if (safeImage(a?.cover)) return a.cover;
+      if (Array.isArray(a?.frames)) {
+        for (const f of a.frames) {
+          if (safeImage(f)) return f;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function buildInboxRow(desk) {
+  const total = desk?.counts?.total;
+  const ask = desk?.counts?.ask;
+  if (!Number.isSafeInteger(total) || total < 0) {
+    return {
+      kind: 'inbox',
+      id: 'inbox-unreadable',
+      state: 'unreadable',
+      title: '新素材没读到',
+      note: '可以再试一次',
+      tone: 'warn',
+      icon: 'inbox',
+      cover: null,
+      button: '再试一次',
+      retry: true,
+    };
+  }
+  if (total === 0) return null;
+  const note = Number.isSafeInteger(ask) && ask > 0
+    ? `${ask} 个要你说几句`
+    : '名字都起好了，看一眼就入库';
+  return {
+    kind: 'inbox',
+    id: 'inbox-desk',
+    state: 'pending',
+    title: `${total} 个新素材`,
+    note,
+    tone: '',
+    icon: 'inbox',
+    cover: findInboxCover(desk),
+    button: '去看',
+    retry: false,
+  };
+}
+
+const STALE_INBOX_REF_CODES = new Set(['scan_missing', 'job_missing', 'plan_missing']);
+
+function readInboxRef() {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem('desk:inbox:ref') || 'null');
+    if (parsed && (parsed.scanId || parsed.planId || parsed.jobId)) return parsed;
+  } catch (err) {
+    console.warn('home-asks: readInboxRef failed', err);
+  }
+  return {};
+}
+
+function clearInboxRef() {
+  try {
+    sessionStorage.removeItem('desk:inbox:ref');
+  } catch (err) {
+    console.warn('home-asks: clearInboxRef failed', err);
+  }
+}
+
+function countPendingRows(rows) {
+  return rows.filter(row => !(row.kind === 'inbox' && row.state === 'unreadable')).length;
 }
 
 function isSelectionAsk(ask) {
@@ -161,17 +277,26 @@ function selectionCardSummary(card, works, localNote) {
   return {title, note: safeText(card.note) || `策划台交来第 ${card.workRevision || 1} 版稿子`, tone: '', icon: 'file', button: '看看'};
 }
 
-function buildRows(asks, cards, works, localNotes, filter) {
+function buildRows(asks, cards, inboxRow, works, localNotes, filter) {
   const cardIds = new Set(cards.map(c => c.requestId));
   const rows = [];
   for (const ask of asks) {
+    if (ask.state === 'completed' || ask.state === 'rejected') continue;
     if (isSelectionAsk(ask) && Array.isArray(ask.targets) && ask.targets.some(t => cardIds.has(t))) continue;
     const summary = askCardSummary(ask);
-    rows.push({kind: 'ask', id: ask.askId, state: ask.state, raw: ask, cover: ask.cover, ...summary});
+    const work = findWorkForAsk(ask, works);
+    const cover = safeImage(ask.cover) ? ask.cover : work?.cover;
+    rows.push({kind: 'ask', id: ask.askId, state: ask.state, raw: ask, cover, ...summary});
+  }
+  if (inboxRow) {
+    rows.push(inboxRow);
   }
   for (const card of cards) {
+    if (card.cardState === 'confirmed' || card.cardState === 'rejected') continue;
     const summary = selectionCardSummary(card, works, localNotes.get(card.requestId));
-    rows.push({kind: 'selection', id: card.requestId, state: card.cardState, raw: card, cover: card.cover, ...summary});
+    const boundWork = card.projectId ? works.find(w => w.projectId === card.projectId) : null;
+    const cover = safeImage(card.cover) ? card.cover : boundWork?.cover;
+    rows.push({kind: 'selection', id: card.requestId, state: card.cardState, raw: card, cover, ...summary});
   }
   if (filter === 'pending') return rows.filter(r => r.state === 'pending');
   if (filter === 'expired') return rows.filter(r => r.state === 'expired');
@@ -323,10 +448,10 @@ function openSelectionDialog(ctx, card, works, trigger, callbacks) {
   const boundWork = card.projectId ? works.find(w => w.projectId === card.projectId) : null;
   let selectedTarget = savedDraft.target ?? (boundWork ? boundWork.projectId : binding ? (works[0]?.projectId || '') : (works[0]?.projectId || NEW_WORK));
   let customTitle = savedDraft.title ?? safeText(card.defaultTitle, `策划台作品第 ${card.workRevision || 1} 版`);
-  let notice = callbacks.getNote(card.requestId)
-    ? callbacks.getNote(card.requestId).kind === 'source_missing'
-      ? {tone: 'warn', kind: 'source_missing', title: '先放素材', text: '这件作品文件夹里还没有视频。先去整理台导入素材，再回到这张卡确认，不会多建作品。'}
-      : null
+  let noVideo = savedDraft.noVideo === true;
+  const savedNote = callbacks.getNote(card.requestId);
+  let notice = savedNote?.kind === 'source_missing'
+    ? {tone: 'warn', kind: 'source_missing', title: '先放素材', text: savedNote.message || '这件作品文件夹里还没有视频。先去整理台导入素材，再回到这张卡确认，不会多建作品。'}
     : null;
   let busy = false;
 
@@ -337,7 +462,7 @@ function openSelectionDialog(ctx, card, works, trigger, callbacks) {
 
   const currentChoice = () => {
     if (selectedTarget === NEW_WORK) {
-      return {mode: 'created', title: customTitle};
+      return {mode: 'created', title: customTitle, noVideo};
     }
     const work = works.find(w => w.projectId === selectedTarget);
     if (!work) return null;
@@ -348,11 +473,13 @@ function openSelectionDialog(ctx, card, works, trigger, callbacks) {
       editor: work.editor,
       videos: work.videos,
       connected: work.connected,
+      noVideo,
     };
   };
 
   const renderDialog = dialog => {
     const choice = currentChoice();
+    const emptyVideo = card.cardState === 'pending' && hasMissingMedia(card, choice ? {...choice, noVideo: false} : null);
     const missingNow = card.cardState === 'pending' && hasMissingMedia(card, choice);
     const bindingMissing = !!binding && selectedTarget !== NEW_WORK && !choice;
     const options = [];
@@ -368,8 +495,11 @@ function openSelectionDialog(ctx, card, works, trigger, callbacks) {
     const expiryLabel = `${formatExpiry(card.expiresAt)}${left && !isConfirmed() ? `（${left}）` : ''}`;
 
     const showSourceBlock = notice?.kind === 'source_missing' || missingNow;
+    const sourceMessage = notice?.kind === 'source_missing' && notice.text
+      ? notice.text
+      : '这件作品文件夹里还没有视频。先去整理台导入素材，再回到这张卡确认，不会多建作品。';
     const alertHtml = showSourceBlock
-      ? `<p class="notice is-warn ty-note" role="alert"><strong>先放素材</strong>：这件作品文件夹里还没有视频。先去整理台导入素材，再回到这张卡确认，不会多建作品。</p>`
+      ? `<p class="notice is-warn ty-note" role="alert"><strong>先放素材</strong>：${esc(sourceMessage)}</p>`
       : notice
       ? `<p class="notice is-${esc(notice.tone)} ty-note" role="alert">${esc(notice.text)}</p>`
       : isConfirmed()
@@ -398,9 +528,17 @@ function openSelectionDialog(ctx, card, works, trigger, callbacks) {
          <button type="button" class="btn btn--pri ty-row-title" data-confirm ${busy || bindingMissing ? 'disabled' : ''}>放进去</button>`;
 
     const targetEditable = card.cardState === 'pending';
+    const noVideoControl = targetEditable
+      ? `${emptyVideo ? `<p class="home-askd-hint ty-note" data-no-video-hint>这件作品里还没有录像</p>` : ''}
+         <label class="home-askd-opt ty-body">
+           <input type="checkbox" data-no-video${noVideo ? ' checked' : ''}>
+           <span>脚本直出，不用录像</span>
+         </label>`
+      : '';
     const targetRow = targetEditable
       ? `<select class="ty-body" aria-label="放进哪件作品" data-target>${options.join('')}</select>
-         ${selectedTarget === NEW_WORK && !binding ? `<div class="new-title-wrap"><label data-field class="ty-note" for="home-ask-new-title">作品名称</label><input id="home-ask-new-title" class="ty-body" type="text" data-title maxlength="120" value="${esc(customTitle)}"></div>` : ''}`
+         ${selectedTarget === NEW_WORK && !binding ? `<div class="new-title-wrap"><label data-field class="ty-note" for="home-ask-new-title">作品名称</label><input id="home-ask-new-title" class="ty-body" type="text" data-title maxlength="120" value="${esc(customTitle)}"></div>` : ''}
+         ${noVideoControl}`
       : `<span>${esc(boundWork?.title || customTitle)}</span>`;
 
     dialog.innerHTML = `<div class="by">${glyph('file')}<small class="ty-note">策划台交来第 ${esc(card.workRevision || 1)} 版稿子</small></div>
@@ -417,20 +555,30 @@ function openSelectionDialog(ctx, card, works, trigger, callbacks) {
     const selectEl = dialog.querySelector('[data-target]');
     selectEl?.addEventListener('change', () => {
       selectedTarget = selectEl.value;
+      noVideo = false;
       notice = null;
       callbacks.clearNote(card.requestId);
-      saveDraft(card.requestId, {target: selectedTarget, title: customTitle});
+      saveDraft(card.requestId, {target: selectedTarget, title: customTitle, noVideo});
       renderDialog(dialog);
     });
     const titleEl = dialog.querySelector('[data-title]');
     titleEl?.addEventListener('input', () => {
       customTitle = titleEl.value;
-      saveDraft(card.requestId, {target: selectedTarget, title: customTitle});
+      saveDraft(card.requestId, {target: selectedTarget, title: customTitle, noVideo});
+    });
+    const noVideoEl = dialog.querySelector('[data-no-video]');
+    noVideoEl?.addEventListener('change', () => {
+      noVideo = noVideoEl.checked;
+      notice = null;
+      callbacks.clearNote(card.requestId);
+      saveDraft(card.requestId, {target: selectedTarget, title: customTitle, noVideo});
+      renderDialog(dialog);
+      dialog.querySelector('[data-no-video]')?.focus({preventScroll: true});
     });
 
     dialog.querySelector('[data-close]')?.addEventListener('click', () => dialog.close());
     dialog.querySelector('[data-go-inbox]')?.addEventListener('click', () => {
-      saveDraft(card.requestId, {target: selectedTarget, title: customTitle});
+      saveDraft(card.requestId, {target: selectedTarget, title: customTitle, noVideo});
       dialog.close();
       ctx.go('inbox', choice?.mode === 'existing' ? {projectId: choice.projectId} : {});
     });
@@ -471,7 +619,7 @@ function openSelectionDialog(ctx, card, works, trigger, callbacks) {
       const result = await confirmSelection(ctx, card, latest);
       busy = false;
       if (result.status === 'source_missing') {
-        callbacks.setNote(card.requestId, {kind: 'source_missing'});
+        callbacks.setNote(card.requestId, {kind: 'source_missing', message: result.message});
         notice = {tone: 'warn', kind: 'source_missing', text: result.message};
         callbacks.repaint();
         renderDialog(dialog);
@@ -514,10 +662,12 @@ function openSelectionDialog(ctx, card, works, trigger, callbacks) {
 export function renderAsks(ctx) {
   const {root, signal} = ctx;
   ensureSheet();
+  if (ctx.home) ctx.home.asksOwnsBadge = true;
   const localNotes = new Map();
   let asks = [];
   let cards = [];
   let works = [];
+  let inboxRow = null;
   let asksError = null;
   let cardsError = null;
   let lastSuccess = null;
@@ -525,13 +675,15 @@ export function renderAsks(ctx) {
   let currentRows = [];
 
   const updateBadge = () => {
-    const count = buildRows(asks, cards, works, localNotes, ctx.draft?.askFilter || null).length;
+    const count = countPendingRows(buildRows(asks, cards, inboxRow, works, localNotes, ctx.draft?.askFilter || null));
     ctx.updateFrame?.({askCount: count});
   };
 
   const paint = () => {
     const filter = ctx.draft?.askFilter || null;
-    currentRows = buildRows(asks, cards, works, localNotes, filter);
+    currentRows = buildRows(asks, cards, inboxRow, works, localNotes, filter);
+    const askCount = countPendingRows(currentRows);
+    ctx.updateFrame?.({askCount});
     const hasError = !!(asksError || cardsError);
     if (!currentRows.length && !hasError) {
       if (filter) {
@@ -561,15 +713,26 @@ export function renderAsks(ctx) {
       return;
     }
 
-    const countLabel = `${currentRows.length} 件`;
-    const listHtml = currentRows.map(row => `<li data-ask-kind="${esc(row.kind)}" data-ask-id="${esc(row.id)}" data-ask-state="${esc(row.state)}">
-      ${thumbMarkup(row.cover, row.icon, row.tone)}
+    const countLabel = askCount > 0 ? `${askCount} 件` : '没读到';
+    const listHtml = currentRows.map(row => {
+      const thumb = thumbMarkup(row.cover, row.icon, row.tone);
+      const btnAttr = row.kind === 'inbox'
+        ? (row.retry ? 'data-inbox-retry' : 'data-go-inbox')
+        : `data-open-ask="${esc(row.kind)}:${esc(row.id)}"`;
+      return `<li data-ask-kind="${esc(row.kind)}" data-ask-id="${esc(row.id)}" data-ask-state="${esc(row.state)}">
+      ${thumb}
       <div class="tx"><b class="ty-row-title">${esc(row.title)}</b>
         <small class="ty-note${row.tone ? ` is-${esc(row.tone)}` : ''}">${esc(row.note)}</small></div>
-      <button type="button" class="btn ty-note" data-open-ask="${esc(row.kind)}:${esc(row.id)}">${esc(row.button)}</button>
-    </li>`).join('');
+      <button type="button" class="btn ty-note" ${btnAttr}>${esc(row.button)}</button>
+    </li>`;
+    }).join('');
+    const partialTitle = asksError && cardsError
+      ? '有一部分待确认的事没读到，已读到的先留着'
+      : asksError
+      ? '花钱的单子没读到，已读到的先留着'
+      : '策划台交来的稿子没读到，已读到的先留着';
     const partialHtml = hasError
-      ? `<div class="partial-note">${ctx.stateBlock('error', {title: '有一部分待确认的事没读到，已读到的先留着', lastSuccess})}</div>`
+      ? `<div class="partial-note">${ctx.stateBlock('error', {title: partialTitle, lastSuccess})}</div>`
       : '';
 
     root.innerHTML = `<section class="home-asks" aria-label="等你点头" data-design-id="home-asks" data-design-component="asklist">
@@ -613,15 +776,43 @@ export function renderAsks(ctx) {
     moreBtn.hidden = false;
   };
 
+  const hasInboxOp = () => Array.isArray(ctx.catalog) && ctx.catalog.some(op => op.op === 'footage.desk');
+
+  const fetchInboxDesk = async () => {
+    if (!hasInboxOp()) return {kind: 'absent'};
+    const ref = readInboxRef();
+    const hadRef = Object.keys(ref).length > 0;
+    try {
+      const res = await ctx.run('footage.desk', ref, {signal});
+      return {kind: 'ok', desk: res?.data ?? res};
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      if (err?.code === 'batch_missing') return {kind: 'missing'};
+      if (hadRef && STALE_INBOX_REF_CODES.has(err?.code)) {
+        clearInboxRef();
+        try {
+          const retryRes = await ctx.run('footage.desk', {}, {signal});
+          return {kind: 'ok', desk: retryRes?.data ?? retryRes};
+        } catch (retryErr) {
+          if (signal?.aborted) throw retryErr;
+          if (retryErr?.code === 'batch_missing') return {kind: 'missing'};
+          return {kind: 'error', error: retryErr};
+        }
+      }
+      return {kind: 'error', error: err};
+    }
+  };
+
   const refresh = async () => {
     loadingStop?.();
     const hadContent = currentRows.length > 0;
     const stop = hadContent ? null : delayedLoading(root, signal);
     loadingStop = stop;
-    const [asksRes, cardsRes, worksRes] = await Promise.allSettled([
+    const [asksRes, cardsRes, worksRes, inboxRes] = await Promise.allSettled([
       ctx.run('asks.list', {}, {signal}),
       ctx.run('inbox.list', {}, {signal}),
       ctx.run('works.list', {}, {signal}),
+      fetchInboxDesk(),
     ]);
     stop?.();
     if (signal?.aborted) return;
@@ -664,12 +855,28 @@ export function renderAsks(ctx) {
       works = worksRes.value.data.works;
     }
 
-    if (anyOk && !asksError && !cardsError) {
+    if (!hasInboxOp()) {
+      inboxRow = null;
+    } else if (inboxRes.status === 'fulfilled') {
+      const outcome = inboxRes.value;
+      if (outcome?.kind === 'ok') {
+        inboxRow = buildInboxRow(outcome.desk);
+        if (inboxRow?.state !== 'unreadable') anyOk = true;
+      } else if (outcome?.kind === 'missing') {
+        inboxRow = null;
+        anyOk = true;
+      } else {
+        inboxRow = buildInboxRow(null);
+      }
+    } else {
+      inboxRow = buildInboxRow(null);
+    }
+
+    if (anyOk && !asksError && !cardsError && inboxRow?.state !== 'unreadable') {
       lastSuccess = formatTime(Date.now(), {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
     } else if (offlineError) {
       ctx.onFailure?.(offlineError);
     }
-    if (anyOk) updateBadge();
     paint();
   };
 
@@ -695,6 +902,16 @@ export function renderAsks(ctx) {
   };
 
   const onClick = event => {
+    const inboxRetry = event.target.closest('button[data-inbox-retry]');
+    if (inboxRetry && root.contains(inboxRetry)) {
+      refresh();
+      return;
+    }
+    const inboxGo = event.target.closest('button[data-go-inbox]');
+    if (inboxGo && root.contains(inboxGo)) {
+      ctx.go('inbox');
+      return;
+    }
     const button = event.target.closest('button[data-open-ask]');
     if (!button || !root.contains(button)) return;
     const raw = button.dataset.openAsk;

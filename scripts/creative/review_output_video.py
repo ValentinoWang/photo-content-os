@@ -508,11 +508,20 @@ def _spoken_picture_lag(source: Path, output: Path, source_start: float, timelin
         return None, 0.0
 
     def changes(path, start, tempo):
+        # Seek slightly early with -copyts so the last frame whose PTS is <= start
+        # is decoded, then sample on a uniform 1/rate grid from true start time
+        # using round=up (never snapping the first decoded frame to zero).
+        pre = min(start, 1.0)
+        seek = max(0.0, start - pre)
+        n_frames = math.ceil(window * rate)
         result = subprocess.run(
             ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
-             "-ss", str(start), "-t", str(window * tempo), "-i", str(path), "-map", "0:v:0",
-             "-vf", f"setpts=(PTS-STARTPTS)/{tempo},fps={rate},scale=32:24:flags=area,format=gray",
-             "-frames:v", str(math.ceil(window * rate)), "-f", "rawvideo", "-"],
+             "-ss", str(seek), "-copyts", "-i", str(path), "-map", "0:v:0",
+             "-vf", (f"setpts=(PTS-({start}/TB))/{tempo},"
+                     f"fps=fps={rate}:start_time=0:round=up,"
+                     "trim=start=0,"
+                     "scale=32:24:flags=area,format=gray"),
+             "-frames:v", str(n_frames), "-f", "rawvideo", "-"],
             capture_output=True, timeout=30, check=True,
         )
         frames = np.frombuffer(result.stdout, dtype=np.uint8).reshape(-1, 32 * 24)

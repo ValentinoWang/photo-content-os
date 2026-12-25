@@ -3,9 +3,15 @@ import {reopenStudio, withApproval} from '/ui/approval.js';
 export {formatTime};
 export {reopenStudio};
 
+export function withFrameWidth(src, width = 320) {
+  const raw = String(src || '');
+  if (!raw || !raw.startsWith('/api/footage/frame/') || /[?&]w=/.test(raw)) return raw;
+  return `${raw}${raw.includes('?') ? '&' : '?'}w=${width}`;
+}
+
 const screens = new Set('home inbox projects files mend shots cut edit film script board plan relay direct library music settings'.split(' '));
-const extensions = new Set(('home-asks settings-device settings-places inbox-names inbox-archive inbox-target ' +
-  'inbox-tiers inbox-long library-said library-where settings-speech ' +
+const extensions = new Set(('home-asks settings-device settings-places inbox-archive inbox-target ' +
+  'inbox-tiers inbox-long inbox-ask inbox-put inbox-cut library-said library-where settings-speech ' +
   'inbox-rename inbox-copies files-storage library-tags library-segments library-topics direct-film film-submit relay-open relay-first').split(' '));
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -16,8 +22,22 @@ const messages = {
   loading:'读取中', empty:'还没有内容', filtered:'没有符合条件的结果',
 };
 
-function failure(state, status = 0, code = state) {
-  return Object.assign(new Error(messages[state]), {state, status, code});
+const HAS_HAN = /[\u4e00-\u9fff]/;
+const UNSAFE_TOLD = /~\/|\\|Traceback|Error|Exception|(?<![A-Za-z0-9._-])\/[A-Za-z0-9._-]+\/|[A-Za-z]:\/|(?<![A-Za-z0-9._-])\/(?:Users|Volumes|home|var|tmp|private|etc|opt|usr|bin|sbin|lib|root|Applications|Library|System|dev|proc|sys)(?![A-Za-z0-9._-])|[A-Za-z]+_[A-Za-z0-9_]+/i;
+
+function cleanTold(value) {
+  if (typeof value !== 'string') return '';
+  const text = value.trim();
+  if (!text || text.length > 120 || !HAS_HAN.test(text) || UNSAFE_TOLD.test(text)) return '';
+  return text;
+}
+
+export function toldOr(error, fallback) {
+  return typeof error?.told === 'string' && error.told.trim() ? error.told : fallback;
+}
+
+function failure(state, status = 0, code = state, told = '') {
+  return Object.assign(new Error(messages[state]), {state, status, code, told});
 }
 
 let csrf = '';
@@ -30,7 +50,7 @@ export function configureDesk(token, catalog) {
   operations = new Map(catalog.map(spec => [spec.op, spec]));
 }
 
-export async function request(path, {timeout = 15000, key, revision, skipApproval = false, ...options} = {}) {
+export async function request(path, {timeout = 15000, key, revision, skipApproval = false, keepalive = false, ...options} = {}) {
   const method = String(options.method || 'GET').toUpperCase();
   const isWrite = method !== 'GET' && method !== 'HEAD';
   const bodyIsObject = options.body != null && typeof options.body !== 'string';
@@ -53,7 +73,7 @@ export async function request(path, {timeout = 15000, key, revision, skipApprova
         if (bodyVersion != null) headers.set('X-Project-Revision', String(bodyVersion));
       }
       if (bodyIsObject) headers.set('Content-Type', 'application/json');
-      return await fetch(path, {...options, body: serializedBody, mode:'same-origin', credentials:'same-origin',
+      return await fetch(path, {...options, ...(keepalive ? {keepalive: true} : {}), body: serializedBody, mode:'same-origin', credentials:'same-origin',
         headers, signal:controller.signal});
     } catch (error) {
       if (options.signal?.aborted) throw options.signal.reason;
@@ -78,27 +98,41 @@ export async function request(path, {timeout = 15000, key, revision, skipApprova
     if (!response.ok || payload?.ok === false) {
       const code = payload?.error?.code;
       const status = response.status;
+      const told = cleanTold(payload?.error?.message);
       if (status === 403) {
         if (code === 'browser_required' || code === 'denied') {
-          throw failure('expired', status, code);
+          throw failure('expired', status, code, told);
         }
-        const error = failure('denied', status, code);
+        if (code === 'outside_allowed') {
+          throw failure('error', status, code, told);
+        }
+        const error = failure('denied', status, code, told);
         if (code === 'folder_denied') error.folder = payload.error;
         throw error;
       }
-      if (status === 409) throw failure('conflict', status, code);
-      if (['agent_unavailable','device_offline','upstream_unavailable'].includes(code)) {
-        throw failure('upstream', status, code);
+      if (status === 409) {
+        const conflict = failure('conflict', status, code, told);
+        if (payload?.error?.runId) conflict.runId = payload.error.runId;
+        if (payload?.error?.phase) conflict.phase = payload.error.phase;
+        throw conflict;
       }
-      if (status === 503 && (!code || code === 'offline')) throw failure('offline', status, code);
-      throw failure('error', status, code);
+      if (['agent_unavailable','device_offline','upstream_unavailable'].includes(code)) {
+        throw failure('upstream', status, code, told);
+      }
+      if (status === 503 && (!code || code === 'offline')) throw failure('offline', status, code, told);
+      throw failure('error', status, code, told);
     }
     if (payload?.ok !== true) throw failure('invalid', response.status);
     return payload;
   } catch (error) {
     if (options.signal?.aborted) throw options.signal.reason;
-    if (error?.state) throw error;
-    if (error?.code === 'cancelled') throw Object.assign(error, {state: 'cancelled'});
+    if (error?.state === 'cancelled' || error?.code === 'cancelled') {
+      throw Object.assign(error, {state: 'cancelled', told: ''});
+    }
+    if (error?.state) {
+      if (typeof error.told !== 'string') error.told = '';
+      throw error;
+    }
     throw failure('offline');
   }
 }
@@ -116,7 +150,7 @@ export async function run(op, args = {}, options = {}) {
 export function go(screen, ctx = {}) {
   if (!screens.has(screen)) throw failure('denied',403);
   const params = new URLSearchParams({view:screen});
-  for (const name of ['projectId','jobId','draftKey','tab']) {
+  for (const name of ['projectId','jobId','draftKey','tab','play']) {
     if (ctx[name] != null) params.set(name, ctx[name]);
   }
   const key = draftKey(screen, ctx);
@@ -262,17 +296,57 @@ async function pageModule(name, signal) {
 }
 
 export async function mountSlots(ctx) {
+  const knownRoots = new Map();
+  if (ctx.root?.querySelectorAll) {
+    for (const el of ctx.root.querySelectorAll('[data-slot]')) {
+      const slotName = el.dataset.slot;
+      if (slotName && !knownRoots.has(slotName)) knownRoots.set(slotName, el);
+    }
+  }
+  const libraryRoot = ctx.libraryRoot || ctx.root;
   const mounted = new Set();
+  const seen = new Set();
+
+  async function mountOne(name, module, root) {
+    if (mounted.has(name) || ctx.signal?.aborted) return;
+    try {
+      const extension = await pageModule(module, ctx.signal);
+      ctx.signal?.throwIfAborted();
+      if (!extension) return;
+      if (root.querySelector('[data-slot-error]')) root.replaceChildren();
+      const cleanup = await extension.mount({...ctx, root, slot: name, libraryRoot});
+      mounted.add(name);
+      ctx.onDispose(cleanup);
+    } catch (error) {
+      if (ctx.signal?.aborted) return;
+      root.innerHTML = stateBlock('error', {
+        screen: ctx.screen,
+        title: '这一块没读到',
+        action: 'retry',
+        label: '再试一次',
+      });
+      const wrap = root.firstElementChild;
+      if (wrap) wrap.dataset.slotError = module;
+      const btn = root.querySelector('[data-state-action]');
+      if (btn) {
+        btn.onclick = () => {
+          btn.disabled = true;
+          mountOne(name, module, root);
+        };
+      }
+    }
+  }
+
   for (const {slots=[]} of operations.values()) {
     for (const {screen,name,module} of slots) {
-      if (ctx.screen !== screen || !extensions.has(module) || !module.startsWith(screen+'-') || mounted.has(name)) continue;
-      const root = [...ctx.root.querySelectorAll('[data-slot]')].find(el => el.dataset.slot === name);
+      if (ctx.screen !== screen || !extensions.has(module) || !module.startsWith(screen+'-') || seen.has(name)) continue;
+      seen.add(name);
+      const root = knownRoots.get(name)
+        ?? (ctx.root?.querySelectorAll
+          ? [...ctx.root.querySelectorAll('[data-slot]')].find(el => el.dataset.slot === name)
+          : undefined);
       if (!root) continue;
-      const extension = await pageModule(module, ctx.signal);
-      if (!extension) continue;
-      ctx.signal.throwIfAborted();
-      mounted.add(name);
-      ctx.onDispose(await extension.mount({...ctx,root,slot:name}));
+      await mountOne(name, module, root);
     }
   }
 }
@@ -337,7 +411,8 @@ export function mountPage(screen, context) {
       stop();
       const state = error.state || 'error';
       if (state === 'offline' || state === 'expired') return onFailure(error);
-      host.innerHTML = block(state, {...options,lastSuccess:current.time});
+      const extra = error.code === 'outside_allowed' && error.told && !options.title ? {title: error.told} : {};
+      host.innerHTML = block(state, {...options, ...extra, lastSuccess:current.time});
       const button = host.querySelector('[data-state-action]');
       if (button) button.onclick = state==='denied' ? options.allow || (() => go('settings')) :
         () => read(host,load,paint,options);

@@ -85,7 +85,15 @@ def _now() -> str: return datetime.now(timezone.utc).replace(microsecond=0).isof
 def _digest(value: str) -> str: return "sha256:" + hashlib.sha256(value.encode()).hexdigest()
 def _is_digest(value: Any) -> bool: return isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None
 def _slug(value: str) -> str: return re.sub(r"[^a-zA-Z0-9]+", "-", value).strip("-").lower()[:28] or "project"
-def _text(blocks: list[dict[str, Any]]) -> str: return "\n\n".join(f"## {b.get('title','')}\n\n{b.get('body','')}".rstrip() for b in blocks).rstrip() + "\n"
+def _text(blocks: list[dict[str, Any]]) -> str:
+    parts = []
+    for b in blocks:
+        title = str(b.get("title") or "").strip()
+        body = str(b.get("body") or "")
+        rendered = (f"## {title}\n\n{body}" if title else body).rstrip()
+        if rendered:
+            parts.append(rendered)
+    return "\n\n".join(parts).rstrip() + "\n"
 
 
 def _atomic(path: Path, value: Any) -> None:
@@ -243,15 +251,26 @@ def _public(project: dict[str, Any]) -> dict[str, Any]:
     return result
 
 class ProjectStore:
-    def __init__(self, state_dir: Path) -> None:
+    def __init__(self, state_dir: Path, *, tolerate_unreadable: bool = False) -> None:
         self.state_dir = state_dir.expanduser().resolve()
         self.path = self.state_dir / "creative-projects.json"
         self.lock_path = self.state_dir / "creative-projects.lock"
         self._thread_lock = _thread_lock(self.path)
-        with self._mutation_lock():
-            if not self.path.exists():
-                _atomic(self.path, {"schema_version": SCHEMA_VERSION, "revision": 1, "projects": []})
-            self._load()
+        self.boot_error: ProjectStoreError | None = None
+        try:
+            with self._mutation_lock():
+                if not self.path.exists():
+                    _atomic(self.path, {"schema_version": SCHEMA_VERSION, "revision": 1, "projects": []})
+                self._load()
+        except ProjectStoreError as exc:
+            if not tolerate_unreadable:
+                raise
+            self.boot_error = exc
+        except OSError as exc:
+            if not tolerate_unreadable:
+                raise
+            self.boot_error = ProjectStoreError("store_unavailable", "项目存储无法读取")
+            self.boot_error.__cause__ = exc
 
     @contextmanager
     def _mutation_lock(self) -> Iterator[None]:
@@ -282,6 +301,7 @@ class ProjectStore:
             if not isinstance(project, dict):
                 raise ProjectStoreError("store_schema_invalid", "项目存储格式无效")
             _normalize_project(project)
+        self.boot_error = None
         return data
 
     def _save(self, data: dict[str, Any], *, expected_store_revision: int) -> None:
@@ -452,6 +472,51 @@ class ProjectStore:
             self._touch(project, actor, "document_patched", {"document": document_name, "blocks": selected_block_ids, "version": doc["version"], "reason": reason})
         return _public(project)
 
+    def save_blocks(self, project_id: str, document_name: str, blocks: list[dict[str, Any]], *, base_version: int, consumed_upstream: dict[str, dict[str, Any]] | None = None, expected_revision: int | None = None, actor: str = "user", reason: str = "save_blocks") -> dict[str, Any]:
+        if document_name not in DOCUMENT_NAMES: raise ProjectStoreError("document_invalid", "文档类型无效")
+        if isinstance(base_version, bool) or not isinstance(base_version, int) or base_version < 1: raise ProjectStoreError("version_invalid", "base_version 必须是正整数")
+        if not isinstance(blocks, list): raise ProjectStoreError("blocks_invalid", "区块列表必须是数组")
+        with self._transaction() as data:
+            project = self._find(data, project_id); self._revision(project, expected_revision); doc = project["documents"][document_name]
+            if int(doc["version"]) != base_version: raise ProjectStoreError("version_conflict", "文档版本已变化，请重新读取后重试")
+            old_by_id = {b["id"]: b for b in doc["blocks"]}
+            normalized: list[dict[str, Any]] = []
+            seen_ids: set[str] = set()
+            for raw in blocks:
+                if not isinstance(raw, dict): raise ProjectStoreError("blocks_invalid", "区块格式无效")
+                block_id = raw.get("id")
+                if not isinstance(block_id, str) or not block_id or block_id in seen_ids: raise ProjectStoreError("blocks_invalid", "区块编号无效或重复")
+                seen_ids.add(block_id)
+                body = str(raw.get("body") if raw.get("body") is not None else "").strip()
+                if len(body) > 50_000: raise ProjectStoreError("block_too_large", "单个区块不能超过 50,000 字符")
+                old = old_by_id.get(block_id)
+                title = str(raw["title"]) if "title" in raw and raw["title"] is not None else (str(old.get("title") or "") if old is not None else "")
+                if old is not None and old.get("locked"):
+                    if body != str(old.get("body") or "").strip(): raise ProjectStoreError("block_locked", "区块已锁定：" + block_id)
+                    locked = True
+                else:
+                    locked = bool(raw.get("locked", False)) if old is None else bool(raw.get("locked", old.get("locked", False)))
+                entry: dict[str, Any] = {"id": block_id, "title": title, "body": body, "locked": locked}
+                if "link" in raw:
+                    if raw["link"] is not None:
+                        if not isinstance(raw["link"], dict):
+                            raise ProjectStoreError("blocks_invalid", "区块关联信息必须是对象")
+                        entry["link"] = copy.deepcopy(raw["link"])
+                elif old is not None and "link" in old:
+                    entry["link"] = copy.deepcopy(old["link"])
+                normalized.append(entry)
+            missing_locked = [b["id"] for b in doc["blocks"] if b.get("locked") and b["id"] not in seen_ids]
+            if missing_locked: raise ProjectStoreError("block_locked", "区块已锁定：" + "、".join(missing_locked))
+            self._consume_stale_inputs(project, document_name, consumed_upstream)
+            doc["blocks"] = normalized
+            doc["version"] += 1
+            doc["state"] = "draft"
+            doc["history"].append(_history(doc["version"], doc["blocks"], reason, actor))
+            _refresh_authority_bridge(document_name, doc)
+            self._invalidate(project, document_name)
+            self._touch(project, actor, "document_patched", {"document": document_name, "blocks": [b["id"] for b in normalized], "version": doc["version"], "reason": reason})
+        return _public(project)
+
     def set_block_lock(self, project_id: str, document_name: str, block_id: str, locked: bool, *, expected_revision: int | None = None, actor: str = "user") -> dict[str, Any]:
         if document_name not in DOCUMENT_NAMES: raise ProjectStoreError("document_invalid", "文档类型无效")
         with self._transaction() as data:
@@ -473,7 +538,23 @@ class ProjectStore:
             target = next((v for v in doc["history"] if int(v["version"]) == int(target_version)), None)
             if target is None: raise ProjectStoreError("version_not_found", "回滚目标版本不存在")
             self._consume_stale_inputs(project, document_name, consumed_upstream)
-            doc["blocks"] = copy.deepcopy(target["blocks"]); doc["version"] += 1; doc["state"] = "draft"; doc["history"].append(_history(doc["version"], doc["blocks"], f"rollback_from_v{target_version}", actor)); _refresh_authority_bridge(document_name, doc); self._invalidate(project, document_name)
+            current_blocks = doc["blocks"]
+            current_locked = {b["id"]: b for b in current_blocks if b.get("locked")}
+            restored: list[dict[str, Any]] = []
+            restored_ids: set[str] = set()
+            for raw in target["blocks"]:
+                bid = raw["id"]
+                restored_ids.add(bid)
+                if bid in current_locked:
+                    restored.append(copy.deepcopy(current_locked[bid]))
+                else:
+                    entry = copy.deepcopy(raw)
+                    entry["locked"] = False
+                    restored.append(entry)
+            for idx, block in enumerate(current_blocks):
+                if block.get("locked") and block["id"] not in restored_ids:
+                    restored.insert(min(idx, len(restored)), copy.deepcopy(block))
+            doc["blocks"] = restored; doc["version"] += 1; doc["state"] = "draft"; doc["history"].append(_history(doc["version"], doc["blocks"], f"rollback_from_v{target_version}", actor)); _refresh_authority_bridge(document_name, doc); self._invalidate(project, document_name)
             self._touch(project, actor, "document_rolled_back", {"document": document_name, "target_version": target_version, "new_version": doc["version"]})
         return _public(project)
 

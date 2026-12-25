@@ -1,4 +1,5 @@
 import {formatTime, request} from '/components.js';
+import {formatBytes} from '/ui/bytes.js';
 import {checkedTime, diagnosticGroups} from '/review-common.js';
 import {esc} from '/review-view.js';
 
@@ -11,29 +12,29 @@ const styles = `
 .desk-set .hd .ty-note,.desk-set .pp{color:var(--ink-3);margin-top:4px;display:block}
 .desk-set .setg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:stretch}
 .desk-set .setg li{position:relative;display:flex;border-radius:16px;background:var(--panel);box-shadow:var(--shadow-card);transition:box-shadow .15s}
-.desk-set .setg li>button:first-child{display:grid;grid-template-columns:38px minmax(0,1fr) 18px;gap:0 14px;align-items:center;align-content:center;width:100%;height:100%;min-height:112px;padding:18px 18px 18px 20px;border:0;background:none;border-radius:16px;text-align:left;color:inherit}
+.desk-set .setg li>button:first-child{display:grid;grid-template-columns:38px minmax(0,1fr) 18px;gap:0 14px;align-items:center;width:100%;height:100%;min-height:112px;padding:18px 18px 18px 20px;border:0;background:none;border-radius:16px;text-align:left;color:inherit}
 .desk-set .setg li.has-cta .sc1,.desk-set .setg li.has-cta .sc2{padding-right:84px}
 .desk-set .setg li.has-cta .sc3{grid-column:2 / 4}
-.desk-set .setg .ico{grid-row:1/4;align-self:start;display:grid;place-items:center;width:38px;height:38px;border-radius:var(--r-md);background:var(--ac-bg);color:var(--ac-soft)}
-.desk-set .setg .ico .ic{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.desk-set .setg .ico{grid-row:1/4;align-self:start;display:grid;place-items:center;width:38px;height:38px;border-radius:11px;background:var(--ac-bg);color:var(--ac-soft)}
+.desk-set .setg .ico .ic{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .desk-set .setg .warn{box-shadow:var(--shadow-card),inset 0 0 0 1px var(--warn-line)}
-.desk-set .setg .warn .ico{background:var(--warn-bg);color:var(--warn)}
-.desk-set .setg .warn .sc2{color:var(--warn)}
+.desk-set .setg .warn .ico{background:var(--warn-bg);color:var(--warn-ink)}
+.desk-set .setg .warn .sc2{color:var(--warn-ink)}
 .desk-set .sc1,.desk-set .sc2,.desk-set .sc3{grid-column:2;min-width:0}
 .desk-set .sc1,.desk-set .sc3{color:var(--ink-3)}
-.desk-set .sc2{margin:2px 0 3px;color:var(--ink)}
-.desk-set .go2{grid-column:3;grid-row:1/4;width:16px;height:16px;color:var(--ink-5);fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-.desk-set .setg li>.btn{position:absolute;right:16px;top:16px;min-height:32px;padding:5px 12px}
+.desk-set .sc2{margin:1px 0 3px;color:var(--ink)}
+.desk-set .go2{grid-column:3;grid-row:1/4;width:18px;height:18px;color:var(--ink-5);fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.desk-set .setg li>.btn{position:absolute;right:16px;top:16px;min-height:32px;padding:5px 11px}
 .desk-set .box{border-radius:16px;background:var(--panel);box-shadow:var(--shadow-card)}
 .desk-set .oneline{margin-top:14px;padding:18px 20px 22px}
 .desk-set .oneline>header{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:8px 16px;margin-bottom:14px}
 .desk-set .oneline>header .ty-note{margin-top:3px;color:var(--ink-3)}
-.desk-set .oneline>header .btn{margin-right:-8px;border:0;background:none;box-shadow:none;color:var(--ac-soft);min-height:32px;padding:4px 8px}
-.desk-set .oneline>header .btn .ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.desk-set .quote{display:flex;align-items:center;gap:12px;padding:8px 8px 8px 16px;border-radius:calc(var(--r-md) + 8px);background:var(--raise)}
+.desk-set .oneline>header .btn{position:relative;margin-right:-10px;border:1px solid transparent;background:none;box-shadow:none;color:var(--ac-soft);min-height:32px;padding:5px 11px}
+.desk-set .oneline>header .btn .ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.desk-set .quote{display:flex;align-items:center;gap:12px;padding:7px 8px 7px 16px;border-radius:12px;background:var(--raise)}
 .desk-set .quote p{flex:1;min-width:0;color:var(--ink);overflow-wrap:anywhere}
-.desk-set .quote .btn{flex:none;border-radius:var(--r-md);min-height:36px;padding:6px 14px}
-.desk-set .quote .btn .ic{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.desk-set .quote .btn{flex:none;border-radius:var(--r-md);min-height:38px;padding:7px 14px}
+.desk-set .quote .btn .ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .desk-set .skel{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 .desk-set .skel i{display:block;height:112px;border-radius:16px;background:var(--raise)}
 .desk-set .sheet-scrim{position:fixed;inset:0;z-index:35;background:color-mix(in srgb,var(--media-bg) 42%,transparent)}
@@ -45,16 +46,16 @@ const styles = `
 .desk-set .lines li{display:flex;align-items:center;flex-wrap:wrap;gap:10px 12px;padding:14px 24px;border-top:1px solid var(--rule)}
 .desk-set .lines li>div:not(.acts){flex:1 1 190px;min-width:0}
 .desk-set .lines li .ty-row-title{display:block;color:var(--ink)}
-.desk-set .lines li .ty-note{margin-top:2px;color:var(--ink-3)}
+.desk-set .lines li .ty-note:not(.btn){margin-top:2px;color:var(--ink-3)}
 .desk-set .lines .dot{width:7px;height:7px;border-radius:50%;background:var(--ink-4);flex:0 0 7px}
 .desk-set .lines .dot.ok{background:var(--ok)}
 .desk-set .lines .dot.warn{background:var(--warn)}
 .desk-set .lines .acts{display:flex;align-items:center;gap:8px;flex:none;flex-wrap:wrap}
-.desk-set .lines .btn.sm{min-height:32px;padding:5px 12px}
-.desk-set .tag{display:inline-flex;align-items:center;padding:3px 9px;border-radius:var(--r-pill);background:var(--raise);color:var(--ink-3);white-space:nowrap}
-.desk-set .tag.ac{background:var(--ac-bg);color:var(--ac-soft)}
-.desk-set .tag.ok{background:var(--ok-bg);color:var(--ok)}
-.desk-set .tag.warn{background:var(--warn-bg);color:var(--warn)}
+.desk-set .lines .btn.sm{position:relative;min-height:32px;padding:5px 11px}
+.desk-set .set-tag{display:inline-flex;align-items:center;padding:3px 9px;border-radius:var(--r-pill);background:var(--raise);color:var(--ink-3);white-space:nowrap}
+.desk-set .set-tag.ac{background:var(--ac-bg);color:var(--ac-soft)}
+.desk-set .set-tag.ok{background:var(--ok-bg);color:var(--ok)}
+.desk-set .set-tag.warn{background:var(--warn-bg);color:var(--warn)}
 .desk-set .step{display:flex;align-items:center;gap:4px;flex:none}
 .desk-set .step button{width:34px;height:34px;border:1px solid var(--rule);border-radius:var(--r-sm);background:var(--raise);color:var(--ink);text-align:center;padding:0;line-height:1}
 .desk-set .step output{min-width:38px;text-align:center;color:var(--ink);font-variant-numeric:tabular-nums}
@@ -71,6 +72,21 @@ const styles = `
 .desk-set .slot-host:empty{display:none}
 .desk-set .budget-note{padding:0 24px 12px;color:var(--warn)}
 .desk-set .budget-note.ok{color:var(--ok)}
+.desk-set .model-note{padding:0 24px 12px;color:var(--warn)}
+.desk-set .model-note.ok{color:var(--ok)}
+.desk-set .model-picker{padding:0 24px 16px}
+.desk-set .model-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start}
+.desk-set .model-col{display:flex;flex-direction:column;gap:8px;min-width:0}
+.desk-set .model-opt{display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;min-height:76px;padding:12px 14px;border:1px solid var(--rule-2);border-radius:var(--r-md);background:var(--panel);color:var(--ink);text-align:left;cursor:pointer}
+.desk-set .model-opt.is-active{border:2px solid var(--ac);background:var(--ac-bg);padding:11px 13px}
+.desk-set .model-opt:disabled{opacity:1;border:1px dashed var(--rule-2);background:var(--raise);color:var(--ink-2);cursor:not-allowed}
+.desk-set .model-opt-head{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%}
+.desk-set .model-opt-check{width:16px;height:16px;flex:none;color:var(--ac);fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.desk-set .model-opt-status{color:var(--ink-2)}
+.desk-set .model-opt:disabled .model-opt-status{color:var(--ink-3)}
+.desk-set .model-opt-help{margin:2px 0 0;color:var(--ink-3);line-height:1.45}
+.desk-set .model-recheck{width:100%;min-height:36px;border-radius:var(--r-md)}
+.desk-set .model-picker-foot{margin:12px 0 0;color:var(--ink-3)}
 .desk-set .set-stale{padding:0 24px 10px;color:var(--warn)}
 .desk-set .btn.bare{border:0;background:none;box-shadow:none}
 @media (hover:hover){
@@ -79,24 +95,38 @@ const styles = `
   .desk-set .oneline>header .btn:hover{color:var(--ac-hover)}
   .desk-set .sheet>header .bare:hover{background:var(--raise);color:var(--ink)}
   .desk-set .step button:hover:not(:disabled){border-color:var(--ac-2);background:var(--ac-bg)}
+  .desk-set .btn.pri:not(:disabled):hover{border-color:var(--ac-hover);background:var(--ac-hover);color:var(--on-ac)}
 }
 @media (max-width:1180px){
   .desk-set .setg,.desk-set .skel{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:860px){
+  .desk-set .hd{margin-bottom:16px}
   .desk-set .setg,.desk-set .skel{grid-template-columns:minmax(0,1fr);gap:10px}
   .desk-set .setg li>button:first-child{min-height:88px;padding:15px 16px}
   .desk-set .setg li.has-cta .sc1,.desk-set .setg li.has-cta .sc2{padding-right:92px}
-  .desk-set .setg li>.btn{min-height:40px;top:14px;right:14px;transform:none}
-  .desk-set .quote{flex-wrap:wrap;padding:12px}
+  .desk-set .setg li>.btn{min-height:32px;padding:5px 11px;top:16px;right:16px;transform:none}
+  .desk-set .setg li>.btn::after{content:"";position:absolute;inset:-6px -4px}
+  .desk-set .oneline>header .btn{min-height:32px;padding:5px 11px}
+  .desk-set .oneline>header .btn::after{content:"";position:absolute;inset:-6px -4px}
+  .desk-set .quote{flex-wrap:wrap;padding:13px 15px}
   .desk-set .quote p{flex:1 1 100%}
-  .desk-set .quote .btn{flex:1;min-height:40px}
+  .desk-set .quote .btn{position:relative;flex:1;min-height:38px}
+  .desk-set .quote .btn::after{content:"";position:absolute;inset:-3px 0}
   .desk-set .sheet{top:auto;left:0;width:100%;max-height:88vh;border-radius:20px 20px 0 0;padding-bottom:env(safe-area-inset-bottom)}
-  .desk-set .sheet>header{padding:20px 14px 12px 18px}
-  .desk-set .lines li{padding:14px 18px}
-  .desk-set .dx-filters{padding:0 18px 10px}
-  .desk-set .morer summary{padding:0 18px;min-height:44px}
-  .desk-set .lines .btn.sm,.desk-set .sheet>header .bare,.desk-set .dx-filters button,.desk-set .oneline>header .btn{min-height:40px}
+  .desk-set .sheet>header{padding:24px 16px 14px 24px}
+  .desk-set .sheet>header .bare{position:relative;min-width:36px;min-height:36px;padding:6px}
+  .desk-set .sheet>header .bare::after{content:"";position:absolute;inset:-4px}
+  .desk-set .lines li{padding:14px 24px}
+  .desk-set .model-picker{padding:0 24px 16px}
+  .desk-set .model-grid{grid-template-columns:minmax(0,1fr)}
+  .desk-set .model-note{padding:0 24px 12px}
+  .desk-set .model-recheck{min-height:40px}
+  .desk-set .dx-filters{padding:0 24px 10px}
+  .desk-set .morer summary{padding:0 24px;min-height:48px}
+  .desk-set .lines .btn.sm{min-height:32px;padding:5px 11px}
+  .desk-set .lines .btn.sm::after{content:"";position:absolute;inset:-6px -4px}
+  .desk-set .dx-filters button{min-height:36px}
   .desk-set .step button{width:40px;height:40px}
 }
 @media (prefers-reduced-motion:reduce){
@@ -156,6 +186,10 @@ function cleanCopy(raw, fallback = '') {
   text = text.replace(/\b(?:CONTENT_OS|OPENCLAW|OPENAI)_[A-Z0-9_]+\b/g, '本机配置');
   text = text.replace(/(?:\/[A-Za-z0-9._-]+){2,}/g, '本机目录');
   return text.replace(/\s+/g, ' ').trim() || fallback;
+}
+
+function formatShortBytes(value) {
+  return Number(value) > 0 ? formatBytes(value) : '';
 }
 
 function nowClock() {
@@ -226,7 +260,12 @@ function mountSettings(ctx) {
     settings: {data: null, error: null, lastSuccess: null},
     diagnostics: {data: null, error: null, lastSuccess: null},
     budget: {data: null, error: null, lastSuccess: null, preview: null, revision: null, saving: false, note: '', noteTone: ''},
+    activeModel: {data: null, options: [], error: null, lastSuccess: null, pickerOpen: false, saving: false, note: '', noteTone: ''},
     music: {data: null, error: null, lastSuccess: null},
+    agent: null,
+    agentReadFailed: false,
+    agents: {items: null, error: null},
+    secondCopy: {data: null, error: null, lastSuccess: null},
     openSheet: null,
     lastTrigger: null,
     doctorShowDetail: false,
@@ -323,15 +362,38 @@ function mountSettings(ctx) {
     }
 
     // 2. Places
-    const s = store.settings;
-    if (s.error && !s.data) {
+    const sc = store.secondCopy;
+    if (sc.error && !sc.data) {
       cards.push({id: 'places', name: '素材存放', headline: '状态没读到', note: '这一项没读到，别的设置照常能改', warn: true});
-    } else if (s.data) {
-      const locations = Array.isArray(s.data.archive?.locations) ? s.data.archive.locations : [];
+    } else if (sc.data) {
+      const locations = Array.isArray(sc.data.locations) ? sc.data.locations : [];
       if (!locations.length) {
-        cards.push({id: 'places', name: '素材存放', headline: '还没登记外接盘', note: '插上外接盘或添加一个位置，原片多留一份', warn: true});
+        cards.push({id: 'places', name: '素材存放', headline: '还没登记外接盘', note: '选一块外接盘或添加一个位置，原片多留一份', warn: true});
+      } else if (!sc.data.counted) {
+        cards.push({id: 'places', name: '素材存放', headline: '状态没读到', note: '没读到素材索引或归档记录', warn: true});
       } else {
-        cards.push({id: 'places', name: '素材存放', headline: `已登记 ${locations.length} 个位置`, note: '电脑和外接盘各一份，没插盘也能导入和剪', warn: false});
+        const missing = Number(sc.data.missingSecondCopyCount || 0);
+        const total = Number(sc.data.totalCount || 0);
+        const ac = sc.data.autoCopy;
+        const diskLabel = String(ac?.label || sc.data.primaryExternal?.label || locations[0]?.label || '').trim();
+        let note = '';
+        if (ac?.state === 'no_space' && diskLabel) {
+          const shortTxt = formatShortBytes(ac.shortBytes);
+          note = shortTxt ? `「${diskLabel}」放不下了，还差 ${shortTxt}` : `「${diskLabel}」放不下了`;
+        } else if (ac?.state === 'copying' && Number.isFinite(ac.done) && Number.isFinite(ac.total)) {
+          note = `正在存，${ac.done}/${ac.total}`;
+        } else if (missing > 0) {
+          note = (ac && ac.state !== 'no_disk' && diskLabel)
+            ? `插上外接盘「${diskLabel}」就自动存`
+            : '现在只在这台电脑上';
+        } else {
+          note = total > 0 ? `一共 ${total} 个，外接盘都有记录` : '已登记外接盘，还没有归档素材';
+        }
+        if (missing > 0) {
+          cards.push({id: 'places', name: '素材存放', headline: `${missing} 个还差一份`, note, warn: true});
+        } else {
+          cards.push({id: 'places', name: '素材存放', headline: '都存了第二份', note, warn: false});
+        }
       }
     } else {
       cards.push({id: 'places', name: '素材存放', headline: '读取中…', note: '正在看存放位置', warn: false});
@@ -360,19 +422,37 @@ function mountSettings(ctx) {
     }
 
     // 4. Desk
+    const s = store.settings;
     if (s.error && !s.data) {
       cards.push({id: 'desk', name: '策划台', headline: '状态没读到', note: '这一项没读到，别的设置照常能改', warn: true});
     } else if (s.data) {
       const upstream = s.data.upstream || {};
-      const connected = upstream.upstream_features_available === true;
-      const host = typeof upstream.destination === 'string' && upstream.destination.trim()
-        ? upstream.destination.trim() : '不影响这台电脑上的功能';
+      const agent = store.agent;
+      const hasAgent = !!agent && !store.agentReadFailed;
+      const connected = hasAgent
+        ? agent.online === true
+        : (store.agentReadFailed ? false : upstream.upstream_features_available === true);
+      const userPaused = hasAgent && connected && agent.running === false && agent.enabled !== true;
+      const notRunning = hasAgent && connected && agent.running === false && agent.enabled === true;
+      const rawDest = hasAgent && typeof agent.destination === 'string' && agent.destination.trim()
+        ? agent.destination.trim()
+        : (typeof upstream.destination === 'string' && upstream.destination.trim() ? upstream.destination.trim() : '');
+      const host = rawDest
+        ? (() => { try { return new URL(rawDest).host || rawDest; } catch { return rawDest; } })()
+        : '不影响这台电脑上的功能';
+      const headline = !connected
+        ? '没连上'
+        : notRunning
+        ? '后台没在跑'
+        : userPaused
+        ? '已连上，接稿停着'
+        : '已连上，在等新稿';
       cards.push({
         id: 'desk',
         name: '策划台',
-        headline: connected ? '已连上，在等新稿' : '没连上',
+        headline,
         note: connected ? host : '策划台连不上，这台电脑上的功能照常',
-        warn: !connected,
+        warn: !connected || userPaused || notRunning,
       });
     } else {
       cards.push({id: 'desk', name: '策划台', headline: '读取中…', note: '正在看连接状态', warn: false});
@@ -463,19 +543,19 @@ function mountSettings(ctx) {
         <li><i class="dot ${egressOk ? 'ok' : 'warn'}"></i>
           <div><b class="ty-row-title">${egressOk ? '下载组件已配好' : egressBad ? '下载组件状态没读到' : '还差一个下载组件'}</b>
           <small class="pp ty-note">${egressOk ? '粘贴分享链接后会自动收进音乐库' : '配好后自动检查一次，不影响剪辑'}</small></div>
-          <div class="acts">${egressOk ? '<span class="tag ty-label ok">已就绪</span>' : `<button class="btn ty-note sm" type="button" data-recheck-music ${store.offline ? 'disabled' : ''}>重新检查</button>`}</div>
+          <div class="acts">${egressOk ? '<span class="set-tag ty-label ok">已就绪</span>' : `<button class="btn ty-note sm" type="button" data-recheck-music ${store.offline ? 'disabled' : ''}>重新检查</button>`}</div>
         </li>
         <li><div><b class="ty-row-title">汽水音乐</b><small class="pp ty-note">不用登录</small></div>
-          <div class="acts"><span class="tag ty-label ${egressOk ? 'ok' : ''}">${egressOk ? '可用' : '配好后能用'}</span></div>
+          <div class="acts"><span class="set-tag ty-label ${egressOk ? 'ok' : ''}">${egressOk ? '可用' : '配好后能用'}</span></div>
         </li>
         <li><div><b class="ty-row-title">网易云音乐</b><small class="pp ty-note">不登录只能下免费歌曲</small></div>
-          <div class="acts"><span class="tag ty-label ${accountOk ? 'ok' : ''}">${accountOk ? '已登录' : '没登录'}</span></div>
+          <div class="acts"><span class="set-tag ty-label ${accountOk ? 'ok' : ''}">${accountOk ? '已登录' : '没登录'}</span></div>
         </li>
       </ul>
       <details class="morer"><summary class="ty-body">更多${ic('down')}</summary>
         <ul class="lines">
           <li><div><b class="ty-row-title">抖音</b><small class="pp ty-note">拿不到原声，请改用汽水音乐的链接</small></div>
-            <div class="acts"><span class="tag ty-label">暂不支持</span></div>
+            <div class="acts"><span class="set-tag ty-label">暂不支持</span></div>
           </li>
         </ul>
       </details>`;
@@ -486,6 +566,13 @@ function mountSettings(ctx) {
   function renderPlacesBody() {
     const host = root.querySelector('[data-places-body]');
     if (!host) return;
+    const slot = root.querySelector('[data-slot="places"]');
+    if (slot && (slot.childElementCount > 0 || slot.dataset.mounted === '1')) {
+      host.replaceChildren();
+      host.hidden = true;
+      return;
+    }
+    host.hidden = false;
     const s = store.settings;
     if (s.error && !s.data) {
       host.innerHTML = ctx.stateBlock(s.error.state === 'denied' ? 'denied' : 'error', {lastSuccess: s.lastSuccess});
@@ -537,13 +624,13 @@ function mountSettings(ctx) {
       };
       const chatcutActs = `<button class="btn ty-note sm" type="button" data-chatcut-probe ${store.offline ? 'disabled' : ''}>连一下</button>${chatcutState.can_connect ? ` <button class="btn ty-note sm" type="button" data-chatcut-confirm ${store.offline ? 'disabled' : ''}>确认连接</button>` : ''}`;
       body = `${stale}<ul class="lines">
-        ${rowHtml('内置剪辑', concat, concat?.status === 'ready' ? '<span class="tag ty-label ac">能用</span>' : `<button class="btn ty-note sm" type="button" data-doctor-refresh ${store.offline || store.checking ? 'disabled' : ''}>${store.checking ? '检查中…' : '重新检查'}</button>`)}
-        ${rowHtml('Kdenlive', kdenlive, kdenlive?.status === 'ready' ? '<span class="tag ty-label ok">能用</span>' : '')}
+        ${rowHtml('内置剪辑', concat, concat?.status === 'ready' ? '<span class="set-tag ty-label ac">能用</span>' : `<button class="btn ty-note sm" type="button" data-doctor-refresh ${store.offline || store.checking ? 'disabled' : ''}>${store.checking ? '检查中…' : '重新检查'}</button>`)}
+        ${rowHtml('Kdenlive', kdenlive, kdenlive?.status === 'ready' ? '<span class="set-tag ty-label ok">能用</span>' : '')}
       </ul>
       <details class="morer"><summary class="ty-body">更多${ic('down')}</summary>
         <ul class="lines">
           ${rowHtml('ChatCut', chatcut, chatcutActs)}
-          ${moreTools.map(c => rowHtml(c.id === 'jianying' ? '剪映' : c.id === 'edit_tool_openfilm' ? 'OpenFilm' : 'OpenChatCut', c, c.status === 'ready' ? '<span class="tag ty-label ok">能用</span>' : '')).join('')}
+          ${moreTools.map(c => rowHtml(c.id === 'jianying' ? '剪映' : c.id === 'edit_tool_openfilm' ? 'OpenFilm' : 'OpenChatCut', c, c.status === 'ready' ? '<span class="set-tag ty-label ok">能用</span>' : '')).join('')}
         </ul>
       </details>`;
     }
@@ -562,17 +649,75 @@ function mountSettings(ctx) {
       host.innerHTML = ctx.stateBlock('loading');
       return;
     }
-    const connected = s.data.upstream?.upstream_features_available === true;
+    const agent = store.agent;
+    const upstreamOk = s.data.upstream?.upstream_features_available === true;
     const stale = s.error ? `<p class="ty-note set-stale">没能重新读取${s.lastSuccess ? `，这是 ${esc(s.lastSuccess)} 读到的` : ''}</p>` : '';
+    let dotClass = 'warn';
+    let title = '暂时连不上';
+    let note = '这台电脑上的功能照常';
+    let acts = '';
+    if (agent && !store.agentReadFailed && agent.online === true) {
+      dotClass = 'ok';
+      title = '已连上';
+      note = '收稿和回传都通';
+      acts = `<button class="btn ty-note sm" type="button" data-open-cloud ${store.offline ? 'disabled' : ''}>打开策划台</button> <button class="btn ty-note sm" type="button" data-upstream-logout ${store.offline ? 'disabled' : ''}>解除</button>`;
+    } else if (agent && !store.agentReadFailed && !agent.destination) {
+      title = '还没连上';
+      note = '登录以后能打开策划台看稿；后台接稿要在下面配对';
+      acts = `<button class="btn ty-note sm" type="button" data-open-login ${store.offline ? 'disabled' : ''}>登录账号</button>`;
+    } else if (!agent && !store.agentReadFailed && !upstreamOk) {
+      title = '还没连上';
+      note = '登录以后能打开策划台看稿；后台接稿要在下面配对';
+      acts = `<button class="btn ty-note sm" type="button" data-open-login ${store.offline ? 'disabled' : ''}>登录账号</button>`;
+    } else {
+      acts = (agent?.destination || upstreamOk)
+        ? `<button class="btn ty-note sm" type="button" data-open-cloud ${store.offline ? 'disabled' : ''}>打开策划台</button> <button class="btn ty-note sm" type="button" data-upstream-logout ${store.offline ? 'disabled' : ''}>解除</button>`
+        : `<button class="btn ty-note sm" type="button" data-open-login ${store.offline ? 'disabled' : ''}>登录账号</button>`;
+    }
     host.innerHTML = `${stale}<ul class="lines">
-      <li><i class="dot ${connected ? 'ok' : 'warn'}"></i>
-        <div><b class="ty-row-title">${connected ? '已连上' : '还没连上'}</b>
-        <small class="pp ty-note">${connected ? '收稿和回传都通' : '不影响这台电脑上的任何功能'}</small></div>
-        <div class="acts">${connected
-          ? `<button class="btn ty-note sm" type="button" data-open-cloud ${store.offline ? 'disabled' : ''}>打开策划台</button> <button class="btn ty-note sm" type="button" data-upstream-logout ${store.offline ? 'disabled' : ''}>解除</button>`
-          : `<button class="btn ty-note pri sm" type="button" data-open-login ${store.offline ? 'disabled' : ''}>连接策划台</button>`}</div>
+      <li><i class="dot ${dotClass}"></i>
+        <div><b class="ty-row-title">${title}</b>
+        <small class="pp ty-note">${note}</small></div>
+        <div class="acts">${acts}</div>
       </li>
     </ul>`;
+  }
+
+  function renderActiveModelSection() {
+    const am = store.activeModel;
+    const current = am.data;
+    const modelNote = am.error && !current
+      ? '没读到当前选的模型，请稍后重试'
+      : current
+      ? `${current.label || 'Codex'}，刚测过能用`
+      : '正在读取当前模型…';
+    const noteHtml = am.note
+      ? `<p class="ty-note model-note${am.noteTone === 'ok' ? ' ok' : ''}" role="${am.noteTone === 'ok' ? 'status' : 'alert'}">${esc(am.note)}</p>`
+      : '';
+    const options = Array.isArray(am.options) ? am.options : [];
+    const checkSvg = '<svg class="model-opt-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+    const pickerHtml = am.pickerOpen ? `<div class="model-picker" data-model-picker>
+      ${am.error && !options.length
+        ? `<p class="ty-note" role="alert">没读到可用的模型，请点再查一次。</p><button class="btn ty-note sm model-recheck" type="button" data-recheck-model ${store.offline || am.saving ? 'disabled' : ''}>再查一次</button>`
+        : `<div class="model-grid">${options.map(opt => {
+          const active = current?.provider === opt.provider;
+          const disabled = store.offline || am.saving || !opt.available;
+          return `<div class="model-col">
+            <button class="model-opt${active ? ' is-active' : ''}" type="button" data-choose-model="${esc(opt.provider)}" ${disabled ? 'disabled' : ''} aria-pressed="${active ? 'true' : 'false'}">
+              <span class="model-opt-head"><b class="ty-row-title">${esc(opt.label)}</b>${active ? checkSvg : ''}</span>
+              <small class="ty-note model-opt-status">${esc(opt.statusText || (opt.available ? '这台电脑已登录' : '不可用'))}</small>
+            </button>
+            ${!opt.available && opt.help ? `<p class="ty-note model-opt-help">${esc(opt.help)}</p>` : ''}
+            ${!opt.available ? `<button class="btn ty-note sm model-recheck" type="button" data-recheck-model ${store.offline || am.saving ? 'disabled' : ''}>再查一次</button>` : ''}
+          </div>`;
+        }).join('')}</div>`}
+      <p class="ty-note model-picker-foot">都用你自己的额度，不另外扣钱</p>
+    </div>` : '';
+    return `${noteHtml}<ul class="lines">
+        <li><div><b class="ty-row-title">看图和写稿</b><small class="pp ty-note">${esc(modelNote)}</small></div>
+          <div class="acts"><button class="btn ty-note sm" type="button" data-toggle-model-picker aria-expanded="${am.pickerOpen ? 'true' : 'false'}" ${store.offline ? 'disabled' : ''}>${am.pickerOpen ? '收起' : '换一个'}</button></div>
+        </li>
+      </ul>${pickerHtml}`;
   }
 
   function renderModelSheet() {
@@ -580,20 +725,14 @@ function mountSettings(ctx) {
     if (el.hidden) return;
     const wasMoreOpen = el.querySelector('.morer')?.open || false;
     const b = store.budget;
-    const providers = store.settings.data?.model_providers || [];
+    const activeSection = renderActiveModelSection();
     let body = '';
     if (b.error && !b.preview && !b.data) {
-      body = ctx.stateBlock(b.error.state === 'denied' ? 'denied' : 'error', {lastSuccess: b.lastSuccess});
+      body = activeSection + ctx.stateBlock(b.error.state === 'denied' ? 'denied' : 'error', {lastSuccess: b.lastSuccess});
     } else if (!b.preview && !b.data) {
-      body = ctx.stateBlock('loading');
+      body = activeSection + ctx.stateBlock('loading');
     } else {
       const current = b.preview || b.data;
-      const modelNote = providers.length
-        ? providers.map(p => {
-          const label = providerLabel(p);
-          return p.model && p.model.toLowerCase() !== label.toLowerCase() ? `${label} · ${p.model}` : label;
-        }).join('，')
-        : '还没配置创意模型';
       const stepperRow = ([key, label]) => {
         const val = Number(current[key] ?? 0);
         return `<li><div><span class="ty-body">${esc(label)}</span></div>
@@ -609,12 +748,9 @@ function mountSettings(ctx) {
         ? `<p class="ty-note budget-note${b.noteTone === 'ok' ? ' ok' : ''}" role="${b.noteTone === 'ok' ? 'status' : 'alert'}">${esc(b.note)}</p>`
         : '';
       const stale = b.error ? `<p class="ty-note set-stale">没能重新读取${b.lastSuccess ? `，这是 ${esc(b.lastSuccess)} 读到的` : ''}</p>` : '';
-      body = `${stale}${noteHtml}<ul class="lines">
-        <li><div><b class="ty-row-title">看图和写稿</b><small class="pp ty-note">${esc(modelNote)}</small></div>
-          <div class="acts"><span class="tag ty-label ${providers.length ? 'ok' : ''}">${providers.length ? '已配置' : '未配置'}</span></div>
-        </li>
+      body = `${stale}${noteHtml}${activeSection}<ul class="lines">
         <li><div><b class="ty-row-title">自拍转文字</b><small class="pp ty-note">默认在线转写，声音会发出去</small></div>
-          <div class="acts"><span class="tag ty-label">在线</span></div>
+          <div class="acts"><span class="set-tag ty-label">在线</span></div>
         </li>
         ${primaryFields.map(stepperRow).join('')}
       </ul>
@@ -700,6 +836,21 @@ function mountSettings(ctx) {
     el.innerHTML = sheetHeader('诊断', d.data?.checked_at ? `${checkedTime(d.data.checked_at, new Date(), formatTime)} 检查过` : '还没检查过') + body;
   }
 
+  function renderAgentSummary() {
+    const btn = root.querySelector('[data-agent-summary]');
+    if (!btn) return;
+    const items = Array.isArray(store.agents.items) ? store.agents.items : [];
+    const active = items.filter(it => it && it.status === 'active' && typeof it.label === 'string' && it.label.trim());
+    let text = '查看 AI 助手';
+    if (active.length > 0) {
+      const labels = [...new Set(active.map(it => it.label.trim()))];
+      text = labels.length <= 2
+        ? `${labels.join('、')} 已连上`
+        : `${labels.slice(0, 2).join('、')} 等 ${labels.length} 个已连上`;
+    }
+    btn.innerHTML = `${esc(text)}${ic('chev')}`;
+  }
+
   function renderAgentBody() {
     const host = root.querySelector('[data-agent-body]');
     if (!host) return;
@@ -725,6 +876,7 @@ function mountSettings(ctx) {
 
   function renderAll() {
     renderCards();
+    renderAgentSummary();
     renderOpenSheet();
   }
 
@@ -735,8 +887,14 @@ function mountSettings(ctx) {
     for (const [key, el] of sheetEls) el.hidden = key !== name;
     scrim.hidden = false;
     renderOpenSheet();
-    const closeBtn = sheetEls.get(name).querySelector('[data-sheetshut]');
-    closeBtn?.focus({preventScroll: true});
+    const titleEl = sheetEls.get(name).querySelector('header h2');
+    if (titleEl) {
+      titleEl.tabIndex = -1;
+      titleEl.style.outline = 'none';
+      titleEl.focus({preventScroll: true});
+    } else {
+      sheetEls.get(name).querySelector('[data-sheetshut]')?.focus({preventScroll: true});
+    }
   }
 
   function closeSheet() {
@@ -762,6 +920,19 @@ function mountSettings(ctx) {
     }
   }
 
+  async function loadSecondCopy() {
+    try {
+      const res = await safeFetch('/api/settings/archive/second-copy');
+      if (!res || typeof res !== 'object') throw new Error('invalid');
+      store.secondCopy.data = res;
+      store.secondCopy.error = null;
+      store.secondCopy.lastSuccess = nowClock();
+    } catch (error) {
+      if (signal.aborted) return;
+      store.secondCopy.error = error;
+    }
+  }
+
   async function loadSettings() {
     try {
       const res = await safeFetch('/api/settings');
@@ -773,6 +944,22 @@ function mountSettings(ctx) {
       if (signal.aborted) return;
       store.settings.error = error;
     }
+  }
+
+  async function loadAgentsSummary() {
+    if (typeof ctx.run !== 'function') return;
+    try {
+      const res = await ctx.run('settings.device.agents', {}, {signal});
+      if (signal.aborted || disposed) return;
+      if (Array.isArray(res?.data?.items)) {
+        store.agents.items = res.data.items;
+        store.agents.error = null;
+      }
+    } catch (error) {
+      if (signal.aborted || disposed) return;
+      store.agents.error = error;
+    }
+    if (!disposed && !signal.aborted) renderAgentSummary();
   }
 
   async function loadMusic() {
@@ -801,6 +988,52 @@ function mountSettings(ctx) {
     } catch (error) {
       if (signal.aborted) return;
       store.budget.error = error;
+    }
+  }
+
+  async function loadActiveModel() {
+    try {
+      const res = await safeFetch('/api/settings/active-model');
+      if (!res?.activeModel || !Array.isArray(res.options)) throw new Error('invalid');
+      store.activeModel.data = res.activeModel;
+      store.activeModel.options = res.options;
+      store.activeModel.error = null;
+      store.activeModel.lastSuccess = nowClock();
+    } catch (error) {
+      if (signal.aborted) return;
+      store.activeModel.error = error;
+    }
+  }
+
+  async function chooseActiveModel(provider) {
+    if (store.offline || store.activeModel.saving) return;
+    store.activeModel.saving = true;
+    store.activeModel.note = '';
+    store.activeModel.noteTone = '';
+    renderModelSheet();
+    try {
+      const body = {provider};
+      if (Number.isInteger(store.activeModel.data?.revision)) {
+        body.expectedRevision = store.activeModel.data.revision;
+      }
+      const res = await safeFetch('/api/settings/active-model', {method: 'POST', body});
+      if (!res?.activeModel || !Array.isArray(res.options)) throw new Error('invalid');
+      store.activeModel.data = res.activeModel;
+      store.activeModel.options = res.options;
+      store.activeModel.error = null;
+      store.activeModel.lastSuccess = nowClock();
+      store.activeModel.note = '下一次看图就用它';
+      store.activeModel.noteTone = 'ok';
+      showToast('下一次看图就用它');
+    } catch (error) {
+      if (signal.aborted) return;
+      store.activeModel.note = error?.message || '没换成功，请稍后再试';
+      store.activeModel.noteTone = '';
+      showToast(store.activeModel.note, true);
+      await loadActiveModel();
+    } finally {
+      store.activeModel.saving = false;
+      if (!disposed) renderAll();
     }
   }
 
@@ -985,6 +1218,23 @@ function mountSettings(ctx) {
       queueBudgetAdjust(budgetBtn.dataset.budgetKey, Number(budgetBtn.dataset.budgetDelta));
       return;
     }
+    if (event.target.closest('[data-toggle-model-picker]')) {
+      store.activeModel.pickerOpen = !store.activeModel.pickerOpen;
+      if (store.activeModel.pickerOpen) {
+        loadActiveModel().then(renderModelSheet);
+      }
+      renderModelSheet();
+      return;
+    }
+    const chooseModelBtn = event.target.closest('[data-choose-model]');
+    if (chooseModelBtn) {
+      chooseActiveModel(chooseModelBtn.dataset.chooseModel);
+      return;
+    }
+    if (event.target.closest('[data-recheck-model]')) {
+      loadActiveModel().then(() => { renderModelSheet(); showToast('已重新检查登录状态'); });
+      return;
+    }
     if (event.target.closest('[data-doctor-refresh]')) {
       refreshDoctorAndPoll();
       return;
@@ -1012,9 +1262,9 @@ function mountSettings(ctx) {
     }
     if (event.target.closest('[data-state-action="retry"]')) {
       if (store.openSheet === 'music') loadMusic().then(renderAll);
-      else if (store.openSheet === 'model') loadBudget().then(renderAll);
+      else if (store.openSheet === 'model') Promise.allSettled([loadBudget(), loadActiveModel()]).then(renderAll);
       else if (store.openSheet === 'doctor' || store.openSheet === 'editor') loadDiagnostics(false).then(renderAll);
-      else loadSettings().then(renderAll);
+      else Promise.allSettled([loadSettings(), loadSecondCopy()]).then(renderAll);
       return;
     }
     if (event.target.closest('[data-recheck-music]')) {
@@ -1050,6 +1300,28 @@ function mountSettings(ctx) {
     }
   }, {signal});
 
+  document.addEventListener('studio:agent-updated', event => {
+    if (disposed || signal.aborted) return;
+    if (event.detail && typeof event.detail === 'object') {
+      store.agent = event.detail;
+      store.agentReadFailed = false;
+    } else {
+      store.agent = null;
+      store.agentReadFailed = true;
+    }
+    renderCards();
+    if (store.openSheet === 'desk') renderDeskBody();
+  }, {signal});
+
+  document.addEventListener('studio:agents-updated', event => {
+    if (disposed || signal.aborted) return;
+    if (Array.isArray(event.detail)) {
+      store.agents.items = event.detail;
+      store.agents.error = null;
+      renderAgentSummary();
+    }
+  }, {signal});
+
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && store.openSheet) {
       event.preventDefault();
@@ -1057,8 +1329,12 @@ function mountSettings(ctx) {
     }
   }, {signal});
 
+  root.addEventListener('places-updated', () => {
+    if (!disposed && !signal.aborted) loadSecondCopy().then(renderCards);
+  }, {signal});
+
   renderCards();
-  const ready = Promise.allSettled([loadSettings(), loadDiagnostics(false), loadBudget(), loadMusic()]).then(() => {
+  const ready = Promise.allSettled([loadSettings(), loadSecondCopy(), loadDiagnostics(false), loadBudget(), loadActiveModel(), loadMusic(), loadAgentsSummary()]).then(() => {
     store.loading = false;
     if (!disposed && !signal.aborted) renderAll();
   });
@@ -1068,12 +1344,15 @@ function mountSettings(ctx) {
     get data() {
       return {
         settings: store.settings.data,
+        secondCopy: store.secondCopy.data,
         diagnostics: store.diagnostics.data,
         budget: store.budget.data,
+        activeModel: store.activeModel.data,
         music: store.music.data,
+        agents: store.agents.items,
       };
     },
-    refresh: () => Promise.allSettled([loadSettings(), loadDiagnostics(false), loadBudget(), loadMusic()]).then(renderAll),
+    refresh: () => Promise.allSettled([loadSettings(), loadSecondCopy(), loadDiagnostics(false), loadBudget(), loadActiveModel(), loadMusic(), loadAgentsSummary()]).then(renderAll),
     openSheet,
     closeSheet,
   };

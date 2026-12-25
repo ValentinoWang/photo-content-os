@@ -34,6 +34,7 @@ if __package__ and "." in __package__:
     from ..constants import (
         PHOTO_PYTHON,
         ENTRYPOINTS,
+        VIDEO_SUFFIXES,
     )
 else:
     import sys as _sys
@@ -44,7 +45,10 @@ else:
     from constants import (
         PHOTO_PYTHON,
         ENTRYPOINTS,
+        VIDEO_SUFFIXES,
     )
+
+VIDEO_SOURCE_REQUIRED_ACTIONS = frozenset({"kdenlive", "editor"})
 
 # This fixed driver receives local arguments on stdin. It is never a cloud
 # command surface; the parent selects the allowlisted file before spawning it.
@@ -80,6 +84,22 @@ result = project_candidate(native=request['native'], descriptor=request['descrip
     original_hashes={Path(path): digest for path, digest in request['original_hashes'].items()},
     output_dir=Path(request['output_dir']), workspace=Path(request['workspace']))
 Path(request['result_path']).write_text(json.dumps(result, ensure_ascii=False, allow_nan=False))
+"""
+
+_DIRECT_CANDIDATE_DRIVER = """import json, sys
+from pathlib import Path
+request = json.load(sys.stdin)
+sys.path.insert(0, str(Path(request['scripts_root']).parent))
+sys.path.insert(0, request['scripts_root'])
+from atomic_write import atomic_write_text
+from video_tools.direct_candidate import project_direct_candidate
+direct = request['direct_deliver']
+result = project_direct_candidate(native=request['native'], descriptor=request['descriptor'],
+    source=Path(request['source']),
+    original_hashes={Path(path): digest for path, digest in request['original_hashes'].items()},
+    output_dir=Path(request['output_dir']), workspace=Path(request['workspace']),
+    kind=direct['kind'], cues=direct.get('cues'))
+atomic_write_text(Path(request['result_path']), json.dumps(result, ensure_ascii=False, allow_nan=False), encoding='utf-8')
 """
 
 
@@ -293,7 +313,99 @@ class PhotoNodeRegistry:
             raise ProductContractError('photo_shot_revision_rejected')
         return descriptor
 
-    def _candidate(self, binding, descriptor, root, workspace, before, native, output_root):
+    def _load_direct_deliver(self, output_root: Path, binding: dict[str, Any], full_descriptor: dict[str, Any]) -> dict[str, Any] | None:
+        """Load and verify <run>/direct-deliver.json; returns None when absent or for shot retries."""
+        if {'retryShotId', 'renderShotIds'} & full_descriptor.keys():
+            return None
+        manifest_path = output_root / 'direct-deliver.json'
+        try:
+            manifest_path.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise ProductContractError('photo_execution_failed') from exc
+        if manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size > 64_000:
+            raise ProductContractError('photo_execution_failed')
+        try:
+            data = json.loads(manifest_path.read_text(encoding='utf-8'))
+        except (OSError, UnicodeError, ValueError, TypeError) as exc:
+            raise ProductContractError('photo_execution_failed') from exc
+        if (
+            not isinstance(data, dict)
+            or type(data.get('schema')) is not int
+            or data.get('schema') != 1
+            or not isinstance(data.get('versionId'), str)
+            or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', data['versionId'])
+            or not isinstance(data.get('sha256'), str)
+            or not re.fullmatch(r'[0-9a-f]{64}', data['sha256'])
+            or data.get('kind') not in {'narrated', 'music', 'silent'}
+            or not isinstance(data.get('path'), str)
+        ):
+            raise ProductContractError('photo_execution_failed')
+        rel_parts = data['path'].split('/')
+        if (
+            data['path'].startswith('/')
+            or '\\' in data['path']
+            or len(rel_parts) != 2
+            or rel_parts[0] != 'direct-deliver'
+            or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', rel_parts[1])
+        ):
+            raise ProductContractError('photo_execution_failed')
+        if self.refine_context is not None:
+            from media_ops.media_project_selection import RefineRun
+
+            expected_run = RefineRun(self.refine_context(full_descriptor['identity']))
+            if (
+                expected_run.directory != output_root
+                or data.get('identity') != expected_run.identity
+                or data.get('handoffDigest') != expected_run.handoff_digest
+            ):
+                raise ProductContractError('photo_execution_failed')
+        else:
+            record_identity = data.get('identity')
+            matches_identity = (
+                record_identity == full_descriptor['identity']
+                or (isinstance(record_identity, dict) and record_identity.get('video_identity') == full_descriptor['identity'])
+            )
+            if not matches_identity or data.get('handoffDigest') != binding['handoff_digest']:
+                raise ProductContractError('photo_execution_failed')
+        deliver_root = (output_root / 'direct-deliver').resolve()
+        video_path = output_root / rel_parts[0] / rel_parts[1]
+        if video_path.is_symlink():
+            raise ProductContractError('photo_execution_failed')
+        resolved = video_path.resolve()
+        if not resolved.is_relative_to(deliver_root) or not resolved.is_file():
+            raise ProductContractError('photo_execution_failed')
+        if file_sha256(resolved) != data['sha256']:
+            raise ProductContractError('photo_execution_failed')
+        cues = data.get('cues')
+        if cues is not None and not isinstance(cues, list):
+            raise ProductContractError('photo_execution_failed')
+        return {'path': resolved, 'sha256': data['sha256'], 'kind': data['kind'], 'versionId': data['versionId'], 'cues': cues}
+
+    def _extract_audio_wav(self, video: Path, output_root: Path) -> Path:
+        """Extract embedded audio (including S06a's silent track) into a WAV for _candidate."""
+        output_root.mkdir(parents=True, exist_ok=True)
+        wav_path = output_root / 'direct-source.wav'
+        tmp_path = output_root / '.direct-source.tmp.wav'
+        tmp_path.unlink(missing_ok=True)
+        completed = subprocess.run(
+            [
+                'ffmpeg', '-nostdin', '-hide_banner', '-v', 'error', '-y',
+                '-i', str(video),
+                '-vn', '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le',
+                '-f', 'wav',
+                str(tmp_path),
+            ],
+            capture_output=True, text=True, timeout=300, check=False,
+        )
+        if completed.returncode != 0 or not tmp_path.is_file() or tmp_path.stat().st_size == 0:
+            tmp_path.unlink(missing_ok=True)
+            raise ProductContractError('photo_candidate_projection_missing')
+        tmp_path.replace(wav_path)
+        return wav_path
+
+    def _candidate(self, binding, descriptor, root, workspace, before, native, output_root, *, direct_deliver=None):
         if not isinstance(native, dict):
             raise ProductContractError("photo_candidate_projection_missing")
         if native.get("manifest"):
@@ -303,6 +415,8 @@ class PhotoNodeRegistry:
                 raise ProductContractError("photo_candidate_projection_missing")
         else:
             source = local_path(workspace, descriptor['mxHandoff']['tts_ref']) if descriptor['narration'] is not None else next((p for p in before if p.suffix.lower() == '.wav'), None)
+        if direct_deliver is not None and (source is None or direct_deliver.get('kind') != 'narrated'):
+            source = self._extract_audio_wav(Path(native['output']), output_root)
         if source is None:
             raise ProductContractError("photo_candidate_projection_missing")
         output_root.mkdir(parents=True, exist_ok=True)
@@ -312,8 +426,12 @@ class PhotoNodeRegistry:
                    'source': str(source), 'original_hashes': {str(path): digest for path, digest in before.items()},
                    'output_dir': str(output_root / 'return'), 'workspace': str(workspace),
                    'result_path': str(result_path)}
+        driver = _CANDIDATE_DRIVER
+        if direct_deliver is not None:
+            request['direct_deliver'] = {'kind': direct_deliver['kind'], 'cues': direct_deliver.get('cues')}
+            driver = _DIRECT_CANDIDATE_DRIVER
         environment = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
-        completed = subprocess.run([str(PHOTO_PYTHON), '-c', _CANDIDATE_DRIVER],
+        completed = subprocess.run([str(PHOTO_PYTHON), '-c', driver],
             input=json.dumps(request, ensure_ascii=False), cwd=root, env=environment,
             capture_output=True, text=True, timeout=1800, check=False)
         atomic_write_text(output_root / 'candidate.log', completed.stdout + completed.stderr, encoding='utf-8')
@@ -371,6 +489,11 @@ class PhotoNodeRegistry:
             if tts_path is not None and not tts_path.is_file():
                 raise ProductContractError("photo_binding_rejected")
             root = Path(binding["project_root"]).resolve()
+            has_video_ref = any(Path(ref).suffix.lower() in VIDEO_SUFFIXES for ref in binding["source_refs"])
+            needs_video_source = any(
+                isinstance(step, dict) and step.get("action") in VIDEO_SOURCE_REQUIRED_ACTIONS
+                for step in binding["steps"]
+            )
             sources = [local_path(root, ref) for ref in binding["source_refs"]]
             if full_descriptor['narration'] is not None:
                 sources.append(tts_path)
@@ -380,67 +503,91 @@ class PhotoNodeRegistry:
             if self._recover_opened_refine(output_root, workspace, descriptor, handoff, full_descriptor, before):
                 raise NodeExecutionError("photo_waiting_manual_refine")
             opened_for_refine = False
+            waiting_reason = None
             try:
-                native = None
-                for step in binding["steps"]:
-                    if (self.retry_shot_id is not None or full_descriptor.get('renderShotIds')) and step["action"] not in {'compose', 'teaching_clips', 'kdenlive', 'editor'}:
-                        continue
-                    returned = self._invoke(step, root=root, handoff=handoff, output_root=output_root, tts_path=tts_path)
-                    if step["action"] in {"kdenlive", "editor", "compose"}:
-                        native = returned
-                if native is not None and native.get('manifest') and (output_root / 'native-teaching_clips.json').is_file():
-                    teaching = json.loads((output_root / 'native-teaching_clips.json').read_text())
-                    native['shots'] = teaching['shots']
-                    native['shot_fps'] = teaching['clips'][0]['fps']
-                # Re-read the authority after execution, before projecting a result.
-                current = self._binding()
-                validate_video_handoff(handoff, current["identity"], expected_handoff_digest=current["handoff_digest"])
-                if before != {p: file_sha256(p) for p in sources} or self._descriptor(workspace, str(descriptor.relative_to(workspace)), handoff) != full_descriptor:
-                    raise ProductContractError("photo_execution_failed")
-                if (self.refine_context is not None and native and native.get('editor_backend') == 'concat'
-                        and not {'retryShotId', 'renderShotIds'} & full_descriptor.keys()):
-                    from media_ops.media_project_selection import RefineRun
-                    from edit_backends.registry import get_backend
-                    run = RefineRun(self.refine_context(full_descriptor["identity"]))
-                    project = Path(native["project_dir"])
-                    source = Path(native["source"])
-                    identity = full_descriptor["identity"]
-                    if (run.directory != output_root or source not in before or
-                            (native["project_id"], native["project_revision"]) !=
-                            (identity["photoProjectId"], identity["photoProjectRevision"]) or
-                            project.resolve() != output_root / "editor/concat-project" or not (project / "concat.json").is_file()):
+                direct_deliver = self._load_direct_deliver(output_root, binding, full_descriptor)
+                if direct_deliver is not None:
+                    native = {"status": "candidate", "output": str(direct_deliver["path"])}
+                    current = self._binding()
+                    validate_video_handoff(handoff, current["identity"], expected_handoff_digest=current["handoff_digest"])
+                    if (
+                        before != {p: file_sha256(p) for p in sources}
+                        or self._descriptor(workspace, str(descriptor.relative_to(workspace)), handoff) != full_descriptor
+                        or file_sha256(direct_deliver["path"]) != direct_deliver["sha256"]
+                    ):
                         raise ProductContractError("photo_execution_failed")
-                    with run.locked():
-                        # The project may have changed while we waited for the lock.
-                        self.refine_context(identity)
-                        state = run.read()
-                        if file_sha256(source) != before[source]:
+                    candidate = self._candidate(
+                        binding, full_descriptor, root, workspace, before, native, output_root,
+                        direct_deliver=direct_deliver,
+                    )
+                elif needs_video_source and not has_video_ref:
+                    # Without selected recordings, a direct handoff waits for Studio delivery
+                    # instead of building an empty edit project; non-direct handoffs reject cleanly.
+                    if full_descriptor.get("line") == "direct":
+                        waiting_reason = "等你在制作台做好交回来"
+                    else:
+                        raise ProductContractError("video_source_unavailable")
+                else:
+                    native = None
+                    for step in binding["steps"]:
+                        if (self.retry_shot_id is not None or full_descriptor.get('renderShotIds')) and step["action"] not in {'compose', 'teaching_clips', 'kdenlive', 'editor'}:
+                            continue
+                        returned = self._invoke(step, root=root, handoff=handoff, output_root=output_root, tts_path=tts_path)
+                        if step["action"] in {"kdenlive", "editor", "compose"}:
+                            native = returned
+                    if native is not None and native.get('manifest') and (output_root / 'native-teaching_clips.json').is_file():
+                        teaching = json.loads((output_root / 'native-teaching_clips.json').read_text())
+                        native['shots'] = teaching['shots']
+                        native['shot_fps'] = teaching['clips'][0]['fps']
+                    # Re-read the authority after execution, before projecting a result.
+                    current = self._binding()
+                    validate_video_handoff(handoff, current["identity"], expected_handoff_digest=current["handoff_digest"])
+                    if before != {p: file_sha256(p) for p in sources} or self._descriptor(workspace, str(descriptor.relative_to(workspace)), handoff) != full_descriptor:
+                        raise ProductContractError("photo_execution_failed")
+                    if (self.refine_context is not None and native and native.get('editor_backend') == 'concat'
+                            and not {'retryShotId', 'renderShotIds'} & full_descriptor.keys()):
+                        from media_ops.media_project_selection import RefineRun
+                        from edit_backends.registry import get_backend
+                        run = RefineRun(self.refine_context(full_descriptor["identity"]))
+                        project = Path(native["project_dir"])
+                        source = Path(native["source"])
+                        identity = full_descriptor["identity"]
+                        if (run.directory != output_root or source not in before or
+                                (native["project_id"], native["project_revision"]) !=
+                                (identity["photoProjectId"], identity["photoProjectRevision"]) or
+                                project.resolve() != output_root / "editor/concat-project" or not (project / "concat.json").is_file()):
                             raise ProductContractError("photo_execution_failed")
-                        if state is not None:
-                            if state["opened"].get("source_sha256") != "sha256:" + before[source]:
-                                raise ProductContractError("photo_execution_failed")
-                        else:
-                            backend = get_backend("concat")
-                            run._begin_open()
-                            try:
-                                try:
-                                    opened = backend.open_for_refine(project_dir=project)
-                                except Exception:
-                                    run._clear_open_intent()
-                                    raise
-                            finally:
-                                backend.close()
+                        with run.locked():
+                            # The project may have changed while we waited for the lock.
                             self.refine_context(identity)
+                            state = run.read()
                             if file_sha256(source) != before[source]:
                                 raise ProductContractError("photo_execution_failed")
-                            run.record_opened(project, opened, "sha256:" + before[source])
-                            run._clear_open_intent()
-                    opened_for_refine = True
-                else:
-                    candidate = self._candidate(binding, full_descriptor, root, workspace, before, native, output_root)
+                            if state is not None:
+                                if state["opened"].get("source_sha256") != "sha256:" + before[source]:
+                                    raise ProductContractError("photo_execution_failed")
+                            else:
+                                backend = get_backend("concat")
+                                run._begin_open()
+                                try:
+                                    try:
+                                        opened = backend.open_for_refine(project_dir=project)
+                                    except Exception:
+                                        run._clear_open_intent()
+                                        raise
+                                finally:
+                                    backend.close()
+                                self.refine_context(identity)
+                                if file_sha256(source) != before[source]:
+                                    raise ProductContractError("photo_execution_failed")
+                                run.record_opened(project, opened, "sha256:" + before[source])
+                                run._clear_open_intent()
+                        opened_for_refine = True
+                    else:
+                        candidate = self._candidate(binding, full_descriptor, root, workspace, before, native, output_root)
             except Exception as exc:
                 code = getattr(exc, "code", "photo_execution_failed")
-                if code not in {"photo_entrypoint_unavailable", "photo_binding_rejected", "photo_live_required", "photo_candidate_projection_missing"}:
+                if code not in {"photo_entrypoint_unavailable", "photo_binding_rejected", "photo_live_required", "photo_candidate_projection_missing", "video_source_unavailable"}:
                     code = "photo_execution_failed"
                 candidate = {"identity": handoff["identity"], "handoff_digest": handoff["handoff_digest"], "status": "failed", "description": None, "checks": [], "subtitles": "", "preview": None, "failure_code": code}
                 from video_tools.video_candidate import failed_shot_progress
@@ -453,6 +600,9 @@ class PhotoNodeRegistry:
                             facts = failed_shot_progress(failed, full_descriptor, json.loads(manifest_path.read_text())['fps'],
                                 **({'output_dir': output_root, 'workspace': workspace} if action == 'compose' else {}))
                             candidate.update(progress={'shotProgress': facts['shotProgress']}, failedShotId=facts['failedShotId'])
+            if waiting_reason is not None:
+                from media_ops.first_cut_gate import FirstCutPending
+                raise FirstCutPending(waiting_reason)
             if opened_for_refine:
                 raise NodeExecutionError("photo_waiting_manual_refine")
             # This is a local artifact in the existing durable runtime. A failure

@@ -75,6 +75,32 @@ class DesktopOpenApiRouteSyncTests(unittest.TestCase):
         self.assertEqual(desk.dispatch(None, "asks.list", {"limit": "3"})[0], 400)
         self.assertEqual(desk.dispatch(None, "unregistered", {})[0], 404)
 
+    def test_equal_schemas_are_checked_once_and_bad_ones_every_time(self) -> None:
+        from unittest.mock import patch
+
+        from jsonschema import Draft202012Validator
+        from jsonschema.exceptions import SchemaError
+        from studio.desk import registry as desk_registry
+
+        shape = {"type": "object", "required": ["ok"], "title": "只在这条测试里出现的样子"}
+
+        def spec(op: str, parameters: dict) -> dict:
+            return {"op": op, "parameters": parameters, "authorization": "browser", "cost": False,
+                    "stoppable": False, "resumable": False, "responses": {"200": dict(shape), "404": dict(shape)}}
+
+        desk = desk_registry.Registry()
+        with patch.object(Draft202012Validator, "check_schema", wraps=Draft202012Validator.check_schema) as check:
+            for number in range(20):
+                desk.register("base", spec(f"start.op{number}", dict(shape)), lambda *_: (200, {"ok": True}))
+        self.assertEqual(desk.operation_count(), 20)
+        self.assertEqual(check.call_count, 1)
+
+        bad = {"type": "no-such-type", "title": "写错的格式"}
+        for attempt in range(2):
+            with self.assertRaises(SchemaError, msg=f"第 {attempt + 1} 次"):
+                desk.register("base", spec("start.bad", bad), lambda *_: (200, {"ok": True}))
+        self.assertEqual(desk.operation_count(), 20)
+
 
 if __name__ == "__main__":
     unittest.main()

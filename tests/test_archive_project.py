@@ -282,10 +282,17 @@ class ArchiveBatchTests(unittest.TestCase):
             ab.archive_batch(plan_id=plan_id, batch_revision=2, members=[], app=self.app, target_root=self.ext_volume)
         self.assertEqual((ctx.exception.status, ctx.exception.code), (422, "empty_batch"))
 
-        # Missing member
+        # Missing member (subset of plan is now valid for album-by-album archiving)
+        sub_res = ab.archive_batch(plan_id=plan_id, batch_revision=2, members=["a1"], app=self.app, target_root=self.ext_volume)
+        self.assertEqual(len(sub_res["verified"]), 1)
+
+        # Unknown member not in plan
         with self.assertRaises(ab.ArchiveBatchError) as ctx:
-            ab.archive_batch(plan_id=plan_id, batch_revision=2, members=["a1"], app=self.app, target_root=self.ext_volume)
+            ab.archive_batch(plan_id=plan_id, batch_revision=2, members=["a1", "not-in-plan"], app=self.app, target_root=self.ext_volume)
         self.assertEqual((ctx.exception.status, ctx.exception.code), (409, "member_mismatch"))
+
+        # Undo subset so subsequent assertions see clean state
+        ab.undo_archive_batch(sub_res["receiptId"], app=self.app, key="undo-subset-test")
 
         # Extra / duplicate member
         with self.assertRaises(ab.ArchiveBatchError) as ctx:
@@ -303,8 +310,11 @@ class ArchiveBatchTests(unittest.TestCase):
             ab.archive_batch(plan_id=del_plan, batch_revision=3, members=del_members, app=self.app, target_root=self.ext_volume)
         self.assertEqual((ctx.exception.status, ctx.exception.code), (422, "empty_batch"))
 
-        self.assertFalse((self.ext_volume / ab.ARCHIVE_ROOT_DIRNAME).exists())
-        self.assertFalse(self.index_path.exists())
+        arch_root = self.ext_volume / ab.ARCHIVE_ROOT_DIRNAME
+        remaining_files = [p for p in arch_root.rglob("*") if p.is_file()] if arch_root.exists() else []
+        self.assertEqual(remaining_files, [])
+        if self.index_path.exists():
+            self.assertEqual(json.loads(self.index_path.read_text(encoding="utf-8"))["assets"], [])
 
     def test_corrupted_readback_and_no_space_leave_no_half_files(self):
         plan_id, members, _ = self._seed_batch([{"asset_id": "c1"}, {"asset_id": "c2"}])

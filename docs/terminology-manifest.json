@@ -15,6 +15,13 @@
       "request": "2026-10-21-R225-photo-material-management-discussion",
       "what": "副本的登记方式是「添加一个目录」，云盘（含百度网盘）同步文件夹也算。",
       "quote": "有副本 等级副本位置 进行增加目录即可 也考虑百度网盘等"
+    },
+    {
+      "date": "2026-12-25",
+      "by": "第五层代码对齐",
+      "request": "pdesk-solid/F14",
+      "what": "归档、起名、三档、自动存第二份、归档后改名、修好放回、清理两类口径，统一以第五层代码为准（台北时间）。",
+      "quote": "原片统一归档、名字按「日期_地点或活动_画面_序号」、标签另存；第二份自动存在外接盘、没插标「还差一份」；发布满一个月只提醒清作品副本。"
     }
   ],
   "status_values": {
@@ -29,9 +36,19 @@
       "definition": "整套素材的根目录。里面放整理台、项目、素材库等目录。",
       "layer": "L1",
       "path": "$LOCAL_MEDIA_ROOT（默认 ~/Desktop/照片筛选）",
-      "ui_entry": ["设置与诊断 › 存放位置 › 素材文件夹"],
-      "code_names": ["LOCAL_MEDIA_ROOT", "local_media_root()"],
-      "aliases_to_retire": ["素材根", "本地素材根", "L1 本地素材根", "制度工具根"]
+      "ui_entry": [
+        "设置与诊断 › 存放位置 › 素材文件夹"
+      ],
+      "code_names": [
+        "LOCAL_MEDIA_ROOT",
+        "local_media_root()"
+      ],
+      "aliases_to_retire": [
+        "素材根",
+        "本地素材根",
+        "L1 本地素材根",
+        "制度工具根"
+      ]
     },
     {
       "id": "project",
@@ -41,10 +58,19 @@
       "layer": "L2",
       "path": "projects/<项目>",
       "example": "2026年重回兰州大学内容创作",
-      "ui_entry": ["左侧导航 › 项目"],
-      "code_names": ["catalog.groups", "group_id", "group_title"],
+      "ui_entry": [
+        "左侧导航 › 项目"
+      ],
+      "code_names": [
+        "catalog.groups",
+        "group_id",
+        "group_title"
+      ],
       "code_note": "代码里 group 才是界面的「项目」；接口 /api/projects/{projectId} 里的 project 指的是作品，不是这一层。",
-      "aliases_to_retire": ["主题集合", "L2 主题集合"]
+      "aliases_to_retire": [
+        "主题集合",
+        "L2 主题集合"
+      ]
     },
     {
       "id": "piece",
@@ -54,10 +80,24 @@
       "layer": "L3",
       "path": "projects/<项目>/<作品>",
       "example": "兰州大学 · 奔赴与校运会",
-      "ui_entry": ["项目 › 作品卡", "工作台 › 最近的作品"],
-      "code_names": ["catalog.pieces", "piece", "workspace_key", "接口里的 projectId"],
+      "ui_entry": [
+        "项目 › 作品卡",
+        "工作台 › 最近的作品"
+      ],
+      "code_names": [
+        "catalog.pieces",
+        "piece",
+        "workspace_key",
+        "接口里的 projectId"
+      ],
       "code_note": "代码和接口沿用 project 指这一层（studio/media_review.py 的 piece(project)），不改标识符，只改给人看的文字。",
-      "aliases_to_retire": ["项目根", "正式项目", "L3 项目根", "具体项目", "单个项目"]
+      "aliases_to_retire": [
+        "项目根",
+        "正式项目",
+        "L3 项目根",
+        "具体项目",
+        "单个项目"
+      ]
     },
     {
       "id": "scene",
@@ -66,25 +106,43 @@
       "definition": "作品里按叙事场景分的素材文件夹，例如「起跑与冲线」「领奖台」。",
       "layer": "L4",
       "path": "<作品>/<场景>",
-      "ui_entry": ["作品 › 按素材剪 vlog › 挑镜头（按场景分组）"],
-      "code_names": ["scene"],
-      "aliases_to_retire": ["L3 内容目录", "L3 主题目录", "L4 内容目录", "内容目录"]
+      "ui_entry": [
+        "作品 › 按素材剪 vlog › 挑镜头（按场景分组）"
+      ],
+      "code_names": [
+        "scene"
+      ],
+      "aliases_to_retire": [
+        "L3 内容目录",
+        "L3 主题目录",
+        "L4 内容目录",
+        "内容目录"
+      ]
     },
     {
       "id": "material",
       "canonical": "素材",
       "status": "proposed",
-      "definition": "作品用到的照片、视频、实况照片、全景原片和录屏。原件只有一份，留在作品里。",
-      "path": "<作品>/<场景>/<文件>",
-      "ui_entry": ["作品 › 按素材剪 vlog › 挑镜头"],
-      "aliases_to_retire": ["项目 L3 源文件", "L3 源文件", "L3 根部素材"]
+      "definition": "作品用到的照片、视频、实况照片、全景原片和录屏。原片统一放进「素材归档」，名字按「日期_地点或活动_画面_序号」排，状态和待修原因另存标签；作品里的文件是按需要放进去的副本。",
+      "path": "素材归档/<年份>/<日期>_<地点或活动>/<日期>_<地点或活动>_<画面>_<序号>.<扩展名>",
+      "ui_entry": [
+        "作品 › 按素材剪 vlog › 挑镜头"
+      ],
+      "aliases_to_retire": [
+        "项目 L3 源文件",
+        "L3 源文件",
+        "L3 根部素材"
+      ]
     },
     {
       "id": "tidy",
       "canonical": "整理",
       "status": "proposed",
       "definition": "从拍完到能剪、能找、能复用、能放心移出 Mac 的一串动作：分批、定去处、分场景、去重、合并补充素材、精选、登记复用、归档。",
-      "ui_entry": ["左侧导航 › 整理台（跨作品）", "作品 › 素材整理（单件作品，设计稿）"]
+      "ui_entry": [
+        "左侧导航 › 整理台（跨作品）",
+        "作品 › 素材整理（单件作品，设计稿）"
+      ]
     },
     {
       "id": "inbox",
@@ -92,8 +150,13 @@
       "status": "proposed",
       "definition": "新素材按一次事件分批、定去处的地方；也汇总各作品要你看一眼的事和可以复用的候选（设计稿提议）。",
       "path": "inbox",
-      "ui_entry": ["左侧导航 › 整理台"],
-      "aliases_to_retire": ["Inbox", "新素材入口"]
+      "ui_entry": [
+        "左侧导航 › 整理台"
+      ],
+      "aliases_to_retire": [
+        "Inbox",
+        "新素材入口"
+      ]
     },
     {
       "id": "additions",
@@ -101,17 +164,27 @@
       "status": "proposed",
       "definition": "作品开始后又找到的素材。原始格式的自动进待处理，其余由 AI 建议放哪个场景，你确认后合并。",
       "path": "<作品>/additions",
-      "ui_entry": ["作品 › 素材整理 › 补充素材（设计稿）"],
-      "aliases_to_retire": ["additions", "二次筛选增量入口"]
+      "ui_entry": [
+        "作品 › 素材整理 › 补充素材（设计稿）"
+      ],
+      "aliases_to_retire": [
+        "additions",
+        "二次筛选增量入口"
+      ]
     },
     {
       "id": "pending",
       "canonical": "待处理",
       "status": "proposed",
-      "definition": "知道放哪个场景，但还要防抖、转码、修复或补齐的素材。每条必须写原因。",
+      "definition": "知道放哪个场景，但还要防抖、转码、修复或补齐的素材。状态和原因另存标签与说明，不写进文件名。",
       "path": "<作品>/<场景>/raw-pending",
-      "ui_entry": ["作品 › 素材整理 › 待处理（设计稿）"],
-      "aliases_to_retire": ["raw-pending", "L4/raw-pending"]
+      "ui_entry": [
+        "作品 › 素材整理 › 待处理（设计稿）"
+      ],
+      "aliases_to_retire": [
+        "raw-pending",
+        "L4/raw-pending"
+      ]
     },
     {
       "id": "raw_keep",
@@ -119,8 +192,13 @@
       "status": "proposed",
       "definition": "全景原片、Log、Raw、实况照片半组、连拍里近重复但想留的整组。不进手机、不进素材库。",
       "path": "<作品>/raw-vault",
-      "ui_entry": ["作品 › 素材整理 › 连拍与相似（整组保留的，设计稿）"],
-      "aliases_to_retire": ["raw-vault", "RawVault"]
+      "ui_entry": [
+        "作品 › 素材整理 › 连拍与相似（整组保留的，设计稿）"
+      ],
+      "aliases_to_retire": [
+        "raw-vault",
+        "RawVault"
+      ]
     },
     {
       "id": "selected",
@@ -128,8 +206,15 @@
       "status": "proposed",
       "definition": "从原件复制出来、要进 iCloud 照片的副本，按用途分：代表、封面候选、纪念、手机常用、实况组、成片高光、待确认。",
       "path": "<作品>/icloud-selected/<用途>",
-      "ui_entry": ["作品 › 素材整理 › 用途 › 手机精选（设计稿）"],
-      "aliases_to_retire": ["80 精选副本", "80", "80_To_iCloudPhotos_精选入库", "iCloudReady 精选"]
+      "ui_entry": [
+        "作品 › 素材整理 › 用途 › 手机精选（设计稿）"
+      ],
+      "aliases_to_retire": [
+        "80 精选副本",
+        "80",
+        "80_To_iCloudPhotos_精选入库",
+        "iCloudReady 精选"
+      ]
     },
     {
       "id": "output",
@@ -137,8 +222,15 @@
       "status": "proposed",
       "definition": "作品的 v1、v2 和最终发布的 Final。",
       "path": "<作品>/output",
-      "ui_entry": ["作品页右上 › 看已出的成片", "作品卡 › 看成片"],
-      "aliases_to_retire": ["91", "91_Output", "output/Final"]
+      "ui_entry": [
+        "作品页右上 › 看已出的成片",
+        "作品卡 › 看成片"
+      ],
+      "aliases_to_retire": [
+        "91",
+        "91_Output",
+        "output/Final"
+      ]
     },
     {
       "id": "library",
@@ -146,9 +238,21 @@
       "status": "proposed",
       "definition": "跨作品复用的地方。默认只登记一张卡片，原件留在作品里；加工好的通用成品才另存一份。",
       "path": "library",
-      "ui_entry": ["左侧导航 › 素材库", "作品 › 挑镜头 › 收进素材库"],
-      "code_names": ["register_reusable_asset.py", "asset_library_index.py", "/api/assets"],
-      "aliases_to_retire": ["资产库", "Asset Library", "跨项目资产库", "跨项目复用索引"]
+      "ui_entry": [
+        "左侧导航 › 素材库",
+        "作品 › 挑镜头 › 收进素材库"
+      ],
+      "code_names": [
+        "register_reusable_asset.py",
+        "asset_library_index.py",
+        "/api/assets"
+      ],
+      "aliases_to_retire": [
+        "资产库",
+        "Asset Library",
+        "跨项目资产库",
+        "跨项目复用索引"
+      ]
     },
     {
       "id": "music_library",
@@ -156,16 +260,29 @@
       "status": "proposed",
       "definition": "配乐用的歌：粘贴汽水音乐、网易云音乐链接下载的单曲，或从本机、网易云客户端下载目录导入的文件。同一首只存一份；平台歌曲只用来试听和定卡点，发布前要确认版权。",
       "path": "library/music/<每首一个文件夹>",
-      "ui_entry": ["左侧导航 › 音乐库", "作品 › 第 3 步配乐卡点（下一阶段）"]
+      "ui_entry": [
+        "左侧导航 › 音乐库",
+        "作品 › 第 3 步配乐卡点（下一阶段）"
+      ]
     },
     {
       "id": "copy_location",
       "canonical": "副本位置",
       "status": "decided",
-      "definition": "你添加的一个能读写的目录：移动硬盘、NAS，或阿里云盘、百度网盘、iCloud 云盘的同步文件夹。作品的完整包拷进去后读回来核对。",
-      "ui_entry": ["设置与诊断 › 存放位置 › 副本位置（设计稿）", "作品 › 保存与归档（设计稿）"],
-      "code_names": ["studio/settings/archive_location_config.py 的 location"],
-      "aliases_to_retire": ["物理位置", "归档位置", "归档去处", "登记位置"]
+      "definition": "你登记的能读写的外接盘或同步目录，用来存独立第二份；不能和电脑素材文件夹放在同一块盘上。自动存第二份已经接上：插上外接盘就自己存，逐个读回来比对指纹，放不下会写还差多少。归档时外接盘没插也照样归档到电脑，并标「还差一份」。",
+      "ui_entry": [
+        "设置与诊断 › 存放位置 › 副本位置（设计稿）",
+        "作品 › 保存与归档（设计稿）"
+      ],
+      "code_names": [
+        "studio/settings/archive_location_config.py 的 location"
+      ],
+      "aliases_to_retire": [
+        "物理位置",
+        "归档位置",
+        "归档去处",
+        "登记位置"
+      ]
     },
     {
       "id": "archive_stage",
@@ -174,13 +291,107 @@
       "definition": "每件作品自己的阶段，不是整批素材的状态。",
       "belongs_to": "piece",
       "values": {
-        "使用中": "正在剪或刚出片，素材都在这台 Mac 上（原文档：活动期）",
-        "发布后保留": "成片已发布，素材还在 Mac 上，云盘里有一份副本（原文档：发布冷却期）",
-        "已冷归档": "原始素材已移出 Mac，云盘和硬盘各有一份（原文档：冷归档期）"
+        "使用中": "正在剪或刚出片，作品副本和归档都在这台电脑上（原文档：活动期）。",
+        "发布后保留": "成片已发布；发布满一个月只提醒先清作品里的副本，归档原片还在，随时能放回（原文档：发布冷却期）。",
+        "已冷归档": "电脑上的归档原片只有满足两件事才会移进 30 天可恢复删除区：另外两块独立盘有新鲜核对副本，且两个不同剪辑软件通过重开演练（原文档：冷归档期）。"
       },
-      "ui_entry": ["作品 › 保存与归档（设计稿）", "项目 › 使用中 / 已冷归档 筛选（设计稿）"],
-      "code_names": ["studio/settings/archive_location_config.py 的全局 lifecycle（要改成按作品记）"],
-      "aliases_to_retire": ["归档生命周期", "素材已归档（指有素材时）"]
+      "ui_entry": [
+        "作品 › 保存与归档（设计稿）",
+        "项目 › 使用中 / 已冷归档 筛选（设计稿）"
+      ],
+      "code_names": [
+        "studio/settings/archive_location_config.py 的全局 lifecycle（要改成按作品记）"
+      ],
+      "aliases_to_retire": [
+        "归档生命周期",
+        "素材已归档（指有素材时）"
+      ]
+    },
+    {
+      "id": "archive_library",
+      "canonical": "素材归档",
+      "status": "decided",
+      "definition": "原片统一归档的地方，路径为「素材归档/<年份>/<日期>_<地点或活动>/」，文件名格式为「日期_地点或活动_画面_序号」，状态和待修原因另存标签。素材和归档在同一块盘上时走克隆，几乎不多占一份空间。归档后还能批量改名、改回原名、撤回，或认出在访达里改过名的文件；同一组（实况、RAW 和 JPG）一起改，外接盘没插等插上再改。",
+      "path": "素材归档/<年份>/<日期>_<地点或活动>/",
+      "code_names": [
+        "scripts/intake/archive_batch.py",
+        "scripts/media_ops/rename_media_file.py",
+        "scripts/media_ops/archive_rename.py",
+        "scripts/intake/archive_replica.py",
+        "scripts/intake/clone_copy.py"
+      ]
+    },
+    {
+      "id": "footage_tiers",
+      "canonical": "三档",
+      "status": "decided",
+      "definition": "素材筛选分成「特别好」「可能有用」「建议删」三档。废的点一次确认才删：电脑素材文件夹里的移进 30 天可恢复删除区；相机卡和外接盘上的不删原卡，只记可撤回的「不拷进来」。iCloud 占位文件直接拒收，不读不归档。",
+      "code_names": [
+        "scripts/intake/footage_tiers.py"
+      ]
+    },
+    {
+      "id": "work_copy",
+      "canonical": "作品副本",
+      "status": "decided",
+      "definition": "清理分两种，别写混：作品里的副本「移走」前会重核归档副本指纹，移走后归档原片还在，随时能放回原位；归档在电脑上的那份要清掉，必须另两块独立盘核对且两个不同剪辑软件通过重开演练。修好的放回来另存成一份（后缀「_已修」），原片不动，换上后能撤回。",
+      "code_names": [
+        "scripts/intake/work_copies.py",
+        "scripts/intake/archive_eviction.py",
+        "scripts/media_ops/processing_history.py"
+      ]
+    }
+  ],
+  "retired_claims": [
+    {
+      "phrase": "原始文件不改名",
+      "reason": "原片现在统一按「日期_地点或活动_画面_序号」归档，归档后还能批量改名、改回原名、撤回。",
+      "replacement": "原片统一归档，名字「日期_地点或活动_画面_序号」，同组不拆散。"
+    },
+    {
+      "phrase": "原始文件尽量保持原名",
+      "reason": "同上，已改为统一归档命名规则。",
+      "replacement": "原片统一归档，名字「日期_地点或活动_画面_序号」，归档后可改回原名。"
+    },
+    {
+      "phrase": "原始文件不随便改名",
+      "reason": "同上，已改为统一归档命名规则。",
+      "replacement": "原片统一归档，名字「日期_地点或活动_画面_序号」，归档后可改回原名。"
+    },
+    {
+      "phrase": "把状态写进文件名",
+      "reason": "处理状态与待修原因不再塞进文件名，统一另存标签和说明。",
+      "replacement": "状态和原因另存标签，不写进文件名。"
+    },
+    {
+      "phrase": "原因要写进文件名",
+      "reason": "同上，原因另存标签和说明。",
+      "replacement": "状态和原因另存标签，不写进文件名。"
+    },
+    {
+      "phrase": "原因写进文件名",
+      "reason": "同上，原因另存标签和说明。",
+      "replacement": "状态和原因另存标签，不写进文件名。"
+    },
+    {
+      "phrase": "全部源素材迁出",
+      "reason": "发布满一个月只提醒清作品副本，不把全部源素材迁出电脑。",
+      "replacement": "发布满一个月只提醒清作品副本；电脑上的归档原片须另两块独立盘核对且两个不同剪辑软件通过重开演练后才移进 30 天可恢复删除区。"
+    },
+    {
+      "phrase": "全量源素材迁出",
+      "reason": "同上。",
+      "replacement": "发布满一个月只提醒清作品副本；电脑上的归档原片须另两块独立盘核对且两个不同剪辑软件通过重开演练后才移进 30 天可恢复删除区。"
+    },
+    {
+      "phrase": "以后会",
+      "reason": "自动存第二份等能力已按第五层代码接上，不得写成未做。",
+      "replacement": "直接写明现行做法；代码没做的不写。"
+    },
+    {
+      "phrase": "还没做",
+      "reason": "同上。",
+      "replacement": "直接写明现行做法；代码没做的不写。"
     }
   ]
 }

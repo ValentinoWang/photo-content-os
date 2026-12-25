@@ -248,3 +248,95 @@ def test_same_workspace_cannot_run_twice_through_two_piece_ids(review):
         with pytest.raises(ProjectStoreError,match='revision_conflict'):
             jobs.shots(alias,'start')
     finally: jobs.close()
+
+
+def test_review_shots_relocates_keeps_evidence_digest_and_exposes_fields(review, monkeypatch):
+    import hashlib
+    service, identity, root = review
+    vid = root / 'travel/clip_1_renamed.mp4'
+    vid.parent.mkdir(parents=True, exist_ok=True)
+    data = b'renamed-video-bytes'
+    vid.write_bytes(data)
+    sha = hashlib.sha256(data).hexdigest()
+
+    doc_path = root / 'ai-analysis/shots/shots.json'
+    doc = json.loads(doc_path.read_text())
+    doc['run_status'] = 'complete'
+    doc['shots'][0].update(assetId='A1', visual='海边', speaking=True)
+    doc['shots'][1].update(assetId='MISSING_ID', speaking=False)
+    put(doc_path, doc)
+
+    # Confirm before rename
+    confirmed = service.decide(identity, dict(expectedVersion=0, confirm=True))
+    assert confirmed['confirmed']
+    orig_evidence_digest = confirmed['evidence_digest']
+
+    # Material usage points to renamed path for A1, absent file for MISSING_ID
+    put(root / 'ai-analysis/material-usage.json', {
+        'schema_version': 1,
+        'revision': 1,
+        'updated_at': None,
+        'items': [
+            {'assetId': 'A1', 'relPath': 'travel/clip_1.mp4', 'sha256': sha, 'size': len(data), 'ranges': [], 'receiptIds': []},
+            {'assetId': 'MISSING_ID', 'relPath': 'travel/clip_2.mp4', 'sha256': '0' * 64, 'size': 123, 'ranges': [], 'receiptIds': []},
+        ],
+    })
+
+    after = service.shots(identity)
+    assert after['confirmed'] is True
+    assert after['evidence_digest'] == orig_evidence_digest
+    by_id = {row['id']: row for row in after['shots']}
+    assert by_id['S1']['filename'] == 'clip_1_renamed.mp4'
+    assert by_id['S1']['visual'] == '海边'
+    assert by_id['S1']['speaking'] is True
+    assert by_id['S1']['missing'] is False
+    assert by_id['S2']['missing'] is True
+    assert by_id['S2']['speaking'] is False
+    assert by_id['S2']['visual'] is None
+
+
+def test_review_jobs_local_and_look_pass_flags_and_asset_index(review, tmp_path):
+    from studio.review_jobs import ReviewJobs
+    service, identity, root = review
+    calls = []
+    index_path = tmp_path / 'custom-index.json'
+
+    class Process:
+        def __init__(self):
+            self.done = threading.Event()
+            self.code = 0
+            self.done.set()
+        def poll(self):
+            return self.code
+        def wait(self, timeout=None):
+            self.done.wait(timeout)
+            return self.code
+        def terminate(self):
+            self.code = -15
+            self.done.set()
+        def kill(self):
+            self.terminate()
+
+    def spawn(args, **kwargs):
+        calls.append(list(args))
+        return Process()
+
+    jobs = ReviewJobs(service, spawn=spawn)
+    try:
+        res_local = jobs.shots(identity, 'local', assetIndex=index_path)
+        assert res_local['status'] == 'running'
+        jobs.close()
+        assert '--skip-llm' in calls[0]
+        assert '--resume' not in calls[0]
+        assert '--asset-index' in calls[0]
+        assert calls[0][calls[0].index('--asset-index') + 1] == str(index_path)
+
+        res_look = jobs.shots(identity, 'look', assetIndex=index_path)
+        assert res_look['status'] == 'running'
+        jobs.close()
+        assert '--resume' in calls[1]
+        assert '--skip-llm' not in calls[1]
+        assert '--asset-index' in calls[1]
+        assert calls[1][calls[1].index('--asset-index') + 1] == str(index_path)
+    finally:
+        jobs.close()

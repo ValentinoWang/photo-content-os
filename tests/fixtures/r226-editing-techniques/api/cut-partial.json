@@ -4714,7 +4714,7 @@
         "base_preset_id": null,
         "name": "轻快旅行",
         "category": "旅行",
-        "description": "路上一段段往前走，到了校运会再提速，结尾慢下来。",
+        "description": "路上一段段往前走，到了运动会再提速，结尾慢下来。",
         "recipe": {
           "beats_per_cut": {
             "quiet": 8,
@@ -5180,7 +5180,7 @@
           "motion_peak_time_sec": 5
         },
         "status": "selected",
-        "scene_name": "校运会",
+        "scene_name": "运动会",
         "name": "合成镜头 15",
         "frames": [
           "/test-frame.svg"
@@ -5200,7 +5200,7 @@
           "motion_peak_time_sec": 5
         },
         "status": "selected",
-        "scene_name": "校运会",
+        "scene_name": "运动会",
         "name": "合成镜头 16",
         "frames": [
           "/test-frame.svg"
@@ -5220,7 +5220,7 @@
           "motion_peak_time_sec": 5
         },
         "status": "selected",
-        "scene_name": "校运会",
+        "scene_name": "运动会",
         "name": "合成镜头 17",
         "frames": [
           "/test-frame.svg"
@@ -5240,7 +5240,7 @@
           "motion_peak_time_sec": 5
         },
         "status": "selected",
-        "scene_name": "校运会",
+        "scene_name": "运动会",
         "name": "合成镜头 18",
         "frames": [
           "/test-frame.svg"
@@ -5260,7 +5260,7 @@
           "motion_peak_time_sec": 5
         },
         "status": "selected",
-        "scene_name": "校运会",
+        "scene_name": "运动会",
         "name": "合成镜头 19",
         "frames": [
           "/test-frame.svg"
@@ -5280,7 +5280,7 @@
           "motion_peak_time_sec": 5
         },
         "status": "selected",
-        "scene_name": "校运会",
+        "scene_name": "运动会",
         "name": "合成镜头 20",
         "frames": [
           "/test-frame.svg"
@@ -5300,7 +5300,7 @@
           "motion_peak_time_sec": 5
         },
         "status": "selected",
-        "scene_name": "校运会",
+        "scene_name": "运动会",
         "name": "合成镜头 21",
         "frames": [
           "/test-frame.svg"

@@ -12,11 +12,13 @@ SYSTEM_ROOT = Path(__file__).resolve().parents[1]
 if str(SYSTEM_ROOT) not in sys.path:
     sys.path.insert(0, str(SYSTEM_ROOT))
 
+from scripts.atomic_write import write_text_atomic  # noqa: E402
 from studio.settings.model_provider_config import (  # noqa: E402
     CapabilityState,
     CapabilityStatus,
     ConfigStorageError,
     ConfigValidationError,
+    DEFAULT_CONFIG_FILENAME,
     DEFAULT_REASONING_EFFORT,
     ExecutionProtocol,
     LEGACY_SCHEMA_VERSION,
@@ -363,6 +365,30 @@ class ModelProviderConfigTests(unittest.TestCase):
                     ModelProviderConfigStore(root, filename="linked.json")
                 link.unlink()
             outside.unlink()
+
+    def test_store_directory_path_allows_init_and_fails_on_read_and_write(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            store_dir = root / DEFAULT_CONFIG_FILENAME
+            store_dir.mkdir()
+            sentinel = store_dir / "keep.txt"
+            write_text_atomic(sentinel, "keep\n")
+
+            store = ModelProviderConfigStore(root)
+            self.assertEqual(store.path, store_dir)
+
+            with self.assertRaises(ConfigStorageError) as load_ctx:
+                store.load()
+            self.assertEqual(load_ctx.exception.code, "store_unavailable")
+
+            with self.assertRaises(ConfigStorageError) as save_ctx:
+                store.save([])
+            self.assertEqual(save_ctx.exception.code, "store_write_failed")
+
+            self.assertTrue(store_dir.is_dir())
+            self.assertTrue(sentinel.is_file())
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep\n")
+            self.assertEqual([p.name for p in root.iterdir()], [DEFAULT_CONFIG_FILENAME])
 
 
 if __name__ == "__main__":

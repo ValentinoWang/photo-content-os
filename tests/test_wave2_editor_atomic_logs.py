@@ -166,9 +166,11 @@ def test_kdenlive_melt_failure_publishes_log(tmp_path, monkeypatch, saved, timeo
     project = tmp_path / 'project'
     project.mkdir()
     (project / 'timeline.kdenlive').write_text('timeline')
+    if saved:
+        (project / 'render-plan.json').write_text(json.dumps({'inputs': []}))
     monkeypatch.setattr(render, 'melt_executable', lambda: 'melt')
     monkeypatch.setattr(render, 'build_timeline', lambda **kw: {'inputs': [], 'duration': 1})
-    monkeypatch.setattr(readback, 'read_project', lambda *args: {'frames': 30})
+    monkeypatch.setattr(readback, 'read_project', lambda *args, **kwargs: {'frames': 30})
     def run(*args, stdout, **kwargs):
         stdout.write('melt diagnostic\n')
         if timeout:

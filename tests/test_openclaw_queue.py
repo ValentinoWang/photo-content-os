@@ -85,6 +85,7 @@ class OpenClawQueueTest(unittest.TestCase):
             self.assertIn("活动第一视角", text)
             self.assertNotIn("400米", text)
             self.assertNotIn("校运会", text)
+            self.assertNotIn("运动会", text)
 
     def test_bind_creation_run_to_local_batch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

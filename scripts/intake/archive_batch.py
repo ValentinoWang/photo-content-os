@@ -11,14 +11,22 @@ if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 
 import errno
+import fcntl
 import io
 import json
+import logging
+import math
 import os
 import re
 import secrets
 import shutil
+import stat as _stat
 import subprocess
+import threading
+import time
+from contextlib import contextmanager
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -31,8 +39,35 @@ from intake.batch_note import (
     build_batch_note,
     write_batch_note,
 )
-from media import file_sha256, now_iso, path_inside, safe_slug, stable_json_hash
+from intake.split_long_video import (
+    _extract_rotation as _extract_video_rotation,
+    _orientation_label,
+)
+from media import IMAGE_EXTS, VIDEO_EXTS, file_sha256, now_iso, path_inside, safe_slug, stable_json_hash
 from runtime_paths import local_media_root
+
+LOGGER = logging.getLogger(__name__)
+_BACKFILL_INTERVAL_SECONDS = 0.2
+_BACKFILL_BATCH_SIZE = 50
+_BACKFILL_FLUSH_SECONDS = 10.0
+_SF_DATALESS = getattr(_stat, "SF_DATALESS", 0x40000000)
+_RETRY_ERRNOS = frozenset({
+    errno.ENOENT,
+    errno.EACCES,
+    errno.EPERM,
+    errno.EIO,
+    errno.ENXIO,
+    errno.ENODEV,
+    errno.ESTALE,
+    errno.ENOTCONN,
+})
+_PUBLIC_STATUS_DEFINITE = frozenset({"可以", "先别公开"})
+_ORIENTATION_LABELS = frozenset({"横屏", "竖屏", "方形"})
+_EXIF_SWAP_ORIENTATIONS = frozenset({5, 6, 7, 8})
+_DATE_TIME_RE = re.compile(
+    r"^(?P<y>\d{4})[-:/]?(?P<m>\d{2})[-:/]?(?P<d>\d{2})"
+    r"(?:[T ](?P<H>\d{2}):(?P<M>\d{2})(?::(?P<S>\d{2}))?)?"
+)
 
 ARCHIVE_ROOT_DIRNAME = "素材归档"
 ARCHIVE_MANIFEST_FILENAME = "archive_manifest.json"
@@ -49,6 +84,7 @@ _DISCONNECT_ERRNOS = frozenset({
 })
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_ORPHAN_PART_RE = re.compile(r"^\..+\.[0-9a-f]{16}\.part$")
 
 
 class ArchiveBatchError(RuntimeError):
@@ -100,6 +136,56 @@ def _journal_path(app: Any, batch_id: str) -> Path:
     if not isinstance(batch_id, str) or not _SAFE_ID_RE.fullmatch(batch_id):
         raise ArchiveBatchError(422, "invalid_batch_id", "批次编号无效。")
     return _store_root(app) / "journals" / f"{batch_id}.json"
+
+
+def _batch_lock_path(app: Any, batch_id: str) -> Path:
+    return _journal_path(app, batch_id).with_suffix(".lock")
+
+
+@contextmanager
+def _batch_locked(app: Any, batch_id: str):
+    """Hold a non-blocking per-batch flock under ``journals/<batch_id>.lock``."""
+    lock_path = _batch_lock_path(app, batch_id)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    # Never unlink the lock file so every contender locks the same inode.
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ArchiveBatchError(409, "batch_busy", "这一批正在入库。") from exc
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(fd)
+
+
+def _clean_orphan_staging_parts(staging_dir: Path) -> int:
+    """Remove leftover ``.<name>.<16hex>.part`` files inside a locked staging dir."""
+    if not staging_dir.is_dir() or staging_dir.is_symlink():
+        return 0
+    if not staging_dir.name.startswith(".staging-"):
+        return 0
+    removed = 0
+    for dirpath, _dirnames, filenames in os.walk(staging_dir):
+        dp = Path(dirpath)
+        if dp.is_symlink():
+            continue
+        for fname in filenames:
+            if not _ORPHAN_PART_RE.fullmatch(fname):
+                continue
+            cand = dp / fname
+            if cand.is_symlink() or not cand.is_file():
+                continue
+            try:
+                cand.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                continue
+    return removed
 
 
 def _receipt_digest(data: dict[str, Any]) -> str:
@@ -293,6 +379,7 @@ def _prepare_items(
     members: list[str] | tuple[str, ...],
     rename: bool,
     local_root: Path,
+    kept_ids: set[str] | frozenset[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if not isinstance(members, (list, tuple)):
         raise ArchiveBatchError(422, "member_mismatch", "素材列表格式不正确。")
@@ -311,9 +398,10 @@ def _prepare_items(
     plan_members = list(plan.get("members") or [])
     if not plan_members:
         raise ArchiveBatchError(422, "empty_batch", "这一批没有要归档的素材。")
-    if set(members) != set(plan_members):
+    if not set(members).issubset(set(plan_members)):
         raise ArchiveBatchError(409, "member_mismatch", "提交的素材和计划不一致，请重新核对。")
 
+    kept_set = {str(x) for x in (kept_ids or ())}
     names_by_id = {str(item["assetId"]): item for item in (plan.get("names") or [])}
     scan_by_id = {str(item["assetId"]): item for item in (scan.get("items") or [])}
     facts_map = plan.get("facts") or {}
@@ -332,13 +420,16 @@ def _prepare_items(
         tier = plan_entry.get("tier") or "可能有用"
         original = str(plan_entry.get("original") or scan_row.get("filename") or "")
         if tier == "建议删":
-            skipped.append({
-                "asset_id": asset_id,
-                "original": original,
-                "tier": tier,
-                "reason": "建议删，先不归档",
-            })
-            continue
+            if asset_id in kept_set:
+                tier = "可能有用"
+            else:
+                skipped.append({
+                    "asset_id": asset_id,
+                    "original": original,
+                    "tier": tier,
+                    "reason": "建议删，先不归档",
+                })
+                continue
 
         rel_in_batch = _entry_rel_path(plan_entry, rename=rename)
         key = rel_in_batch.casefold()
@@ -355,6 +446,9 @@ def _prepare_items(
         if not _SHA256_RE.fullmatch(expected_sha):
             raise ArchiveBatchError(422, "invalid_metadata", "计划里的文件指纹不完整。")
 
+        media_type = str(scan_row.get("media_type") or "file")
+        facts_meta = _resolve_item_facts(plan_entry, scan_row, source_path, media_type)
+
         items.append({
             "asset_id": _safe_asset_id(asset_id),
             "raw_asset_id": asset_id,
@@ -363,11 +457,16 @@ def _prepare_items(
             "rel_in_batch": rel_in_batch,
             "directory": str(plan_entry.get("directory") or ""),
             "date": str(plan_entry.get("date") or scan_row.get("captured_local") or ""),
+            "captured_at": facts_meta["capturedAt"],
             "place": str(plan_entry.get("place") or plan.get("place") or ""),
             "scene": str(plan_entry.get("scene") or plan.get("scene") or ""),
             "source_path": str(source_path),
             "source_kind": source_kind,
-            "media_type": str(scan_row.get("media_type") or "file"),
+            "media_type": media_type,
+            "duration_ms": facts_meta["durationMs"],
+            "width": facts_meta["width"],
+            "height": facts_meta["height"],
+            "orientation": facts_meta["orientation"],
             "sha256": expected_sha,
             "size": int(scan_row["size"]) if isinstance(scan_row.get("size"), int) and scan_row["size"] >= 0 else None,
             "tier": tier,
@@ -377,6 +476,7 @@ def _prepare_items(
             "story": str(story_map.get(asset_id) or plan_entry.get("story") or ""),
             "fit": str(fit_map.get(asset_id) or plan_entry.get("fit") or ""),
             "tags": list(plan_entry.get("tags") or []),
+            "tag_source": str(plan_entry.get("tagSource") or ""),
             "note": str(plan_entry.get("note") or ""),
         })
 
@@ -608,6 +708,355 @@ def _remove_empty_parents(start: Path, stop_at: Path) -> None:
         current = current.parent
 
 
+def _normalize_public_status(raw: object) -> str:
+    if isinstance(raw, str) and raw in _PUBLIC_STATUS_DEFINITE:
+        return raw
+    return "还没定"
+
+
+def _tag_source_from_plan(raw: object) -> str:
+    if raw == "manual":
+        return "human"
+    if raw == "model":
+        return "ai"
+    return "program"
+
+
+def _positive_int(raw: object) -> int | None:
+    if type(raw) is int and raw > 0:
+        return raw
+    return None
+
+
+def _duration_ms_from_sec(raw: object) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return int(round(value * 1000.0))
+
+
+def _extract_date_and_time(raw: object) -> tuple[str | None, str | None]:
+    if not isinstance(raw, str):
+        return None, None
+    text = raw.strip()
+    if not text:
+        return None, None
+    match = _DATE_TIME_RE.match(text)
+    if not match:
+        return None, None
+    date_part = f"{match.group('y')}-{match.group('m')}-{match.group('d')}"
+    try:
+        datetime.strptime(date_part, "%Y-%m-%d")
+    except ValueError:
+        return None, None
+    hour = match.group("H")
+    minute = match.group("M")
+    second = match.group("S") or "00"
+    if hour is None or minute is None:
+        return date_part, None
+    try:
+        datetime.strptime(f"{date_part}T{hour}:{minute}:{second}", "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return date_part, None
+    return date_part, f"{hour}:{minute}:{second}"
+
+
+def _format_captured_at(
+    plan_date: object,
+    scan_captured_local: object,
+    scan_captured_at: object,
+) -> str:
+    pd, pt = _extract_date_and_time(plan_date)
+    if pd and pt:
+        return f"{pd}T{pt}"
+    for candidate in (scan_captured_local, scan_captured_at):
+        sd, st = _extract_date_and_time(candidate)
+        if sd and st and (pd is None or sd == pd):
+            return f"{sd}T{st}"
+    if pd:
+        return pd
+    for candidate in (scan_captured_local, scan_captured_at):
+        sd, st = _extract_date_and_time(candidate)
+        if sd:
+            return f"{sd}T{st}" if st else sd
+    return ""
+
+
+def _infer_media_kind(path: Path, media_type: str | None = None) -> str | None:
+    if media_type == "video":
+        return "video"
+    if media_type in ("image", "photo"):
+        return "photo"
+    ext = path.suffix.lower()
+    if ext in VIDEO_EXTS:
+        return "video"
+    if ext in IMAGE_EXTS:
+        return "photo"
+    return None
+
+
+def _is_dataless_placeholder(path: Path) -> bool:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return bool(getattr(st, "st_flags", 0) & _SF_DATALESS)
+
+
+def _probe_result(
+    status: str,
+    *,
+    reason: str = "",
+    width: int | None = None,
+    height: int | None = None,
+    orientation: str | None = None,
+    duration_ms: int | None = None,
+    captured_at: str = "",
+) -> dict[str, Any]:
+    return {
+        "status": status,
+        "reason": reason,
+        "width": width,
+        "height": height,
+        "orientation": orientation,
+        "durationMs": duration_ms,
+        "capturedAt": captured_at,
+    }
+
+
+def _probe_media_facts(path: Path, media_type: str | None = None) -> dict[str, Any]:
+    """Read only file headers and distinguish ok / unreadable / retry outcomes."""
+    kind = _infer_media_kind(path, media_type)
+    if kind is None:
+        return _probe_result("unreadable", reason="unsupported_kind")
+    if kind == "photo":
+        try:
+            from PIL import Image
+        except ImportError:
+            return _probe_result("retry", reason="pillow_missing")
+        try:
+            from pillow_heif import register_heif_opener
+            register_heif_opener()
+        except ImportError:
+            pass
+        try:
+            with Image.open(path) as img:
+                width, height = img.size
+                if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
+                    return _probe_result("unreadable", reason="invalid_dimensions")
+                exif = img.getexif()
+                exif_orient = exif.get(274) if exif else None
+                if exif_orient in _EXIF_SWAP_ORIENTATIONS:
+                    width, height = height, width
+                captured_raw = None
+                if exif:
+                    try:
+                        exif_ifd = exif.get_ifd(34665)
+                        captured_raw = exif_ifd.get(36867) or exif.get(36867)
+                    except (AttributeError, KeyError, ValueError, TypeError):
+                        captured_raw = exif.get(36867)
+                captured_at = _format_captured_at(None, captured_raw, None)
+                return _probe_result(
+                    "ok",
+                    width=width,
+                    height=height,
+                    orientation=_orientation_label(width, height),
+                    duration_ms=None,
+                    captured_at=captured_at,
+                )
+        except OSError as exc:
+            if exc.errno in _RETRY_ERRNOS or isinstance(exc, (FileNotFoundError, PermissionError)):
+                return _probe_result("retry", reason="os_error")
+            return _probe_result("unreadable", reason="image_unreadable")
+        except Exception:
+            return _probe_result("unreadable", reason="image_unreadable")
+
+    # Video header probe via ffprobe (no decode).
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+                "-show_entries",
+                "format=duration:format_tags=creation_time,com.apple.quicktime.creationdate,date_time_original"
+                ":stream=codec_type,width,height,duration,disposition:stream_tags=rotate,creation_time"
+                ":stream_side_data=rotation",
+                "-of", "json", str(path),
+            ],
+            capture_output=True, text=True, check=True, timeout=10,
+        )
+    except FileNotFoundError:
+        return _probe_result("retry", reason="ffprobe_missing")
+    except subprocess.TimeoutExpired:
+        return _probe_result("retry", reason="timeout")
+    except subprocess.CalledProcessError:
+        return _probe_result("unreadable", reason="ffprobe_error")
+    except OSError:
+        return _probe_result("retry", reason="os_error")
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        return _probe_result("unreadable", reason="invalid_json")
+    streams = payload.get("streams") if isinstance(payload, dict) else None
+    if not isinstance(streams, list):
+        return _probe_result("unreadable", reason="no_video_stream")
+    stream = next(
+        (
+            s for s in streams
+            if isinstance(s, dict)
+            and s.get("codec_type") == "video"
+            and not (isinstance(s.get("disposition"), dict) and s["disposition"].get("attached_pic"))
+        ),
+        None,
+    )
+    if stream is None:
+        return _probe_result("unreadable", reason="no_video_stream")
+    width = _positive_int(stream.get("width"))
+    height = _positive_int(stream.get("height"))
+    if width is not None and height is not None and _extract_video_rotation(stream) % 180 == 90:
+        width, height = height, width
+    fmt = payload.get("format") if isinstance(payload.get("format"), dict) else {}
+    duration_ms = _duration_ms_from_sec(stream.get("duration") if stream.get("duration") is not None else fmt.get("duration"))
+    if width is None and height is None and duration_ms is None:
+        return _probe_result("unreadable", reason="empty_video_metadata")
+    tags = {**(stream.get("tags") or {}), **(fmt.get("tags") or {})}
+    captured_raw = (
+        tags.get("com.apple.quicktime.creationdate")
+        or tags.get("date_time_original")
+        or tags.get("creation_time")
+    )
+    captured_at = _format_captured_at(None, captured_raw, None)
+    return _probe_result(
+        "ok",
+        width=width,
+        height=height,
+        orientation=_orientation_label(width, height),
+        duration_ms=duration_ms,
+        captured_at=captured_at,
+    )
+
+
+def _resolve_item_facts(
+    plan_entry: dict[str, Any],
+    scan_row: dict[str, Any],
+    source_path: Path,
+    media_type: str,
+) -> dict[str, Any]:
+    kind = _infer_media_kind(source_path, media_type)
+    duration_ms = None
+    if kind == "video":
+        duration_ms = _duration_ms_from_sec(scan_row.get("duration_sec"))
+        if duration_ms is None:
+            duration_ms = _duration_ms_from_sec(scan_row.get("durationSec"))
+        if duration_ms is None and type(scan_row.get("durationMs")) is int and scan_row["durationMs"] >= 0:
+            duration_ms = scan_row["durationMs"]
+
+    width = _positive_int(scan_row.get("width"))
+    height = _positive_int(scan_row.get("height"))
+    raw_orient = plan_entry.get("orientation") or scan_row.get("orientation")
+    orientation = raw_orient if isinstance(raw_orient, str) and raw_orient in _ORIENTATION_LABELS else None
+    captured_at = _format_captured_at(
+        plan_entry.get("date"),
+        scan_row.get("captured_local"),
+        scan_row.get("captured_at") or scan_row.get("capturedAt"),
+    )
+
+    need_probe = (
+        orientation is None
+        or width is None
+        or height is None
+        or (kind == "video" and duration_ms is None)
+        or not captured_at
+    )
+    if need_probe and kind in ("image", "photo", "video") and source_path.is_file():
+        probed = _probe_media_facts(source_path, kind)
+        if orientation is None and probed["orientation"] is not None:
+            width = probed["width"]
+            height = probed["height"]
+            orientation = probed["orientation"]
+        else:
+            if width is None:
+                width = probed["width"]
+            if height is None:
+                height = probed["height"]
+        if kind == "video" and duration_ms is None and probed["durationMs"] is not None:
+            duration_ms = probed["durationMs"]
+        if not captured_at and probed["capturedAt"]:
+            captured_at = probed["capturedAt"]
+
+    if orientation is None:
+        orientation = _orientation_label(width, height)
+    return {
+        "durationMs": duration_ms if kind == "video" else None,
+        "width": width,
+        "height": height,
+        "orientation": orientation,
+        "capturedAt": captured_at,
+    }
+
+
+def _merged_tags_for_rearchive(
+    incoming_values: list[str],
+    incoming_source: str,
+    existing: dict[str, Any] | None,
+) -> list[dict[str, str]]:
+    old_latest: dict[str, Any] = {}
+    if isinstance(existing, dict):
+        versions = existing.get("versions")
+        if isinstance(versions, list) and versions and isinstance(versions[-1], dict):
+            old_latest = versions[-1]
+    old_tags = old_latest.get("tags") if isinstance(old_latest.get("tags"), list) else []
+    edits: list[Any] = []
+    if isinstance(existing, dict) and isinstance(existing.get("tagEdits"), list):
+        edits.extend(existing["tagEdits"])
+    if isinstance(old_latest.get("tagEdits"), list):
+        edits.extend(old_latest["tagEdits"])
+
+    removed_values: set[str] = set()
+    for edit in edits:
+        if not isinstance(edit, dict):
+            continue
+        val = edit.get("value")
+        action = edit.get("action")
+        if not isinstance(val, str) or not val.strip():
+            continue
+        clean = val.strip()
+        if action == "remove":
+            removed_values.add(clean)
+        elif action == "add":
+            removed_values.discard(clean)
+
+    result: list[dict[str, str]] = []
+    human_values: set[str] = set()
+    seen: set[tuple[str, str, str]] = set()
+    for tag in old_tags:
+        if not isinstance(tag, dict) or tag.get("source") != "human":
+            continue
+        cat = tag.get("category")
+        val = tag.get("value")
+        if isinstance(cat, str) and cat and isinstance(val, str) and val:
+            key = (cat, val, "human")
+            if key not in seen:
+                seen.add(key)
+                human_values.add(val)
+                result.append(dict(tag))
+
+    for val in incoming_values:
+        if val in human_values or val in removed_values:
+            continue
+        key = ("free", val, incoming_source)
+        if key not in seen:
+            seen.add(key)
+            result.append({"category": "free", "value": val, "source": incoming_source})
+
+    result.sort(key=lambda t: (t["category"].casefold(), t["value"].casefold(), t["value"], t["source"]))
+    return result
+
+
 def _update_index_for_batch(
     app: Any,
     *,
@@ -660,14 +1109,32 @@ def _update_index_for_batch(
                 {t.strip() for t in item["tags"] if isinstance(t, str) and t.strip()},
                 key=lambda s: (s.casefold(), s),
             )
+            tag_rows = _merged_tags_for_rearchive(
+                tag_values,
+                _tag_source_from_plan(item.get("tag_source")),
+                existing,
+            )
             category = "video" if item["media_type"] == "video" else "photo" if item["media_type"] == "image" else "media"
             note_text = item["note"] or batch_note_text
             annotations = [{"text": note_text, "source": "batch_note"}] if note_text else []
+            public_status = _normalize_public_status(existing.get("public_status")) if existing else "还没定"
+            captured_at = item.get("captured_at") or (existing.get("capturedAt") if existing else "") or ""
+            scene = item.get("scene") or (existing.get("scene") if existing else "") or ""
+            duration_ms = item.get("duration_ms")
+            if duration_ms is None and existing is not None:
+                duration_ms = existing.get("durationMs")
+            width = item.get("width")
+            if width is None and existing is not None:
+                width = existing.get("width")
+            height = item.get("height")
+            if height is None and existing is not None:
+                height = existing.get("height")
+            orientation = item.get("orientation") or (existing.get("orientation") if existing else "") or ""
             asset_payload: dict[str, Any] = {
                 "asset_id": asset_id,
                 "title": item["archived"],
                 "category": category,
-                "public_status": "internal",
+                "public_status": public_status,
                 "card_path": f"cards/{asset_id}.asset.md",
                 "icloud_copy": None,
                 "source_project": None,
@@ -682,8 +1149,9 @@ def _update_index_for_batch(
                 "sourceKind": item["source_kind"],
                 "originalFilename": item["original"],
                 "place": item["place"],
-                "capturedAt": item["date"],
-                "tags": tag_values,
+                "scene": scene,
+                "capturedAt": captured_at,
+                "tags": tag_rows,
                 "uses": [],
                 "cuts": [],
                 "facts": item["facts"],
@@ -696,6 +1164,14 @@ def _update_index_for_batch(
                 "tierBy": "archive_batch",
                 "tierReason": item["tier_reason"] or None,
             }
+            if duration_ms is not None:
+                asset_payload["durationMs"] = duration_ms
+            if width is not None:
+                asset_payload["width"] = width
+            if height is not None:
+                asset_payload["height"] = height
+            if orientation:
+                asset_payload["orientation"] = orientation
             working, _changed = asset_library_index.upsert_asset(working, asset_payload)
             updated_entry = asset_library_index.get_asset(working, asset_id)
             if existing is None:
@@ -721,6 +1197,42 @@ def _update_index_for_batch(
 
 
 def _execute_journal(
+    journal: dict[str, Any],
+    *,
+    app: Any,
+    target_root: Path | None = None,
+    local_root: Path | None = None,
+    best_cap_bytes: int = DEFAULT_LOCAL_BEST_CAP_BYTES,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    _copy_hook: Callable[[str, Path], None] | None = None,
+    _publish_hook: Callable[[Path, Path], None] | None = None,
+    _disk_usage: Callable[[Path], Any] | None = None,
+    _thumb_generator: Callable[[dict[str, Any], Path, Path], bool] | None = None,
+) -> dict[str, Any]:
+    with _batch_locked(app, journal["batch_id"]):
+        journal_file = _journal_path(app, journal["batch_id"])
+        if journal_file.exists() and not journal_file.is_symlink():
+            try:
+                fresh = json.loads(journal_file.read_text(encoding="utf-8"))
+                if isinstance(fresh, dict):
+                    journal = fresh
+            except (OSError, ValueError, UnicodeDecodeError):
+                pass
+        return _execute_journal_unlocked(
+            journal,
+            app=app,
+            target_root=target_root,
+            local_root=local_root,
+            best_cap_bytes=best_cap_bytes,
+            chunk_size=chunk_size,
+            _copy_hook=_copy_hook,
+            _publish_hook=_publish_hook,
+            _disk_usage=_disk_usage,
+            _thumb_generator=_thumb_generator,
+        )
+
+
+def _execute_journal_unlocked(
     journal: dict[str, Any],
     *,
     app: Any,
@@ -772,6 +1284,9 @@ def _execute_journal(
             if exc.errno == errno.ENOSPC:
                 raise ArchiveBatchError(507, "no_space", "目标盘空间不够了。") from exc
             raise ArchiveBatchError(503, "target_unreadable", "无法建立归档暂存目录。") from exc
+
+        # We hold the exclusive per-batch lock, so leftover temp parts are guaranteed orphaned.
+        _clean_orphan_staging_parts(staging_dir)
 
         for item in items:
             asset_id = item["asset_id"]
@@ -1138,6 +1653,7 @@ def archive_batch(
     scene: str | None = None,
     target_root: Path | None = None,
     local_root: Path | None = None,
+    kept_ids: set[str] | frozenset[str] | None = None,
     best_cap_bytes: int = DEFAULT_LOCAL_BEST_CAP_BYTES,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     _copy_hook: Callable[[str, Path], None] | None = None,
@@ -1157,12 +1673,89 @@ def archive_batch(
         members=members,
         rename=rename,
         local_root=resolved_local,
+        kept_ids=kept_ids,
     )
     batch_id = _make_batch_id(plan_id, batch_revision, list(members), rename)
     journal_file = _journal_path(app, batch_id)
     if journal_file.exists():
-        journal = json.loads(journal_file.read_text(encoding="utf-8"))
-        return _execute_journal(
+        with _batch_locked(app, batch_id):
+            journal = json.loads(journal_file.read_text(encoding="utf-8"))
+            # A fresh archive_batch call with a new key may re-archive after a prior undo;
+            # resume_archive and same-key replays still fail closed with 409 batch_undone.
+            if not (journal.get("state") == "undone" and key and journal.get("key") != key):
+                return _execute_journal_unlocked(
+                    journal,
+                    app=app,
+                    target_root=target_root,
+                    local_root=resolved_local,
+                    best_cap_bytes=best_cap_bytes,
+                    chunk_size=chunk_size,
+                    _copy_hook=_copy_hook,
+                    _publish_hook=_publish_hook,
+                    _disk_usage=_disk_usage,
+                    _thumb_generator=_thumb_generator,
+                )
+        batch_id = f"batch-{stable_json_hash([plan_id, batch_revision, sorted(members), bool(rename), key])[:16]}"
+        journal_file = _journal_path(app, batch_id)
+
+    with _batch_locked(app, batch_id):
+        if journal_file.exists():
+            journal = json.loads(journal_file.read_text(encoding="utf-8"))
+            return _execute_journal_unlocked(
+                journal,
+                app=app,
+                target_root=target_root,
+                local_root=resolved_local,
+                best_cap_bytes=best_cap_bytes,
+                chunk_size=chunk_size,
+                _copy_hook=_copy_hook,
+                _publish_hook=_publish_hook,
+                _disk_usage=_disk_usage,
+                _thumb_generator=_thumb_generator,
+            )
+
+        batch_place = str(place if place is not None else (plan.get("place") or ""))
+        batch_scene = str(scene if scene is not None else (plan.get("scene") or ""))
+        batch_note_text = str(note if note is not None else (plan.get("note") or ""))
+        probe_roots: tuple[Path, ...] = (resolved_local,)
+        if target_root is not None and Path(target_root).exists():
+            probe_roots = (Path(target_root).resolve(), resolved_local)
+        elif location_id:
+            try:
+                t_root, _, _ = _resolve_target_root(app, location_id=location_id, target_root=None, local_root=resolved_local)
+                probe_roots = (t_root, resolved_local)
+            except ArchiveBatchError:
+                pass
+        published_rel = _archive_subdir(items, batch_id, batch_place, roots=probe_roots)
+        staging_rel = f"{Path(published_rel).parent.as_posix()}/.staging-{batch_id}-r{batch_revision}"
+        receipt_id = f"rcpt-{stable_json_hash([batch_id, key or batch_id, batch_revision])[:20]}"
+
+        journal = {
+            "schema_version": 1,
+            "batch_id": batch_id,
+            "batch_revision": batch_revision,
+            "plan_id": plan_id,
+            "plan_revision": plan["revision"],
+            "receipt_id": receipt_id,
+            "key": key or batch_id,
+            "ask_id": ask_id,
+            "location_id": location_id,
+            "rename": rename,
+            "place": batch_place,
+            "scene": batch_scene,
+            "note": batch_note_text,
+            "published_rel": published_rel,
+            "staging_rel": staging_rel,
+            "items": items,
+            "skipped": skipped,
+            "completed": {},
+            "local_copies": {},
+            "thumb_refs": {},
+            "state": "planned",
+            "created_at": now_iso(),
+        }
+        _save_journal(journal_file, journal)
+        return _execute_journal_unlocked(
             journal,
             app=app,
             target_root=target_root,
@@ -1174,60 +1767,6 @@ def archive_batch(
             _disk_usage=_disk_usage,
             _thumb_generator=_thumb_generator,
         )
-
-    batch_place = str(place if place is not None else (plan.get("place") or ""))
-    batch_scene = str(scene if scene is not None else (plan.get("scene") or ""))
-    batch_note_text = str(note if note is not None else (plan.get("note") or ""))
-    probe_roots: tuple[Path, ...] = (resolved_local,)
-    if target_root is not None and Path(target_root).exists():
-        probe_roots = (Path(target_root).resolve(), resolved_local)
-    elif location_id:
-        try:
-            t_root, _, _ = _resolve_target_root(app, location_id=location_id, target_root=None, local_root=resolved_local)
-            probe_roots = (t_root, resolved_local)
-        except ArchiveBatchError:
-            pass
-    published_rel = _archive_subdir(items, batch_id, batch_place, roots=probe_roots)
-    staging_rel = f"{Path(published_rel).parent.as_posix()}/.staging-{batch_id}-r{batch_revision}"
-    receipt_id = f"rcpt-{stable_json_hash([batch_id, key or batch_id, batch_revision])[:20]}"
-
-    journal = {
-        "schema_version": 1,
-        "batch_id": batch_id,
-        "batch_revision": batch_revision,
-        "plan_id": plan_id,
-        "plan_revision": plan["revision"],
-        "receipt_id": receipt_id,
-        "key": key or batch_id,
-        "ask_id": ask_id,
-        "location_id": location_id,
-        "rename": rename,
-        "place": batch_place,
-        "scene": batch_scene,
-        "note": batch_note_text,
-        "published_rel": published_rel,
-        "staging_rel": staging_rel,
-        "items": items,
-        "skipped": skipped,
-        "completed": {},
-        "local_copies": {},
-        "thumb_refs": {},
-        "state": "planned",
-        "created_at": now_iso(),
-    }
-    _save_journal(journal_file, journal)
-    return _execute_journal(
-        journal,
-        app=app,
-        target_root=target_root,
-        local_root=resolved_local,
-        best_cap_bytes=best_cap_bytes,
-        chunk_size=chunk_size,
-        _copy_hook=_copy_hook,
-        _publish_hook=_publish_hook,
-        _disk_usage=_disk_usage,
-        _thumb_generator=_thumb_generator,
-    )
 
 
 def resume_archive(
@@ -1529,6 +2068,189 @@ def undo_archive_batch(
     if not isinstance(key, str) or not key.strip():
         raise ArchiveBatchError(422, "invalid_key", "缺少撤回幂等键。")
     receipt = _load_immutable_receipt(_receipt_path(app, receipt_id))
+    with _batch_locked(app, receipt["batch_id"]):
+        return _undo_archive_batch_unlocked(
+            receipt_id,
+            receipt=receipt,
+            app=app,
+            key=key,
+            _unlink_hook=_unlink_hook,
+            _verify_hook=_verify_hook,
+        )
+
+
+def cancel_or_undo_batch(
+    batch_id: str,
+    *,
+    app: Any,
+    key: str,
+    lock_wait_seconds: float = 5.0,
+) -> dict[str, Any]:
+    """Cancel an unpublished archive batch or undo a published/switched one under lock.
+
+    Waits up to ``lock_wait_seconds`` for an active background worker to release the
+    per-batch lock, otherwise raises 409 ``batch_busy``.
+    """
+    if not isinstance(batch_id, str) or not batch_id.strip() or not re.fullmatch(r"[A-Za-z0-9._-]+", batch_id.strip()):
+        raise ArchiveBatchError(422, "invalid_batch_id", "归档批次编号不对。")
+    if not isinstance(key, str) or not key.strip():
+        raise ArchiveBatchError(422, "invalid_key", "缺少撤回幂等键。")
+    bid = batch_id.strip()
+    journal_file = _journal_path(app, bid)
+    if not journal_file.exists():
+        raise ArchiveBatchError(404, "batch_not_found", "没找到这一批归档记录。")
+
+    lock_path = _batch_lock_path(app, bid)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    acquired = False
+    try:
+        deadline = time.monotonic() + max(0.0, float(lock_wait_seconds))
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise ArchiveBatchError(409, "batch_busy", "后台正在接着入这一批，等它做完再撤回。") from exc
+                time.sleep(0.05)
+
+        try:
+            journal = json.loads(journal_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            raise ArchiveBatchError(503, "journal_unreadable", "归档记录读不到，没有改动任何文件。") from exc
+        if not isinstance(journal, dict):
+            raise ArchiveBatchError(503, "journal_unreadable", "归档记录读不到，没有改动任何文件。")
+
+        state = str(journal.get("state") or "")
+        if state == "undone":
+            return {"batchId": bid, "state": "undone", "alreadyUndone": True}
+
+        receipt_id = journal.get("receipt_id")
+        receipt_file = _receipt_path(app, receipt_id) if isinstance(receipt_id, str) and receipt_id else None
+        if state == "published" and receipt_file is not None and receipt_file.exists():
+            receipt = _load_immutable_receipt(receipt_file)
+            return _undo_archive_batch_unlocked(receipt_id, receipt=receipt, app=app, key=key)
+
+        resolved_local = _check_volume(getattr(app, "media_root", None) or local_media_root(), allow_create=True)
+        resolved_target, _missing, _is_external = _resolve_target_root(
+            app,
+            location_id=journal.get("location_id"),
+            target_root=None,
+            local_root=resolved_local,
+        )
+        published_rel = journal.get("published_rel")
+        published_dir = (resolved_target / published_rel) if isinstance(published_rel, str) and published_rel.strip() else None
+        manifest_in_published = (published_dir / ARCHIVE_MANIFEST_FILENAME) if published_dir is not None else None
+        already_switched = bool(
+            published_dir is not None
+            and published_dir.exists()
+            and manifest_in_published is not None
+            and manifest_in_published.is_file()
+        )
+        if already_switched:
+            res = _execute_journal_unlocked(journal, app=app, local_root=resolved_local)
+            fin_receipt_id = res["receiptId"]
+            receipt = _load_immutable_receipt(_receipt_path(app, fin_receipt_id))
+            return _undo_archive_batch_unlocked(fin_receipt_id, receipt=receipt, app=app, key=key)
+
+        # Not yet switched (planned / copying / interrupted / publishing before rename):
+        # verify every source file is still present with matching size before removing staging/local copies.
+        items = list(journal.get("items") or [])
+        completed = journal.get("completed") if isinstance(journal.get("completed"), dict) else {}
+        gone_count = 0
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            source_raw = item.get("source_path")
+            if not isinstance(source_raw, str) or not source_raw.strip():
+                gone_count += 1
+                continue
+            source_path = Path(source_raw)
+            source_anchor = _source_anchor(source_path, str(item.get("source_kind") or "local"), resolved_local)
+            if _anchor_missing(source_path, source_anchor):
+                raise _source_offline_error()
+            try:
+                st = source_path.lstat()
+            except FileNotFoundError:
+                gone_count += 1
+                continue
+            except OSError as exc:
+                if _is_disconnect(exc):
+                    raise _source_offline_error() from exc
+                raise _source_offline_error() from exc
+            if source_path.is_symlink() or not os.path.isfile(source_path):
+                gone_count += 1
+                continue
+            aid = str(item.get("asset_id") or "")
+            expected_size = (completed.get(aid) or {}).get("size") if isinstance(completed.get(aid), dict) else None
+            if expected_size is None:
+                expected_size = item.get("size")
+            if expected_size is not None and st.st_size != int(expected_size):
+                gone_count += 1
+                continue
+        if gone_count > 0:
+            raise ArchiveBatchError(409, "source_gone", "来源文件不在或变了，没有删暂存文件。")
+
+        staging_rel = journal.get("staging_rel")
+        if isinstance(staging_rel, str) and staging_rel.strip():
+            archive_base = (resolved_target / ARCHIVE_ROOT_DIRNAME).resolve()
+            candidate = resolved_target / staging_rel
+            if (
+                not candidate.is_symlink()
+                and candidate.name.startswith(".staging-")
+                and candidate.resolve(strict=False).is_relative_to(archive_base)
+                and candidate.is_dir()
+            ):
+                shutil.rmtree(candidate)
+
+        local_copies = journal.get("local_copies") if isinstance(journal.get("local_copies"), dict) else {}
+        resolved_local_abs = resolved_local.resolve()
+        for info in local_copies.values():
+            if not isinstance(info, dict):
+                continue
+            rel = info.get("relative_path")
+            expected_sha = info.get("sha256")
+            if not isinstance(rel, str) or not rel.strip() or not isinstance(expected_sha, str) or not expected_sha:
+                continue
+            try:
+                safe_rel = asset_library_index.validate_relative_path(rel, "local_copy")
+            except (asset_library_index.AssetIndexError, ValueError):
+                continue
+            cand = resolved_local / safe_rel
+            if cand.is_symlink() or not cand.is_file():
+                continue
+            if not cand.resolve(strict=False).is_relative_to(resolved_local_abs):
+                continue
+            try:
+                if file_sha256(cand) == expected_sha:
+                    cand.unlink(missing_ok=True)
+            except OSError:
+                continue
+
+        journal["state"] = "undone"
+        journal["undone_at"] = now_iso()
+        _save_journal(journal_file, journal)
+        return {"batchId": bid, "state": "undone", "cancelled": True}
+    finally:
+        if acquired:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(fd)
+
+
+def _undo_archive_batch_unlocked(
+    receipt_id: str,
+    *,
+    receipt: dict[str, Any],
+    app: Any,
+    key: str,
+    _unlink_hook: Callable[[Path], None] | None = None,
+    _verify_hook: Callable[[str, Path], None] | None = None,
+) -> dict[str, Any]:
     undo_file = _undo_path(app, receipt_id)
 
     try:
@@ -1562,6 +2284,10 @@ def undo_archive_batch(
             "restoredAssets": list(undo_state.get("restored_assets") or []),
             "removedThumbnails": list(undo_state.get("removed_thumbnails") or []),
         }
+
+    # Refuse undo immediately (without touching anything) when any file in the batch was renamed.
+    if _batch_has_renamed_asset(receipt, app):
+        raise ArchiveBatchError(409, "index_modified", "先把名字改回去，再撤回")
 
     # Step 0: Verify every original source and archived/local copy BEFORE touching index or files.
     _verify_undo_sources(receipt, undo_file, undo_state, verify_hook=_verify_hook)
@@ -1745,6 +2471,393 @@ def _handle_archive(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict
         if exc.errno == errno.ENOSPC:
             return 507, {"ok": False, "error": {"code": "no_space", "message": "目标盘空间不够了。"}}
         return 503, {"ok": False, "error": {"code": "archive_failed", "message": "归档暂时没有完成，原片没有动。"}}
+
+
+def _collect_rename_asset_ids(record: Any) -> set[str]:
+    found: set[str] = set()
+    if isinstance(record, dict):
+        for key in ("assetId", "asset_id"):
+            val = record.get(key)
+            if isinstance(val, str) and val:
+                found.add(val)
+        for key in ("items", "members", "renames", "entries", "groups"):
+            val = record.get(key)
+            if isinstance(val, list):
+                for child in val:
+                    found.update(_collect_rename_asset_ids(child))
+    elif isinstance(record, list):
+        for child in record:
+            found.update(_collect_rename_asset_ids(child))
+    return found
+
+
+def _batch_has_renamed_asset(receipt: dict[str, Any], app: Any) -> bool:
+    copied = [item for item in (receipt.get("copied_files") or []) if isinstance(item, dict)]
+    expected_by_id = {
+        str(item["asset_id"]): (str(item.get("relative_path") or ""), str(item.get("sha256") or ""))
+        for item in copied
+        if item.get("asset_id")
+    }
+    asset_ids = set(expected_by_id)
+    for change in receipt.get("index_changes") or []:
+        if isinstance(change, dict) and change.get("asset_id"):
+            asset_ids.add(str(change["asset_id"]))
+    if not asset_ids:
+        return False
+
+    # 1. Active rename records written by archive_rename under <state_dir>/archive-renames/.
+    store = getattr(app, "store", None)
+    state_dir = getattr(store, "state_dir", None)
+    if state_dir is not None:
+        renames_dir = Path(state_dir) / "archive-renames"
+        if renames_dir.is_dir():
+            for path in renames_dir.glob("*.json"):
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError, UnicodeDecodeError):
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                state = str(data.get("state") or data.get("phase") or "")
+                if state in {"undone", "reverted", "cancelled", "failed"}:
+                    continue
+                if _collect_rename_asset_ids(data) & asset_ids:
+                    return True
+
+    # 2. Index entry still has the same content hash but points to a different relative path.
+    try:
+        idx_path = _index_path(app)
+        if idx_path.is_file():
+            index = asset_library_index.load_index(idx_path)
+            for aid, (expected_rel, expected_sha) in expected_by_id.items():
+                if not expected_rel or not expected_sha:
+                    continue
+                row = asset_library_index.get_asset(index, aid)
+                if (
+                    row is not None
+                    and row.get("sha256") == expected_sha
+                    and row.get("source_relative_path") != expected_rel
+                    and row.get("batchId") in (None, receipt.get("batch_id"))
+                ):
+                    return True
+    except (ArchiveBatchError, asset_library_index.AssetIndexError, OSError, ValueError):
+        pass
+    return False
+
+
+def _backfill_lock_path(app: Any) -> Path:
+    return _store_root(app) / "backfill.lock"
+
+
+def _backfill_progress_path(app: Any) -> Path:
+    return _store_root(app) / "backfill-progress.json"
+
+
+def _backfill_candidate_roots(app: Any, idx_path: Path) -> list[Path]:
+    roots: list[Path] = []
+    seen: set[Path] = set()
+
+    def add(raw: object) -> None:
+        if not raw:
+            return
+        try:
+            resolved = Path(raw).resolve()
+        except (OSError, ValueError, TypeError):
+            return
+        if resolved not in seen and resolved.is_dir():
+            seen.add(resolved)
+            roots.append(resolved)
+
+    add(getattr(app, "media_root", None) or local_media_root())
+    add(idx_path.parent)
+    archive_roots = getattr(app, "archive_roots", None)
+    if isinstance(archive_roots, dict):
+        for path in archive_roots.values():
+            add(path)
+    loc_store = getattr(app, "archive_location_store", None)
+    resolver = getattr(app, "resolve_archive_location", None)
+    if loc_store is not None and callable(resolver):
+        try:
+            cfg = loc_store.load()
+            for loc in getattr(cfg, "locations", ()):
+                add(resolver(loc.location_id))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+            LOGGER.warning("archive_batch backfill location roots unreadable: %s", type(exc).__name__)
+    store = getattr(app, "store", None)
+    if store is not None:
+        try:
+            for project in store.list_projects():
+                if not isinstance(project, dict):
+                    continue
+                ws = project.get("local_workspace")
+                pid = project.get("id")
+                if isinstance(ws, dict) and ws.get("connected") and isinstance(pid, str) and pid:
+                    try:
+                        add(store.local_workspace_path(pid))
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+                        LOGGER.warning(
+                            "archive_batch backfill workspace unreadable: project=%s error=%s",
+                            pid,
+                            type(exc).__name__,
+                        )
+                        continue
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+            LOGGER.warning("archive_batch backfill project list unreadable: %s", type(exc).__name__)
+    return roots
+
+
+def _resolve_backfill_file(asset: dict[str, Any], roots: list[Path]) -> Path | None:
+    versions = asset.get("versions") if isinstance(asset.get("versions"), list) else []
+    latest = versions[-1] if versions and isinstance(versions[-1], dict) else {}
+    rel_candidates: list[str] = []
+    locations = latest.get("locations") if isinstance(latest.get("locations"), list) else []
+    for loc in locations:
+        if isinstance(loc, dict) and isinstance(loc.get("path"), str):
+            rel_candidates.append(loc["path"])
+    for field in ("source_relative_path", "icloud_copy"):
+        val = asset.get(field)
+        if isinstance(val, str):
+            rel_candidates.append(val)
+    for rel_raw in rel_candidates:
+        try:
+            safe_rel = asset_library_index.validate_relative_path(rel_raw, "asset_location")
+        except (asset_library_index.AssetIndexError, ValueError):
+            continue
+        for root in roots:
+            candidate = root / safe_rel
+            try:
+                if candidate.is_symlink():
+                    continue
+                resolved = candidate.resolve(strict=True)
+                if resolved.is_relative_to(root) and resolved.is_file():
+                    return resolved
+            except (OSError, RuntimeError, ValueError):
+                continue
+    return None
+
+
+def _asset_needs_backfill(asset: dict[str, Any]) -> str | None:
+    kind = _infer_media_kind(Path(str(asset.get("source_relative_path") or "")), str(asset.get("category") or ""))
+    if kind not in ("video", "photo"):
+        return None
+    missing_orient = not (isinstance(asset.get("orientation"), str) and asset["orientation"] in _ORIENTATION_LABELS)
+    missing_dims = _positive_int(asset.get("width")) is None or _positive_int(asset.get("height")) is None
+    missing_dur = kind == "video" and asset.get("durationMs") is None
+    if missing_orient or missing_dims or missing_dur:
+        return kind
+    return None
+
+
+def _load_backfill_progress(path: Path) -> dict[str, Any] | None:
+    if not path.exists():
+        return {"schema_version": 1, "done": {}}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        LOGGER.warning("archive_batch backfill progress unreadable: %s", type(exc).__name__)
+        return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("done"), dict):
+        LOGGER.warning("archive_batch backfill progress invalid")
+        return None
+    return raw
+
+
+def _flush_backfill_batch(
+    idx_path: Path,
+    progress_path: Path,
+    progress: dict[str, Any],
+    pending_updates: list[tuple[str, str, str, dict[str, Any]]],
+    pending_done: dict[str, dict[str, str]],
+) -> bool:
+    """Merge pending metadata into the index in a single write, then persist done."""
+    if not pending_updates and not pending_done:
+        return True
+    skipped_keys: set[str] = set()
+    if pending_updates:
+        with asset_library_index._locked(idx_path):
+            try:
+                current_index = asset_library_index._upgrade(asset_library_index._read(idx_path))
+            except FileNotFoundError:
+                return False
+            rows_by_id = {row["asset_id"]: row for row in current_index["assets"]}
+            dirty = False
+            for aid, sha, kind, probed in pending_updates:
+                current = rows_by_id.get(aid)
+                if current is None or (current.get("sha256") or current.get("source_sha256")) != sha:
+                    # Asset was removed or modified mid-backfill; leave it untouched and retry later.
+                    skipped_keys.add(f"{aid}:{sha}")
+                    continue
+                patch: dict[str, Any] = {}
+                if not (isinstance(current.get("orientation"), str) and current["orientation"] in _ORIENTATION_LABELS):
+                    if probed["orientation"] is not None:
+                        patch["orientation"] = probed["orientation"]
+                    if probed["width"] is not None:
+                        patch["width"] = probed["width"]
+                    if probed["height"] is not None:
+                        patch["height"] = probed["height"]
+                else:
+                    if _positive_int(current.get("width")) is None and probed["width"] is not None:
+                        patch["width"] = probed["width"]
+                    if _positive_int(current.get("height")) is None and probed["height"] is not None:
+                        patch["height"] = probed["height"]
+                if kind == "video" and current.get("durationMs") is None and probed["durationMs"] is not None:
+                    patch["durationMs"] = probed["durationMs"]
+                if not current.get("capturedAt") and probed["capturedAt"]:
+                    patch["capturedAt"] = probed["capturedAt"]
+                if patch:
+                    rows_by_id[aid] = {**current, **patch}
+                    dirty = True
+            if dirty:
+                rebuilt = asset_library_index._build_index(
+                    current_index,
+                    current_index["revision"] + 1,
+                    list(rows_by_id.values()),
+                )
+                asset_library_index._write(idx_path, rebuilt)
+
+    # Record done ONLY after the index write succeeded.
+    done: dict[str, Any] = progress["done"]
+    wrote_done = False
+    for key, info in pending_done.items():
+        if key in skipped_keys:
+            continue
+        done[key] = info
+        wrote_done = True
+    if wrote_done:
+        write_json_atomic(progress_path, progress, random_temp=True, cleanup="error", allow_nan=False)
+    pending_updates.clear()
+    pending_done.clear()
+    return True
+
+
+def _run_backfill_worker(app: Any, lock_fd: int) -> None:
+    try:
+        idx_path = _index_path(app)
+        if not idx_path.is_file():
+            return
+        progress_path = _backfill_progress_path(app)
+        progress = _load_backfill_progress(progress_path)
+        if progress is None:
+            return
+        done: dict[str, Any] = progress["done"]
+        index = asset_library_index.load_index(idx_path)
+        roots = _backfill_candidate_roots(app, idx_path)
+
+        candidates: list[tuple[str, str, str, dict[str, Any]]] = []
+        for asset in index.get("assets") or []:
+            if not isinstance(asset, dict):
+                continue
+            aid = asset.get("asset_id")
+            sha = asset.get("sha256") or asset.get("source_sha256")
+            if not isinstance(aid, str) or not isinstance(sha, str):
+                continue
+            key = f"{aid}:{sha}"
+            if key in done:
+                continue
+            kind = _asset_needs_backfill(asset)
+            if kind is None:
+                continue
+            candidates.append((aid, sha, kind, asset))
+
+        pending_updates: list[tuple[str, str, str, dict[str, Any]]] = []
+        pending_done: dict[str, dict[str, str]] = {}
+        last_probe = 0.0
+        last_flush = time.monotonic()
+        skip_videos = False
+        skip_photos = False
+
+        for aid, sha, kind, asset in candidates:
+            if (kind == "video" and skip_videos) or (kind == "photo" and skip_photos):
+                continue
+            file_path = _resolve_backfill_file(asset, roots)
+            if file_path is None:
+                # Offline or unreachable right now: do not permanently mark done.
+                continue
+            if _is_dataless_placeholder(file_path):
+                # iCloud placeholder: never open it or mark it done.
+                continue
+            wait = _BACKFILL_INTERVAL_SECONDS - (time.monotonic() - last_probe)
+            if wait > 0:
+                time.sleep(wait)
+            last_probe = time.monotonic()
+            probed = _probe_media_facts(file_path, kind)
+            status = probed.get("status")
+            reason = probed.get("reason")
+            if status == "retry":
+                if kind == "video" and reason == "ffprobe_missing":
+                    skip_videos = True
+                    LOGGER.warning("archive_batch backfill: ffprobe not found, skipping videos")
+                elif kind == "photo" and reason == "pillow_missing":
+                    skip_photos = True
+                    LOGGER.warning("archive_batch backfill: Pillow not found, skipping photos")
+                continue
+
+            key = f"{aid}:{sha}"
+            if status == "ok":
+                has_useful = (
+                    probed["orientation"] is not None
+                    or probed["width"] is not None
+                    or probed["height"] is not None
+                    or (kind == "video" and probed["durationMs"] is not None)
+                    or bool(probed["capturedAt"])
+                )
+                if has_useful:
+                    pending_updates.append((aid, sha, kind, probed))
+                pending_done[key] = {"at": now_iso(), "status": "ok"}
+            else:
+                pending_done[key] = {"at": now_iso(), "status": "unreadable"}
+
+            if len(pending_done) >= _BACKFILL_BATCH_SIZE or (time.monotonic() - last_flush) >= _BACKFILL_FLUSH_SECONDS:
+                if not _flush_backfill_batch(idx_path, progress_path, progress, pending_updates, pending_done):
+                    return
+                last_flush = time.monotonic()
+
+        if pending_updates or pending_done:
+            _flush_backfill_batch(idx_path, progress_path, progress, pending_updates, pending_done)
+    except Exception:
+        LOGGER.exception("archive_batch backfill worker failed")
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            os.close(lock_fd)
+        except OSError:
+            pass
+
+
+def footage_boot(app: Any) -> None:
+    """Start at most one background metadata backfill worker per state_dir (<=5 files/sec)."""
+    lock_fd: int | None = None
+    try:
+        lock_path = _backfill_lock_path(app)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(lock_fd)
+            return
+        thread = threading.Thread(
+            target=_run_backfill_worker,
+            args=(app, lock_fd),
+            name=f"archive-backfill-{lock_path.parent.parent.name}",
+            daemon=True,
+        )
+        lock_fd = None  # Ownership transferred to worker thread.
+        thread.start()
+    except Exception:
+        LOGGER.exception("archive_batch footage_boot failed")
+        if lock_fd is not None:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
 
 
 def footage_bindings():

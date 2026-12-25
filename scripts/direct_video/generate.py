@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import copy
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -19,7 +20,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 from scripts.atomic_write import atomic_write_stream
-from scripts.media import stable_json_hash
+from scripts.media import cached_file_sha256, stable_json_hash
 from studio.desk.jobs import JobError, _begin, show_job, start_job
 import re
 import shutil
@@ -69,6 +70,94 @@ class DirectVideoError(ValueError):
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+_MUSIC_SWAP_PATTERN = re.compile(r'^\.music-swap-(\d+)-[a-f0-9]+\.json$')
+_MUSIC_STAGE_PATTERN = re.compile(r'^\.music-stage-(\d+)-[a-f0-9]+$')
+
+
+def _fsync_dir(directory: Path) -> None:
+    if sys.platform == 'win32':
+        return
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _swap_rename(src: Path, dst: Path) -> None:
+    """Single rename seam used by atomic track-switch commit and rollback tests."""
+    os.rename(src, dst)
+
+
+def _path_digest(path: Path) -> str:
+    """Content digest for files or directories so rollback can tell untouched vs lost backup."""
+    h = hashlib.sha256()
+    if path.is_symlink():
+        h.update(b'L:')
+        h.update(os.readlink(path).encode('utf-8', 'surrogateescape'))
+        return h.hexdigest()
+    if path.is_file():
+        h.update(b'F:')
+        with path.open('rb') as handle:
+            while chunk := handle.read(65536):
+                h.update(chunk)
+        return h.hexdigest()
+    if path.is_dir():
+        h.update(b'D:')
+        for child in sorted(path.rglob('*')):
+            rel = child.relative_to(path).as_posix()
+            h.update(rel.encode('utf-8', 'surrogateescape'))
+            h.update(b'\0')
+            if child.is_symlink():
+                h.update(b'L:')
+                h.update(os.readlink(child).encode('utf-8', 'surrogateescape'))
+            elif child.is_file():
+                h.update(b'F:')
+                with child.open('rb') as handle:
+                    while chunk := handle.read(65536):
+                        h.update(chunk)
+            elif child.is_dir():
+                h.update(b'D')
+            h.update(b'\n')
+        return h.hexdigest()
+    return 'MISSING'
+
+
+def _copy_entry_bytes(src: Path, dst: Path) -> None:
+    """Copy a file to backup with fsync."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with src.open('rb') as reader, atomic_write_stream(dst, binary=True) as writer:
+        while chunk := reader.read(65536):
+            writer.write(chunk)
+
+
+def _remove_path(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink(missing_ok=True)
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _music_swap_journals(root: Path) -> list[Path]:
+    found = [p for p in root.glob('.music-swap-*.json') if p.is_file()]
+    legacy = root / 'music-swap.json'
+    if legacy.is_file():
+        found.append(legacy)
+    return sorted(found)
+
+
+def _journal_owner_pid(path: Path, data: dict | None = None) -> int | None:
+    if isinstance(data, dict) and type(data.get('pid')) is int and data['pid'] > 0:
+        return data['pid']
+    match = _MUSIC_SWAP_PATTERN.match(path.name)
+    return int(match.group(1)) if match else None
+
+
+def _stage_owner_pid(path: Path) -> int | None:
+    match = _MUSIC_STAGE_PATTERN.match(path.name)
+    return int(match.group(1)) if match else None
 
 
 def process_alive(pid) -> bool:
@@ -265,6 +354,7 @@ class Generator(StyleMixin, RevisionMixin):
         self._circuit_lock = threading.Lock()
         self._circuit_cooldown = 30.0
         self._dispatch_rows = {}
+        self._track_changes = {}
         self.model_call = model_call or llm.generate_text
         self.media = media or LocalMedia()
         self.library = RevisionLibrary(state_dir)
@@ -318,46 +408,263 @@ class Generator(StyleMixin, RevisionMixin):
         dump(root / 'job.json', job)
         self._checkpoint(root, job)
 
+    def track_change(self, project_id: str, job_id: str) -> dict | None:
+        with self.lock:
+            row = self._track_changes.get((project_id, job_id))
+            return copy.deepcopy(row) if row is not None else None
+
+    @staticmethod
+    def _preserve_initial_narration(root: Path, job: dict) -> None:
+        if job['narration']['status'] != 'aligning':
+            return
+        job['narration']['status'] = 'invalid'
+        if not job.get('_retiming'):
+            wav_path = root / 'narration.wav'
+            try:
+                if wav_path.is_file() and wav_seconds(wav_path) > 0:
+                    job['_awaitingInitialAlignment'] = True
+            except (OSError, ValueError, wave.Error, EOFError):
+                pass
+
     def recover(self) -> None:
+        logger = logging.getLogger(__name__)
         for path in (*self.root.glob('*/*/job.json'), *self.draft_root.glob('*/*/job.json')):
-            job = json.loads(path.read_text())
-            owner = job.get('_workerPid')
-            if process_alive(owner):
-                continue
-            interrupted_work = job['status'] in {'designing', 'writing', 'rendering', 'composing'} or job['narration']['status'] == 'aligning'
-            if (interrupted_work
-                    or any(s.get('look', {}).get('status') == 'running' for s in job['shots'])):
-                if owner is not None:
-                    # Only reclaim renderer locks belonging to this job after
-                    # its recorded worker process is proven to have exited.
-                    locks = list(path.parent.glob('cache/*/.render.lock'))
-                    locks += [path.parent / 'composition/.export.lock', path.parent / 'composition/render/.render.lock']
-                    for lock in locks:
-                        lock.unlink(missing_ok=True)
-                for shot in job['shots']:
-                    retiming = job.get('_retiming') or {}
-                    if shot['status'] in {'written', 'rendering'} and shot.get('currentVersion'):
-                        shot['_resumeWritten'] = shot['currentVersion']
-                    if (shot['status'] in {'queued', 'writing', 'written', 'rendering'}
-                            or shot['shotId'] in retiming.get('rewrite', []) + retiming.get('render', [])):
-                        shot.update(status='interrupted', failureCode='process_interrupted')
-                    if shot.get('look', {}).get('status') == 'running':
-                        shot['look'].update(status='failed', failureCode='look_failed')
-                    for version in shot.get('versions', []):
-                        if (version.get('look') or {}).get('status') == 'running':
-                            version['look'].update(status='failed', failureCode='look_failed')
-                        if (version.get('verify') or {}).get('status') == 'running':
-                            version['verify'].update(status='failed', failureCode='verify_failed')
-                if job['design']['status'] == 'writing':
-                    job['design']['status'] = 'failed'
-                if job['narration']['status'] == 'aligning':
-                    job['narration']['status'] = 'invalid'
-                if job['output']['status'] == 'composing':
-                    job['output'].update(status='failed', composedAt=None)
-                if interrupted_work:
+            try:
+                swap_ok = self._recover_music_swap(path.parent)
+                job = json.loads(path.read_text())
+                if not isinstance(job, dict):
+                    raise ValueError('job.json is not an object')
+                if not swap_ok:
                     job.update(status='failed', failureCode='process_interrupted')
-                job.pop('_workerPid', None)
-                self.save(path.parent, job, touch_updated_at=interrupted_work)
+                    job.pop('_workerPid', None)
+                    self.save(path.parent, job, touch_updated_at=True)
+                    continue
+                owner = job.get('_workerPid')
+                if process_alive(owner):
+                    continue
+                shots = job.get('shots') if isinstance(job.get('shots'), list) else []
+                narration = job.get('narration') if isinstance(job.get('narration'), dict) else {}
+                design = job.get('design') if isinstance(job.get('design'), dict) else {}
+                output = job.get('output') if isinstance(job.get('output'), dict) else {}
+                interrupted_work = job.get('status') in {'designing', 'writing', 'rendering', 'composing'} or narration.get('status') == 'aligning'
+                if (interrupted_work
+                        or any(isinstance(s, dict) and (s.get('look') or {}).get('status') == 'running' for s in shots)):
+                    if owner is not None:
+                        # Only reclaim renderer locks belonging to this job after
+                        # its recorded worker process is proven to have exited.
+                        locks = list(path.parent.glob('cache/*/.render.lock'))
+                        locks += [path.parent / 'composition/.export.lock', path.parent / 'composition/render/.render.lock']
+                        for lock in locks:
+                            lock.unlink(missing_ok=True)
+                    for shot in shots:
+                        retiming = job.get('_retiming') or {}
+                        if shot['status'] in {'written', 'rendering'} and shot.get('currentVersion'):
+                            shot['_resumeWritten'] = shot['currentVersion']
+                        if (shot['status'] in {'queued', 'writing', 'written', 'rendering'}
+                                or shot['shotId'] in retiming.get('rewrite', []) + retiming.get('render', [])):
+                            shot.update(status='interrupted', failureCode='process_interrupted')
+                        if shot.get('look', {}).get('status') == 'running':
+                            shot['look'].update(status='failed', failureCode='look_failed')
+                        for version in shot.get('versions', []):
+                            if (version.get('look') or {}).get('status') == 'running':
+                                version['look'].update(status='failed', failureCode='look_failed')
+                            if (version.get('verify') or {}).get('status') == 'running':
+                                version['verify'].update(status='failed', failureCode='verify_failed')
+                    if design.get('status') == 'writing':
+                        design['status'] = 'failed'
+                    self._preserve_initial_narration(path.parent, job)
+                    if output.get('status') == 'composing':
+                        output.update(status='failed', composedAt=None)
+                    if interrupted_work:
+                        job.update(status='failed', failureCode='process_interrupted')
+                    job.pop('_workerPid', None)
+                    self.save(path.parent, job, touch_updated_at=interrupted_work)
+            except Exception as exc:
+                logger.warning('direct_video.recover skipped unreadable job %s: %s', path, exc)
+                continue
+
+    @staticmethod
+    def _rollback_music_swap(root: Path, journal_path: Path, *, ignore_pid: bool = False) -> bool:
+        """Idempotently roll back one track-switch journal.
+
+        Returns True only when every entry and job.json are safely restored and
+        the journal + stage dir have been removed. On any failure, preserves the
+        journal and backups and logs the offending file path.
+        """
+        logger = logging.getLogger(__name__)
+        root_resolved = root.resolve()
+        if not ignore_pid:
+            fname_pid = _journal_owner_pid(journal_path)
+            if fname_pid is not None and process_alive(fname_pid):
+                return True
+        try:
+            journal = json.loads(journal_path.read_text(encoding='utf-8'))
+        except (OSError, UnicodeError, ValueError) as exc:
+            logger.error('Track-switch journal unreadable (%s): %s', journal_path, exc)
+            return False
+        if not isinstance(journal, dict):
+            logger.error('Track-switch journal malformed (%s)', journal_path)
+            return False
+        if not ignore_pid:
+            pid = _journal_owner_pid(journal_path, journal)
+            if pid is not None and process_alive(pid):
+                return True
+
+        stage_name = journal.get('stageDir')
+        job_backup_rel = journal.get('jobBackup')
+        entries = journal.get('entries')
+        if (
+            not isinstance(stage_name, str)
+            or not stage_name.startswith('.music-stage-')
+            or not isinstance(job_backup_rel, str)
+            or not isinstance(entries, list)
+        ):
+            logger.error('Track-switch journal missing required fields (%s)', journal_path)
+            return False
+        stage_path = (root / stage_name).resolve()
+        job_backup = (root / job_backup_rel).resolve()
+        if not stage_path.is_relative_to(root_resolved) or not job_backup.is_relative_to(root_resolved):
+            logger.error('Track-switch journal path escapes job root (%s)', journal_path)
+            return False
+
+        for entry in reversed(entries):
+            if not isinstance(entry, dict):
+                logger.error('Track-switch journal entry invalid (%s): %r', journal_path, entry)
+                return False
+            target_rel = entry.get('target')
+            backup_rel = entry.get('backup')
+            existed = entry.get('existed')
+            if not isinstance(target_rel, str) or not isinstance(backup_rel, str) or type(existed) is not bool:
+                logger.error('Track-switch journal entry malformed (%s): %r', journal_path, entry)
+                return False
+            target = (root / target_rel).resolve()
+            backup = (root / backup_rel).resolve()
+            if not target.is_relative_to(root_resolved) or not backup.is_relative_to(root_resolved):
+                logger.error('Track-switch journal entry escapes job root (%s): %s', journal_path, target_rel)
+                return False
+            try:
+                if existed:
+                    if backup.exists() or backup.is_symlink():
+                        if target.exists() or target.is_symlink():
+                            _remove_path(target)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        os.rename(backup, target)
+                    else:
+                        orig_digest = entry.get('origDigest')
+                        if (
+                            not isinstance(orig_digest, str)
+                            or not (target.exists() or target.is_symlink())
+                            or _path_digest(target) != orig_digest
+                        ):
+                            logger.error(
+                                'Track-switch rollback failed: backup missing for %s (journal %s)',
+                                target_rel,
+                                journal_path,
+                            )
+                            return False
+                else:
+                    if target.exists() or target.is_symlink():
+                        _remove_path(target)
+            except OSError as exc:
+                logger.error('Track-switch rollback failed on %s (journal %s): %s', target_rel, journal_path, exc)
+                return False
+
+        job_path = root / 'job.json'
+        if job_backup.is_file():
+            tmp_job = root / f'.job-restore-{os.getpid()}-{uuid.uuid4().hex}.tmp'
+            try:
+                _copy_entry_bytes(job_backup, tmp_job)
+                _swap_rename(tmp_job, job_path)
+                _fsync_dir(root)
+            except OSError as exc:
+                tmp_job.unlink(missing_ok=True)
+                logger.error('Track-switch rollback failed restoring job.json (journal %s): %s', journal_path, exc)
+                return False
+        else:
+            job_orig_digest = journal.get('jobOrigDigest')
+            job_matches = (
+                isinstance(job_orig_digest, str)
+                and job_path.is_file()
+                and _path_digest(job_path) == job_orig_digest
+            )
+            if not job_matches:
+                def _entry_matches_original(entry: dict) -> bool:
+                    target = (root / entry['target']).resolve()
+                    if entry['existed']:
+                        orig_digest = entry.get('origDigest')
+                        return (
+                            isinstance(orig_digest, str)
+                            and (target.exists() or target.is_symlink())
+                            and _path_digest(target) == orig_digest
+                        )
+                    return not (target.exists() or target.is_symlink())
+
+                entries_all_restored = (
+                    bool(entries)
+                    and job_path.is_file()
+                    and isinstance(job_orig_digest, str)
+                    and all(_entry_matches_original(entry) for entry in entries)
+                )
+                if not entries_all_restored:
+                    logger.error('Track-switch rollback failed: job backup missing (%s, journal %s)', job_backup_rel, journal_path)
+                    return False
+
+        try:
+            journal_path.unlink(missing_ok=True)
+            _fsync_dir(root)
+        except OSError as exc:
+            logger.error('Track-switch rollback failed removing journal %s: %s', journal_path, exc)
+            return False
+        if stage_path.is_dir():
+            shutil.rmtree(stage_path, ignore_errors=True)
+        return True
+
+    @classmethod
+    def _recover_music_swap(cls, root: Path, *, allow_self_pid: bool = False) -> bool:
+        """Roll back pending track-switch journals and remove orphaned stage dirs.
+
+        In recover() (allow_self_pid=False), never touch journals owned by any live process.
+        In _ensure_no_pending_music_swap() (allow_self_pid=True), this job is already proven
+        inactive in-process, so self-owned journals from a failed rollback are rolled back,
+        while journals owned by another live process raise DirectVideoError('job_busy').
+        """
+        ok = True
+        self_pid = os.getpid()
+        referenced_stages: set[str] = set()
+        for journal_path in _music_swap_journals(root):
+            raw_data = None
+            try:
+                raw_data = json.loads(journal_path.read_text(encoding='utf-8'))
+                if isinstance(raw_data, dict) and isinstance(raw_data.get('stageDir'), str):
+                    referenced_stages.add(raw_data['stageDir'])
+            except (OSError, UnicodeError, ValueError):
+                pass
+            owner_pid = _journal_owner_pid(journal_path, raw_data if isinstance(raw_data, dict) else None)
+            if allow_self_pid:
+                if owner_pid is not None and owner_pid != self_pid and process_alive(owner_pid):
+                    raise DirectVideoError('job_busy')
+                if not cls._rollback_music_swap(root, journal_path, ignore_pid=True):
+                    ok = False
+            else:
+                if not cls._rollback_music_swap(root, journal_path):
+                    ok = False
+        if ok:
+            for stale in root.glob('.music-stage-*'):
+                if not stale.is_dir() or stale.name in referenced_stages:
+                    continue
+                pid = _stage_owner_pid(stale)
+                if pid is not None and process_alive(pid) and (not allow_self_pid or pid != self_pid):
+                    continue
+                shutil.rmtree(stale, ignore_errors=True)
+        return ok
+
+    def _ensure_no_pending_music_swap(self, root: Path, job: dict) -> bool:
+        had_journals = bool(_music_swap_journals(root))
+        if not self._recover_music_swap(root, allow_self_pid=True):
+            job.update(status='failed', failureCode='process_interrupted')
+            self.save(root, job, touch_updated_at=True)
+            raise DirectVideoError('process_interrupted', message='上次换歌没退干净，请先检查。')
+        return had_journals
 
     def latest(self, project_id: str) -> dict | None:
         if not SAFE_ID.fullmatch(project_id):
@@ -387,8 +694,7 @@ class Generator(StyleMixin, RevisionMixin):
                     job.update(status='failed', failureCode=failure_code(exc))
                     if job['design']['status'] == 'writing':
                         job['design']['status'] = 'failed'
-                    if job['narration']['status'] == 'aligning':
-                        job['narration']['status'] = 'invalid'
+                    self._preserve_initial_narration(root, job)
                     if job['output']['status'] == 'composing':
                         job['output'].update(status='failed', composedAt=None)
                     self.save(root, job, touch_updated_at=touch_updated_at)
@@ -712,6 +1018,9 @@ class Generator(StyleMixin, RevisionMixin):
             job = self.read(project_id, job_id)
             if (project_id, job_id) in self.active or process_alive(job.get('_workerPid')):
                 raise DirectVideoError('job_busy')
+            root = self.path(project_id, job_id)
+            if self._ensure_no_pending_music_swap(root, job):
+                job = self.read(project_id, job_id)
             _begin(self.root.parent, job_id)
             job.update(status='writing', failureCode=None)
             self.save(self.path(project_id, job_id), job)
@@ -737,13 +1046,15 @@ class Generator(StyleMixin, RevisionMixin):
                       else self.make_design(root, job))
             dump(root / 'design.json', design)
         with self.lock:
-            source = job['design'].get('source')
-            job['design'] = {'status': 'done', **{k: v for k, v in design.items() if k != 'perShot'}, 'source': source}
-            for index, shot in enumerate(job['shots']):
+            current = self.read(project_id, job_id)
+            source = current['design'].get('source')
+            current['design'] = {'status': 'done', **{k: v for k, v in design.items() if k != 'perShot'}, 'source': source}
+            for index, shot in enumerate(current['shots']):
                 rows = design.get('perShot', [])
                 shot['mainAction'] = rows[index]['mainAction'] if index < len(rows) else shot.get('visual') or shot['dialogue']
-            job['status'] = 'writing'
-            self.save(root, job)
+            current['status'] = 'writing'
+            self.save(root, current)
+            job = current
         self.dispatch_shots(project_id, job_id,
                             [s['shotId'] for s in job['shots'] if not s.get('fromDraft') and s['status'] != 'rendered'])
         self.finish_shots(project_id, job_id)
@@ -767,6 +1078,65 @@ class Generator(StyleMixin, RevisionMixin):
             failed = next((s for s in job['shots'] if s['status'] != 'rendered'), None)
             job.update(status='failed' if failed else 'ready', failureCode=failed['failureCode'] if failed else None)
             self.save(self.path(project_id, job_id), job)
+
+    def _shot_system_prompt(self, shot: dict, *, promo: bool) -> str:
+        return (
+            '只输出 JSON {"code": "完整 HTML"}。严格遵守以下镜头规则，不改口播。'
+            'visual 是编导写的画面；subtitle 是画面上要出现的字；camera 是景别 · 运镜（照着做；颜色、字号以全片设计为准）。'
+            '若提供 styleSampleCode，它是同一风格的一镜样例，内容不同，只照画法；颜色、字号以全片设计为准。'
+            'form_profile.visual_grammar 指定该风格的画法，与默认禁用冲突时照它。\n'
+            + self.library.rules(RULES)
+            + (PROMO_RULES.replace('{bar}', f"{shot['barSeconds']:g}") if promo else '')
+        )
+
+    def _shot_prompt_context(
+        self,
+        root: Path,
+        job: dict,
+        index: int,
+        *,
+        design: dict,
+        duration: float,
+        timing_source: str,
+        instruction: str | None = None,
+        promo_context: dict | None = None,
+        retry_errors: list | None = None,
+        previous_code_path: Path | None = None,
+    ) -> tuple[dict, list[Path]]:
+        shot = job['shots'][index]
+        sid = shot['shotId']
+        context = {
+            'design': design,
+            'dialogue': shot['dialogue'],
+            'D': duration,
+            'timingSource': timing_source,
+            'shotId': sid,
+            'shotNumber': index + 1,
+            'totalShots': len(job['shots']),
+            'previousDialogue': job['shots'][index - 1]['dialogue'] if index else None,
+            'nextDialogue': job['shots'][index + 1]['dialogue'] if index + 1 < len(job['shots']) else None,
+            'instruction': instruction,
+            **self.style_shot_context(job, shot),
+            **(promo_context or {}),
+        }
+        with self.lock:
+            samples = self.library.closest(shot)
+            sample_images = []
+            for row in samples:
+                image = root / 'sample-context' / sid / (uuid.uuid4().hex + '.jpg')
+                atomic_bytes(image, self.library.poster(row['sampleId']).read_bytes())
+                sample_images.append(image)
+            if samples:
+                context['samples'] = samples
+        if shot.get('_revisionRequest'):
+            context['request'] = shot['_revisionRequest']
+            context['boxes'] = shot['boxes']
+        if retry_errors is not None:
+            context['errors'] = retry_errors
+        code_path = previous_code_path if previous_code_path is not None else (root / 'shots' / (sid + '.html'))
+        if (instruction or retry_errors is not None) and code_path.exists():
+            context['previousCode'] = code_path.read_text()
+        return context, sample_images
 
     def write_shot(self, project_id: str, job_id: str, sid: str, instruction: str | None = None, *, retry_errors: list | None = None, _batch=False) -> str:
         root = self.path(project_id, job_id)
@@ -852,27 +1222,10 @@ class Generator(StyleMixin, RevisionMixin):
                     promo_context = {'recipeCard': card.read_text(encoding='utf-8'), 'brief': job['promo']['brief'],
                                      'visual': shot['visual'], 'text': shot.get('text')}
                 duration = shot['measuredSeconds'] or shot['estimatedSeconds']
-                context = {'design': design, 'dialogue': shot['dialogue'], 'D': duration, 'timingSource': shot['timingSource'],
-                           'shotId': sid, 'shotNumber': index + 1, 'totalShots': len(job['shots']),
-                           'previousDialogue': job['shots'][index - 1]['dialogue'] if index else None,
-                           'nextDialogue': job['shots'][index + 1]['dialogue'] if index + 1 < len(job['shots']) else None,
-                           'instruction': instruction, **self.style_shot_context(job, shot), **promo_context}
-                with self.lock:
-                    samples = self.library.closest(shot)
-                    sample_images = []
-                    for row in samples:
-                        image = root / 'sample-context' / sid / (uuid.uuid4().hex + '.jpg')
-                        atomic_bytes(image, self.library.poster(row['sampleId']).read_bytes())
-                        sample_images.append(image)
-                    if samples:
-                        context['samples'] = samples
-                if shot.get('_revisionRequest'):
-                    context['request'] = shot['_revisionRequest']
-                    context['boxes'] = shot['boxes']
-                if retry_errors is not None:
-                    context['errors'] = retry_errors
-                if (instruction or retry_errors is not None) and (root / 'shots' / (sid + '.html')).exists():
-                    context['previousCode'] = (root / 'shots' / (sid + '.html')).read_text()
+                context, sample_images = self._shot_prompt_context(
+                    root, job, index, design=design, duration=duration, timing_source=shot['timingSource'],
+                    instruction=instruction, promo_context=promo_context, retry_errors=retry_errors,
+                )
                 for attempt in range(2):
                     with self.lock:
                         current = self.read(project_id, job_id)
@@ -881,11 +1234,7 @@ class Generator(StyleMixin, RevisionMixin):
                         self.save(root, current)
                     value = {}
                     try:
-                        value = self.timed_call(root, 'write', '只输出 JSON {"code": "完整 HTML"}。严格遵守以下镜头规则，不改口播。'
-                                                'visual 是编导写的画面；subtitle 是画面上要出现的字；camera 是景别 · 运镜（照着做；颜色、字号以全片设计为准）。'
-                                                '若提供 styleSampleCode，它是同一风格的一镜样例，内容不同，只照画法；颜色、字号以全片设计为准。'
-                                                'form_profile.visual_grammar 指定该风格的画法，与默认禁用冲突时照它。\n' + self.library.rules(RULES)
-                                                + (PROMO_RULES.replace('{bar}', f"{shot['barSeconds']:g}") if promo else ''), context,
+                        value = self.timed_call(root, 'write', self._shot_system_prompt(shot, promo=promo), context,
                                                 image_paths=sample_images,
                                                 shotId=sid, attempt=attempt + 1, instructionKind='retry' if retry_errors is not None else 'requested' if instruction else 'initial')
                         if isinstance(value.get('code'), str):
@@ -1022,7 +1371,9 @@ class Generator(StyleMixin, RevisionMixin):
         self.finish_shots(project_id, job_id)
         with self.lock:
             job = self.read(project_id, job_id)
-            align = job['status'] == 'ready' and job.pop('_awaitingInitialAlignment', False)
+            align = job['status'] == 'ready' and (
+                job.pop('_awaitingInitialAlignment', False) or job['narration']['status'] == 'aligning'
+            )
             if align:
                 job['narration']['status'] = 'aligning'
                 self.save(self.path(project_id, job_id), job)
@@ -1034,7 +1385,7 @@ class Generator(StyleMixin, RevisionMixin):
         if type(length) is not int or not 0 < length <= 100 * 1024 * 1024:
             raise DirectVideoError('narration_invalid')
         root.mkdir(parents=True, exist_ok=True)
-        pending = root / 'narration.pending.wav'
+        pending = root / f'.narration.{uuid.uuid4().hex}.pending.wav'
         try:
             with atomic_write_stream(pending, binary=True) as handle:
                 remaining = length
@@ -1047,7 +1398,7 @@ class Generator(StyleMixin, RevisionMixin):
             duration = wav_seconds(pending)
             if round(duration * FPS) < shot_count:
                 raise DirectVideoError('narration_invalid')
-            pending.replace(root / 'narration.wav')
+            os.replace(pending, root / 'narration.wav')
             return duration
         except (OSError, ValueError, wave.Error, EOFError) as exc:
             raise DirectVideoError('narration_invalid') from exc
@@ -1059,21 +1410,487 @@ class Generator(StyleMixin, RevisionMixin):
             raise DirectVideoError('narration_invalid')
         with self.lock:
             job = self.read(project_id, job_id)
-            if (project_id, job_id) in self.active or process_alive(job.get('_workerPid')):
-                raise DirectVideoError('job_busy')
-            if job['design']['status'] != 'done' or not all(s['status'] == 'rendered' for s in job['shots']):
-                raise DirectVideoError('shots_not_ready')
             root = self.path(project_id, job_id)
+            busy = (project_id, job_id) in self.active or process_alive(job.get('_workerPid'))
+            writing_shots = job['status'] in {'designing', 'writing', 'rendering'} and job['output']['status'] != 'composing' and not job.get('_retiming')
+            if busy and not writing_shots:
+                raise DirectVideoError('job_busy')
+            if not busy and (job['design']['status'] != 'done' or not all(s['status'] == 'rendered' for s in job['shots'])):
+                raise DirectVideoError('shots_not_ready')
             try:
                 duration = self.copy_narration(root, stream, length, len(job['shots']))
             except DirectVideoError:
-                job['narration']['status'] = 'invalid'
-                self.save(root, job)
+                if not busy and job.get('narration', {}).get('status') != 'ready':
+                    job['narration']['status'] = 'invalid'
+                    self.save(root, job)
                 raise
             job['narration'] = {'status': 'aligning', 'durationSeconds': duration}
+            if busy:
+                job.pop('_awaitingInitialAlignment', None)
+                self.save(root, job)
+                return job
             self.invalidate_output(root, job, preserve_composed_at=True)
             self.start(project_id, job_id, self._align)
             return job
+
+    def _compute_track_plan(
+        self,
+        root: Path,
+        job: dict,
+        track_id: str,
+        start_bar: int | None,
+        expected_updated_at: str,
+        *,
+        expected_digest: str | None = None,
+        ignore_active: bool = False,
+    ) -> dict:
+        if expected_digest is None and expected_updated_at != job['updatedAt']:
+            raise DirectVideoError('context_changed')
+        if (not ignore_active and (job['projectId'], job['jobId']) in self.active) or process_alive(job.get('_workerPid')) or job['output']['status'] == 'composing':
+            raise DirectVideoError('job_busy')
+        if job.get('kind') != 'promo':
+            raise DirectVideoError('not_promo')
+        effective_start = job['promo']['startBar'] if start_bar is None else start_bar
+        if type(effective_start) is not int or effective_start < 1:
+            raise DirectVideoError('script_invalid')
+        from studio.music_analysis import BeatMapUnavailable, load_beat_map
+        try:
+            beat = load_beat_map(track_id)
+        except BeatMapUnavailable as exc:
+            if exc.code == 'unknown_track':
+                raise DirectVideoError('track_missing') from exc
+            raise DirectVideoError('beat_map_unavailable') from exc
+        need = sum(1 if row['bars'] == 'auto' else row['bars'] for row in job['shots'])
+        left = max(0, len(beat['downbeats']) - effective_start)
+        if need > left:
+            raise DirectVideoError('track_too_short', needBars=need, leftBars=left)
+        new_bar_seconds = round(240 / beat['bpm'], 6)
+        rewrite: list[str] = []
+        rewrite_details: list[dict] = []
+        render: list[str] = []
+        planned_shots: list[dict] = []
+        for shot in job['shots']:
+            sid = shot['shotId']
+            old_seconds = shot.get('measuredSeconds') or self.promo_seconds(root, shot)
+            old_frames = max(1, round(old_seconds * FPS))
+            new_shot = {**shot, 'barSeconds': new_bar_seconds}
+            new_seconds = self.promo_seconds(root, new_shot)
+            new_frames = max(1, round(new_seconds * FPS))
+            code_path = root / 'shots' / f'{sid}.html'
+            if code_path.is_symlink():
+                raise DirectVideoError('shot_unreadable')
+            code_sha: str | None = None
+            if code_path.exists():
+                if not code_path.is_file():
+                    raise DirectVideoError('shot_unreadable')
+                try:
+                    code_sha = cached_file_sha256(code_path)
+                    code_text = code_path.read_text(encoding='utf-8')
+                except (OSError, UnicodeError) as exc:
+                    raise DirectVideoError('shot_unreadable') from exc
+                declared = declared_seconds(code_text)
+            else:
+                declared = None
+            limit = declared if declared is not None else shot['estimatedSeconds']
+            if new_seconds + 1e-6 < limit:
+                rewrite.append(sid)
+                rewrite_details.append({
+                    'shotId': sid,
+                    'codeSha256': code_sha,
+                    'visual': shot.get('visual'),
+                    'text': shot.get('text'),
+                    'dialogue': shot.get('dialogue'),
+                    'subtitle': shot.get('subtitle'),
+                    'camera': shot.get('camera'),
+                    'bars': shot.get('bars'),
+                    'estimatedSeconds': shot.get('estimatedSeconds'),
+                    'recipe': shot.get('recipe'),
+                })
+            elif new_frames != old_frames:
+                render.append(sid)
+            planned_shots.append({
+                'shotId': sid,
+                'oldFrames': old_frames,
+                'newFrames': new_frames,
+                'newSeconds': new_seconds,
+            })
+        mode = 'remix' if not rewrite and not render else 'retime'
+        digest = stable_json_hash([
+            'direct.music',
+            job['jobId'],
+            track_id,
+            effective_start,
+            new_bar_seconds,
+            rewrite_details,
+            render,
+            [(s['shotId'], s['newFrames']) for s in planned_shots],
+        ])
+        if expected_digest is not None and digest != expected_digest:
+            raise DirectVideoError('context_changed')
+        return {
+            'beat': beat,
+            'trackId': track_id,
+            'startBar': effective_start,
+            'barSeconds': new_bar_seconds,
+            'mode': mode,
+            'rewrite': rewrite,
+            'render': render,
+            'shots': planned_shots,
+            'digest': digest,
+        }
+
+    def plan_track_change(
+        self,
+        project_id: str,
+        job_id: str,
+        track_id: str,
+        start_bar: int | None,
+        expected_updated_at: str,
+        *,
+        expected_digest: str | None = None,
+    ) -> dict:
+        with self.lock:
+            job = self.read(project_id, job_id)
+            root = self.path(project_id, job_id)
+            for jpath in _music_swap_journals(root):
+                pid = _journal_owner_pid(jpath)
+                if pid is not None and pid != os.getpid() and process_alive(pid):
+                    raise DirectVideoError('job_busy')
+                raise DirectVideoError('process_interrupted', message='上次换歌没退干净，请先检查。')
+            plan = self._compute_track_plan(
+                root, job, track_id, start_bar, expected_updated_at, expected_digest=expected_digest,
+            )
+            return {k: v for k, v in plan.items() if k != 'beat'}
+
+    def _rewrite_staged_shot(self, root: Path, stage: Path, job: dict, index: int, new_seconds: float) -> tuple[str, dict]:
+        from direct_video import recipe_library
+        shot = job['shots'][index]
+        sid = shot['shotId']
+        instruction = '配乐变短，放不下原动画，请按新的实测 D 重排，保持结尾完整。'
+        with self.slots:
+            design = json.loads((root / 'design.json').read_text(encoding='utf-8'))
+            recipe = shot.get('recipe')
+            if recipe is None:
+                raise DirectVideoError('recipe_not_found')
+            entry = recipe_library.get(recipe['id'])
+            card = (recipe_library.ROOT / entry['path']).resolve()
+            if not card.is_relative_to(recipe_library.ROOT.resolve()):
+                raise DirectVideoError('recipe_not_found')
+            promo_context = {
+                'recipeCard': card.read_text(encoding='utf-8'),
+                'brief': job['promo']['brief'],
+                'visual': shot['visual'],
+                'text': shot.get('text'),
+            }
+            context, sample_images = self._shot_prompt_context(
+                root, job, index, design=design, duration=new_seconds, timing_source='music',
+                instruction=instruction, promo_context=promo_context,
+                previous_code_path=root / 'shots' / f'{sid}.html',
+            )
+            system = self._shot_system_prompt(shot, promo=True)
+            checks = {'errors': [], 'warnings': []}
+            for attempt in range(2):
+                value = {}
+                try:
+                    value = self.timed_call(
+                        root, 'write', system, context,
+                        image_paths=sample_images,
+                        shotId=sid, attempt=attempt + 1, instructionKind='requested',
+                    )
+                    if isinstance(value.get('code'), str):
+                        atomic_bytes(stage / 'checks' / 'code-attempts' / f'{sid}-{uuid.uuid4().hex}.html', value['code'].encode('utf-8'))
+                    code = validate_code(value)
+                    lint_seconds = new_seconds if isinstance(shot.get('bars'), int) else (declared_seconds(code) or new_seconds)
+                    checks = lint(code, shot['dialogue'], lint_seconds, canvas=(job['width'], job['height']))
+                except DirectVideoError:
+                    checks = {'errors': [{'code': 'code_invalid', 'message': '请输出完整 HTML、逐帧入口和页眉标记，且少于十万字。'}], 'warnings': []}
+                dump(stage / 'checks' / f'{sid}.json', checks)
+                self.record(root, 'lint', shotId=sid, attempt=attempt + 1, checks=checks)
+                if not checks['errors']:
+                    atomic_bytes(stage / 'shots' / f'{sid}.html', code.encode('utf-8'))
+                    return code, checks
+                if attempt:
+                    raise DirectVideoError('lint_failed_after_retry')
+                context['errors'] = checks['errors']
+                context['previousCode'] = value.get('code')
+            raise DirectVideoError('generation_failed')
+
+    def _collect_swap_entries(self, root: Path, stage: Path, *, rewrite_set: set[str], render_set: set[str], new_versions: dict[str, int]) -> list[dict]:
+        """Build ordered list of all derived paths to swap for changed shots."""
+        rels: list[str] = []
+        for sid in sorted(rewrite_set | render_set):
+            if sid in rewrite_set:
+                rels.append(f'shots/{sid}.html')
+            rels.extend([
+                f'posters/{sid}.jpg',
+                f'boxes/{sid}.json',
+                f'review-frames/{sid}',
+                f'clips/{sid}.mp4',
+                f'cache/{sid}',
+                f'manifests/{sid}.json',
+                f'checks/{sid}.json',
+                f'checks/layout/{sid}.json',
+            ])
+            ver = new_versions.get(sid)
+            if ver is not None:
+                rels.append(f'versions/{sid}/{ver}')
+        entries: list[dict] = []
+        for idx, rel in enumerate(rels):
+            target = root / rel
+            staged = stage / rel
+            existed = target.exists() or target.is_symlink()
+            has_staged = staged.exists() or staged.is_symlink()
+            if not existed and not has_staged:
+                continue
+            backup_name = f'{idx}__{rel.replace("/", "__")}'
+            entry: dict = {
+                'target': rel,
+                'backup': f'{stage.name}/backup/{backup_name}',
+                'existed': existed,
+                'kind': 'dir' if (target.is_dir() and not target.is_symlink()) or (staged.is_dir() and not staged.is_symlink()) else 'file',
+            }
+            if existed:
+                entry['origDigest'] = _path_digest(target)
+            if has_staged:
+                entry['staged'] = f'{stage.name}/{rel}'
+            entries.append(entry)
+        return entries
+
+    def change_track(self, project_id: str, job_id: str, track_id: str, start_bar: int | None,
+                     expected_updated_at: str, *, allow_rewrite: bool = False,
+                     should_stop=None, on_progress=None, expected_digest: str | None = None) -> tuple[dict, str]:
+        with self.lock:
+            job = self.read(project_id, job_id)
+            root = self.path(project_id, job_id)
+            if (project_id, job_id) in self.active or process_alive(job.get('_workerPid')):
+                raise DirectVideoError('job_busy')
+            if self._ensure_no_pending_music_swap(root, job):
+                job = self.read(project_id, job_id)
+            plan = self._compute_track_plan(
+                root, job, track_id, start_bar, expected_updated_at, expected_digest=expected_digest,
+            )
+            if plan['rewrite'] and not allow_rewrite:
+                count = len(plan['rewrite'])
+                raise DirectVideoError(
+                    'rewrite_approval_required',
+                    count=count,
+                    shots=list(plan['rewrite']),
+                    billing='quota',
+                    message=f'重写 {count} 镜，用你的 Claude 额度，不另外扣钱',
+                )
+            key = (project_id, job_id)
+            base_snapshot = copy.deepcopy(job)
+            beat = plan['beat']
+            total = len(plan['rewrite']) + len(plan['render'])
+            self.active.add(key)
+            self._track_changes[key] = {'trackId': track_id, 'title': beat['title'], 'done': 0, 'total': total}
+
+        token = uuid.uuid4().hex
+        pid = os.getpid()
+        stage = root / f'.music-stage-{pid}-{token}'
+        journal_path = root / f'.music-swap-{pid}-{token}.json'
+        committed = False
+        try:
+            mode = plan['mode']
+            new_bar_seconds = plan['barSeconds']
+            new_job = copy.deepcopy(base_snapshot)
+            new_job['promo'].update(
+                trackId=track_id,
+                trackTitle=beat['title'],
+                bpm=beat['bpm'],
+                startBar=plan['startBar'],
+                endBar=None,
+                seconds=None,
+            )
+            planned_by_id = {row['shotId']: row for row in plan['shots']}
+            rewrite_set = set(plan['rewrite'])
+            render_set = set(plan['render'])
+            new_versions: dict[str, int] = {}
+            done = 0
+
+            def stopped() -> bool:
+                return bool(callable(should_stop) and should_stop())
+
+            def report(step: str) -> None:
+                with self.lock:
+                    row = self._track_changes.get(key)
+                    if row is not None:
+                        row['done'] = done
+                if callable(on_progress):
+                    on_progress(step=step, done=done, total=total)
+
+            if mode == 'retime':
+                (stage / 'shots').mkdir(parents=True, exist_ok=True)
+                (stage / 'backup').mkdir(parents=True, exist_ok=True)
+                for src in (root / 'shots').glob('*.html'):
+                    shutil.copyfile(src, stage / 'shots' / src.name)
+                dump(stage / 'job.json', new_job)
+                if (root / 'design.json').is_file():
+                    shutil.copyfile(root / 'design.json', stage / 'design.json')
+
+                for index, shot in enumerate(new_job['shots']):
+                    sid = shot['shotId']
+                    row = planned_by_id[sid]
+                    shot['barSeconds'] = new_bar_seconds
+                    if sid in rewrite_set:
+                        if stopped():
+                            return copy.deepcopy(base_snapshot), 'stopped'
+                        report(f'正在重写第 {index + 1} 镜')
+                        instruction = '配乐变短，放不下原动画，请按新的实测 D 重排，保持结尾完整。'
+                        code, checks = self._rewrite_staged_shot(root, stage, new_job, index, row['newSeconds'])
+                        shot.update(
+                            codeChars=len(code),
+                            checks=checks,
+                            status='written',
+                            writtenAt=now(),
+                            lastInstruction=instruction,
+                            measuredSeconds=row['newSeconds'],
+                            timingSource='music',
+                            boxes=[],
+                            look=empty_look(),
+                        )
+                        shot['attempts'] += 1
+                        self.snapshot_version(stage, shot, {'lines': [{'text': instruction, 'own': True}]}, include_poster=False)
+                        shot['status'] = 'rendering'
+                        layout = self.render(stage, shot)
+                        self.record_layout(stage, shot, layout)
+                        revision = max([shot['posterRevision'], *[v['posterRevision'] for v in shot['versions']]]) + 1
+                        shot.update(
+                            status='rendered',
+                            renderedAt=now(),
+                            posterRevision=revision,
+                            fromDraft=False,
+                            boxes=read_json(stage / 'boxes' / (sid + '.json'), []),
+                            look=empty_look(),
+                        )
+                        poster_file = stage / 'posters' / (sid + '.jpg')
+                        if poster_file.is_file():
+                            shutil.copyfile(poster_file, self.version_dir(stage, sid, shot['currentVersion']) / 'poster.jpg')
+                        self.save_version(stage, shot)
+                        self.retain_clip(stage, shot)
+                        new_versions[sid] = shot['currentVersion']
+                        done += 1
+                        with self.lock:
+                            if key in self._track_changes:
+                                self._track_changes[key]['done'] = done
+                    elif sid in render_set:
+                        if stopped():
+                            return copy.deepcopy(base_snapshot), 'stopped'
+                        report(f'正在重画第 {index + 1} 镜')
+                        shot.update(measuredSeconds=row['newSeconds'], timingSource='music')
+                        layout = self.render(stage, shot)
+                        self.record_layout(stage, shot, layout)
+                        shot.update(
+                            status='rendered',
+                            renderedAt=now(),
+                            posterRevision=shot['posterRevision'] + 1,
+                            boxes=read_json(stage / 'boxes' / (sid + '.json'), []),
+                            look=empty_look(),
+                        )
+                        self.snapshot_version(stage, shot, None)
+                        self.retain_clip(stage, shot)
+                        new_versions[sid] = shot['currentVersion']
+                        done += 1
+                        with self.lock:
+                            if key in self._track_changes:
+                                self._track_changes[key]['done'] = done
+            else:
+                for shot in new_job['shots']:
+                    shot['barSeconds'] = new_bar_seconds
+
+            if stopped():
+                return copy.deepcopy(base_snapshot), 'stopped'
+
+            # Mark output stale without deleting the old output.mp4 on disk.
+            new_job['output'].update(
+                status='none', composedAt=None, durationSeconds=None, frames=None,
+                checks={'playable': 'unknown', 'avOffsetSeconds': None, 'blackFrames': None},
+            )
+            new_job['status'] = 'ready'
+            new_job['failureCode'] = None
+            new_job['updatedAt'] = now()
+
+            with self.lock:
+                latest = self.read(project_id, job_id)
+                latest_plan = self._compute_track_plan(
+                    root, latest, track_id, start_bar, expected_updated_at,
+                    expected_digest=plan['digest'], ignore_active=True,
+                )
+                if latest_plan['digest'] != plan['digest']:
+                    raise DirectVideoError('context_changed')
+                if stopped():
+                    return copy.deepcopy(base_snapshot), 'stopped'
+
+                (stage / 'backup').mkdir(parents=True, exist_ok=True)
+                job_orig_digest = _path_digest(root / 'job.json')
+                _copy_entry_bytes(root / 'job.json', stage / 'backup' / 'job.json')
+                entries = self._collect_swap_entries(
+                    root, stage, rewrite_set=rewrite_set, render_set=render_set, new_versions=new_versions
+                )
+                journal = {
+                    'pid': pid,
+                    'stageDir': stage.name,
+                    'backupDir': f'{stage.name}/backup',
+                    'jobBackup': f'{stage.name}/backup/job.json',
+                    'jobOrigDigest': job_orig_digest,
+                    'entries': entries,
+                }
+                dump(journal_path, journal)
+                _fsync_dir(root)
+                try:
+                    for entry in entries:
+                        target = root / entry['target']
+                        backup = root / entry['backup']
+                        if entry['existed']:
+                            backup.parent.mkdir(parents=True, exist_ok=True)
+                            _swap_rename(target, backup)
+                        staged_rel = entry.get('staged')
+                        if staged_rel:
+                            staged = root / staged_rel
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            _swap_rename(staged, target)
+                    new_job_stage = stage / 'new-job.json'
+                    dump(new_job_stage, new_job)
+                    _swap_rename(new_job_stage, root / 'job.json')
+                    _fsync_dir(root)
+                    # Commit point: deleting the journal finalizes the switch.
+                    journal_path.unlink(missing_ok=True)
+                    _fsync_dir(root)
+                    committed = True
+                except BaseException as swap_exc:
+                    if not committed and journal_path.exists():
+                        if not self._rollback_music_swap(root, journal_path, ignore_pid=True):
+                            failed_job = copy.deepcopy(base_snapshot)
+                            failed_job.update(status='failed', failureCode='process_interrupted')
+                            failed_job.pop('_workerPid', None)
+                            try:
+                                self.save(root, failed_job, touch_updated_at=True)
+                            except Exception as save_exc:
+                                logging.getLogger(__name__).error(
+                                    'Track-switch failed to persist failed state (%s/%s): %s',
+                                    project_id, job_id, save_exc,
+                                )
+                            raise DirectVideoError('process_interrupted', message='上次换歌没退干净，请先检查。') from swap_exc
+                    raise
+            if committed:
+                try:
+                    self._checkpoint(root, new_job)
+                except Exception as exc:
+                    logging.getLogger(__name__).warning(
+                        'Track-switch checkpoint failed after commit (%s/%s): %s',
+                        project_id, job_id, exc,
+                    )
+            return copy.deepcopy(new_job), mode
+        except DirectVideoError:
+            raise
+        except Exception as exc:
+            raise DirectVideoError('render_failed') from exc
+        finally:
+            if not journal_path.exists() and stage.is_dir():
+                shutil.rmtree(stage, ignore_errors=True)
+            with self.lock:
+                self._track_changes.pop(key, None)
+                self.active.discard(key)
 
     def _align(self, project_id, job_id):
         root = self.path(project_id, job_id)
@@ -1142,10 +1959,13 @@ class Generator(StyleMixin, RevisionMixin):
     def request_compose(self, project_id, job_id):
         with self.lock:
             job = self.read(project_id, job_id)
-            if not all(s['status'] == 'rendered' for s in job['shots']) or job['narration']['status'] in {'aligning', 'invalid'}:
-                raise DirectVideoError('shots_not_ready')
             if (project_id, job_id) in self.active or process_alive(job.get('_workerPid')):
                 raise DirectVideoError('job_busy')
+            root = self.path(project_id, job_id)
+            if self._ensure_no_pending_music_swap(root, job):
+                job = self.read(project_id, job_id)
+            if not all(s['status'] == 'rendered' for s in job['shots']) or job['narration']['status'] in {'aligning', 'invalid'}:
+                raise DirectVideoError('shots_not_ready')
             self._manual_action(job_id)
             job['status'] = 'composing'
             job['output'].update(status='composing', composedAt=None, kind='music' if job.get('kind') == 'promo' else 'narrated' if job['narration']['status'] == 'ready' else 'silent')

@@ -18,12 +18,18 @@ from studio.desk.sessions import DeskError, _locked
 from studio.project_store import ProjectStoreError
 
 _EXECUTION: ContextVar[dict | None] = ContextVar("desk_execution", default=None)
+_QUOTE_DIGEST: ContextVar[str | None] = ContextVar("desk_quote_digest", default=None)
 _READ_ONLY_NO_RECEIPT = frozenset({
     "jobs.show", "agent.show", "asks.list", "inbox.list", "shell.context",
     "works.list", "works.show", "assets.list", "assets.show", "assets.thumbnail",
     "assets.segments", "footage.list", "folders.pick",
     "footage.desk", "footage.clean.list",
+    "script.show", "script.compare",
 })
+
+
+def current_quote_digest() -> str | None:
+    return _QUOTE_DIGEST.get()
 
 
 def current_execution() -> dict | None:
@@ -107,6 +113,8 @@ def _snapshot(app, op, params, value):
                 raise _changed()
             folder = app.store.local_workspace_path(project_id)
             facts["editor"] = choice
+            if "takes" in value and not isinstance(value["takes"], list):
+                raise DeskError(422, "video_source_unavailable", "请选择有效的录像列表。")
             facts["sources"] = freeze_selection(folder, value.get("takes"), state_dir=app.store.state_dir)
     if op == "jobs.resume":
         facts["job"] = jobs.show_job(app, value["jobId"])
@@ -151,12 +159,65 @@ def _quote(app, intent):
                 result["frames"] = dynamic["frames"]
             if "via" in dynamic:
                 result["via"] = dynamic["via"]
+            billing = dynamic.get("billing")
+            if billing is None and op == "footage.draft":
+                billing = getattr(getattr(app, "footage_vision", None), "billing", None)
+            if billing is not None:
+                result["billing"] = billing
+            skipped = dynamic.get("skipped")
+            if isinstance(skipped, list) and skipped:
+                result["skipped"] = skipped
             return result
         calls, cap = spec.get("calls"), spec.get("cap")
         if calls is None or cap is None:
             raise DeskError(503, "quote_unavailable", "暂时无法核实调用次数和费用上限。")
     return dict(actor=intent["actor"], op=op, targets=targets, revision=revision, key=intent["key"],
                 digest=stable_json_hash([intent, facts]), calls=calls, cap=cap)
+
+
+def propose_operation(app, op, value, *, key):
+    """Create a pending ask initiated by Studio itself, executed via _launch once approved."""
+    if not isinstance(op, str) or not isinstance(value, dict) or not isinstance(key, str) or not key.strip():
+        raise DeskError(400, "invalid_parameters", "请检查发起确认的参数。")
+    revision = value.get("revision", value.get("expectedRevision", 0))
+    intent = {
+        "actor": "local",
+        "op": op,
+        "params": {},
+        "path": "/api/desk/run/" + op,
+        "input": value,
+        "revision": revision,
+        "key": key,
+        "legacy": False,
+    }
+    spec = app.registry.specification(op)
+    if not spec or not spec.get("cost"):
+        return {"free": True}
+    quote_data = _quote(app, intent)
+    if quote_data is None:
+        return {"free": True}
+    root = app.store.state_dir
+    ask_id = approvals.ask_identity("local", key)
+    saved = approvals.read_ask(root, ask_id, creating=True)
+    if saved and stable_json_hash(saved.get("intent")) != stable_json_hash(intent):
+        raise _changed()
+    if saved and saved["state"] != "pending":
+        ask = approvals._result(saved)
+    else:
+        ask = approvals.request_ask(root, **quote_data, intent=intent)
+    record = saved or approvals.read_ask(root, ask_id)
+    quote_info = json.loads(record["quote"])
+    ask_out = {
+        **ask,
+        "op": quote_info["op"],
+        "calls": quote_info["calls"],
+        "cap": quote_info["cap"],
+        "expiresAt": record["expiresAt"],
+    }
+    for opt in ("frames", "via", "billing"):
+        if opt in quote_info:
+            ask_out[opt] = quote_info[opt]
+    return {"free": False, "ask": ask_out}
 
 
 def _launch(ctx, intent, execution_id, quoted, ask_id=None):
@@ -167,9 +228,10 @@ def _launch(ctx, intent, execution_id, quoted, ask_id=None):
     app = ctx.app
     job_id = "desk-" + execution_id
     args = dict(kind="desk", inputRevision=intent["revision"], key=execution_id, jobId=job_id)
-    has_dynamic_quote = app.registry.quote_handler(intent["op"]) is not None
+    spec = app.registry.specification(intent["op"]) or {}
+    can_stop = bool(app.registry.quote_handler(intent["op"]) is not None or spec.get("stoppable"))
     jobs.start_job(app, **args, owner={"pid": os.getpid()},
-                   stepReceipt={"state": "running", "step": "正在处理", "canStop": has_dynamic_quote})
+                   stepReceipt={"state": "running", "step": "正在处理", "canStop": can_stop})
     op, value = intent["op"], intent["input"]
     request = replace(ctx, headers={}, path=intent["path"], params={"op": op}, query="")
     last_progress = {}
@@ -184,7 +246,11 @@ def _launch(ctx, intent, execution_id, quoted, ask_id=None):
 
     def run():
         try:
-            current_quote = _quote(app, intent)
+            qtoken = _QUOTE_DIGEST.set(json.loads(quoted).get("digest"))
+            try:
+                current_quote = _quote(app, intent)
+            finally:
+                _QUOTE_DIGEST.reset(qtoken)
             if current_quote is None or approvals._quote(current_quote) != quoted:
                 raise _changed()
             token = _EXECUTION.set({
@@ -208,6 +274,10 @@ def _launch(ctx, intent, execution_id, quoted, ask_id=None):
                 raise exc
             data = body.get("data", {})
             if isinstance(data, dict) and data.get("stopped"):
+                receipt = dict(state="stopped", step="已停下", result=data)
+                if last_progress:
+                    receipt["progress"] = dict(last_progress)
+                jobs.start_job(app, **args, stepReceipt=receipt)
                 return
             if jobs.is_stopping(app, job_id):
                 return
@@ -242,7 +312,11 @@ def decide(ctx, ask_id, decision):
     def current():
         if not isinstance(intent, dict):
             raise _invalid()
-        quoted = _quote(ctx.app, intent)
+        qtoken = _QUOTE_DIGEST.set(json.loads(record["quote"]).get("digest"))
+        try:
+            quoted = _quote(ctx.app, intent)
+        finally:
+            _QUOTE_DIGEST.reset(qtoken)
         if quoted is None:
             raise _changed()
         return quoted
@@ -309,7 +383,9 @@ def run_operation(ctx, op, value, *, legacy=False, capture=None):
     if not legacy and protected and not spec["cost"] and is_trusted_web(ctx, op):
         protected = False
     if not legacy and not protected and (
-        op in _READ_ONLY_NO_RECEIPT or (op == "footage.tell" and not value.get("allowModel"))
+        op in _READ_ONLY_NO_RECEIPT
+        or (spec is not None and spec.get("readOnly") is True)
+        or (op == "footage.tell" and not value.get("allowModel"))
     ):
         return app.registry.dispatch(ctx, op, value)
     digest = stable_json_hash([op, ctx.path, params, value, revision])
@@ -323,6 +399,21 @@ def run_operation(ctx, op, value, *, legacy=False, capture=None):
         supplied = ctx.headers.get("X-Desk-Ask-Id")
         quote_data = None
         if not legacy and spec and spec["cost"] and app.registry.quote_handler(op) is not None:
+            prior_digest = None
+            if explicit_key:
+                prior = approvals.read_ask(root, ask_id, creating=True)
+                if prior:
+                    if stable_json_hash(prior.get("intent")) != stable_json_hash(intent):
+                        raise _changed()
+                    if prior["state"] != "pending":
+                        ask = approvals._result(prior)
+                        if ask["state"] == "rejected":
+                            raise denied()
+                        if ask["state"] != "completed":
+                            raise jobs.JobError("charge_unknown", 409)
+                        return 200, {"ok": True, "data": ask}
+                    prior_digest = json.loads(prior["quote"]).get("digest")
+            qtoken = _QUOTE_DIGEST.set(prior_digest)
             try:
                 quote_data = _quote(app, intent)
             except DeskError as exc:
@@ -332,12 +423,18 @@ def run_operation(ctx, op, value, *, legacy=False, capture=None):
                         "code": exc.code, "message": str(exc), "reviewRecovery": recovery,
                     }}
                 raise
+            finally:
+                _QUOTE_DIGEST.reset(qtoken)
             if quote_data is None:
                 return app.registry.dispatch(ctx, op, value)
             if not explicit_key:
-                key = stable_json_hash([digest, quote_data["digest"], quote_data["revision"],
-                                        quote_data["calls"], quote_data["cap"],
-                                        quote_data.get("frames"), quote_data.get("via")])
+                key_parts = [digest, quote_data["digest"], quote_data["revision"],
+                             quote_data["calls"], quote_data["cap"],
+                             quote_data.get("frames"), quote_data.get("via"),
+                             quote_data.get("billing")]
+                if "skipped" in quote_data:
+                    key_parts.append(quote_data["skipped"])
+                key = stable_json_hash(key_parts)
                 intent["key"] = key
                 quote_data["key"] = key
                 ask_id = approvals.ask_identity(actor, key)
@@ -361,7 +458,7 @@ def run_operation(ctx, op, value, *, legacy=False, capture=None):
                 "cap": quote_info["cap"],
                 "expiresAt": record["expiresAt"],
             }
-            for opt in ("frames", "via"):
+            for opt in ("frames", "via", "billing", "skipped"):
                 if opt in quote_info:
                     ask_payload[opt] = quote_info[opt]
             return 428, {

@@ -21,6 +21,7 @@ from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
+import logging
 import re
 import sys
 from copy import deepcopy
@@ -34,7 +35,7 @@ if str(SYSTEM_ROOT) not in sys.path:
     sys.path.insert(0, str(SYSTEM_ROOT))
 
 from bridge.openclaw_product_contract import ProductContractError, video_digest  # noqa: E402
-from media import utc_now_datetime as _now, write_json_atomic, write_bytes_atomic  # noqa: E402
+from media import stable_json_hash, utc_now_datetime as _now, write_json_atomic, write_bytes_atomic  # noqa: E402
 from runtime_paths import local_media_root  # noqa: E402
 from scripts.constants import DEFAULT_STATE_DIR as DEFAULT_STATE_DIR  # noqa: E402
 from studio.direct.handoff_contract import (  # noqa: E402
@@ -53,6 +54,7 @@ from studio.desk.bindings import (  # noqa: E402
     BindingHistory, SelectionError, binding_ref, check_expected, freeze_selection, source_plan,
 )
 from studio.desk.editor_choice import editor_choice  # noqa: E402
+from media_ops.first_cut_gate import FirstCutPending, GateUnreadableError, read_gate  # noqa: E402
 
 _ID = re.compile(r"[A-Za-z0-9_-]{8,160}")
 _REQUEST_FIELDS = frozenset({"request_id", "public_variant_id", "public_account_id", "public_session_id",
@@ -63,6 +65,7 @@ _PAIRS = {"jobId": "job_id", "publicVariantId": "work_id", "workRevision": "work
           "photoProjectId": "project_id", "photoProjectRevision": "project_revision",
           "catalogDigest": "catalog_digest", "confirmationRef": "confirmation_ref"}
 _OPENED = {"editor_backend": "concat", "project_built": True, "opened_for_refine": True}
+_HANDOFF_LINES = frozenset({"spoken", "teaching", "direct"})
 
 ConfirmationProvider = Callable[[Mapping[str, Any]], "Mapping[str, Any] | None"]
 
@@ -94,6 +97,77 @@ def _read_json(path: Path) -> Any:
 _SELECTION_TTL = timedelta(hours=24)
 _TAIPEI = ZoneInfo("Asia/Taipei")
 _MISSING = object()
+_LOGGER = logging.getLogger(__name__)
+AGENT_CAPABILITY_FILENAME = "mediapilot-capabilities.json"
+_AGENT_CAPABILITY_MAX_BYTES = 4096
+
+
+def _installed_mediapilot_version() -> str | None:
+    try:
+        from importlib import metadata
+        version = metadata.version("mediapilot")
+    except metadata.PackageNotFoundError:
+        return None
+    except (ImportError, OSError, ValueError, TypeError) as exc:
+        _LOGGER.warning("media_project_selection version unreadable: %s", type(exc).__name__)
+        return None
+    return version if isinstance(version, str) and version.strip() else None
+
+
+def _record_agent_capability(root: Path) -> None:
+    """Record whether the loaded mediapilot package supports RefineJournal.open_next_round."""
+    mod = sys.modules.get("mediapilot.photo_refine_resume")
+    if mod is None:
+        return
+    journal_cls = getattr(mod, "RefineJournal", None)
+    supports = bool(callable(getattr(journal_cls, "open_next_round", None)))
+    payload = {"version": _installed_mediapilot_version(), "open_next_round": supports}
+    path = Path(root) / AGENT_CAPABILITY_FILENAME
+    try:
+        if path.is_file() and not path.is_symlink():
+            raw = path.read_bytes()
+            if len(raw) <= _AGENT_CAPABILITY_MAX_BYTES and json.loads(raw.decode("utf-8")) == payload:
+                return
+    except (OSError, UnicodeError, ValueError, TypeError):
+        pass
+    try:
+        _write_json(path, payload)
+    except OSError:
+        return
+
+
+def read_agent_capability(root: Path | None = None) -> tuple[str, str | None]:
+    """Read the installed mediapilot capability probe from the selection directory.
+
+    Returns ``(status, version)`` where ``status`` is one of:
+    ``'supported'``, ``'unsupported'``, ``'absent'``, ``'unreadable'``.
+    """
+    base = Path(root) if root is not None else selection_root()
+    path = base / AGENT_CAPABILITY_FILENAME
+    try:
+        if path.is_symlink():
+            return "unreadable", None
+        with path.open("rb") as source:
+            raw = source.read(_AGENT_CAPABILITY_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return "absent", None
+    except OSError:
+        return "unreadable", None
+    if len(raw) > _AGENT_CAPABILITY_MAX_BYTES:
+        return "unreadable", None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError, TypeError):
+        return "unreadable", None
+    if not isinstance(data, dict):
+        return "unreadable", None
+    supports = data.get("open_next_round")
+    version = data.get("version")
+    if type(supports) is not bool:
+        return "unreadable", None
+    if version is not None and not isinstance(version, str):
+        return "unreadable", None
+    return ("supported" if supports else "unsupported"), version
 
 
 def _expires_at(request: Mapping[str, Any]) -> datetime:
@@ -308,6 +382,7 @@ class StudioSelectionPort:
         self.on_handoff = on_handoff
         self.media = local_media_root(media_root)
         self.root = selection_root(self.media)
+        _record_agent_capability(self.root)
 
     def _request_path(self, request_id: str) -> Path:
         return _selection_path(self.root, "requests", request_id)
@@ -389,9 +464,14 @@ class StudioSelectionPort:
         expected_revision = decision.get("projectRevision", revision)
         if type(expected_revision) is not int or expected_revision != revision:
             raise SelectionError("video_identity_stale")
-        if "takes" in decision and not decision["takes"]:
+        takes = decision.get("takes")
+        if "takes" in decision and not isinstance(takes, list):
             raise SelectionError("video_source_unavailable")
-        sources = freeze_selection(folder, decision.get("takes"), state_dir=self.store.state_dir)
+        if created and takes == [] and not folder.exists() and not folder.is_symlink():
+            empty = dict(takes=[], extras={}, hashes={})
+            sources = dict(empty, sourceDigest="sha256:" + stable_json_hash(empty))
+        else:
+            sources = freeze_selection(folder, takes, state_dir=self.store.state_dir)
         if created:
             project = self._create_project(request["request_id"], decision["title"])
         choice = self._choice(project["id"], created=created)
@@ -504,6 +584,10 @@ class StudioSelectionPort:
                 or frozen["selectionRevision"] != request["revision"]):
             raise SelectionError("video_identity_stale")
         inputs = frozen["sources"]
+        line = descriptor.get("line")
+        valid_line = line if isinstance(line, str) and line in _HANDOFF_LINES else None
+        if not inputs["takes"] and valid_line != "direct":
+            raise SelectionError("video_source_unavailable", "这件要用录像，去制作台选一段")
         sources, steps = source_plan(project_root, inputs["takes"] if frozen["explicitTakes"] else None,
                                      state_dir=self.store.state_dir, frozen=inputs)
         binding = dict(bindingId=descriptor["binding_id"], bindingGeneration=generation,
@@ -559,12 +643,33 @@ class StudioSelectionPort:
             raise SelectionError("video_identity_stale")
         return run
 
+    def _check_first_cut_gate(self, run: RefineRun) -> None:
+        job_id = run.identity["job_id"]
+        event_path = self.root / "handoffs" / run_record_path(self.root, job_id).name
+        if not event_path.exists() and not event_path.is_symlink():
+            return
+        if run.project_root is not None:
+            suggestions = Path(run.project_root) / "ai-analysis" / "edit_suggestions.json"
+            if suggestions.is_file():
+                return
+        native = run.directory / "native-suggest.json"
+        if native.is_file():
+            return
+        try:
+            gate = read_gate(self.root, job_id)
+        except GateUnreadableError as exc:
+            raise FirstCutPending("first_cut_gate_unreadable", unreadable=True) from exc
+        if gate is None or gate["state"] != "release":
+            raise FirstCutPending(gate["state"] if gate else "waiting_first_cut")
+
     def refine_status(self, job_identity: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        _record_agent_capability(self.root)
         try:
             run = self._refine_run(job_identity)
             if run is None:
                 return None
             if not run.path.exists() and not run.path.is_symlink() and not run._has_open_intent():
+                self._check_first_cut_gate(run)
                 return None
             with run.locked():
                 if self._refine_run(job_identity) is None:
@@ -579,6 +684,7 @@ class StudioSelectionPort:
             raise RemoteError(getattr(exc, "code", "video_refine_evidence_rejected")) from exc
 
     def read_refined_candidate(self, job_identity: Mapping[str, Any], version_id=None) -> Mapping[str, Any] | None:
+        _record_agent_capability(self.root)
         try:
             run = self._refine_run(job_identity)
             if run is None:
@@ -621,6 +727,7 @@ class RefineRun:
     def __init__(self, ctx):
         record = ctx["run_record"]
         self.workspace = ctx["workspace"]
+        self.project_root = ctx.get("root")
         self.identity = {
             "job_id": record["job_id"], "device_id": record["device_id"],
             "binding_id": record["binding_id"], "binding_generation": record["binding_generation"],

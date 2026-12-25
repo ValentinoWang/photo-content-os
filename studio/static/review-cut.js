@@ -4,7 +4,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const D=v=>`<span data-design-data>${esc(v)}</span>`;
 const mmss=t=>{t=Math.max(0,Math.round(t));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0');};
 const s1=t=>(Math.round(t*10)/10).toFixed(1);
-const SCENES={'selfie-moments':'自拍','sports-meet':'校运会','travel':'路上','travel/raw-pending':'路上'};
+const SCENES={'selfie-moments':'自拍','sports-meet':'运动会','travel':'路上','travel/raw-pending':'路上'};
 const frameOf=s=>s.frames?.[Math.min(1,s.frames.length-1)]||'';
 export function presentPlan(data,shots,tracks){
  const raw=data.plan;if(!raw)return null;
@@ -96,7 +96,7 @@ function render(){
     :`${D(data.source_summary.selected_shot_count)} 个镜头已对拍，当前为${used}；可在下方试看并微调手法。`;
   scr.innerHTML=ptabs()+flow(multi?`${P.songs.length} 首歌 · ${mmss(P.total)}`:`${st.tracks[0].title} · ${mmss(P.total)}`)+head(title,lede,draftBox())+draftStatusHTML()+notices()+
     `<section class="full" data-design-id="R226-STYLES"><h2 class="section-title wrap"><b>剪辑预设</b><span>切换预设会重排切点与手法</span></h2><div class="styles" role="radiogroup" aria-label="剪辑预设">${shownPresets().map(presetCard).join('')}<button class="preset-more" data-lib><b>更多预设</b><small>共 ${D(library.total)} 个，按旅行、运动、日常${!st.presetsUnreadable&&st.mine?'和我的':''}分好了</small><span>打开预设库 ›</span></button></div>
-      ${st.style===RECOMMEND&&data.recommendation.dominant_scene==='travel'&&data.recommendation.sports_count>0?`<p class="why">推荐理由：<b>路上</b>的镜头最多（${D(data.recommendation.dominant_count)} 个），中间有一段<b>校运会</b>（${D(data.recommendation.sports_count)} 个），适合先松后紧。</p>`:''}
+      ${st.style===RECOMMEND&&data.recommendation.dominant_scene==='travel'&&data.recommendation.sports_count>0?`<p class="why">推荐理由：<b>路上</b>的镜头最多（${D(data.recommendation.dominant_count)} 个），中间有一段<b>运动会</b>（${D(data.recommendation.sports_count)} 个），适合先松后紧。</p>`:''}
       ${changed.length||added.length?`<p class="changed">你改过：${diffText(changed,added)}。<button class="btn" data-save ${st.presetsUnreadable?'disabled':''}>存为我的预设</button><button class="link" data-restore>恢复「${esc(S.name)}」原样</button></p>`:''}</section>`+
     `<section class="hero full" data-design-id="R226-HERO"><div class="stage-wrap"><div class="stage" id="stage"></div><div class="hero-ctl"><button class="btn-round" id="play" aria-label="播放">▶</button><button class="btn" data-from0>从头播</button><span class="hero-pos" id="pos"></span></div><div class="nowbox" id="nowbox" data-design-id="R226-NOW"></div></div><aside class="shot-panel" data-design-id="R226-TECH"><div id="panel"></div></aside></section>`+
     timeline();
@@ -206,7 +206,7 @@ function occHTML(o){
   else if(o.tech==='pause'){title=`${mmss(o.at)} · 自拍`;where=`第 ${o.clip.n} 个镜头和第 ${o.clip.n+1} 个镜头之间`;
     why=o.shift?`停顿比拍子${o.shift>0?'晚':'早'} ${s1(Math.abs(o.shift))} 秒，切点跟着停顿走，等这句话说完再切。`:`这里的停顿正好落在拍子上，切点没动。`;
     does=null;dia=row('说话',box(0,4.4,'nx')+box(5.6,10,'nx'))+row('画面',box(0,5)+box(5,10))+cutAt(.5);}
-  else {title=`${mmss(o.at)} · 校运会`;where=`第 ${o.clip.n} 个镜头，原片第 ${s1(o.peak)} 秒动作最猛`;
+  else {title=`${mmss(o.at)} · ${sc(o.clip)||o.clip.shot.scene_name||`第 ${o.clip.n} 个镜头`}`;where=`第 ${o.clip.n} 个镜头，原片第 ${s1(o.peak)} 秒动作最猛`;
     why=`动作最猛的那一下放在切点前 0.25 秒，动作做完才切走，不会切在半个动作上。`;does=null;
     dia=row('动感',`<i class="hlc" data-cut-left="72%" data-cut-width="6%"></i>`)+row('画面',box(0,8)+box(8,10,'nx'))+cutAt(.8);}
   return `<button class="link back" data-back>‹ 全部手法</button>

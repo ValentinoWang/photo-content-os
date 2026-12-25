@@ -6,7 +6,7 @@ Run generation in a job, then recheck its input binding before publishing anythi
 from __future__ import annotations
 
 import copy
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 import hashlib
 import json
 import math
@@ -67,6 +67,11 @@ def _digest(value):
 
 def _ms(value):
     return float(Decimal(str(value)).quantize(Decimal('0.001'),rounding=ROUND_HALF_UP))
+
+
+def _fade(duration, cap=0.03):
+    value = min(Decimal(str(cap)), max(Decimal('0'), Decimal(str(duration))) / Decimal('2'))
+    return float(value.quantize(Decimal('0.001'), rounding=ROUND_FLOOR))
 
 
 def _millisecond_times(value):
@@ -146,9 +151,10 @@ def compile_roughcut_edl(*, plan, planner_inputs, sources_by_media, music_source
             by_shot[occurrence['shot_ids'][-1]]['audio_lead_sec'] = reason['lead_sec']
         elif occurrence['technique']=='bed':
             source = by_shot[reason['source_shot_id']]['source_file']
+            bed_fade = _fade(occurrence['end']-occurrence['at'])
             beds.append(dict(source=source,source_start_sec=reason['source_start_sec'],
                 timeline_start_sec=occurrence['at'],timeline_end_sec=occurrence['end'],volume=1,
-                fade_in_sec=.03,fade_out_sec=.03))
+                fade_in_sec=bed_fade,fade_out_sec=bed_fade))
             for sid in occurrence['shot_ids']:
                 by_shot[sid]['audio_mute'] = True
         elif occurrence['technique']=='duck':
@@ -160,9 +166,10 @@ def compile_roughcut_edl(*, plan, planner_inputs, sources_by_media, music_source
         if clip.get('audio_mute') and clip.get('audio_lead_sec'):
             lead = clip.pop('audio_lead_sec')
             start, _ = parse_time_range(clip['time_range'])
+            lead_fade = _fade(lead)
             beds.append(dict(source=clip['source_file'],source_start_sec=clip['source_start_sec']-lead,
                 timeline_start_sec=start-lead,timeline_end_sec=start,volume=1,
-                fade_in_sec=.03,fade_out_sec=.03))
+                fade_in_sec=lead_fade,fade_out_sec=lead_fade))
     music = []
     for song in plan['songs']:
         regions = sorted(ducks.get(song['id'],[]),key=lambda r:r['start_sec'])
@@ -173,9 +180,10 @@ def compile_roughcut_edl(*, plan, planner_inputs, sources_by_media, music_source
                 merged[-1]['ramp_sec'] = min(merged[-1]['ramp_sec'],region['ramp_sec'])
             else:
                 merged.append(copy.deepcopy(region))
+        song_span = song['end']-song['start']
         music.append(dict(source=str(Path(music_sources[song['track_id']]).resolve()),source_start_sec=song['offset'],
             timeline_start_sec=song['start'],timeline_end_sec=song['end'],volume=1,
-            fade_in_sec=.03,fade_out_sec=min(1.6,(song['end']-song['start'])/2),duck_regions=merged))
+            fade_in_sec=_fade(song_span),fade_out_sec=_fade(song_span, 1.6),duck_regions=merged))
     return normalise_edl(_millisecond_times(dict(project_id=project_id,project_revision=project_revision,source_script_used=False,
         provenance=provenance,clips=clips,audio_beds=beds,music=music,missing_materials=[])))
 
@@ -350,7 +358,7 @@ def generate_preview(*, workspace, plan, planner_inputs, sources_by_media, music
 
 def generate_draft(*, workspace, plan, planner_inputs, sources_by_media, music_sources,
                    project_id, project_revision, plan_revision, editor_choice,
-                   media_root=None, width=640, height=360):
+                   media_root=None, width=640, height=360, app=None):
     """Generate a preview and the selected draft in one workspace-local attempt.
 
     The choice is the saved snapshot from the service, never a client override.
@@ -393,6 +401,20 @@ def generate_draft(*, workspace, plan, planner_inputs, sources_by_media, music_s
                 edl_path=edl_path,output_dir=directory/'concat',media_root=media,
                 project_id=project_id,project_revision=project_revision)
             receipt['readback']=concat_receipt['readback']
+            if app is not None:
+                from studio.roughcut.export_ticket import issue_export
+                ticket=issue_export(
+                    app,
+                    project_dir=concat_receipt['project_dir'],
+                    project_id=project_id,
+                    revision=project_revision,
+                    origin='cut',
+                )
+                receipt['export_ticket']={
+                    'exportId': ticket['exportId'],
+                    'outputPath': ticket['outputPath'],
+                    'studioOrigin': ticket['studioOrigin'],
+                }
         else:
             Backend().generate_from_edl(edl_path=edl_path,output_dir=directory/'kdenlive',media_root=media,
                 project_id=project_id,project_revision=project_revision)

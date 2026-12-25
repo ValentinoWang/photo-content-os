@@ -57,7 +57,7 @@ def test_concat_double_accepts_tools_without_a_project_path(tmp_path):
     with mcp_patch:
         mcp = concat_adapter.ConcatMCP()
         mcp.call("project_create", {"location": str(tmp_path), "name": "project",
-                                    "video": {"width": 288, "height": 512, "rateNum": 30}})
+                                    "video": {"width": 288, "height": 512, "rateNum": 30, "rateDen": 1}})
         output = tmp_path / "output.mp4"
         mcp.call("export_start", {"path": str(tmp_path / "project"), "output": str(output)})
         assert mcp.call("export_wait", {"job": "j1", "timeoutSeconds": 1})["state"] == "done"
@@ -202,14 +202,15 @@ def test_lost_open_record_and_project_with_prior_journal_are_blocked(recovery, m
     assert not run.path.exists()
 
 
-def test_interrupted_open_is_distinct_from_explicit_open_failure(run, monkeypatch):
-    # Do not silently skip when the mediapilot 0.3.0 wheel is absent.
+def test_interrupted_open_is_distinct_from_explicit_open_failure(run, monkeypatch, tmp_path):
+    # Do not silently skip when the mediapilot 0.3.0 或 0.4.0 wheel is absent.
     try:
         from mediapilot.remote_client import RemoteError
     except ModuleNotFoundError as exc:
-        pytest.fail(f"mediapilot 0.3.0 is required (run with WHEEL=1): {exc}")
+        pytest.fail(f"mediapilot 0.3.0 或 0.4.0 is required (run with WHEEL=1): {exc}")
 
     port = StudioSelectionPort.__new__(StudioSelectionPort)
+    port.root = tmp_path
     monkeypatch.setattr(port, "_refine_run", lambda _: run)
     assert port.refine_status({}) is None
     assert port.read_refined_candidate({}) is None

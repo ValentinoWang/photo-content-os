@@ -10,9 +10,9 @@ import unittest
 from pathlib import Path
 
 import yaml
-from runtime_paths import obsidian_root
 
 from _support import load_script
+from runtime_paths import obsidian_root
 
 
 ROOT = Path(__file__).resolve().parents[1]

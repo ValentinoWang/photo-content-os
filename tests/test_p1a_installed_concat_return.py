@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
+from concat_contract import check_call
 from test_concat_backend import _make_fake_concat_mcp
 from test_p1a_installed_watch import DEVICE, World, build_package, installed
 from studio.project_store import ProjectStoreError
@@ -30,14 +31,45 @@ class Media:
         self.path = path
         self.state = json.loads(path.read_bytes())
         self.job = self.state["job"]
+        if self.job is not None:
+            self.state.setdefault("root_job_id", self.job["job_id"])
+            self.state.setdefault("jobs", {}).setdefault(self.job["job_id"], copy.deepcopy(self.job))
+
+    def _is_root_job(self, job_id):
+        root_id = self.state.get("root_job_id")
+        return root_id is None or job_id == root_id
+
+    def _job_obj(self, job_id):
+        jobs = self.state.get("jobs") or {}
+        if job_id in jobs:
+            return jobs[job_id]
+        if self.job and self.job["job_id"] == job_id:
+            return self.job
+        raise KeyError(job_id)
+
+    def _round_bucket(self, job_id):
+        if self._is_root_job(job_id):
+            return self.state
+        return self.state.setdefault("round_state", {}).setdefault(job_id, {})
 
     def save(self):
+        if self.job is not None:
+            self.state["job"] = copy.deepcopy(self.job)
+            self.state.setdefault("root_job_id", self.job["job_id"])
+            self.state.setdefault("jobs", {})[self.job["job_id"]] = copy.deepcopy(self.job)
         self.path.write_text(json.dumps(self.state), encoding="utf-8")
 
-    def advance(self, state, **fields):
-        self.job.update(state=state, revision=self.job["revision"] + 1, **fields)
+    def advance(self, state, *, job_id=None, **fields):
+        target_id = job_id or (self.job["job_id"] if self.job is not None else None)
+        if target_id is None:
+            raise AssertionError("no active job to advance")
+        target = self._job_obj(target_id)
+        target.update(state=state, revision=target["revision"] + 1, **fields)
+        self.state.setdefault("jobs", {})[target_id] = target
+        if self.job is not None and self.job["job_id"] == target_id:
+            self.job = target
         self.save()
-        return {"job": copy.deepcopy(self.job)}
+        return {"job": copy.deepcopy(target)}
 
     def close(self):
         pass
@@ -97,7 +129,10 @@ class Media:
 
     def job_list(self, *, limit, state=None):
         include = {state} if state else {"queued", "leased", "acknowledged", "running"}
-        return {"jobs": [copy.deepcopy(self.job)] if self.job and self.job["state"] in include else []}
+        jobs_map = dict(self.state.get("jobs") or {})
+        if self.job is not None and self.job["job_id"] not in jobs_map:
+            jobs_map[self.job["job_id"]] = self.job
+        return {"jobs": [copy.deepcopy(item) for item in jobs_map.values() if item and item.get("state") in include]}
 
     def job_lease(self, job, **body):
         return self.advance("leased", lease_id=LEASE, lease_expires_at="2099-01-01T00:00:00Z")
@@ -124,40 +159,89 @@ class Media:
         self.state["wait"] = body
         return self.advance(WAITING, lease_id=None, lease_expires_at=None)
 
-    def video_refine_resume(self, job, **body):
+    def startVideoRefineRound(self, parent_job_id, **body):
         from mediapilot.remote_client import RemoteError
+        parent = self._job_obj(parent_job_id)
+        if parent.get("state") != "succeeded":
+            raise RemoteError("video_refine_round_not_ready", status=409)
         assert body["evidence_digest"] == self.state["wait"]["evidence"]["evidence_digest"]
         assert body["confirmed_content_digest"] == self.state["wait"]["confirmed_content_digest"]
-        assert self.state.get("pinned", body["candidate_digest"]) == body["candidate_digest"]
-        self.state["pinned"] = body["candidate_digest"]
+        rounds = self.state.setdefault("rounds", {})
+        round_key = f"{parent_job_id}:{body['candidate_digest']}"
+        if round_key in rounds:
+            cached = rounds[round_key]
+            existing = self._job_obj(cached["job_id"])
+            return {
+                "job": copy.deepcopy(existing),
+                "parent_job_id": parent_job_id,
+                "refine_round": cached["refine_round"],
+                "candidate_digest": body["candidate_digest"],
+            }
+        if body["expected_revision"] != parent["revision"]:
+            raise RemoteError("invalid_state", status=409)
+        round_num = int(parent.get("refine_round", 0)) + 1
+        new_job_id = "job_" + hashlib.sha256(f"{parent_job_id}:{round_num}:{body['candidate_digest']}".encode()).hexdigest()[:32]
+        new_identity = {**parent["video_identity"], "jobId": new_job_id}
+        new_job = {
+            **copy.deepcopy(parent),
+            "job_id": new_job_id,
+            "parent_job_id": parent_job_id,
+            "refine_round": round_num,
+            "state": WAITING,
+            "revision": 2,
+            "lease_id": None,
+            "lease_expires_at": None,
+            "video_identity": new_identity,
+        }
+        self.state.setdefault("jobs", {})[new_job_id] = new_job
+        self.job = new_job
+        rounds[round_key] = {"job_id": new_job_id, "refine_round": round_num}
+        self.save()
+        return {
+            "job": copy.deepcopy(new_job),
+            "parent_job_id": parent_job_id,
+            "refine_round": round_num,
+            "candidate_digest": body["candidate_digest"],
+        }
+
+    def video_refine_resume(self, job, **body):
+        from mediapilot.remote_client import RemoteError
+        target = self._job_obj(job)
+        bucket = self._round_bucket(job)
+        assert body["evidence_digest"] == self.state["wait"]["evidence"]["evidence_digest"]
+        assert body["confirmed_content_digest"] == self.state["wait"]["confirmed_content_digest"]
+        assert bucket.get("pinned", body["candidate_digest"]) == body["candidate_digest"]
+        bucket["pinned"] = body["candidate_digest"]
         key = str(body["expected_revision"])
-        resumes = self.state.setdefault("resumes", {})
+        resumes = bucket.setdefault("resumes", {})
         if key in resumes:
             assert resumes[key]["body"] == body
-            if resumes[key]["reply"]["job"]["lease_id"] != self.job["lease_id"]:
+            if resumes[key]["reply"]["job"]["lease_id"] != target["lease_id"]:
                 raise RemoteError("invalid_state", status=409)
             return resumes[key]["reply"]
-        assert self.job["state"] == WAITING and body["expected_revision"] == self.job["revision"]
-        reply = self.advance("running", lease_id=f"lease_{self.job['revision']:032x}",
-                             lease_expires_at="2099-01-01T00:00:00Z") | {"candidate_digest": self.state["pinned"]}
+        assert target["state"] == WAITING and body["expected_revision"] == target["revision"]
+        reply = self.advance("running", job_id=job, lease_id=f"lease_{target['revision']:032x}",
+                             lease_expires_at="2099-01-01T00:00:00Z") | {"candidate_digest": bucket["pinned"]}
         resumes[key] = {"body": body, "reply": reply}
         self.save()
         return reply
 
     def check(self, job, body):
-        assert job == self.job["job_id"] and self.job["state"] == "running"
-        assert body["lease_id"] == self.job["lease_id"] and body["expected_revision"] == self.job["revision"]
+        target = self._job_obj(job)
+        assert job == target["job_id"] and target["state"] == "running"
+        assert body["lease_id"] == target["lease_id"] and body["expected_revision"] == target["revision"]
 
     def video_artifact_upload(self, job, **body):
         from mediapilot.remote_client import RemoteError
         self.check(job, body)
+        bucket = self._round_bucket(job)
         raw = base64.b64decode(body["contentBase64"], validate=True)
         assert body["sha256"] == "sha256:" + hashlib.sha256(raw).hexdigest()
         assert body["sizeBytes"] == len(raw)
         meta = {key: body[key] for key in ("artifactId", "sha256", "mimeType", "sizeBytes")}
         meta["downloadPath"] = f"/media/api/jobs/{job}/video-artifacts/{meta['artifactId']}"
         entry = {"meta": meta, "content": body["contentBase64"]}
-        assert self.state.setdefault("artifacts", {}).setdefault(body["kind"], entry) == entry
+        assert bucket.setdefault("artifacts", {}).setdefault(body["kind"], entry) == entry
         lose_reply = self.state.pop("lose_preview", False)
         self.save()
         if lose_reply:
@@ -165,23 +249,24 @@ class Media:
         return {"artifact": meta}
 
     def job_result(self, job, **body):
+        bucket = self._round_bucket(job)
         if body["result_status"] != "succeeded":
-            self.state["blocked"] = body
-            return self.advance("blocked")
-        if "completed" in self.state:
-            assert self.state["completed"] == body
-            return {"job": copy.deepcopy(self.job)}
+            bucket["blocked"] = body
+            return self.advance("blocked", job_id=job)
+        if "completed" in bucket:
+            assert bucket["completed"] == body
+            return {"job": copy.deepcopy(self._job_obj(job))}
         self.check(job, body)
-        artifacts = self.state["artifacts"]
+        artifacts = bucket["artifacts"]
         candidate = json.loads(base64.b64decode(artifacts["candidate_json"]["content"]))
         result = body["video_result"]
-        assert candidate["candidateDigest"] == self.state["pinned"]
+        assert candidate["candidateDigest"] == bucket["pinned"]
         assert result["candidateArtifact"] == artifacts["candidate_json"]["meta"]
         assert result["previewArtifact"]["artifact"] == artifacts["preview_mp4"]["meta"]
         assert result["subtitleArtifact"] == artifacts["subtitle_text"]["meta"]
-        self.state["works"] = {job: [candidate]}
-        self.state["completed"] = body
-        return self.advance("succeeded")
+        self.state.setdefault("works", {})[job] = [candidate]
+        bucket["completed"] = body
+        return self.advance("succeeded", job_id=job)
 
 
 def concat_double(source, recorded, mode):
@@ -191,6 +276,7 @@ def concat_double(source, recorded, mode):
 
     class Concat(parent):
         def call(self, tool, args, **kwargs):
+            check_call(tool, args)
             project = Path(args["path"]) if "path" in args else None
             if tool == "concat_version":
                 return {"concat": "0.2.12", "mcp": {"mode": "headless"}}
@@ -295,7 +381,7 @@ def stage_fixture(world, mode):
                     "yuv420p", "-c:a", "aac", "-shortest", str(source)], check=True)
     source.with_suffix(".srt").write_text("1\n00:00:00,100 --> 00:00:00,900\n合成口播\n")
     analysis = project_root / "ai-analysis"
-    analysis.mkdir()
+    analysis.mkdir(exist_ok=True)
     (analysis / "edit_suggestions.json").write_text('{"suggestions":[],"duration":1}')
     from studio.server import StudioApplication
     StudioApplication(world.store).video_editor_choice(world.project["id"],

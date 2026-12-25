@@ -3,12 +3,23 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 if __package__ and "." in __package__:
     from ..media import read_json_object
 else:
     from media import read_json_object
+
+_ZERO_SCAN_ID = "0" * 64
+_VIDEO_EXTS = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".lrf", ".lrv"})
+_PHOTO_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".dng", ".arw", ".cr3", ".nef", ".rw2", ".orf"})
+_PUBLIC_STATUS_DEFINITE = frozenset({"可以", "先别公开"})
+_USE_ANCHORS = frozenset({"开场", "收尾", "转场"})
+_ORIENTATION_CANON = {
+    "竖屏": "竖屏", "竖拍": "竖屏", "竖版": "竖屏", "portrait": "竖屏", "vertical": "竖屏",
+    "横屏": "横屏", "横拍": "横屏", "横版": "横屏", "landscape": "横屏", "horizontal": "横屏",
+    "方形": "方形", "square": "方形",
+}
 
 
 class InvalidFilter(ValueError):
@@ -128,6 +139,113 @@ def _scope(asset_versions):
     return keys
 
 
+def _public_status(raw):
+    if isinstance(raw, str) and raw in _PUBLIC_STATUS_DEFINITE:
+        return raw
+    return "还没定"
+
+
+def _use_terms(synonyms):
+    words = set()
+    for anchor in _USE_ANCHORS:
+        words.update(synonyms.get(_normal(anchor), (_normal(anchor),)))
+    return words
+
+
+def _tag_rows(raw_tags, use_terms):
+    rows = []
+    for item in raw_tags or []:
+        if isinstance(item, dict):
+            value = item.get("value")
+            if not isinstance(value, str) or not value:
+                continue
+            category = item.get("category") or "free"
+            source = item.get("source") or "ai"
+        elif isinstance(item, str) and item:
+            value = item
+            category = "free"
+            source = "ai"
+        else:
+            continue
+        if source in ("manual", "legacy"):
+            source = "ai"
+        if category == "free":
+            category = "能用在哪" if _normal(value.strip()) in use_terms else "拍的什么"
+        rows.append({"category": category, "value": value, "source": source})
+    return rows
+
+
+def _frame_url(asset_id, version):
+    return f"/api/footage/frame/{_ZERO_SCAN_ID}/{asset_id}?v={version}&w=640"
+
+
+def _kind(row):
+    category = str(row.get("category") or "").lower()
+    if category == "video":
+        return "video"
+    if category in ("photo", "image"):
+        return "photo"
+    rel = str(row.get("source_relative_path") or row.get("fileName") or "").lower()
+    suffix = PurePosixPath(rel).suffix
+    if suffix in _VIDEO_EXTS:
+        return "video"
+    if suffix in _PHOTO_EXTS:
+        return "photo"
+    if row.get("kind") in ("photo", "video"):
+        return row["kind"]
+    if row.get("durationMs") or row.get("segments") or row.get("speech"):
+        return "video"
+    return "photo"
+
+
+def _archive_dir(rel):
+    if not isinstance(rel, str) or not rel:
+        return ""
+    norm = rel.strip("/")
+    if norm.startswith("素材归档/"):
+        norm = norm[len("素材归档/"):]
+    parent = PurePosixPath(norm).parent.as_posix()
+    return "" if parent == "." else parent
+
+
+def _use_in(usage):
+    names = []
+    seen = set()
+    for bucket in ("added", "used"):
+        for record in usage.get(bucket, []) or []:
+            if isinstance(record, dict):
+                name = (
+                    record.get("projectName")
+                    or record.get("title")
+                    or record.get("name")
+                    or record.get("projectTitle")
+                    or record.get("workName")
+                    or record.get("projectId")
+                    or ""
+                )
+            elif isinstance(record, str):
+                name = record
+            else:
+                name = ""
+            if isinstance(name, str) and name.strip() and name.strip() not in seen:
+                clean = name.strip()
+                seen.add(clean)
+                names.append(clean)
+    return names
+
+
+def _canon_orientation(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    return _ORIENTATION_CANON.get(raw.strip().casefold(), raw.strip())
+
+
+def _date_sort_key(raw):
+    if not isinstance(raw, str):
+        return ""
+    return re.sub(r"[^0-9]", "", raw)
+
+
 def _versions(index, scope):
     """Only inherit stable identity fields. Never mix current text into an older version."""
     for asset in index["assets"]:
@@ -142,9 +260,10 @@ def _versions(index, scope):
             if v.get("tier") == "建议删":
                 continue
             row = {k: asset.get(k) for k in ("title", "source_project", "projectId", "projectName",
-                                             "category", "public_status", "sourceProject", "notes", "batchNote",
+                                             "category", "public_status", "publicStatus", "sourceProject", "notes", "batchNote",
                                              "captured_at", "capturedAt", "takenAt", "place", "orientation",
-                                             "durationMs", "chapters", "sourceTitle")}
+                                             "durationMs", "chapters", "sourceTitle", "source_relative_path",
+                                             "width", "height", "scene", "fileName", "archiveDir", "tagEdits", "kind")}
             row.update(v)
             row.update(assetId=key, version=version)
             yield row
@@ -163,16 +282,26 @@ def _card(row):
     if isinstance(facts, list):
         facts = _text(*facts)
     project = row.get("projectId") or row.get("sourceProject") or row.get("source_project")
+    kind = _kind(row)
+    rel = row.get("source_relative_path") or ""
+    file_name = row.get("fileName") or (PurePosixPath(rel).name if rel else "") or row.get("title") or ""
+    archive_dir = row.get("archiveDir") if isinstance(row.get("archiveDir"), str) else _archive_dir(rel)
+    use_in = _use_in(usage)
+    frame = _frame_url(row["assetId"], row["version"])
+    clip_url = f"/api/footage/clip/{_ZERO_SCAN_ID}/{row['assetId']}" if kind == "video" else None
     return {
         "assetId": row["assetId"], "version": row["version"],
         "title": row.get("title") or row.get("name") or "未命名素材",
+        "kind": kind, "fileName": file_name, "archiveDir": archive_dir,
+        "frame": frame, "clipUrl": clip_url,
         "facts": facts, "missingDescription": not facts, "tags": tags,
         "capturedAt": row.get("capturedAt") or row.get("captured_at") or row.get("takenAt") or "",
         "place": row.get("place") or "", "orientation": row.get("orientation") or "",
         "durationMs": row.get("durationMs"), "projectId": project, "projectName": row.get("projectName"),
         "starred": bool(row.get("starred") or usage.get("favorites")),
-        "useCount": len(usage.get("used", [])), "best": row.get("tier") == "特别好",
-        "publicStatus": row.get("publicStatus") or row.get("public_status"),
+        "useCount": len(usage.get("used", [])), "useIn": use_in, "inWork": bool(use_in),
+        "best": row.get("tier") == "特别好",
+        "publicStatus": _public_status(row.get("publicStatus") or row.get("public_status")),
         "sourceAssetId": source, "partNo": no, "originalAssetId": None if no else original,
         "sourceStartMs": part.get("startMs", row.get("startMs")) if no else None,
         "sourceEndMs": part.get("endMs", row.get("endMs")) if no else None,
@@ -189,10 +318,20 @@ def _matches(card, row, project, filters):
         return False
     if filters.get("unused") and card["useCount"] or filters.get("starred") and not card["starred"]:
         return False
+    if filters.get("inWork") and not card["inWork"]:
+        return False
     if not set(filters.get("tags", [])).issubset(card["tags"]):
         return False
     for name in ("place", "orientation", "capturedAt"):
-        if name in filters and _score(card[name], filters[name]) != len(filters[name]):
+        if name not in filters:
+            continue
+        haystack = card[name]
+        if name == "capturedAt" and haystack:
+            m = re.match(r"(\d{4})-?(\d{2})-?(\d{2})", haystack)
+            if m:
+                y, mo, d = m.groups()
+                haystack = f"{haystack} {y}-{mo}-{d} {y}{mo}{d}"
+        if _score(haystack, filters[name]) != len(filters[name]):
             return False
     return True
 
@@ -205,7 +344,7 @@ def _check(project, filters, synonyms):
     if not isinstance(filters, dict):
         raise InvalidFilter
     for key, value in filters.items():
-        if key in ("unused", "starred"):
+        if key in ("unused", "starred", "inWork"):
             valid = isinstance(value, bool)
         elif key == "tags":
             valid = isinstance(value, list) and all(isinstance(t, str) and t for t in value)
@@ -258,10 +397,87 @@ def _ref(card):
     return {key: card[key] for key in ("assetId", "version", "title", "partNo")}
 
 
+def _facets(pool, use_terms):
+    tag_counts = {}
+    tag_cats = {}
+    orient_counts = {}
+    in_work = starred = unused = 0
+    for card, row in pool:
+        if card["inWork"]:
+            in_work += 1
+        if card["starred"]:
+            starred += 1
+        if not card["useCount"]:
+            unused += 1
+        seen_tags = set()
+        for t in _tag_rows(row.get("tags", []), use_terms):
+            val = t["value"]
+            if val in seen_tags:
+                continue
+            seen_tags.add(val)
+            tag_counts[val] = tag_counts.get(val, 0) + 1
+            tag_cats.setdefault(val, t["category"])
+        orient = _canon_orientation(card["orientation"])
+        if orient:
+            orient_counts[orient] = orient_counts.get(orient, 0) + 1
+    tags = sorted(
+        ({"value": val, "category": tag_cats[val], "count": count} for val, count in tag_counts.items()),
+        key=lambda item: (-item["count"], item["category"], item["value"].casefold(), item["value"]),
+    )
+    orientation = sorted(
+        ({"value": val, "count": count} for val, count in orient_counts.items()),
+        key=lambda item: (-item["count"], item["value"]),
+    )
+    return {
+        "total": len(pool),
+        "inWork": in_work,
+        "starred": starred,
+        "unused": unused,
+        "tags": tags,
+        "orientation": orientation,
+    }
+
+
+def _detail_segments(row, default_frame):
+    out = []
+    for seg in row.get("segments") or []:
+        if not isinstance(seg, dict):
+            continue
+        steady = seg.get("steady") if "steady" in seg else seg.get("stable")
+        out.append({
+            "startMs": seg.get("startMs"),
+            "endMs": seg.get("endMs"),
+            "visual": seg.get("visual") or seg.get("text") or "",
+            "steady": steady,
+            "best": bool(seg.get("best")) or seg.get("decision") == "特别好",
+            "frame": seg.get("frame") or default_frame,
+        })
+    out.sort(key=lambda s: (s["startMs"] if type(s["startMs"]) is int else -1,
+                            s["endMs"] if type(s["endMs"]) is int else -1))
+    return out
+
+
+def _detail_speech(row):
+    out = []
+    for s in row.get("speech") or []:
+        if not isinstance(s, dict):
+            continue
+        out.append({
+            "startMs": s.get("startMs"),
+            "endMs": s.get("endMs"),
+            "text": s.get("text") or "",
+            "source": s.get("source") or "",
+        })
+    out.sort(key=lambda s: (s["startMs"] if type(s["startMs"]) is int else -1,
+                            s["endMs"] if type(s["endMs"]) is int else -1))
+    return out
+
+
 def find_assets(index, query="", *, filters=None, projectId=None, assetVersions=None, limit=50,
                 cursor=None, assetId=None):
     limit = _limit(limit, 50)
     synonyms = _synonyms()
+    use_terms = _use_terms(synonyms)
     filters = _check(projectId, filters, synonyms)
     if cursor is not None and not re.fullmatch(r"[0-9]{1,10}", str(cursor)):
         raise InvalidFilter
@@ -275,6 +491,11 @@ def find_assets(index, query="", *, filters=None, projectId=None, assetVersions=
     by_id = {c["assetId"]: c for c, _ in related}
     parts = {(c["sourceAssetId"], c["partNo"]): c for c, _ in related if c["partNo"]}
     repaired = {c["originalAssetId"] for c, _ in entries if c["originalAssetId"]}
+    pool = [(card, row) for card, row in entries if card["assetId"] not in repaired]
+    project_pool = (
+        [(card, row) for card, row in pool if _matches(card, row, projectId, {})]
+        if projectId else pool
+    )
     projects = {}
     eligible = []
     for card, row in entries:
@@ -284,23 +505,32 @@ def find_assets(index, query="", *, filters=None, projectId=None, assetVersions=
             continue
         if _matches(card, row, projectId, filters):
             eligible.append((card, row))
+    hit_pairs = []
     for terms, reason in _queries(query, eligible, synonyms):
-        hits = [card for card, row in eligible if _coarse_match(card, row, terms)]
-        if hits:
+        hit_pairs = [(card, row) for card, row in eligible if _coarse_match(card, row, terms)]
+        if hit_pairs:
             break
-    for card in hits:
+    hits = []
+    for card, row in hit_pairs:
         if original := by_id.get(card["originalAssetId"]):
             card["original"] = _ref(original)
         if no := card["partNo"]:
             source = card["sourceAssetId"]
             card["sourceTitle"] = by_id.get(source, {}).get("title") or row.get("sourceTitle")
             card["adjacent"] = [_ref(parts[source, n]) for n in (no-1, no+1) if (source, n) in parts]
-    hits.sort(key=lambda h: h["capturedAt"], reverse=True)
+        if assetId:
+            card["segments"] = _detail_segments(row, card["frame"])
+            card["speechRows"] = _detail_speech(row)
+            card["tagRows"] = _tag_rows(row.get("tags", []), use_terms)
+        hits.append(card)
+    hits.sort(key=lambda h: _date_sort_key(h["capturedAt"]), reverse=True)
     hits.sort(key=lambda h: 0 if h["best"] else 1 if h["starred"] else 2)
     page = hits[offset:offset+limit]
     alternatives = list(dict.fromkeys(w for group in terms if len(group) > 1 for w in group
                                       if w not in _normal(query) and not w.isascii()))
     return {"hits": page, "total": len(hits), "revision": index["revision"],
+            "libraryTotal": len(pool),
+            "facets": _facets(project_pool, use_terms),
             "projects": [{"projectId": k, "name": v} for k, v in projects.items()],
             "cursor": str(offset+limit) if offset+limit < len(hits) else None,
             "reason": (reason or "按文字和拍摄信息找到") if hits else "没有对得上的素材",
@@ -309,8 +539,8 @@ def find_assets(index, query="", *, filters=None, projectId=None, assetVersions=
 
 def _passages(row, card):
     """Only genuine shot text can supply a precise range. Chapters are coarse evidence."""
-    found = False
-    for seg in row.get("segments", []):
+    best_by_range = {}
+    for pos, seg in enumerate(row.get("segments", [])):
         stable = seg.get("stable")
         quality = ("稳定" if stable else "晃动") if isinstance(stable, bool) else stable
         quote = _text(seg.get("visual"), seg.get("speech"), seg.get("text"))
@@ -319,9 +549,17 @@ def _passages(row, card):
         start, end = seg["startMs"], seg["endMs"]
         if type(start) is not int or type(end) is not int or not 0 <= start < end:
             raise ValueError("invalid segment")
-        found = True
-        yield start, end, quote, _text(quality, seg.get("use"), seg.get("fit"), seg.get("decision"))
-    if not found:
+        key = (start, end)
+        is_human = 1 if seg.get("by") == "human" else 0
+        timestamp = seg.get("updatedAt") or seg.get("at") or ""
+        rank = (is_human, timestamp if isinstance(timestamp, str) else "", pos)
+        prev = best_by_range.get(key)
+        if prev is None or rank > prev[0]:
+            best_by_range[key] = (rank, pos, start, end, quote, _text(quality, seg.get("use"), seg.get("fit"), seg.get("decision")))
+    if best_by_range:
+        for _, _, start, end, quote, info in sorted(best_by_range.values(), key=lambda item: item[1]):
+            yield start, end, quote, info
+    else:
         description = card["facts"] or _text(*(c["text"] for c in _chapters(row)))
         if description:
             yield None, None, description, ""
@@ -360,7 +598,7 @@ def _segment_matches(entries, terms, split):
             reason = f"「{quote}」" + (f" · {info}" if info else "")
             if split:
                 reason = f"{split} · {reason}"
-            if card["publicStatus"] == "待确认":
+            if card["publicStatus"] == "还没定":
                 reason += "，能否公开还要确认"
             item = dict(_ref(card), startMs=start, endMs=end, reason=reason, 引用=quote,
                         从=None if start is None else start / 1000, 到=None if end is None else end / 1000,
@@ -369,14 +607,19 @@ def _segment_matches(entries, terms, split):
     return candidates
 
 
-def find_segments(index, query="", *, assetVersions=None, projectId=None, filters=None, limit=5, picks=None):
+def find_segments(index, query="", *, assetVersions=None, projectId=None, filters=None, limit=5, picks=None, whole=False):
     """Rank exact version references locally. A project can also search its current shots directly."""
-    limit = _limit(limit, 5)
+    limit = _limit(limit, 12)
     synonyms = _synonyms()
     filters = _check(projectId, filters, synonyms)
-    scope = _scope(assetVersions)
-    if scope is None and not projectId:
-        raise InvalidFilter
+    if whole:
+        if assetVersions is not None:
+            raise InvalidFilter
+        scope = None
+    else:
+        scope = _scope(assetVersions)
+        if scope is None and not projectId:
+            raise InvalidFilter
     eligible = []
     rows = list(_versions(index, scope))
     originals = {r.get("originalAssetId") for r in rows if not r.get("part")}

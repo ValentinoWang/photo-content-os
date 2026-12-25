@@ -53,7 +53,9 @@ ROUTE_SPECS: tuple[dict[str, object], ...] = routes() + direct_style_contract.ro
     {'method': 'GET', 'path': '/api/projects/{projectId}/direct/jobs/{jobId}/output.mp4', 'operation_id': 'getDirectOutput', 'summary': 'getDirectOutput', 'response_media': 'video/mp4', 'byte_ranges': True},
     {"method": "GET", "path": "/api/review/assets/{assetId}/preview", "operation_id": "getAssetPreview", "summary": "Read a derived asset preview", "response_media": "video/mp4", "byte_ranges": True},
     {'method': 'GET', 'path': '/api/footage/frame/{scanId}/{assetId}', 'operation_id': 'getFootageFrame', 'summary': 'Read a cached footage frame thumbnail', 'response_media': 'image/jpeg'},
+    {'method': 'GET', 'path': '/api/footage/returned-frame/{returnId}', 'operation_id': 'getReturnedFrame', 'summary': 'Read a cached returned media frame thumbnail', 'response_media': 'image/jpeg'},
     {'method': 'GET', 'path': '/api/footage/clip/{scanId}/{assetId}', 'operation_id': 'getFootageClip', 'summary': 'Stream a footage clip with byte ranges', 'response_media': 'video/mp4', 'byte_ranges': True},
+    {"method": "POST", "path": "/api/footage/returned", "operation_id": "receiveReturnedMedia", "summary": "Stream a returned edited photo or video into the media library", "write": True, "binary": True},
     {'method': 'GET', 'path': '/api/review/catalog', 'operation_id': 'getReviewCatalog', 'summary': 'getReviewCatalog'},
     {'method': 'GET', 'path': '/api/review/pieces/{pieceId}/shots', 'operation_id': 'getReviewShots', 'summary': 'getReviewShots'},
     {'method': 'POST', 'path': '/api/review/pieces/{pieceId}/decisions', 'operation_id': 'saveReviewDecision', 'summary': 'saveReviewDecision', 'write': True},
@@ -69,6 +71,8 @@ ROUTE_SPECS: tuple[dict[str, object], ...] = routes() + direct_style_contract.ro
     {"method": "GET", "path": "/api/health", "operation_id": "getHealth", "summary": "Read loopback service health"},
     {"method": "GET", "path": "/api/diagnostics", "operation_id": "getDiagnostics", "summary": "Read cached diagnostics or explicitly rerun the local checks", "query_parameters": [{"name": "refresh", "in": "query", "required": False, "schema": {"type": "string", "enum": ["1"]}}]},
     {"method": "GET", "path": "/api/settings", "operation_id": "getSettings", "summary": "Read redacted studio settings"},
+    {"method": "GET", "path": "/api/settings/active-model", "operation_id": "getActiveModel", "summary": "Read the active local creative CLI model and probe statuses"},
+    {"method": "POST", "path": "/api/settings/active-model", "operation_id": "updateActiveModel", "summary": "Switch the active local creative CLI model", "write": True},
     {"method": "GET", "path": "/api/settings/analysis-budget", "operation_id": "getAnalysisBudget", "summary": "Read the effective analysis budget"},
     {"method": "POST", "path": "/api/settings/analysis-budget", "operation_id": "updateAnalysisBudget", "summary": "Update the analysis budget with CAS", "write": True},
     {'method': 'POST', 'path': '/api/projects/delete-preview', 'operation_id': 'previewProjectDeletion', 'summary': 'Check selected work folders only when confirming deletion', 'write': True},
@@ -87,6 +91,7 @@ ROUTE_SPECS: tuple[dict[str, object], ...] = routes() + direct_style_contract.ro
     {"method": "POST", "path": "/api/projects/{projectId}/video-return", "operation_id": "returnLocalVideo", "summary": "Stream an exported video for deterministic checks", "write": True, "binary": True},
     {"method": "POST", "path": "/api/concat/return", "operation_id": "returnFromConcatDesktop", "summary": "Receive loopback export return callback from Concat desktop", "write": True},
     {"method": "GET", "path": "/api/projects/{projectId}/video-preview/{candidateId}", "operation_id": "getLocalVideoPreview", "summary": "Read a checked low-resolution candidate preview", "response_media": "video/mp4", "byte_ranges": True},
+    {"method": "GET", "path": "/api/projects/{projectId}/speech/{runId}/{filename}", "operation_id": "getSpeechMedia", "summary": "Read a speech first-cut preview or sound track with byte ranges", "response_media": "application/octet-stream", "byte_ranges": True},
     {"method": "GET", "path": "/api/projects/{projectId}/video-subtitles", "operation_id": "downloadVideoSubtitles", "summary": "Download the bound SRT", "response_media": "application/x-subrip"},
     {"method": "GET", "path": "/api/assets", "operation_id": "listAssets", "summary": "Query the structured asset index"},
     {"method": "GET", "path": "/api/assets/statistics", "operation_id": "getAssetStatistics", "summary": "Read dynamic asset facets"},
@@ -108,7 +113,14 @@ ROUTE_SPECS: tuple[dict[str, object], ...] = routes() + direct_style_contract.ro
     {"method": "POST", "path": "/api/settings/model-providers", "operation_id": "saveModelProvider", "summary": "Save a redacted model provider configuration", "write": True},
     {"method": "POST", "path": "/api/settings/model-providers/{providerId}/probe", "operation_id": "probeModelProvider", "summary": "Probe one configured model provider", "write": True},
     {"method": "POST", "path": "/api/settings/archive/lifecycle", "operation_id": "saveArchiveLifecycle", "summary": "Save the two-state archive lifecycle", "write": True},
+    {"method": "GET", "path": "/api/settings/archive/locations", "operation_id": "listArchiveLocations", "summary": "Resolve registered archive locations with live volume identity"},
     {"method": "POST", "path": "/api/settings/archive/locations", "operation_id": "addArchiveLocation", "summary": "Register one physical archive location", "write": True},
+    {"method": "POST", "path": "/api/settings/archive/pick-folder", "operation_id": "pickArchiveFolder", "summary": "Pick a local directory grant for archive registration", "write": True},
+    {"method": "GET", "path": "/api/settings/archive/second-copy", "operation_id": "getSecondCopyStatus", "summary": "Count local and external second copies from index and receipts"},
+    {"method": "GET", "path": "/api/settings/archive/where", "operation_id": "getAssetWhere", "summary": "Read local and external copy status for one asset", "query_parameters": [{"name": "assetId", "in": "query", "required": True, "schema": {"type": "string", "minLength": 1}}]},
+    {"method": "GET", "path": "/api/settings/archive/second-copy/verify", "operation_id": "getSecondCopyVerify", "summary": "Read read-only second-copy verification job progress"},
+    {"method": "POST", "path": "/api/settings/archive/second-copy/verify", "operation_id": "startSecondCopyVerify", "summary": "Start or resume read-only background second-copy verification", "write": True},
+    {"method": "POST", "path": "/api/settings/archive/second-copy/verify/stop", "operation_id": "stopSecondCopyVerify", "summary": "Stop an active second-copy verification job", "write": True},
     {"method": "POST", "path": "/api/settings/upstream/pair", "operation_id": "pairUpstream", "summary": "Pair the optional upstream identity", "write": True},
     {"method": "POST", "path": "/api/settings/upstream/refresh", "operation_id": "refreshUpstream", "summary": "Refresh the optional upstream identity", "write": True},
     {"method": "POST", "path": "/api/settings/upstream/logout", "operation_id": "logoutUpstream", "summary": "Clear the optional upstream identity", "write": True},
@@ -231,8 +243,85 @@ def _operation(spec: dict[str, object], commands=()) -> dict[str, Any]:
             operation['requestBody'] = {'required': True, 'content': {'video/mp4': {'schema': {'type': 'string', 'format': 'binary'}}}}
             operation['parameters'].append({'name': 'X-Video-Identity', 'in': 'header', 'required': True, 'schema': {'type': 'string'}})
         operation["responses"]["409"] = _response("Revision conflict")
+    if spec["operation_id"] == "receiveReturnedMedia":
+        operation["parameters"] = [
+            {"name": "X-Content-OS-CSRF", "in": "header", "required": True, "schema": {"type": "string", "minLength": 1}},
+            {"name": "X-File-Name", "in": "header", "required": True, "schema": {"type": "string", "minLength": 1}},
+            {"name": "X-Return-Id", "in": "header", "required": True, "schema": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
+            {"name": "Content-Length", "in": "header", "required": True, "schema": {"type": "integer", "minimum": 1}},
+            {"name": "X-Project-Id", "in": "header", "required": False, "schema": {"type": "string", "minLength": 1}},
+        ]
+        operation["requestBody"] = {
+            "required": True,
+            "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+        }
+        operation["responses"] = {
+            "200": _response("Returned media stored or deduplicated"),
+            "400": _response("Invalid headers or content length"),
+            "403": _response("Browser session, CSRF or origin check failed"),
+            "404": _response("Target folder or source file missing"),
+            "409": _response("Upload interrupted before completion"),
+            "422": _response("Unsupported file type or invalid filename"),
+            "503": _response("Storage or index unreadable"),
+            "507": _response("Insufficient disk space"),
+        }
     if spec["path"] in (CATALOG_PATH, RUN_PATH):
         _desk_contract(operation, commands)
+    if spec["operation_id"] == "returnFromConcatDesktop":
+        operation["parameters"] = [
+            {
+                "name": "X-Concat-Return-Nonce",
+                "in": "header",
+                "required": True,
+                "schema": {"type": "string", "minLength": 1},
+            }
+        ]
+        operation["requestBody"] = {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["origin", "projectId", "revision", "exportId", "nonce", "outputPath"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "origin": {"type": "string", "enum": ["cut", "speech", "direct"]},
+                            "projectId": {"type": "string", "minLength": 1},
+                            "revision": {"type": "integer", "minimum": 1},
+                            "exportId": {"type": "string", "pattern": "^ex_[0-9a-f]{16}$"},
+                            "nonce": {"type": "string", "minLength": 1},
+                            "outputPath": {"type": "string", "minLength": 1},
+                        },
+                    }
+                }
+            },
+        }
+        operation["responses"] = {
+            "202": {
+                "description": "Export accepted for background verification and registration",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "required": ["ok", "exportId", "state", "deduped"],
+                            "properties": {
+                                "ok": {"const": True},
+                                "exportId": {"type": "string"},
+                                "state": {"type": "string", "enum": ["received", "registered"]},
+                                "versionId": {"type": ["string", "null"]},
+                                "nextExportId": {"type": ["string", "null"]},
+                                "deduped": {"type": "boolean"},
+                            },
+                        }
+                    }
+                },
+            },
+            "400": _response("Invalid JSON request body"),
+            "403": _response("Invalid ticket or non-loopback caller"),
+            "404": _response("Exported output file missing or empty"),
+            "409": _response("Exported file changed for an existing ticket"),
+            "503": _response("Ticket ledger or exported file unreadable"),
+        }
     if spec["operation_id"] in {"commandRoughcut", "stopRoughcutJob", "transcribeRoughcutShots", "createRoughcutDraft"}:
         operation["responses"]["202"] = operation["responses"].pop("200")
     elif spec["operation_id"] == "saveEditingPreset":

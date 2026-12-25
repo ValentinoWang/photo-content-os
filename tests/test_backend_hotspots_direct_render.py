@@ -224,6 +224,7 @@ def test_composition_repeats_complete_check_and_preserves_clock(tmp_path, render
 
     monkeypatch.setattr(media, 'run_ffmpeg', ffmpeg)
     monkeypatch.setattr(media, 'compose', compose)
+    monkeypatch.setattr(media, '_has_audio_track', lambda path: True)
     import video_tools.video_candidate as candidate
     monkeypatch.setattr(candidate, 'check_direct_output', check)
     job = {'shots': values, 'narration': {'status': 'ready' if narrated else 'none'}}
@@ -251,9 +252,127 @@ def test_composition_rebuilds_damaged_cached_frame(tmp_path, renderer, monkeypat
     else:
         (tmp_path / 'cache/01/01/frames/frame-000002.png').write_bytes(b'corrupt')
     monkeypatch.setattr(media, 'run_ffmpeg', lambda args: Path(args[-1]).write_bytes(b'candidate'))
+    monkeypatch.setattr(media, '_has_audio_track', lambda path: True)
     import video_tools.video_candidate as candidate
     monkeypatch.setattr(candidate, 'check_direct_output', lambda *args, **kwargs: {
         'playable': 'pass', 'frameCount': 'pass', 'blackFrames': 'pass', 'avOffsetSeconds': None})
     result = instance.compose(tmp_path, {'shots': [value], 'narration': {'status': 'none'}})
     assert result['frames'] == 6
     assert calls == ['01', '01']
+
+
+def test_narrated_missing_av_offset_raises_output_check_error(tmp_path, renderer, monkeypatch):
+    value = shot(tmp_path)
+    instance = media.LocalMedia()
+    instance.render(tmp_path, value)
+    (tmp_path / 'narration.wav').write_bytes(b'synthetic narration')
+
+    def compose(path, output):
+        candidate_path = output / 'candidate.mp4'
+        candidate_path.write_bytes(b'synthetic candidate')
+        return {'status': 'completed', 'candidate': str(candidate_path)}
+
+    monkeypatch.setattr(media, 'compose', compose)
+    import video_tools.video_candidate as candidate
+    monkeypatch.setattr(candidate, 'check_direct_output', lambda *args, **kwargs: {
+        'playable': 'pass', 'frameCount': 'pass', 'blackFrames': 'pass', 'avOffsetSeconds': None})
+    with pytest.raises(media.OutputCheckError) as exc_info:
+        instance.compose(tmp_path, {'shots': [value], 'narration': {'status': 'ready'}})
+    assert exc_info.value.checks['avOffsetSeconds'] is None
+
+
+def test_silent_compose_real_ffmpeg_has_audio_track_and_stripped_fails(tmp_path, monkeypatch):
+    import shutil
+    from edit_backends.editors.kdenlive_render import probe_media
+    from video_tools.video_candidate import ffmpeg as real_ffmpeg
+
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
+        pytest.skip('FFmpeg/FFprobe unavailable')
+
+    font = tmp_path / 'font.ttf'
+    font.write_bytes(b'synthetic font')
+    monkeypatch.setenv('DIRECT_VIDEO_FONT', str(font))
+    (tmp_path / 'shots').mkdir()
+    sid = '01'
+    frames_count = 6
+    html_path = tmp_path / 'shots' / f'{sid}.html'
+    html_path.write_text('<p>silent</p>')
+    item = {'shotId': sid, 'estimatedSeconds': frames_count / media.FPS, 'measuredSeconds': None}
+    manifest_path = tmp_path / 'manifests' / f'{sid}.json'
+    multi_shot.write_json(manifest_path, media.manifest(tmp_path, [item]))
+    loaded = multi_shot.load_manifest(manifest_path)
+    frame_root = tmp_path / 'cache' / sid / sid / 'frames'
+    frame_root.mkdir(parents=True)
+    for i in range(frames_count):
+        Image.new('RGB', (108, 192), (30, 120, 200)).save(frame_root / f'frame-{i:06d}.png')
+    entry = {
+        'id': sid,
+        'status': 'completed',
+        'frames_dir': str(frame_root),
+        'attempts': 1,
+        'fingerprint': multi_shot.fingerprint(
+            multi_shot.request_for(loaded, loaded['shots'][0], transparent=False),
+            {'synthetic': 'silent-track'},
+        ),
+        'frame_hashes': [multi_shot.sha256(frame_root / f'frame-{i:06d}.png') for i in range(frames_count)],
+        'dependencies': [{'path': str(html_path), 'sha256': multi_shot.sha256(html_path)}],
+    }
+    multi_shot.write_json(tmp_path / 'cache' / sid / 'shot-status.json', {'shots': [entry]})
+
+    monkeypatch.setattr(multi_shot, 'runtime_identity', lambda _: {'synthetic': 'silent-track'})
+    monkeypatch.setattr(multi_shot, 'run_renderer', lambda *a, **kw: (_ for _ in ()).throw(AssertionError('unexpected rerender')))
+    job = {'shots': [item], 'narration': {'status': 'none'}}
+    result = media.LocalMedia().compose(tmp_path, job)
+    assert result['checks']['playable'] == 'pass'
+    assert result['checks']['frameCount'] == 'pass'
+    assert result['checks']['blackFrames'] == 'pass'
+    assert result['checks']['avOffsetSeconds'] is None
+
+    out = tmp_path / 'output.mp4'
+    streams = probe_media(out)['streams']
+    assert len([s for s in streams if s.get('codec_type') == 'audio']) == 1
+    assert media._has_audio_track(out) is True
+
+    # Negative case: stripping the silent audio track makes the check fail.
+    stripped = tmp_path / 'stripped.mp4'
+    real_ffmpeg(['-i', str(out), '-map', '0:v:0', '-an', '-c:v', 'copy', str(stripped)])
+    assert media._has_audio_track(stripped) is False
+
+    neg_dir = tmp_path / 'neg'
+    neg_dir.mkdir()
+    (neg_dir / 'shots').mkdir()
+    (neg_dir / 'shots' / f'{sid}.html').write_text('<p>silent</p>')
+    neg_manifest = neg_dir / 'manifests' / f'{sid}.json'
+    multi_shot.write_json(neg_manifest, media.manifest(neg_dir, [item]))
+    neg_loaded = multi_shot.load_manifest(neg_manifest)
+    neg_frames = neg_dir / 'cache' / sid / sid / 'frames'
+    neg_frames.mkdir(parents=True)
+    for i in range(frames_count):
+        Image.new('RGB', (108, 192), (30, 120, 200)).save(neg_frames / f'frame-{i:06d}.png')
+    neg_entry = {
+        'id': sid,
+        'status': 'completed',
+        'frames_dir': str(neg_frames),
+        'attempts': 1,
+        'fingerprint': multi_shot.fingerprint(
+            multi_shot.request_for(neg_loaded, neg_loaded['shots'][0], transparent=False),
+            {'synthetic': 'silent-track'},
+        ),
+        'frame_hashes': [multi_shot.sha256(neg_frames / f'frame-{i:06d}.png') for i in range(frames_count)],
+        'dependencies': [{'path': str(neg_dir / 'shots' / f'{sid}.html'), 'sha256': multi_shot.sha256(neg_dir / 'shots' / f'{sid}.html')}],
+    }
+    multi_shot.write_json(neg_dir / 'cache' / sid / 'shot-status.json', {'shots': [neg_entry]})
+    real_run_ffmpeg = media.run_ffmpeg
+
+    def strip_audio_on_mux(args):
+        if args[-1].endswith('output.pending.mp4'):
+            import shutil as _sh
+            _sh.copyfile(stripped, args[-1])
+            return
+        real_run_ffmpeg(args)
+
+    monkeypatch.setattr(media, 'run_ffmpeg', strip_audio_on_mux)
+    with pytest.raises(media.OutputCheckError) as exc_info:
+        media.LocalMedia().compose(neg_dir, job)
+    assert exc_info.value.checks['audioTrack'] == 'fail'
+    assert not (neg_dir / 'output.mp4').exists()

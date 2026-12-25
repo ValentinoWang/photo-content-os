@@ -9,6 +9,47 @@ from . import kdenlive_render
 from ..interface import BackendError, CloseResult, Description, Probe
 
 
+def project_open(project_dir: Path) -> bool | None:
+    """Return True if open in Kdenlive, False if not, or None if unreadable."""
+    from .concat_adapter import _read_pid_lock
+
+    directory = Path(project_dir).expanduser()
+    try:
+        resolved = directory.resolve()
+    except OSError:
+        return None
+    parts = resolved.parts
+    if len(parts) >= 3 and parts[0] == "/" and parts[1] == "Volumes":
+        try:
+            if not Path(parts[0], parts[1], parts[2]).is_dir():
+                return None
+        except OSError:
+            return None
+    project = resolved if resolved.suffix == ".kdenlive" else resolved / "timeline.kdenlive"
+    for lock_path in (project.parent / f"{project.name}.lock", project.parent / ".kdenlive.lock"):
+        state, _ = _read_pid_lock(lock_path)
+        if state is True:
+            return True
+        if state is None:
+            return None
+    try:
+        completed = subprocess.run(["/bin/ps", "-ax", "-o", "pid=,command="],
+                                   capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if completed.returncode != 0:
+        return False
+    needle = str(project)
+    for line in completed.stdout.splitlines():
+        parts_line = line.strip().split(None, 1)
+        if len(parts_line) != 2:
+            continue
+        cmd = parts_line[1]
+        if "kdenlive" in cmd.lower() and needle in cmd:
+            return True
+    return False
+
+
 class Backend:
     def __init__(self):
         self._application = None

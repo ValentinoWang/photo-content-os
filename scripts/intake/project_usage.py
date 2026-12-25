@@ -10,14 +10,20 @@ _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 
+import json
 import os
-from pathlib import Path
+import re
+import stat
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from intake import asset_library_index
 
 _PROJECT_DOCS = ("06_edit_decision_list.json", "project-manifest.json")
 _UNCONNECTED_CODES = frozenset({"workspace_not_connected", "workspace_not_found"})
+MATERIAL_USAGE_RELPATH = "ai-analysis/material-usage.json"
+MATERIAL_USAGE_SCHEMA_VERSION = 1
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class UsageUnreadable(RuntimeError):
@@ -115,6 +121,98 @@ def _load_index_strict(app: Any) -> dict[str, Any]:
         raise UsageUnreadable("素材索引读不到") from exc
 
 
+def _validate_relative_posix(raw: object) -> str:
+    if not isinstance(raw, str) or not raw or raw != raw.strip():
+        raise UsageUnreadable("作品素材清单坏了，先没动")
+    if "\\" in raw or "\x00" in raw or raw == "." or PurePosixPath(raw).is_absolute() or PureWindowsPath(raw).drive:
+        raise UsageUnreadable("作品素材清单坏了，先没动")
+    parsed = PurePosixPath(raw)
+    if parsed.as_posix() != raw or any(part in {"", ".", "..", "~"} for part in parsed.parts):
+        raise UsageUnreadable("作品素材清单坏了，先没动")
+    return raw
+
+
+def empty_material_usage() -> dict[str, Any]:
+    return {
+        "schema_version": MATERIAL_USAGE_SCHEMA_VERSION,
+        "revision": 0,
+        "updated_at": None,
+        "items": [],
+    }
+
+
+def validate_material_usage(data: object) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise UsageUnreadable("作品素材清单坏了，先没动")
+    if type(data.get("schema_version")) is not int or data["schema_version"] != MATERIAL_USAGE_SCHEMA_VERSION:
+        raise UsageUnreadable("作品素材清单版本不对，先没动")
+    revision = data.get("revision")
+    if type(revision) is not int or revision < 0:
+        raise UsageUnreadable("作品素材清单坏了，先没动")
+    updated_at = data.get("updated_at")
+    if updated_at is not None and not isinstance(updated_at, str):
+        raise UsageUnreadable("作品素材清单坏了，先没动")
+    items = data.get("items")
+    if not isinstance(items, list):
+        raise UsageUnreadable("作品素材清单坏了，先没动")
+    for item in items:
+        if not isinstance(item, dict):
+            raise UsageUnreadable("作品素材清单坏了，先没动")
+        _validate_relative_posix(item.get("relPath"))
+        aid = item.get("assetId")
+        if not isinstance(aid, str) or not aid or aid != aid.strip():
+            raise UsageUnreadable("作品素材清单坏了，先没动")
+        sha = item.get("sha256")
+        if not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha):
+            raise UsageUnreadable("作品素材清单坏了，先没动")
+        if "size" in item and (type(item["size"]) is not int or item["size"] < 0):
+            raise UsageUnreadable("作品素材清单坏了，先没动")
+        ranges = item.get("ranges")
+        if not isinstance(ranges, list):
+            raise UsageUnreadable("作品素材清单坏了，先没动")
+        for r in ranges:
+            if not isinstance(r, dict):
+                raise UsageUnreadable("作品素材清单坏了，先没动")
+            start_ms, end_ms = r.get("startMs"), r.get("endMs")
+            if type(start_ms) is not int or type(end_ms) is not int or start_ms < 0 or end_ms <= start_ms:
+                raise UsageUnreadable("作品素材清单坏了，先没动")
+        receipt_ids = item.get("receiptIds")
+        if not isinstance(receipt_ids, list) or any(not isinstance(rid, str) or not rid for rid in receipt_ids):
+            raise UsageUnreadable("作品素材清单坏了，先没动")
+    return data
+
+
+def load_material_usage(workspace: Path) -> tuple[bool, dict[str, Any]]:
+    """Load ``ai-analysis/material-usage.json`` strictly. Never masks corruption."""
+    usage_path = Path(workspace) / MATERIAL_USAGE_RELPATH
+    try:
+        st = usage_path.lstat()
+    except FileNotFoundError:
+        return False, empty_material_usage()
+    except OSError as exc:
+        raise UsageUnreadable("作品素材清单读不到，先没动") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise UsageUnreadable("作品素材清单文件异常，先没动")
+    try:
+        raw = json.loads(usage_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False, empty_material_usage()
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise UsageUnreadable("作品素材清单坏了，先没动") from exc
+    return True, validate_material_usage(raw)
+
+
+def _is_external_volume_missing(ws_path: Path) -> bool:
+    parts = ws_path.parts
+    if len(parts) < 3 or parts[0] != "/" or parts[1] != "Volumes":
+        return False
+    vol_root = Path(parts[0], parts[1], parts[2])
+    try:
+        return not vol_root.is_dir()
+    except OSError:
+        return True
+
+
 def assets_in_use(app: Any) -> dict[str, list[str]]:
     """Return ``{asset_id: [work_label, ...]}`` across index, hook, and project docs.
 
@@ -186,11 +284,22 @@ def assets_in_use(app: Any) -> dict[str, list[str]]:
         ws_path = Path(workspace)
         try:
             if not ws_path.is_dir():
+                if _is_external_volume_missing(ws_path):
+                    raise UsageUnreadable("作品所在外接盘没插，没读到作品用了哪些素材")
                 continue
         except FileNotFoundError:
+            if _is_external_volume_missing(ws_path):
+                raise UsageUnreadable("作品所在外接盘没插，没读到作品用了哪些素材")
             continue
         except OSError as exc:
             raise UsageUnreadable("作品工作区读不到") from exc
+
+        _, mat_usage = load_material_usage(ws_path)
+        for item in mat_usage["items"]:
+            aid = item["assetId"]
+            _add_ref(usage_map, aid, label)
+            for matched_id in token_map.get(item["sha256"], ()):
+                _add_ref(usage_map, matched_id, label)
 
         for rel_doc in _PROJECT_DOCS:
             doc_path = ws_path / rel_doc

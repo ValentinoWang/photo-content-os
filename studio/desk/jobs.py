@@ -334,7 +334,7 @@ def show_job(context, jobId):
     if isinstance(jobId, str) and jobId.startswith('cut-'):
         return desk_roughcut(context, jobId)
     record = _lookup(context, jobId)
-    if record['kind'] in ('footage', 'desk') and record['state'] in ('running', 'stopping'):
+    if record['kind'] in ('footage', 'desk', 'speech') and record['state'] in ('running', 'stopping'):
         if not _live(record.get('owner')):
             path = _path(context, jobId)
             with _locked(path.parent):

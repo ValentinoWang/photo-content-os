@@ -15,8 +15,12 @@ import math
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
+import threading
 import uuid
+
+SEGMENT_WAVEFORM_TIMEOUT_SECONDS = 30.0
 
 from edit_backends.editors.kdenlive_render import probe_media, review_module
 from media import file_sha256, write_text_atomic
@@ -40,35 +44,89 @@ def ffmpeg(args, *, cwd=None):
                           cwd=cwd, capture_output=True, timeout=1800, check=True)
 
 
-def waveform_peaks(source: Path, *, count: int = 400) -> list[float]:
+def waveform_peaks(
+    source: Path,
+    *,
+    count: int = 400,
+    start_sec: float | None = None,
+    duration_sec: float | None = None,
+) -> list[float]:
     if type(count) is not int or not 1 <= count <= 400:
         raise ProductContractError('video_waveform_rejected')
+    if start_sec is not None:
+        if isinstance(start_sec, bool) or not isinstance(start_sec, (int, float)) or not math.isfinite(start_sec) or start_sec < 0:
+            raise ProductContractError('video_waveform_rejected')
+        start_sec = float(start_sec)
+    if duration_sec is not None:
+        if isinstance(duration_sec, bool) or not isinstance(duration_sec, (int, float)) or not math.isfinite(duration_sec) or duration_sec <= 0:
+            raise ProductContractError('video_waveform_rejected')
+        duration_sec = float(duration_sec)
     info = probe_media(source)
     audio = next((s for s in info['streams'] if s.get('codec_type') == 'audio'), None)
     if audio is None:
         raise ProductContractError('video_waveform_audio_missing')
-    duration = float(audio.get('duration') or info['format']['duration'])
+    total_duration = float(audio.get('duration') or info['format']['duration'])
+    if start_sec is not None:
+        if start_sec >= total_duration:
+            raise ProductContractError('video_waveform_decode_failed')
+        available = total_duration - start_sec
+    else:
+        available = total_duration
+    duration = min(duration_sec, available) if duration_sec is not None else available
+    if not math.isfinite(duration) or duration <= 0:
+        raise ProductContractError('video_waveform_decode_failed')
     samples_per_bin = max(1, math.ceil(duration * 8000 / count))
     peaks = [0.0] * count
     seen = 0
+    cmd = ['ffmpeg', '-nostdin', '-v', 'error']
+    if start_sec is not None:
+        cmd += ['-ss', f'{start_sec:.6f}']
+    if duration_sec is not None:
+        cmd += ['-t', f'{duration_sec:.6f}']
+    cmd += ['-i', str(source)]
+    if duration_sec is not None:
+        cmd += ['-vn']
+    cmd += ['-map', '0:a:0', '-ac', '1', '-ar', '8000', '-f', 's16le', '-']
+    timed_out = threading.Event()
     # Stream bounded PCM chunks; never hold an original audio file in memory.
     with tempfile.TemporaryFile() as errors:
-        process = subprocess.Popen(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(source),
-                                    '-map', '0:a:0', '-ac', '1', '-ar', '8000', '-f', 's16le', '-'],
-                                   stdout=subprocess.PIPE, stderr=errors)
+        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors)
+        timer: threading.Timer | None = None
+        if duration_sec is not None:
+            def _kill_on_timeout() -> None:
+                timed_out.set()
+                if process.poll() is None:
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+
+            timer = threading.Timer(SEGMENT_WAVEFORM_TIMEOUT_SECONDS, _kill_on_timeout)
+            timer.daemon = True
+            timer.start()
         try:
+            pending = b''
             while chunk := process.stdout.read(8192):
+                if pending:
+                    chunk = pending + chunk
+                    pending = b''
+                if len(chunk) % 2:
+                    pending = chunk[-1:]
+                    chunk = chunk[:-1]
+                if not chunk:
+                    continue
                 values = array.array('h', chunk)
-                import sys
                 if sys.byteorder != 'little':
                     values.byteswap()
                 for value in values:
                     index = min(count - 1, seen // samples_per_bin)
                     peaks[index] = max(peaks[index], abs(value) / 32768)
                     seen += 1
-            if process.wait(timeout=30) or not seen:
+            if timed_out.is_set() or process.wait(timeout=30) or not seen:
                 raise ProductContractError('video_waveform_decode_failed')
         finally:
+            if timer is not None:
+                timer.cancel()
             if process.poll() is None:
                 process.kill()
             process.wait()
@@ -194,7 +252,8 @@ def failed_shot_progress(native: dict, descriptor: dict, fps: float, *,
 
 
 def project_candidate(*, native: dict, descriptor: dict, source: Path, original_hashes: dict[Path, str],
-                      output_dir: Path, workspace: Path, edl: dict | None = None, project: Path | None = None) -> dict:
+                      output_dir: Path, workspace: Path, edl: dict | None = None, project: Path | None = None,
+                      exact_480: bool = False) -> dict:
     if native.get('status') not in {'candidate', 'completed'}:
         raise ProductContractError('photo_native_candidate_missing')
     video = Path(native.get('output') or native.get('candidate') or '')
@@ -248,7 +307,7 @@ def project_candidate(*, native: dict, descriptor: dict, source: Path, original_
         captioned = output_dir / 'captioned.mp4'
         bottom = burn_subtitles(video, subtitle_path, captioned)
     preview_path = output_dir / 'preview.mp4'
-    preview = preview_video(captioned, preview_path)
+    preview = preview_video(captioned, preview_path, exact_480=exact_480)
     measured = review_module().check_output_video(captioned, original_hashes=original_hashes, subtitles=subtitle_path,
                                                  expected_duration=expected/fps, expected_frames=expected, expected_fps=fps)
     groups = {}
@@ -347,10 +406,18 @@ def check_direct_output(video: Path, *, frames: int, fps: int, narrated: bool, d
     metadata = probe_media(video)
     videos = [s for s in metadata['streams'] if s.get('codec_type') == 'video']
     audios = [s for s in metadata['streams'] if s.get('codec_type') == 'audio']
-    tracks_ok = len(videos) == 1 and len(audios) == int(narrated)
+    tracks_ok = len(videos) == 1 and (len(audios) == 1 if narrated else len(audios) in (0, 1))
     def passed(name):
         return bool(groups.get(name)) and all(c['status'] == 'passed' for c in groups[name])
-    offset = abs(float(videos[0]['duration']) - float(audios[0]['duration'])) if narrated and tracks_ok else None
+    offset = None
+    if narrated and tracks_ok:
+        try:
+            v_dur = float(videos[0]['duration'])
+            a_dur = float(audios[0]['duration'])
+            if math.isfinite(v_dur) and math.isfinite(a_dur):
+                offset = abs(v_dur - a_dur)
+        except (KeyError, TypeError, ValueError):
+            offset = None
     diagnostic.parent.mkdir(parents=True, exist_ok=True)
     black = inspect_black_frames(video, diagnostic.with_name('black-frames.json'))
     result = {'playable': 'pass' if tracks_ok and passed('decode') else 'fail',

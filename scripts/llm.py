@@ -17,8 +17,9 @@ import shutil
 import sys
 import subprocess
 import tempfile
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
@@ -53,21 +54,209 @@ DEFAULT_REASONING_EFFORT = REQUIRED_CREATIVE_REASONING
 class LLMError(Exception):
     """Raised when LLM generation cannot produce a usable result."""
 
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        error_code: str | None = None,
+        retry_at: datetime | None = None,
+    ) -> None:
+        self.error_code = error_code
+        self.retry_at = retry_at
+        super().__init__(message)
+
 
 class LLMStartupError(LLMError):
     """The selected model executable is missing or could not be started."""
 
 
-def configured_model(value: str | None = None) -> str:
-    return (value or os.getenv("OPENCLAW_CREATIVE_MODEL") or DEFAULT_CREATIVE_MODEL).strip()
+_STUDIO_CHOICE_READER: Callable[[], dict[str, Any] | None] | None = None
+_CLAUDE_PROVIDER_NAMES = frozenset({"claude", "claude_cli", "claude-cli"})
+_RATE_LIMIT_ERROR_MARKERS = (
+    "rate limit",
+    "rate_limit",
+    "too many requests",
+    "请求太频繁",
+    "过于频繁",
+)
+_QUOTA_ERROR_MARKERS = (
+    "insufficient_quota",
+    "usage limit",
+    "quota exceeded",
+    "exceeded your current quota",
+    "hit your limit",
+    "out of quota",
+    "billing hard limit",
+    "credit balance",
+    "额度用完",
+    "额度不足",
+    "已达上限",
+)
+_AUTH_ERROR_MARKERS = (
+    "not logged in",
+    "logged out",
+    "login required",
+    "please run codex login",
+    "please run claude login",
+    "please log in",
+    "unauthenticated",
+    "unauthorized",
+    "authentication failed",
+    "invalid api key",
+    "auth token",
+    "未登录",
+    "没登录",
+    "请先登录",
+)
+_HTTP_LINE_CONTEXT_RE = re.compile(r"\b(?:error|err|status|http|https|code|failed|failure|response)\b", re.IGNORECASE)
+_CODE_429_RE = re.compile(r"(?<![A-Za-z0-9])429(?![A-Za-z0-9])")
+_CODE_401_RE = re.compile(r"(?<![A-Za-z0-9])401(?![A-Za-z0-9])")
+_MONTH_MAP = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+_RETRY_AT_RE = re.compile(
+    r"try\s+again\s+at\s+([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\s+(\d{1,2}):(\d{2})\s*(AM|PM)\b",
+    re.IGNORECASE,
+)
 
 
-def configured_reasoning(value: str | None = None) -> str:
-    return (value or os.getenv("OPENCLAW_CREATIVE_REASONING") or DEFAULT_REASONING_EFFORT).strip()
+def extract_quota_retry_at(detail: str) -> datetime | None:
+    """Parse local recovery datetime from the last 20 lines of CLI error output.
+
+    Returns None when absent, unrecognized, or malformed without raising or echoing raw text.
+    """
+    lines = (detail or "").splitlines()[-20:]
+    for line in reversed(lines):
+        match = _RETRY_AT_RE.search(line)
+        if not match:
+            continue
+        month_name, day_s, year_s, hour_s, minute_s, meridiem = match.groups()
+        month = _MONTH_MAP.get(month_name.lower())
+        if month is None:
+            return None
+        try:
+            day = int(day_s)
+            year = int(year_s)
+            hour = int(hour_s)
+            minute = int(minute_s)
+            if not (1 <= hour <= 12 and 0 <= minute <= 59):
+                return None
+            if meridiem.upper() == "AM":
+                hour24 = 0 if hour == 12 else hour
+            else:
+                hour24 = 12 if hour == 12 else hour + 12
+            return datetime(year, month, day, hour24, minute)
+        except ValueError:
+            return None
+    return None
+
+
+def register_studio_choice_reader(reader: Callable[[], dict[str, Any] | None] | None) -> None:
+    """Register the Studio process's active model reader. Pass None to clear."""
+    global _STUDIO_CHOICE_READER
+    _STUDIO_CHOICE_READER = reader
+
+
+def _studio_choice() -> dict[str, Any]:
+    if _STUDIO_CHOICE_READER is None:
+        return {}
+    value = _STUDIO_CHOICE_READER()
+    return value if isinstance(value, dict) else {}
+
+
+def _is_claude_provider(provider: str) -> bool:
+    return provider.strip().lower() in _CLAUDE_PROVIDER_NAMES
+
+
+def _is_openai_model_name(model: str) -> bool:
+    lowered = model.strip().lower()
+    return lowered.startswith(("gpt-", "openai/gpt-", "o1-", "o3-", "o4-", "openai/o1-", "openai/o3-", "openai/o4-"))
+
+
+def classify_cli_error(detail: str) -> str | None:
+    """Classify only the tail (last 20 lines) of CLI failure text without echoing raw text."""
+    lines = (detail or "").splitlines()[-20:]
+    tail = "\n".join(lines).lower()
+    if any(marker in tail for marker in _RATE_LIMIT_ERROR_MARKERS):
+        return "rate_limited"
+    if any(marker in tail for marker in _QUOTA_ERROR_MARKERS):
+        return "quota_exhausted"
+    if any(marker in tail for marker in _AUTH_ERROR_MARKERS):
+        return "not_logged_in"
+    for line in lines:
+        if _HTTP_LINE_CONTEXT_RE.search(line):
+            if _CODE_429_RE.search(line):
+                return "rate_limited"
+            if _CODE_401_RE.search(line):
+                return "not_logged_in"
+    if "timed out" in tail or "timeout" in tail:
+        return "timeout"
+    return None
+
+
+def _resolve_timeout(timeout_sec: int | None, env_var: str, default_value: int) -> int:
+    if timeout_sec is not None:
+        if isinstance(timeout_sec, bool) or not isinstance(timeout_sec, int) or timeout_sec <= 0:
+            raise LLMError(f"{env_var} must be a positive integer")
+        return timeout_sec
+    try:
+        timeout = int(os.getenv(env_var, str(default_value)))
+    except ValueError as exc:
+        raise LLMError(f"{env_var} must be a positive integer") from exc
+    if timeout <= 0:
+        raise LLMError(f"{env_var} must be a positive integer")
+    return timeout
 
 
 def configured_provider(value: str | None = None) -> str:
-    return (value or os.getenv("OPENCLAW_CREATIVE_PROVIDER") or DEFAULT_CREATIVE_PROVIDER).strip().lower()
+    if value and value.strip():
+        return value.strip().lower()
+    studio_value = _studio_choice().get("provider")
+    if isinstance(studio_value, str) and studio_value.strip():
+        return studio_value.strip().lower()
+    return (os.getenv("OPENCLAW_CREATIVE_PROVIDER") or DEFAULT_CREATIVE_PROVIDER).strip().lower()
+
+
+def configured_model(value: str | None = None, *, provider: str | None = None) -> str:
+    resolved_provider = configured_provider(provider)
+    is_claude = _is_claude_provider(resolved_provider)
+    if value and value.strip():
+        candidate = value.strip()
+        if is_claude and _is_openai_model_name(candidate):
+            return DEFAULT_CLAUDE_MODEL
+        return candidate
+    studio_value = _studio_choice().get("model")
+    if isinstance(studio_value, str) and studio_value.strip():
+        candidate = studio_value.strip()
+        if is_claude and _is_openai_model_name(candidate):
+            return DEFAULT_CLAUDE_MODEL
+        return candidate
+    env_value = (os.getenv("OPENCLAW_CREATIVE_MODEL") or "").strip()
+    if is_claude:
+        if env_value and not _is_openai_model_name(env_value):
+            return env_value
+        return DEFAULT_CLAUDE_MODEL
+    return (env_value or DEFAULT_CREATIVE_MODEL).strip()
+
+
+def configured_reasoning(value: str | None = None) -> str:
+    if value and value.strip():
+        return value.strip()
+    studio_value = _studio_choice().get("reasoning")
+    if isinstance(studio_value, str) and studio_value.strip():
+        return studio_value.strip()
+    return (os.getenv("OPENCLAW_CREATIVE_REASONING") or DEFAULT_REASONING_EFFORT).strip()
 
 
 def bounded_prompt_text(text: str, max_chars: int = MAX_PROMPT_SUMMARY_CHARS, *, marker: str = "[已截断]") -> str:
@@ -391,7 +580,7 @@ def generate_text_with_openai_api(
     except Exception as exc:  # pragma: no cover - environment issue
         raise LLMError("openai Python package is required for LLM generation") from exc
 
-    resolved_model = configured_model(model)
+    resolved_model = configured_model(model, provider="openai_api")
     resolved_reasoning = configured_reasoning(reasoning_effort)
     user_content: list[dict[str, str]] = [{"type": "input_text", "text": isolated_user_context(user_prompt)}]
     for image_path in validated_image_paths(image_paths):
@@ -422,18 +611,16 @@ def generate_text_with_codex_cli(
     image_paths: list[Path] | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    timeout_sec: int | None = None,
 ) -> str:
     codex_bin = os.getenv("OPENCLAW_CODEX_BIN") or "codex"
     codex_path = shutil.which(codex_bin)
     if not codex_path:
-        raise LLMError("codex CLI is required when OPENCLAW_CREATIVE_PROVIDER=codex_cli")
+        raise LLMStartupError("codex CLI is required when OPENCLAW_CREATIVE_PROVIDER=codex_cli", error_code="cli_missing")
 
-    resolved_model = codex_model_name(configured_model(model))
+    resolved_model = codex_model_name(configured_model(model, provider="codex_cli"))
     resolved_reasoning = configured_reasoning(reasoning_effort)
-    try:
-        timeout = int(os.getenv("OPENCLAW_CODEX_TIMEOUT_SEC", str(DEFAULT_CODEX_TIMEOUT_SEC)))
-    except ValueError as exc:
-        raise LLMError("OPENCLAW_CODEX_TIMEOUT_SEC must be an integer") from exc
+    timeout = _resolve_timeout(timeout_sec, "OPENCLAW_CODEX_TIMEOUT_SEC", DEFAULT_CODEX_TIMEOUT_SEC)
     prompt = codex_prompt(system_prompt, user_prompt)
     child_env = os.environ.copy()
     # env-python wrappers must use this running, supported Python runtime.
@@ -477,14 +664,24 @@ def generate_text_with_codex_cli(
         )
         if completed.returncode != 0:
             detail = (completed.stderr or completed.stdout or "").strip()
-            raise LLMError(f"codex CLI generation failed ({completed.returncode}): {detail}")
+            err_code = classify_cli_error(detail)
+            raise LLMError(
+                f"codex CLI generation failed ({completed.returncode}): {detail}",
+                error_code=err_code,
+                retry_at=extract_quota_retry_at(detail) if err_code == "quota_exhausted" else None,
+            )
         text = output_path.read_text(encoding="utf-8").strip()
         if not text:
             detail = (completed.stderr or completed.stdout or "").strip()
-            raise LLMError(f"codex CLI did not write output text: {detail}")
+            err_code = classify_cli_error(detail)
+            raise LLMError(
+                f"codex CLI did not write output text: {detail}",
+                error_code=err_code,
+                retry_at=extract_quota_retry_at(detail) if err_code == "quota_exhausted" else None,
+            )
         return text
     except subprocess.TimeoutExpired as exc:
-        raise LLMError(f"codex CLI generation timed out after {timeout}s") from exc
+        raise LLMError(f"codex CLI generation timed out after {timeout}s", error_code="timeout") from exc
     finally:
         try:
             output_path.unlink()
@@ -499,19 +696,16 @@ def generate_text_with_claude_cli(
     image_paths: list[Path] | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    timeout_sec: int | None = None,
 ) -> str:
     """Run an isolated, tool-free Claude print request using inherited auth."""
     claude_bin = os.getenv("OPENCLAW_CLAUDE_BIN") or "claude"
     claude_path = shutil.which(claude_bin)
     if not claude_path:
-        raise LLMStartupError("claude CLI is required when OPENCLAW_CREATIVE_PROVIDER=claude_cli")
+        raise LLMStartupError("claude CLI is required when OPENCLAW_CREATIVE_PROVIDER=claude_cli", error_code="cli_missing")
     images = validated_image_paths(image_paths)
-    try:
-        timeout = int(os.getenv("OPENCLAW_CLAUDE_TIMEOUT_SEC", str(DEFAULT_CLAUDE_TIMEOUT_SEC)))
-    except ValueError as exc:
-        raise LLMError("OPENCLAW_CLAUDE_TIMEOUT_SEC must be a positive integer") from exc
-    if timeout <= 0:
-        raise LLMError("OPENCLAW_CLAUDE_TIMEOUT_SEC must be a positive integer")
+    timeout = _resolve_timeout(timeout_sec, "OPENCLAW_CLAUDE_TIMEOUT_SEC", DEFAULT_CLAUDE_TIMEOUT_SEC)
+    resolved_model = configured_model(model, provider="claude_cli")
     child_env = os.environ.copy()
     # A product request is an independent child, not a nested interactive session.
     child_env.pop("CLAUDECODE", None)
@@ -519,7 +713,7 @@ def generate_text_with_claude_cli(
         child_env["CLAUDE_CONFIG_DIR"] = os.environ["OPENCLAW_CLAUDE_CONFIG_DIR"]
     args = [
         claude_path, "-p", "--output-format", "json",
-        "--model", model or DEFAULT_CLAUDE_MODEL,
+        "--model", resolved_model,
         "--safe-mode", "--setting-sources", "",
         "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
         "--no-session-persistence",
@@ -546,11 +740,17 @@ def generate_text_with_claude_cli(
                 timeout=timeout, check=False,
             )
         except subprocess.TimeoutExpired as exc:
-            raise LLMError(f"claude CLI generation timed out after {timeout}s") from exc
+            raise LLMError(f"claude CLI generation timed out after {timeout}s", error_code="timeout") from exc
         except OSError as exc:
-            raise LLMStartupError("claude CLI could not start") from exc
+            raise LLMStartupError("claude CLI could not start", error_code="cli_missing") from exc
     if completed.returncode != 0:
-        raise LLMError(f"claude CLI generation failed ({completed.returncode})")
+        detail = f"{completed.stderr or ''}\n{completed.stdout or ''}"
+        err_code = classify_cli_error(detail)
+        raise LLMError(
+            f"claude CLI generation failed ({completed.returncode})",
+            error_code=err_code,
+            retry_at=extract_quota_retry_at(detail) if err_code == "quota_exhausted" else None,
+        )
     try:
         if images:
             events = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
@@ -559,12 +759,18 @@ def generate_text_with_claude_cli(
         else:
             payload = json.loads(completed.stdout)
     except (ValueError, TypeError) as exc:
-        raise LLMError("claude CLI output is invalid JSON") from exc
+        raise LLMError("claude CLI output is invalid JSON", error_code="invalid_output") from exc
     if not isinstance(payload, dict) or payload.get("is_error"):
-        raise LLMError("claude CLI generation failed")
+        error_detail = str(payload.get("result") or "") if isinstance(payload, dict) else ""
+        err_code = classify_cli_error(error_detail)
+        raise LLMError(
+            "claude CLI generation failed",
+            error_code=err_code,
+            retry_at=extract_quota_retry_at(error_detail) if err_code == "quota_exhausted" else None,
+        )
     result = payload.get("result")
     if not isinstance(result, str) or not result.strip():
-        raise LLMError("claude CLI did not write output text")
+        raise LLMError("claude CLI did not write output text", error_code="invalid_output")
     return result.strip()
 
 
@@ -576,6 +782,7 @@ def generate_text(
     model: str | None = None,
     reasoning_effort: str | None = None,
     provider: str | None = None,
+    timeout_sec: int | None = None,
 ) -> str:
     resolved_provider = configured_provider(provider)
     if resolved_provider in {"claude", "claude_cli", "claude-cli"}:
@@ -585,6 +792,7 @@ def generate_text(
             image_paths=image_paths,
             model=model,
             reasoning_effort=reasoning_effort,
+            timeout_sec=timeout_sec,
         )
     if resolved_provider in {"codex", "codex_cli", "codex-cli"}:
         return generate_text_with_codex_cli(
@@ -593,6 +801,7 @@ def generate_text(
             image_paths=image_paths,
             model=model,
             reasoning_effort=reasoning_effort,
+            timeout_sec=timeout_sec,
         )
     if resolved_provider in {"openai", "openai_api", "openai-api"}:
         return generate_text_with_openai_api(

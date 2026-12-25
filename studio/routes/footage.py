@@ -14,7 +14,7 @@ from intake.text_search import InvalidFilter, _scope, _versions, _vocabulary, fi
 
 def _slots():
     modules = {
-        "inbox": ("names", "archive", "target", "rename", "copies", "tiers", "long"),
+        "inbox": ("names", "archive", "target", "rename", "copies", "tiers", "long", "ask", "put", "cut"),
         "files": ("storage",),
         "library": ("tags", "topics", "segments", "said", "where"),
         "settings": ("speech",),
@@ -24,21 +24,25 @@ def _slots():
             if (STATIC_ROOT / "pages" / f"{screen}-{name}.js").is_file()]
 
 
+OWNERS = (
+    "studio.inbox_manifest", "intake.plan_inbox_batches", "intake.select_repeat_photo_groups",
+    "media_ops.rename_media_file", "media_ops.validate_media_decisions", "intake.archive_batch",
+    "intake.project_usage", "intake.archive_replica", "intake.archive_eviction",
+    "media_ops.archive_rename", "media_ops.project_files", "media_ops.processing_history",
+    "media_ops.local_mend",
+    "intake.tag_categories", "intake.segment_actions", "intake.topic_matches",
+    "intake.split_long_video", "intake.local_speech", "intake.fetch_asset", "intake.footage_tiers",
+    "intake.inbox_desk", "intake.told_sentence", "intake.take_assets",
+)
+
+
 def _extensions():
     """Owners expose footage_bindings() yielding (spec, handler) pairs.
 
     Only import installed owners at registration. Never expose arbitrary Python functions,
     especially unbound write actions. A broken installed owner must fail startup.
     """
-    owners = (
-        "studio.inbox_manifest", "intake.plan_inbox_batches", "intake.select_repeat_photo_groups",
-        "media_ops.rename_media_file", "media_ops.validate_media_decisions", "intake.archive_batch",
-        "intake.project_usage", "intake.archive_replica", "intake.archive_eviction",
-        "media_ops.archive_rename", "media_ops.project_files", "media_ops.processing_history",
-        "intake.tag_categories", "intake.segment_actions", "intake.topic_matches",
-        "intake.split_long_video", "intake.local_speech", "intake.fetch_asset", "intake.footage_tiers",
-    )
-    for name in owners:
+    for name in OWNERS:
         module = find_spec(name)
         if module is None:
             continue
@@ -122,10 +126,10 @@ def _read(ctx, op, value):
     except InvalidFilter:
         return _failure(422, "invalid_filter", "请检查搜索条件，再试一次")
     except PermissionError:
-        return _failure(403, "denied", "素材库所在的文件夹不让读")
+        return _failure(403, "folder_denied", "素材库所在的文件夹不让读")
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
         if isinstance(exc.__cause__, PermissionError):
-            return _failure(403, "denied", "素材库所在的文件夹不让读")
+            return _failure(403, "folder_denied", "素材库所在的文件夹不让读")
         return _failure(503, "index_unreadable", "素材没读到，归档的原片没有动")
 
 

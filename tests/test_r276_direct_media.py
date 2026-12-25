@@ -59,6 +59,8 @@ def test_composition_reuses_synthetic_cached_frames(tmp_path, monkeypatch, narra
     assert result['frames'] == 12 and result['durationSeconds'] == .4
     assert result['checks']['playable'] == result['checks']['frameCount'] == result['checks']['blackFrames'] == 'pass'
     assert (result['checks']['avOffsetSeconds'] is not None) == narrated
+    if narrated:
+        assert result['checks']['avOffsetSeconds'] <= 1 / 30 + 1e-6
     assert not render.called
     assert (tmp_path / 'output.mp4').is_file()
 

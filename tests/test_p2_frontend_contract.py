@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -10,13 +11,64 @@ STATIC = Path(__file__).resolve().parents[1] / "studio" / "static"
 
 class FrontendContractTests(unittest.TestCase):
     def test_ordinary_user_information_architecture(self):
-        text = "\n".join(path.read_text(encoding="utf-8") for path in STATIC.iterdir() if path.is_file())
-        for label in ["工作台", "整理台", "素材库", "项目", "设置与诊断", "研究与参考", "Brief", "脚本", "剪辑方案", "交付", "发布与复盘"]:
+        static_files = sorted(
+            path for path in STATIC.rglob("*")
+            if path.is_file() and path.suffix in {".html", ".js", ".css", ".json"}
+        )
+        text = "\n".join(path.read_text(encoding="utf-8") for path in static_files)
+        index_html = (STATIC / "index.html").read_text(encoding="utf-8")
+        nav_match = re.search(r"<nav\b[^>]*>(.*?)</nav>", index_html, re.S)
+        self.assertIsNotNone(nav_match, "missing <nav> in index.html")
+        nav_buttons = re.findall(r'<button\b[^>]*data-nav="([^"]+)"[^>]*>(.*?)</button>', nav_match.group(1), re.S)
+        nav_items = [
+            (key, re.sub(r"<[^>]+>", "", re.sub(r'<b class="short-label">.*?</b>', "", inner, flags=re.S)).strip())
+            for key, inner in nav_buttons
+        ]
+        self.assertEqual(
+            nav_items,
+            [
+                ("home", "工作台"),
+                ("inbox", "整理台"),
+                ("projects", "项目"),
+                ("library", "素材库"),
+                ("music", "音乐库"),
+                ("settings", "设置与诊断"),
+            ],
+        )
+        for label in ["素材", "挑镜头", "配乐卡点", "精修", "成片"]:
             self.assertIn(label, text)
-        for capability in ["AI 只可修改你选中的未锁定内容", "锁定", "版本", "素材留在本机", "系统回收站"]:
-            self.assertIn(capability, text)
+        for label in ["口播稿", "分镜", "剪辑方案"]:
+            self.assertIn(label, text)
+        for commitment in [
+            "只更新刚才确认的名字和标签，原片不动",
+            "只按你说的话生成改动建议，确认前不动原片",
+            "30 天内能放回来",
+            "删除、花钱、定稿都要你先点头",
+            "原片不出这台电脑",
+            "退回会存成新的一版，锁住的段不动",
+        ]:
+            self.assertIn(commitment, text)
+        for removed in [
+            "研究与参考",
+            "发布与复盘",
+            "AI 只可修改你选中的未锁定内容",
+            "版本与回滚",
+            "失效传播",
+            "Brief 与脚本",
+            "data-preserved-k",
+        ]:
+            self.assertNotIn(removed, text)
+        for removed_button in ["锁定范围", "版本与回滚", "失效传播", "参考资料", "发布与复盘", "Brief 与脚本"]:
+            self.assertNotRegex(text, rf"<button\b[^>]*>\s*{re.escape(removed_button)}\s*</button>")
+        # Exclude only ui/desk.js's UNSAFE_TOLD sanitizer regex so real leaks anywhere in STATIC still fail.
+        forbidden_text = "\n".join(
+            re.sub(r"(?m)^const UNSAFE_TOLD = .*$", "", path.read_text(encoding="utf-8"))
+            if path == STATIC / "ui" / "desk.js"
+            else path.read_text(encoding="utf-8")
+            for path in static_files
+        )
         for forbidden in ["/Users/", "/home/ubuntu", "Traceback", "OPENAI_API_KEY="]:
-            self.assertNotIn(forbidden, text)
+            self.assertNotIn(forbidden, forbidden_text)
 
     def test_shell_uses_local_fonts_and_shared_typography(self):
         css = (STATIC / "styles.css").read_text()

@@ -103,7 +103,7 @@ def test_desk_guard_preserves_media_and_static_paths(tmp_path, monkeypatch):
                           Range='bytes=2-4') == (206, b'sam')
     callback = b'{"projectId":"example","projectRevision":1,"outputPath":"unused"}'
     status, result = studio_request(app, 'POST', '/api/concat/return', callback)
-    assert status == 403 and result['error']['code'] == 'csrf_invalid'
+    assert status == 403 and result['error']['code'] == 'invalid_ticket'
     assert checked == ['returnLocalVideo', 'getLocalVideoPreview', 'returnFromConcatDesktop']
 
     static = tmp_path / 'static'

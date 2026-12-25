@@ -9,6 +9,7 @@ const storageKey = (card, choice) => JSON.stringify([
   choice?.mode ?? '',
   choice?.projectId ?? '',
   String(choice?.title ?? '').trim(),
+  choice?.noVideo === true || (Array.isArray(choice?.takes) && choice.takes.length === 0) ? 'no-video' : '',
 ]);
 
 function readKey(keyName) {
@@ -35,6 +36,7 @@ const actorLabels = {
   claude: 'Claude Code',
   'claude-code': 'Claude Code',
   codex: 'Codex',
+  'mediapilot-desk': '命令行',
   desk: '策划台',
   planning: '策划台',
   mediapilot: '策划台',
@@ -42,11 +44,26 @@ const actorLabels = {
 };
 
 const opMeta = {
+  'footage.draft': {label: 'AI 一键整理', effect: '发小图给模型看，原片不出这台电脑'},
+  'assets.look': {label: '先看一遍', effect: '逐段取小图给模型看，原片不出这台电脑'},
+  'assets.refine': {label: 'AI 一键细找', effect: '只发已经存好的文字给模型挑，不重新看视频'},
+  'footage.tell': {label: '说一句改好', effect: '只按你说的话生成改动建议，确认前不动原片'},
+  'footage.tell.apply': {label: '记下这句改动', effect: '只更新刚才确认的名字和标签，原片不动'},
+  'footage.tell.undo': {label: '撤回这句改动', effect: '恢复刚才这一句改动前的样子'},
+  'footage.desk': {label: '读取整理台', effect: '只读取整理台列表，不改任何文件'},
+  'footage.desk.answer': {label: '答完这题', effect: '只记下你的回答，原片不动'},
+  'footage.desk.album': {label: '改这本信息', effect: '只更新这一本的归属和备注，原片不动'},
+  'footage.desk.keep': {label: '留下这个素材', effect: '把它从建议删里移回入库列表'},
+  'footage.desk.commit': {label: '入库这批素材', effect: '按确认的名字归档，整批都能撤回'},
+  'footage.desk.trash': {label: '移到最近删除', effect: '30 天内都能找回，相机卡原件不动'},
+  'footage.desk.apply_all': {label: '都按建议来', effect: '一次办完入库和建议删，30 天内都能全部撤回'},
+  'footage.desk.undo_all': {label: '全部撤回', effect: '把这一批整理过的恢复原状'},
   'shots.draft': {label: '挑镜头', effect: '只写挑选建议，原片和你选过的都不动'},
   'inbox.submit': {label: '放进作品', effect: '只更新作品绑定，原片和已做的精修不动'},
   confirmStudioProjectSelection: {label: '放进作品', effect: '只更新作品绑定，原片和已做的精修不动'},
   deleteProjects: {label: '移入回收站', effect: '先把选中作品移进回收站，原文件可以找回'},
   'film.submit': {label: '定版并交回', effect: '把这一版成片记为定版，并按确认范围交回策划台'},
+  'film.drive.save': {label: '存到手机云盘', effect: '把定下来的成片传到你自己的手机云盘，原片和工程不传'},
   'speech.start': {label: '取声并转写', effect: '只读取音频并生成草稿转写，不改原片'},
   mutateProjectDocument: {label: '让 AI 改稿', effect: '只生成修改建议，采用前不覆盖原来的稿子'},
   'jobs.resume': {label: '继续上次任务', effect: '从上次停下的地方接着跑，不重跑已完成部分'},
@@ -83,17 +100,24 @@ const SIGNOFF_CSS = `
   font-family:inherit;font-size:var(--ty-body-size);line-height:var(--ty-body-lh);font-weight:var(--ty-body-weight)}
 .home-askd .new-title-wrap{margin-top:10px;display:grid;gap:8px}
 .home-askd .new-title-wrap label[data-field]{margin:0;color:var(--ink-3)}
+.home-askd .home-askd-hint{margin:8px 0 0;color:var(--ink-3)}
+.home-askd .home-askd-opt{display:flex;align-items:center;gap:8px;margin-top:8px;color:var(--ink);cursor:pointer;min-height:24px}
+.home-askd .home-askd-opt input[type="checkbox"]{width:18px;height:18px;margin:0;accent-color:var(--ac-soft);flex:0 0 auto}
 .home-askd .notice{margin:0 0 16px;padding:10px 12px;border-radius:var(--r-md);
   background:var(--panel-2);color:var(--ink-2);border:1px solid var(--rule)}
 .home-askd .notice.is-warn{background:var(--warn-bg);color:var(--warn);border-color:var(--warn-line)}
 .home-askd .notice.is-ok{background:var(--ok-bg);color:var(--ok);border-color:var(--ok-line)}
 .home-askd .notice.is-cut{background:var(--cut-bg);color:var(--cut);border-color:var(--cut-line)}
+.home-askd .ask-skipped{margin:0 0 16px;padding:8px 12px;border-radius:var(--r-md);background:var(--panel-2);border:1px solid var(--rule);color:var(--ink-2)}
+.home-askd .ask-skipped summary{cursor:pointer;color:var(--warn)}
+.home-askd .ask-skipped ul{margin:8px 0 2px;padding-left:18px;display:grid;gap:4px;color:var(--ink-3)}
 .home-askd .acts{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap}
-.home-askd .acts .btn{min-width:80px}
+.home-askd .acts .btn.btn--pri{background:var(--ac-soft);border-color:var(--ac-soft);color:var(--on-ac)}
+@media (hover:hover){.home-askd .acts .btn.btn--pri:not(:disabled):hover{background:var(--ac-hover);border-color:var(--ac-hover);color:var(--on-ac)}}
 @media(max-width:480px){.home-askd{padding:20px 18px 18px}}
 `;
 
-const BOT_ICON = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg>';
+const SPARK_ICON = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0l1.58 6.14a2 2 0 0 0 1.44 1.44l6.14 1.58a.5.5 0 0 1 0 .96l-6.14 1.58a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/><path d="M20 3v4M22 5h-4M4 17v2M5 18H3"/></svg>';
 const escHtml = value => String(value ?? '').replace(/[&<>"']/g, c =>
   ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const moneyText = value => Number.isFinite(value) ? `${Number(value.toFixed(2))} 元` : '会花钱，多少现在算不出来';
@@ -140,6 +164,7 @@ export function normalizeBinding(binding) {
 }
 
 export function hasMissingMedia(card, choice) {
+  if (choice?.noVideo === true || (Array.isArray(choice?.takes) && choice.takes.length === 0)) return false;
   if (card?.hasMedia === false || card?.sourceAvailable === false) return true;
   if (choice?.hasMedia === false || choice?.sourceAvailable === false) return true;
   if (choice?.mode === 'existing') {
@@ -154,11 +179,15 @@ export function mapApprovalError(error) {
   const code = error?.code || '';
   const status = error?.status || 0;
   if (code === 'video_source_unavailable') {
+    const rawMsg = typeof error?.message === 'string' ? error.message.trim() : '';
+    const safeMsg = rawMsg && /[\u4e00-\u9fff]/.test(rawMsg) && !/[a-z]+_[a-z_]+/.test(rawMsg)
+      ? rawMsg
+      : '这件作品文件夹里还没有视频。先去整理台导入素材，再回到这张卡确认，不会多建作品。';
     return {
       status: 'source_missing',
       code,
       title: '先放素材',
-      message: '这件作品文件夹里还没有视频。先去整理台导入素材，再回到这张卡确认，不会多建作品。',
+      message: safeMsg,
     };
   }
   if (status === 410 || code === 'expired' || code === 'video_selection_expired') {
@@ -246,7 +275,9 @@ function buildSelectionPayload(card, choice) {
     }
     payload.title = title;
   }
-  if (Array.isArray(choice.takes) && choice.takes.length) {
+  if (choice?.noVideo === true) {
+    payload.takes = [];
+  } else if (Array.isArray(choice.takes)) {
     payload.takes = choice.takes;
   } else if (Array.isArray(card.takes) && card.takes.length) {
     payload.takes = card.takes;
@@ -484,17 +515,49 @@ function openApprovalModal({askId, ask, send, idempotencyKey, options}) {
     const paint = () => {
       const meta = describeOp(currentAsk?.op);
       const {cap, calls} = readQuoteNumbers(currentAsk);
+      const frames = Number.isSafeInteger(currentAsk?.frames) ? currentAsk.frames : null;
+      const viaLabel = typeof currentAsk?.via === 'string' && currentAsk.via.trim() ? currentAsk.via.trim() : '';
+      const isQuota = currentAsk?.billing === 'quota';
       const title = meta.label;
-      const costText = cap === null
+      const costText = isQuota
+        ? `用你的 ${viaLabel || '模型'} 额度，不另外扣钱`
+        : cap === null
         ? '会花钱，多少现在算不出来'
         : cap > 0
         ? `最多 ${moneyText(cap)}，到上限会停下来再问你`
         : '不花钱';
       const workText = calls === null
         ? (meta.unknownWork || meta.label)
+        : frames !== null && frames > 0 && viaLabel
+        ? `用 ${viaLabel} 看 ${frames} 张图，约 ${calls} 次调用`
+        : frames !== null && frames > 0
+        ? `${meta.label}，看 ${frames} 张图，约 ${calls} 次调用`
         : calls > 0
         ? `${meta.label}，约 ${calls} 次调用`
         : meta.label;
+      const effectText = frames !== null && frames > 0
+        ? (viaLabel
+          ? `发 ${frames} 张小图给 ${viaLabel} 看，原片不出这台电脑`
+          : `发 ${frames} 张小图给模型看，原片不出这台电脑`)
+        : meta.effect;
+      const showWorkRow = !(frames !== null && frames > 0)
+        && Boolean(workText)
+        && workText !== meta.label
+        && workText !== effectText
+        && workText !== costText;
+      const skippedList = Array.isArray(currentAsk?.skipped)
+        ? currentAsk.skipped.filter(s => s && typeof s === 'object')
+        : [];
+      const skippedHtml = skippedList.length
+        ? `<details class="ask-skipped">
+            <summary class="ty-note">另外 ${skippedList.length} 段看不了，这次跳过</summary>
+            <ul class="ty-note">${skippedList.map(s => {
+              const name = s.title || s.assetId || '这段';
+              const why = s.message || s.reason || '暂时看不了';
+              return `<li>${escHtml(name)}：${escHtml(why)}</li>`;
+            }).join('')}</ul>
+          </details>`
+        : '';
       const noticeHtml = notice
         ? `<p class="notice is-${escHtml(notice.tone)} ty-note" role="alert">${escHtml(notice.text)}</p>`
         : '';
@@ -505,16 +568,17 @@ function openApprovalModal({askId, ask, send, idempotencyKey, options}) {
         ? `<button type="button" class="btn ty-body" data-cancel>关闭</button>
            <button type="button" class="btn btn--pri ty-row-title" data-reload ${busy ? 'disabled' : ''}>重新读取</button>`
         : `<button type="button" class="btn ty-body" data-cancel ${busy ? 'disabled' : ''}>先不</button>
-           <button type="button" class="btn btn--pri ty-row-title" data-start ${busy ? 'disabled' : ''}>开始</button>`;
+           <button type="button" class="btn btn--pri ty-row-title" data-start ${busy ? 'disabled' : ''}>就这么办</button>`;
 
       dialog.setAttribute('aria-label', title);
-      dialog.innerHTML = `<div class="by">${BOT_ICON}<small class="ty-note">开始之前，先跟你说一声</small></div>
+      dialog.innerHTML = `<div class="by">${SPARK_ICON}<small class="ty-note">等你点头</small></div>
         <h2 class="sec-title ty-secondary-page-title">${escHtml(title)}</h2>
         <dl class="fx">
+          <div><dt><small class="ty-note">会动</small></dt><dd class="ty-body">${escHtml(effectText)}</dd></div>
           <div><dt><small class="ty-note">要花</small></dt><dd class="ty-body">${escHtml(costText)}</dd></div>
-          <div><dt><small class="ty-note">要做</small></dt><dd class="ty-body">${escHtml(workText)}</dd></div>
-          <div><dt><small class="ty-note">会动</small></dt><dd class="ty-body">${escHtml(meta.effect)}</dd></div>
+          ${showWorkRow ? `<div><dt><small class="ty-note">要做</small></dt><dd class="ty-body">${escHtml(workText)}</dd></div>` : ''}
         </dl>
+        ${skippedHtml}
         ${noticeHtml}
         <div class="acts">${actionsHtml}</div>`;
 

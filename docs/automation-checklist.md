@@ -1,6 +1,6 @@
 # 自动化脚本、重复筛选与检查清单
 
-> 子文档定位：本文件承载执行细则；执行总纲只保留术语、总口径、决策表和索引。若与执行总纲冲突，以执行总纲和脚本契约检查为准。
+> **现行口径（2026-12-25 台北时间对齐代码）**：相关说明见 [术语与目录层级](terminology-and-layout.md) · [术语清单](terminology-manifest.json) · [项目目录与素材处理](project-materials.md) · [平台职责与云端边界](platform-and-cloud-boundaries.md) · [iCloud 照片入库](icloud-photos.md) · [素材高频情形决策表](decision-tables/frequent-decisions.md)。
 
 ## 十六、每次拍摄后的执行顺序
 
@@ -73,7 +73,7 @@ flowchart TD
 | 剪映制作 | `jianying-drafts/`、`draft-project/jianying/` | 剪映 Mac | 提供人工二创辅助包和导入说明 | 导入、拖时间线、调音乐字幕封面、官方备份 |
 | 成片复核 | `output/v1/v2/final/` | `local_output_review` | 输出质检报告、问题证据、状态建议 | 决定返修、Final、发布 |
 | 精选入库 | `icloud-selected/` | iCloud 照片 | 检查精选目录和入库清单 | 选择长期精选并手动导入 iCloud 照片 |
-| 发布后归档 | `sync-ready/`、外接硬盘、`library/project-archive-index/` | 阿里云盘、外接硬盘、OpenClaw | 检查同步记录、生成归档索引、提示 Mac 瘦身 | 确认发布稳定，移出全量源素材，只保留检索索引 |
+| 发布后与第二份 | `素材归档/`、登记的外接盘 | `archive_replica.py`、`work_copies.py`、`archive_eviction.py` | 自动存第二份并读回比对指纹；没插标「还差一份」；放不下写还差多少 | 发布满一个月只提醒清作品副本；电脑归档原片需另两块盘核对加两个剪辑软件重开演练 |
 
 每次拍完，固定走下面这套流程：
 
@@ -107,8 +107,8 @@ flowchart TD
 26. 更新 aliyun-sync-manifest.md 和 sync-ready 检查清单
 27. 阿里云盘单向上传整理后项目镜像
 28. 写入 `library/project-archive-index/YYYYMMDD_项目名.archive.md`
-29. 项目发布稳定 1 个月后进入外接硬盘冷归档
-30. 冷归档和阿里云盘镜像确认后，Mac 项目区只保留轻量索引、必要 Final 和可复用资产卡片，不长期保留全量源素材
+29. 原片统一归档到 `素材归档/<年份>/<日期>_<地点或活动>/`，名字按「日期_地点或活动_画面_序号」，状态另存标签；同盘归档走克隆，几乎不多占地方；iCloud 占位文件不收；三档里废的点一次确认才删（`scripts/intake/footage_tiers.py`）
+30. 自动存第二份已经接上：插上外接盘自己存并逐个读回比对指纹，两份别放同一块盘，放不下会写还差多少，没插照样归档并标「还差一份」（`scripts/intake/archive_replica.py`）。发布满一个月只提醒清作品副本（`scripts/intake/work_copies.py`），归档原片还在随时能放回；电脑上的归档原片要另两块独立盘核对且两个不同剪辑软件通过重开演练才移进 30 天可恢复删除区（`scripts/intake/archive_eviction.py`）
 ```
 
 ### AI 分析脚本闭环
@@ -410,38 +410,14 @@ run_additions_merge.sh 调用 09 执行已确认计划
 12. 合并后正式项目必须重新跑完整 AI 分析与判别校验
 ```
 
-### 单独重命名规则
+### 归档前后重命名规则
 
-当素材已经在正式项目内，只需要把文件名改得更准确时，不再走 `additions` 合并流程，也不手工拆 Live Photo。单独重命名必须先拆解素材内容，生成关键帧/联系表和 rename plan；宏观语义命名由 LLM 或人工结合项目 prompt 判读后通过 `--override-stem` 写入，脚本不硬造名字。
+起名和改名分两段：
 
-```text
-正式项目内单个素材
-↓
-rename_media_file.py 抽帧 / 生成图片预览 / 读取同组 Live Photo 或原始关联组
-↓
-LLM / 人工按关键帧、预览图、文件路径、项目 prompt 和现有命名给出推荐基名
-↓
-如果命中 Live Photo 同名组，默认 HEIC / MOV / XMP 整组同名改；如果命中 OSV / LRF / INSV 原始关联组，整组保持同 stem 改名
-↓
-输出 ai-analysis/rename-keyframes 和 ai-analysis/rename-plans
-↓
-追加素材整理记录
-↓
-重新运行 run_analyze_project.sh，更新 manifest / keyframes / prompts / summaries
-```
+- **归档前起名**（`scripts/media_ops/rename_media_file.py`）：按「日期_地点或活动_画面_序号」出计划，`未修`、`待修复`、`待防抖`、`待降噪`、`待截取`、`待转码`、`待重构`、`太暗`、`模糊待选` 等状态和原因另存标签，不写进文件名。
+- **归档后改名**（`scripts/media_ops/archive_rename.py`）：支持批量改名、改回原名、撤回，以及认出在访达里改过名的文件（按大小再按指纹）。只改名字，作品里照样认得；同一组（实况照片、RAW 和 JPG、全景关联组）自动一起改，不拆散；外接盘没插，等插上再改；目标已存在时不覆盖，读不到记录就停下并如实提示。
 
-单独重命名的原则：
-
-```text
-1. 只改文件名，不改变 L3 分类位置
-2. 脚本只生成命名证据和安全改名计划；推荐基名来自 LLM/人工的宏观判读
-3. 识别依据必须写入 rename_plan.json
-4. Live Photo 和 OSV / LRF / INSV 原始关联组默认整组改名；只有明确要拆开当前文件时才使用 --single
-5. 目标文件名已存在时必须停止，不能覆盖
-6. 低置信度自动命名必须停止，除非明确使用 --allow-low-confidence
-7. 改名后必须记录到 material-organization.md
-8. 改名后默认重跑项目 AI 分析与判别校验
-```
+修好的放回来另存成一份（后缀 `_已修`），原片不动，换上以后能撤回（`scripts/media_ops/processing_history.py`）。
 
 ### 重复组合照筛选规则
 
@@ -466,11 +442,11 @@ LLM / 人工按关键帧、预览图、文件路径、项目 prompt 和现有命
 ```text
 场景短名_G组号_补充序号_状态.后缀
 
-红墙团队领奖合影_G01_补充01_未修.jpg
-红墙团队领奖合影_G01_补充02_未修.jpg
+20260515_兰大校运会_红墙团队领奖合影_01.jpg   （标签：未修）
+20260515_兰大校运会_红墙团队领奖合影_02.jpg   （标签：未修）
 ```
 
-普通 JPG 合照不使用 `_原片` 后缀，避免和 Live Photo 原始组、相机 Raw 或 DJI/Insta 技术源文件混淆。需要强调来源时可写 `_JPG副本未修`、`_HEIC未修` 或 `_源文件`。
+普通 JPG 合照不使用 `_原片` 后缀，来源和未修状态另存标签和说明，不写进文件名。
 
 项目归档层和精选发布层分开命名：
 
@@ -598,16 +574,16 @@ library/Reusable_分类/*.asset.md
 -> 放入 raw-vault/连拍原始组_保留/组名/
 -> 不进 iPhone
 -> 不进 library
--> 项目归档时进入阿里云盘镜像和移动硬盘冷归档
+-> 归档后自动存第二份到外接盘（两份别放同一块盘；没插标「还差一份」）
 ```
 
 推荐命名：
 
 ```text
-红墙合照连拍_G01_代表01_Wink已修.jpg
-红墙合照连拍_G01_情绪01_未修.HEIC
-红墙合照连拍_G01_补充01_未修.HEIC
-红墙合照连拍_G01_动作变化01_未修.HEIC
+20260515_兰大校运会_红墙合照连拍_01_已修.jpg   （标签：代表）
+20260515_兰大校运会_红墙合照连拍_02.HEIC   （标签：未修、情绪）
+20260515_兰大校运会_红墙合照连拍_03.HEIC   （标签：未修、补充）
+20260515_兰大校运会_红墙合照连拍_04.HEIC   （标签：未修、动作变化）
 ```
 
 近重复保留组：
@@ -663,7 +639,7 @@ raw-vault/
 -> 精选副本进入 icloud-selected/memorial
 -> 导入 iCloud 照片后加入 纪念_主题名 相册
 -> 在 library/memorial 写资产卡片
--> 项目发布稳定后进入移动硬盘冷归档
+-> 归档后自动存第二份到外接盘；发布满一个月只提醒清作品副本，归档原片仍在
 ```
 
 纪念素材不一定有复用价值。它可以不进 `Reusable_通用素材索引.md` 的普通复用分类，但应该进入 `memorial`，方便以后按人生节点找回。
@@ -801,7 +777,7 @@ group-photo-distribution/
 [ ] 剪映导出的 V1 / V2 / Final 是否在 output，封面 / 发布图是否按 WorkCache 或 80 规则放置，没有堆在 jianying-drafts？
 [ ] HyperFrames 源工程是否在 draft-project/HyperFrames，导出素材是否在 output/HyperFrames 或已回填 L3？
 [ ] 发布稳定后是否已经写入 library/project-archive-index 的归档索引卡？
-[ ] 若已冷归档，Mac 是否只保留索引卡、必要 Final 和精选入口，没有继续堆全量 L3 / RawVault / 360 原始组？
+[ ] 发布满一个月是否只提醒清作品副本？电脑上的归档原片只有在另两块独立盘核对且两个不同剪辑软件通过重开演练后才移进 30 天可恢复删除区。
 [ ] 成片是否在 output？
 [ ] 阿里云盘同步任务是否无失败？
 [ ] aliyun-sync-manifest.md 是否更新？
@@ -966,7 +942,7 @@ readme.md
 
 以后所有素材管理都按这一句执行：
 
-> **Mac 本地素材根负责全量收口；iCloud 云盘不承载全量素材库，只做按需中转；iCloud 照片只接收 80 中的 iCloudReady 精选；L3 根部负责项目可用素材；剪映真实草稿留在本机活动区；HyperFrames 只生产 AI 动态包装素材；Wink 负责修复增强；DJI / Insta360 负责全景重构；AI 只做分析和校验不做最终删除；阿里云盘只做整理后项目的单向远程镜像；移动硬盘只做冷归档。**
+> **原片统一归档到 `素材归档/<年份>/<日期>_<地点或活动>/`，名字按「日期_地点或活动_画面_序号」，状态另存标签；归档后可批量改名、改回原名、撤回。自动存第二份在外接盘，两份别放同一块盘；没插照样归档并标「还差一份」，插上后自己存并读回比对，放不下写还差多少；同盘归档走克隆。iCloud 占位文件不收。三档分「特别好 / 可能有用 / 建议删」，废的点一次才删。修好的另存 `_已修`，原片不动可撤回。发布满一个月只提醒清作品副本。**
 
 [1]: https://apps.apple.com/us/app/wink-video-enhancer-editor/id1594288016 "‎Wink: Video Enhancer & Editor App - App Store"
 [2]: https://www.dji.com/global/downloads/softwares/dji-studio?utm_source=chatgpt.com "DJI Studio - Download Center - DJI Global or Other Regions"

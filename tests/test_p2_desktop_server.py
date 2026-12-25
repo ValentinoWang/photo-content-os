@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -179,13 +180,53 @@ class DesktopServerTests(unittest.TestCase):
         self.assertNotIn(str(workspace.resolve()), json.dumps(payload, ensure_ascii=False))
 
     def test_static_frontend_is_served(self):
+        def fetch_js(path: str) -> str:
+            with urllib.request.urlopen(self.base + path) as response:
+                self.assertEqual(response.status, 200, path)
+                content_type = response.headers.get("Content-Type", "").lower()
+                self.assertIn("javascript", content_type, f"{path}: {content_type}")
+                body = response.read().decode("utf-8")
+                self.assertTrue(body.strip(), f"{path}: empty body")
+                return body
+
         with urllib.request.urlopen(self.base + "/") as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("text/html", response.headers.get("Content-Type", "").lower())
             html = response.read().decode("utf-8")
-        with urllib.request.urlopen(self.base + "/app.js") as response:
-            app = response.read().decode("utf-8")
         self.assertIn("制作台", html)
-        self.assertIn('data-screen="project"', html)
-        self.assertIn("发布与复盘", app)
+        navs = re.findall(r'data-nav="([^"]+)"', html)
+        self.assertEqual(navs, ["home", "inbox", "projects", "library", "music", "settings"])
+
+        app = fetch_js("/app.js")
+        desk = fetch_js("/ui/desk.js")
+
+        current_match = re.search(r"const current = \[([^\]]+)\]", app)
+        self.assertIsNotNone(current_match, "missing current screen list in app.js")
+        current_screens = re.findall(r"['\"]([a-z0-9-]+)['\"]", current_match.group(1))
+        self.assertTrue(current_screens)
+        self.assertTrue(set(current_screens) <= set(navs), current_screens)
+
+        screens_match = re.search(r"const screens = new Set\('([^']+)'\.split\(' '\)\)", desk)
+        self.assertIsNotNone(screens_match, "missing screens set in ui/desk.js")
+        screens = set(screens_match.group(1).split(" "))
+        self.assertTrue(set(navs) <= screens, f"nav missing from screens: {set(navs) - screens}")
+
+        pages_dir = SYSTEM / "studio" / "static" / "pages"
+        legacy_fallback_screens = {"mend", "edit", "relay"}
+        page_paths = {
+            *(f"/pages/{name}.js" for name in navs),
+            *(f"/pages/{name}.js" for name in current_screens),
+            *(f"/pages/{name}.js" for name in screens - legacy_fallback_screens),
+            *(f"/pages/{path.name}" for path in pages_dir.glob("*.js")),
+        }
+        literal_sources = [app, desk, *(path.read_text(encoding="utf-8") for path in pages_dir.glob("*.js"))]
+        for source in literal_sources:
+            page_paths.update(re.findall(r"""(?:from|import)\s*\(?\s*['"](/pages/[a-zA-Z0-9_-]+\.js)['"]""", source))
+
+        self.assertTrue(page_paths)
+        for path in sorted(page_paths):
+            with self.subTest(page=path):
+                fetch_js(path)
 
     def test_ai_patch_changes_only_selected_unlocked_block(self):
         _, bootstrap = self.request("/api/bootstrap")

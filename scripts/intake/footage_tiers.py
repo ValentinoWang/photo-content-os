@@ -38,7 +38,7 @@ import os
 import re
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -666,6 +666,23 @@ def _detect_duplicates(records: Sequence[dict[str, Any]]) -> dict[str, dict[str,
     return result
 
 
+def _defect_code_from_model_reason(reason: str) -> str:
+    text = str(reason or "").strip()
+    if not text:
+        return ""
+    if any(tok in text for tok in ("全黑", "黑屏", "太暗", "纯黑")):
+        return "dark"
+    if any(tok in text for tok in ("糊了", "模糊", "虚焦", "失焦", "糊")):
+        return "blur"
+    if any(tok in text for tok in ("不到 1 秒", "不到1秒", "太短")):
+        return "short"
+    if any(tok in text for tok in ("打不开", "损坏", "坏了")):
+        return "corrupt"
+    if "误触" in text:
+        return "accidental"
+    return ""
+
+
 def _extract_model_opinion(
     item: Mapping[str, Any],
     model_opinions: Mapping[str, Mapping[str, Any]] | None,
@@ -885,9 +902,15 @@ def suggest_tiers(
             tier = TIER_BEST
             detail = opinion.get("reason") or "画面质量不错，值得留下。"
         elif opinion.get("tier") == TIER_CUT and not opinion.get("uncertain"):
-            # Model alone cannot invent an unverified delete; default to 可能有用 unless explicitly flagged accidental/blur/dark.
-            tier = TIER_MAYBE
-            detail = opinion.get("reason") or "拿不准，先留着。"
+            inferred_code = _defect_code_from_model_reason(opinion.get("reason", ""))
+            if inferred_code:
+                tier = TIER_CUT
+                reason_code = inferred_code
+                detail = opinion.get("reason") or REASON_LABELS_CN.get(inferred_code, "建议删")
+            else:
+                # Model alone cannot invent an unverified delete without an explicit defect reason.
+                tier = TIER_MAYBE
+                detail = opinion.get("reason") or "拿不准，先留着。"
         else:
             tier = TIER_MAYBE
             detail = opinion.get("reason") or "拿不准，先留着。"
@@ -1740,6 +1763,8 @@ def apply_tiers(
                     for tr in res["receipts"]:
                         trash_work_root_by_receipt.append({
                             "workRoot": str(target_out),
+                            "assetId": entry["assetId"],
+                            "bytes": int(entry.get("bytes") or 0),
                             "receipt": tr,
                         })
                     if res["receipts"]:
@@ -1789,6 +1814,8 @@ def apply_tiers(
                 for tr in trash_res["receipts"]:
                     trash_work_root_by_receipt.append({
                         "workRoot": str(effective_work_root),
+                        "assetId": entry["assetId"],
+                        "bytes": int(entry.get("bytes") or 0),
                         "receipt": tr,
                     })
                 if trash_res["receipts"]:
@@ -1851,6 +1878,172 @@ def apply_tiers(
     receipt["completedAt"] = _now_iso()
     _persist_receipt(r_path, receipt)
     return result
+
+
+# ---------------------------------------------------------------------------
+# Public: list_recent_tier_trashed / restore_tier_trashed_item
+# ---------------------------------------------------------------------------
+
+
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def list_recent_tier_trashed(
+    app: Any,
+    *,
+    days: int = TRASH_RETENTION_DAYS,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Return metadata-only un-restored trash entries written by apply_tiers within ``days``."""
+    if type(days) is not int or days < 1 or days > 365:
+        raise FootageTiersError(400, "invalid_days", "天数范围无效")
+    r_dir = _receipts_dir(app=app)
+    if not r_dir.is_dir():
+        return {"days": days, "items": [], "total": 0}
+    now_dt = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+    cutoff = now_dt - timedelta(days=days)
+    items: list[dict[str, Any]] = []
+    for path in sorted(r_dir.glob("*.json")):
+        receipt = _read_json_if_exists(path)
+        if not isinstance(receipt, dict):
+            continue
+        if receipt.get("status") != "applied" or receipt.get("cutMode", "trash") != "trash":
+            continue
+        tier_rcpt_id = str(receipt.get("receiptId") or path.stem)
+        fallback_ts = receipt.get("completedAt") or receipt.get("createdAt")
+        for idx, entry in enumerate(receipt.get("trashReceipts") or []):
+            if not isinstance(entry, dict) or entry.get("restoredAt"):
+                continue
+            tr = entry.get("receipt")
+            if not isinstance(tr, dict):
+                continue
+            ts_raw = tr.get("operation_time") or fallback_ts
+            trashed_at = _parse_iso_utc(ts_raw)
+            if trashed_at is None or trashed_at < cutoff:
+                continue
+            rel = str(tr.get("original_relative_path") or "")
+            aid = str(entry.get("assetId") or tr.get("asset_id") or tr.get("media_id") or "")
+            items.append({
+                "receiptId": f"tier:{tier_rcpt_id}:{idx}",
+                "tierReceiptId": tier_rcpt_id,
+                "entryIndex": idx,
+                "assetId": aid,
+                "sha256": str(tr.get("sha256") or tr.get("content_sha256") or ""),
+                "title": Path(rel).name if rel else aid,
+                "note": f"在最近删除里，{days} 天内能找回",
+                "trashedAt": ts_raw if isinstance(ts_raw, str) else trashed_at.isoformat(),
+                "restorable": True,
+            })
+    items.sort(key=lambda item: (str(item.get("trashedAt") or ""), str(item["receiptId"])), reverse=True)
+    return {"days": days, "items": items, "total": len(items)}
+
+
+def restore_tier_trashed_item(
+    receipt_ref: str,
+    *,
+    trash_backend: Any = None,
+    state_dir: str | Path | None = None,
+    app: Any = None,
+    operator: str = "studio-user",
+) -> dict[str, Any]:
+    """Restore a single trashed item recorded inside an apply_tiers receipt."""
+    parts = str(receipt_ref or "").split(":")
+    if len(parts) != 3 or parts[0] != "tier" or not parts[2].isdigit():
+        raise FootageTiersError(400, "invalid_receipt_id", "恢复凭证编号不对。")
+    safe_receipt = _validate_safe_id(parts[1], "回执编号")
+    idx = int(parts[2])
+    resolved_state = _resolve_state_dir(state_dir=state_dir, app=app)
+    r_path = _receipt_path(safe_receipt, state_dir=resolved_state)
+
+    with _dir_lock(r_path):
+        receipt = _read_json_if_exists(r_path)
+        if not isinstance(receipt, dict):
+            raise FootageTiersError(404, "receipt_missing", "没找到这条移走记录。")
+        entries = list(receipt.get("trashReceipts") or [])
+        if idx < 0 or idx >= len(entries) or not isinstance(entries[idx], dict):
+            raise FootageTiersError(404, "receipt_missing", "没找到这条移走记录。")
+        entry = dict(entries[idx])
+        if entry.get("restoredAt"):
+            raise FootageTiersError(409, "already_restored", "这份文件已经放回原位了。")
+        tr = entry.get("receipt")
+        if not isinstance(tr, dict):
+            raise FootageTiersError(409, "receipt_invalid", "删除记录不完整，没法放回。")
+
+        w_root = Path(entry["workRoot"]).expanduser().resolve()
+        rel = str(tr.get("original_relative_path") or "")
+        expected_sha = str(tr.get("sha256") or tr.get("content_sha256") or "")
+        dest_path: Path | None = None
+        if rel:
+            cand = (w_root / rel).resolve(strict=False)
+            try:
+                cand.relative_to(w_root)
+                dest_path = cand
+            except ValueError as exc:
+                raise FootageTiersError(409, "restore_path_invalid", "原来的位置不合法，没法放回。") from exc
+
+        restored_from = "trash"
+        outcome_sha = expected_sha
+        outcome_rel = rel
+        if dest_path is not None and (dest_path.exists() or dest_path.is_symlink()):
+            if dest_path.is_symlink() or not dest_path.is_file():
+                raise FootageTiersError(409, "restore_target_exists", "原来的位置已经有别的文件。")
+            actual_sha = _safe_sha256(dest_path)
+            if not expected_sha or actual_sha != expected_sha:
+                raise FootageTiersError(409, "restore_target_exists", "原来的位置已经有别的文件。")
+            restored_from = "already_restored"
+            outcome_sha = actual_sha
+        else:
+            effective_trash = trash_backend
+            if effective_trash is None and app is not None:
+                effective_trash = getattr(app, "trash_backend", None)
+            if effective_trash is None:
+                effective_trash = get_system_trash_backend(registry_path=resolved_state / "trash-registry.json")
+            flow = MediaTrashFlow(w_root, backend=effective_trash)
+            try:
+                outcome = flow.restore_receipt(tr, operator=operator, operation_time=_now_iso())
+            except MediaTrashFlowError as exc:
+                raise FootageTiersError(409, exc.code, "从最近删除放回失败，请检查文件状态。") from exc
+            if outcome.get("status") != "restored" or not (outcome.get("restore_result") or {}).get("verified"):
+                code = str((outcome.get("restore_result") or {}).get("failure_code") or "restore_verification_failed")
+                if code in ("restore_target_exists", "target_exists"):
+                    raise FootageTiersError(409, "restore_target_exists", "原来的位置已经有别的文件。")
+                raise FootageTiersError(409, code, "从最近删除放回失败，请检查文件状态。")
+            outcome_sha = str(outcome.get("sha256") or expected_sha)
+            outcome_rel = str(outcome.get("original_relative_path") or rel)
+
+        now_iso = _now_iso()
+        entry["restoredAt"] = now_iso
+        entries[idx] = entry
+        updated = dict(receipt)
+        updated["trashReceipts"] = entries
+        updated["updatedAt"] = now_iso
+        all_restored = all(
+            not isinstance(item, dict) or bool(item.get("restoredAt"))
+            for item in entries
+        ) and not (updated.get("splitReceiptIds") or [])
+        if all_restored:
+            updated["status"] = "undone"
+            updated["undoneAt"] = now_iso
+        write_json_atomic(r_path, updated, random_temp=True, fsync=True, cleanup="error", allow_nan=False)
+        if all_restored and updated.get("key"):
+            _clear_key_binding(_keys_path(state_dir=resolved_state), str(updated["key"]), safe_receipt)
+        return {
+            "receiptId": receipt_ref,
+            "restored": True,
+            "restoredFrom": restored_from,
+            "sha256": outcome_sha,
+            "originalRelativePath": outcome_rel,
+            "allRestored": all_restored,
+        }
 
 
 # ---------------------------------------------------------------------------

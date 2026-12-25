@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import re
 from pathlib import Path
 from scripts.atomic_write import atomic_write_text, atomic_write_stream
@@ -17,6 +18,8 @@ from edit_backends.editors.kdenlive_render import probe_media, sha256_file
 from media_ops.media_project_selection import RefineRun, SelectionError, delivered_context
 from studio.direct.handoff_contract import read_delivered_handoff, read_handoff
 from studio.project_store import ProjectStoreError
+
+logger = logging.getLogger(__name__)
 
 
 def _write_receipt(path, content):
@@ -654,11 +657,32 @@ class VideoWorkflow:
                 if exc.code == 'video_refine_candidate_changed':
                     return self._return_failed(ctx, inspected, '这个任务已有一份已检查的成片。')
                 raise ProjectStoreError('revision_conflict', '作品交接已变化，请重新打开作品') from exc
+            if not candidate_failed(payload['candidate']):
+                self._register_film(ctx, project_id, output, video, original,
+                                    source_kind='native' if plan is not None else 'manual')
             return self.projection(project_id,ctx['data'],ctx=ctx)
         except Exception:
             if not received:
                 shutil.rmtree(output, ignore_errors=True)
             raise
+
+    def _register_film(self, ctx, project_id, output, video, original, *, source_kind):
+        from studio.roughcut.film_store import FilmStoreError, receive_film
+        video_sha = sha256_file(video)
+        try:
+            receive_film(
+                self.app.store.state_dir,
+                project_id=project_id,
+                revision=ctx['identity']['photoProjectRevision'],
+                source_kind=source_kind,
+                export_id=f"{source_kind}-{output.name}-{video_sha[:12]}",
+                local_ref=video,
+                sha256=video_sha,
+                identity=ctx['identity'],
+                original_hashes=original,
+            )
+        except FilmStoreError as exc:
+            logger.warning("video_workflow.receive_film_failed code=%s", exc.code)
 
     def _return_failed(self, ctx, inspected, notice=None):
         candidate = {'status': 'check_failed', 'checks': review_projection(inspected)}

@@ -386,12 +386,17 @@ def test_full_offline_selection_and_hooks_match_original(tmp_path, monkeypatch, 
         prior = len(calls)
         selector.model_selection(document, project, project / 'analysis/shots', config,
                                  'offline-model', 'offline-provider')
+        assert calls[prior:] == []
+        document['hook_candidates'] = []
+        selector.model_selection(document, project, project / 'analysis/shots', config,
+                                 'offline-model', 'offline-provider')
         assert [call[0] for call in calls[prior:]] == ['hooks']
     assert results[0] == results[1]
 
     def invalid_hooks(document, project, output, images, prompt, call_id, allowed, model, provider):
         return {'hooks': [{'id': 'not-a-candidate', 'reason': 'bad'}] * 3}
     monkeypatch.setattr(selector, 'call_model', invalid_hooks)
+    document['hook_candidates'] = []
     with pytest.raises(ValueError, match='编号'):
         selector.model_selection(document, project, project / 'analysis/shots', config,
                                  'offline-model', 'offline-provider')

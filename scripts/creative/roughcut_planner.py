@@ -7,7 +7,7 @@ if _SCRIPTS_ROOT_DIR not in _sys.path:
 from bisect import bisect_right
 from collections import Counter
 from copy import deepcopy
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 from itertools import combinations
 import math
 from urllib.parse import quote
@@ -67,8 +67,42 @@ def _token(value):
     return quote(value, safe='')
 
 
+LEGACY_SCENES = frozenset({'travel', 'travel/raw-pending', 'selfie-moments', 'sports-meet', 'playground-buildings'})
+
+
 def _scene(scene):
     return 'travel' if scene in ('travel', 'travel/raw-pending') else scene
+
+
+def shot_role(shot, settings):
+    """Classify a shot into 'speech', 'action', or 'scenery' using facts first."""
+    scene = _scene(shot.get('scene'))
+    if shot.get('speaking') is True or (scene == 'selfie-moments' and shot.get('speaking') is not False):
+        return 'speech'
+    if scene == 'sports-meet':
+        return 'action'
+    metrics = shot.get('metrics')
+    if isinstance(metrics, dict):
+        peak = metrics.get('motion_peak')
+        mean = metrics.get('motion_mean')
+        min_peak = settings['action_min_peak']
+        peak_ratio = settings['action_peak_ratio']
+        if (type(peak) in (int, float) and math.isfinite(peak) and
+                type(mean) in (int, float) and math.isfinite(mean) and
+                peak >= min_peak and peak >= mean * peak_ratio):
+            return 'action'
+    return 'scenery'
+
+
+def speech_candidate(shot, settings):
+    """Return True when a video shot should have word-level transcript evidence."""
+    if shot.get('kind') != 'video':
+        return False
+    if shot_role(shot, settings) == 'speech':
+        return True
+    return ('speaking' not in shot and
+            _scene(shot.get('scene')) not in LEGACY_SCENES and
+            shot.get('has_audio') is True)
 
 
 def preview_indices(count):
@@ -109,7 +143,8 @@ def _validate_settings(settings):
     if not isinstance(settings, dict):
         _fail('settings_invalid', field='settings')
     for key in ('fade_out_sec', 'min_pause_sec', 'action_offset_sec', 'audio_lead_sec',
-                'duck_ramp_sec', 'duck_silence_gap_sec', 'cut_fade_sec', 'song_entry_after_sec'):
+                'duck_ramp_sec', 'duck_silence_gap_sec', 'cut_fade_sec', 'song_entry_after_sec',
+                'action_min_peak', 'action_peak_ratio'):
         _number(settings.get(key), 'settings_invalid', key, positive=True)
     db = _number(settings.get('duck_db'), 'settings_invalid', 'duck_db', minimum=-math.inf)
     if db > 0:
@@ -159,8 +194,9 @@ def _validate_shots(shots, hook_ids):
         metrics = s.get('metrics', {})
         if not isinstance(metrics, dict):
             _fail('shots_invalid', field='metrics')
-        if metrics.get('motion_peak_time_sec') is not None:
-            _number(metrics['motion_peak_time_sec'], 'shots_invalid', 'motion_peak_time_sec')
+        for metric_key in ('motion_peak_time_sec', 'motion_peak', 'motion_mean'):
+            if metrics.get(metric_key) is not None:
+                _number(metrics[metric_key], 'shots_invalid', metric_key)
     if (not isinstance(hook_ids, (list, tuple)) or any(not isinstance(h,str) or h not in seen for h in hook_ids) or
             len(set(hook_ids)) != len(hook_ids)):
         _fail('shots_invalid', field='hook_ids')
@@ -250,22 +286,23 @@ def _transcript_segments(document):
     return result
 
 
-def _ordered(shots, preset, hooks):
+def _ordered(shots, preset, hooks, settings):
     by_id = {s['id']: s for s in shots}
     rest = [s for s in shots if s['id'] not in hooks]
-    travel = [s for s in rest if s['scene'] == 'travel']
-    selfie = [s for s in rest if s['scene'] == 'selfie-moments']
-    sports = [s for s in rest if s['scene'] == 'sports-meet']
-    half = (len(selfie)+1)//2
-    if preset['order'] == 'sports':
-        middle = sports+travel+selfie
-    elif preset['order'] == 'selfie':
-        middle = selfie[:half]+travel+sports+selfie[half:]
-    else:
-        middle = travel+selfie[:half]+sports+selfie[half:]
     tail = [s for s in rest if s['scene'] == 'travel/raw-pending']
-    known = {'travel', 'travel/raw-pending', 'selfie-moments', 'sports-meet'}
-    return [by_id[h] for h in hooks]+middle+tail+[s for s in rest if s['scene'] not in known]
+    legacy_other = [s for s in rest if s['scene'] == 'playground-buildings']
+    main = [s for s in rest if s['scene'] not in ('travel/raw-pending', 'playground-buildings')]
+    scenery = [s for s in main if shot_role(s, settings) == 'scenery']
+    speech = [s for s in main if shot_role(s, settings) == 'speech']
+    action = [s for s in main if shot_role(s, settings) == 'action']
+    half = (len(speech)+1)//2
+    if preset['order'] == 'sports':
+        middle = action+scenery+speech
+    elif preset['order'] == 'selfie':
+        middle = speech[:half]+scenery+action+speech[half:]
+    else:
+        middle = scenery+speech[:half]+action+speech[half:]
+    return [by_id[h] for h in hooks]+middle+tail+legacy_other
 
 
 def _entry(beat, settings):
@@ -325,7 +362,7 @@ def _layout(order, playlist, maps, preset, settings, speech, enabled, overrides,
                     end=end,source_start=shot.get('start_sec',0) if shot['kind']=='video' else None,
                     song_id=song['id'],section_kind=section['kind'],cut_kind='beat')
         segments = speech.get(clip['media_id'])
-        if (enabled['pause'] and clip['scene_group']=='selfie-moments' and clip['kind']=='video' and
+        if (enabled['pause'] and shot_role(shot, settings)=='speech' and clip['kind']=='video' and
                 shot.get('speaking') is not False and segments and i < len(order)-1):
             point = _pause(shot, segments, shot['start_sec']+end-time, settings)
             on_swap = i+1 in switches
@@ -403,7 +440,7 @@ def _decorate(clips, pauses, songs, order, speech, enabled, overrides, settings)
         cut_duration = clip['cut_end']-clip['start']
         peak = shot.get('metrics',{}).get('motion_peak_time_sec')
         action = None
-        if enabled['action'] and clip['scene_group']=='sports-meet' and peak is not None and shot['id'] not in paused:
+        if enabled['action'] and shot_role(shot, settings)=='action' and peak is not None and shot['id'] not in paused:
             wanted = _q(peak+settings['action_offset_sec']-cut_duration)
             if lo-EPS <= wanted <= hi-cut_duration+EPS:
                 action = _occurrence('action',_token(shot['id']),[clip],clip['cut_end'],peak_sec=peak,source_in_sec=wanted)
@@ -417,12 +454,19 @@ def _decorate(clips, pauses, songs, order, speech, enabled, overrides, settings)
         if action and action['reason_data']['source_in_sec']+duration <= hi+EPS:
             occurrences.append(action)
     for i,clip in enumerate(clips):
-        if enabled['jcut'] and i and clip['kind']=='video' and clip['scene_group'] in ('sports-meet','selfie-moments') and clip['scene_group']!=clips[i-1]['scene_group']:
-            occurrence = _occurrence('jcut',f"{_token(clips[i-1]['shot_id'])}>{_token(clip['shot_id'])}",[clips[i-1],clip],clip['start'],
-                                     lead_sec=settings['audio_lead_sec'])
-            occurrence['audio_feasibility'] = _audio_feasibility([order[i]],handle_ok=clip['source_start'] >= settings['audio_lead_sec']-EPS)
-            occurrences.append(occurrence)
-        if enabled['duck'] and clip['kind']=='video' and clip['scene_group']=='selfie-moments' and order[i].get('speaking') is not False:
+        role = shot_role(order[i], settings)
+        jcut_ok = (role in ('action','speech') if clip['scene_group'] in LEGACY_SCENES
+                   else order[i].get('has_audio') is True)
+        if enabled['jcut'] and i and clip['kind']=='video' and jcut_ok and clip['scene_group']!=clips[i-1]['scene_group']:
+            lead = min(settings['audio_lead_sec'], clip['source_start'], clips[i-1]['duration'])
+            lead_ms = int((Decimal(str(max(0.0, lead))) * Decimal('1000')).to_integral_value(rounding=ROUND_FLOOR))
+            lead_sec = float(Decimal(lead_ms) / Decimal('1000'))
+            if lead_sec >= 0.1:
+                occurrence = _occurrence('jcut',f"{_token(clips[i-1]['shot_id'])}>{_token(clip['shot_id'])}",[clips[i-1],clip],clip['start'],
+                                         lead_sec=lead_sec)
+                occurrence['audio_feasibility'] = _audio_feasibility([order[i]], handle_ok=True)
+                occurrences.append(occurrence)
+        if enabled['duck'] and clip['kind']=='video' and role=='speech' and order[i].get('speaking') is not False:
             segments = speech.get(clip['media_id'])
             if segments:
                 regions = _duck_regions(clip,segments,songs,settings)
@@ -451,12 +495,17 @@ def _decorate(clips, pauses, songs, order, speech, enabled, overrides, settings)
                                      source_shot_id=source['shot_id'],source_start_sec=shot['start_sec'])
             occurrence['audio_feasibility'] = _audio_feasibility([shot])
             occurrences.append(occurrence)
-        for clip in clips:
-            if clip['kind']=='video' and clip['scene_group']=='sports-meet':
+        for clip, shot in zip(clips, order):
+            role = shot_role(shot, settings)
+            if clip['scene_group'] in LEGACY_SCENES:
+                bed_ok = clip['kind']=='video' and role=='action'
+            else:
+                bed_ok = clip['kind']=='video' and shot.get('has_audio') is True and role!='speech'
+            if bed_ok and (not run or clip['scene_group']==run[-1]['scene_group']):
                 run.append(clip)
             else:
                 flush()
-                run = []
+                run = [clip] if bed_ok else []
         flush()
     return occurrences, short_beds
 
@@ -497,7 +546,7 @@ def plan_roughcut(*, shots, beat_maps, playlist, preset, settings, transcripts=N
     speech = {}
     for media_id in {s.get('media_id',s['id']) for s in shots if s['kind']=='video'}:
         speech[media_id] = _transcript_segments(transcripts[media_id]) if media_id in transcripts else None
-    order = _ordered(shots,preset,hook_ids)
+    order = _ordered(shots,preset,hook_ids,settings)
     bounds = [i for i in range(settings['swap_min_shot_index']-1,len(order))
               if _scene(order[i]['scene'])!=_scene(order[i-1]['scene'])]
     positions = {} if swap_positions is None else swap_positions
@@ -523,7 +572,7 @@ def plan_roughcut(*, shots, beat_maps, playlist, preset, settings, transcripts=N
         score = ()
         if choice:
             first = choice[0]
-            score = (0 if _scene(order[first]['scene'])=='sports-meet' else 1,
+            score = (0 if shot_role(order[first], settings)=='action' else 1,
                      _q(abs(clips[first]['start']-total/2)),clips[first]['start'])
             if len(choice)>1:
                 score += (_q(abs(clips[choice[1]]['start']-(clips[first]['start']+total)/2)),clips[choice[1]]['start'])
@@ -576,8 +625,8 @@ def plan_roughcut(*, shots, beat_maps, playlist, preset, settings, transcripts=N
             at = _q(s['start']+t-s['offset'])
             if s['start'] <= at < s['end']:
                 mapped_downbeats.append(dict(song_id=s['id'],bar=bar,t=at))
-    missing = [s for s in shots if (enabled['pause'] or enabled['duck']) and s['scene']=='selfie-moments' and s['kind']=='video' and
-               s.get('speaking') is not False and not speech.get(s.get('media_id',s['id']))]
+    missing = [s for s in shots if (enabled['pause'] or enabled['duck']) and speech_candidate(s, settings) and
+               not speech.get(s.get('media_id',s['id']))]
     missing_by_technique = {
         t: dict(enabled=enabled[t],count=len(missing) if enabled[t] else 0,
                 shot_ids=[s['id'] for s in missing] if enabled[t] else [],

@@ -1,6 +1,8 @@
 # 术语与目录层级
 
-> **叫法以 [terminology-manifest.json](terminology-manifest.json) 为准（2026-10-21 用户定）**：本文的「项目根 / 正式项目 / 项目」= 界面里的「作品」，「主题集合」= 界面里的「项目」。新写的叙述照清单里的叫法写；旧段落的改写另行安排。
+> **叫法以 [terminology-manifest.json](terminology-manifest.json) 为准（2026-12-25 台北时间对齐代码）**：本文里的「项目根 / 正式项目」对应界面里的「作品」，「主题集合」对应界面里的「项目」。
+>
+> **相关说明**：[项目目录与素材处理](project-materials.md) · [平台职责与云端边界](platform-and-cloud-boundaries.md) · [iCloud 照片入库](icloud-photos.md) · [自动化与检查清单](automation-checklist.md) · [素材高频情形决策表](decision-tables/frequent-decisions.md)。
 
 > 子文档定位：本文件承载执行细则；执行总纲只保留术语、总口径、决策表和索引。若与执行总纲冲突，以执行总纲和脚本契约检查为准。
 
@@ -8,16 +10,18 @@
 
 这套系统只有一句话：
 
-> **Mac 本地素材根负责全量收口；iCloud 云盘不承载全量素材库，只做按需中转；iCloud 照片只接收 80 中的 iCloudReady 精选；L3 根部负责项目可用素材；剪映真实草稿留在本机活动区；HyperFrames 只生产 AI 动态包装素材；Wink 负责修复增强；DJI / Insta360 负责全景重构；AI 只做分析和校验不做最终删除；阿里云盘只做整理后项目的单向远程镜像；移动硬盘只做冷归档。**
+> **原片统一放进 `素材归档/<年份>/<日期>_<地点或活动>/`，文件名按「日期_地点或活动_画面_序号」排，状态和原因另存标签。自动存第二份已经接上：第二份存在登记的外接盘上，两份别放同一块盘；没插外接盘也照样归档并标「还差一份」，插上后自己存并逐个读回比对指纹，放不下会写还差多少。素材和归档在同一块盘上时走克隆，几乎不多占地方。iCloud 占位文件不收。三档分「特别好 / 可能有用 / 建议删」，废的点一次才删。发布满一个月只提醒清作品副本，不自动清电脑里的归档原片。**
 
 底层原则继续保留四个：
 
 ```text
-1. 信息规约：文件夹提供上下文，文件名只说画面内容和处理状态
-2. 叙事导向：按剪辑逻辑组织素材，不按设备和格式堆素材
-3. 散落可用：项目可用素材直接暴露在 L3 根部
-4. 单一真相：工作真相在 Mac 本地素材根，iCloud 云盘和阿里云盘不参与回写
+1. 统一归档：原片放进 素材归档/<年份>/<日期>_<地点或活动>/，名字按「日期_地点或活动_画面_序号」
+2. 标签另存：待防抖、待修复、未修、模糊待选等状态和原因写进标签，不塞进文件名
+3. 双份分开：第二份自动存到外接盘，两份别放同一块盘；同盘归档走克隆，几乎不多占地方
+4. 清理分开：作品副本「移走」随时可放回；发布满一个月只提醒清作品副本，电脑归档原片需另两块盘核对加两个剪辑软件重开演练
 ```
+
+现行代码位置：归档 `scripts/intake/archive_batch.py`、同盘克隆 `scripts/intake/clone_copy.py`、起名 `scripts/media_ops/rename_media_file.py`、归档后改名 `scripts/media_ops/archive_rename.py`、三档 `scripts/intake/footage_tiers.py`、自动存第二份 `scripts/intake/archive_replica.py` 与 `studio/settings/second_copy.py`、作品副本 `scripts/intake/work_copies.py`、归档清理 `scripts/intake/archive_eviction.py`、修好放回 `scripts/media_ops/processing_history.py`。
 
 这些原则来自你原本的 V2.0 骨架：信息规约、叙事导向、散落可用、单一真相；其中 L3 按叙事属性组织、L4 只收纳 raw-pending，也是继续保留的核心。
 
@@ -82,8 +86,9 @@ $LOCAL_MEDIA_ROOT/projects/2026-lzu-revisit/2026-lzu-travel-and-sports
 L4 内容目录，也就是口语里的 L3 内容目录：
 $LOCAL_MEDIA_ROOT/projects/2026-lzu-revisit/2026-lzu-travel-and-sports/post-race-group
 
-项目 L3 源文件：
-$LOCAL_MEDIA_ROOT/projects/2026-lzu-revisit/2026-lzu-travel-and-sports/post-race-group/红墙团队领奖合影_G01_补充01_未修.jpg
+归档原片示例：
+$LOCAL_MEDIA_ROOT/素材归档/2026/20260515_兰大校运会/20260515_兰大校运会_红墙团队领奖合影_01.jpg
+（状态如「未修」「待防抖」另存标签，不写进文件名。）
 ```
 
 ```text
@@ -179,11 +184,14 @@ Live Photo MOV 剪辑版
 代表 / 情绪 / 封面候选
 = 进入 80 或发布层时使用的精选角色
 
-未修
-= 还没有经过 Wink 或其他后期处理
+标签（另存，不写进文件名）
+= 未修、待修复、待防抖、待降噪、待截取、待转码、待重构、太暗、模糊待选等状态和原因
 
-Wink已修
-= 已通过 Wink 处理并确认可用
+_已修
+= 修好的放回来时另存一份用的后缀；原片不动，换上后能撤回（scripts/media_ops/processing_history.py）
+
+归档后改名
+= 归档后仍可批量改名、改回原名、撤回，或认出在访达里改过名的文件；只改名字，作品里照样认得；实况照片、RAW 和 JPG 等同一组一起改；外接盘没插就等插上再改（scripts/media_ops/archive_rename.py）
 
 单向远程镜像
 = Mac 本地素材根 → 阿里云盘，不回写、不在阿里云盘端改名

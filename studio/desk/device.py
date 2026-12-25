@@ -98,7 +98,7 @@ def _call(verb, root, binding, grant=None):
 
 def _status(binding, state, pid):
     if binding is None:
-        return dict(destination=None, running=False, lastContact=None, canReceive=False, refining=False, queued=0)
+        return dict(destination=None, enabled=False, running=False, lastContact=None, canReceive=False, refining=False, queued=0)
     folder = Path(binding["agentDir"])
     pulse = _read(folder / "heartbeat.json")
     pending = _read(folder / "progress.json")
@@ -115,7 +115,7 @@ def _status(binding, state, pid):
             age = (utc_now_datetime() - datetime.fromisoformat(last)).total_seconds()
             ready = pulse["pid"] == pid and pulse["running"] and pulse["canReceive"] and 0 <= age <= 90
     running = binding["enabled"] and pid is not None
-    return dict(destination=binding["destination"], running=running, lastContact=last,
+    return dict(destination=binding["destination"], enabled=binding["enabled"], running=running, lastContact=last,
                 canReceive=running and ready and state["status"] == "stopped" and not state["refining"]
                 and pending is None, refining=state["refining"], queued=int(pending is not None))
 

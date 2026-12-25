@@ -346,3 +346,46 @@ def test_preview_rejects_source_change_during_render(case,monkeypatch):
         assert receipt['status']=='failed' and not receipt['artifacts']
     finally:
         source.write_bytes(data)
+
+
+def test_compile_edl_supports_non_legacy_scenes_with_all_five_techniques(case):
+    config = json.loads((ROOT / 'scripts/editing_presets.json').read_text(encoding='utf-8'))
+    shots = [
+        dict(id='r0', media_id='video', kind='video', scene='riding',
+             start_sec=2, end_sec=90, has_audio=True, speaking=False,
+             metrics={'motion_peak': 0.08, 'motion_mean': 0.02, 'motion_peak_time_sec': 8}),
+        dict(id='r1', media_id='video', kind='video', scene='riding',
+             start_sec=2, end_sec=90, has_audio=True, speaking=False, metrics={}),
+        dict(id='r2', media_id='video', kind='video', scene='riding',
+             start_sec=2, end_sec=90, has_audio=True, speaking=False, metrics={}),
+        dict(id='c0', media_id='video', kind='video', scene='cooking',
+             start_sec=2, end_sec=90, has_audio=True, speaking=False, metrics={}),
+        dict(id='c1', media_id='video', kind='video', scene='cooking',
+             start_sec=2, end_sec=90, has_audio=True, speaking=False, metrics={}),
+        dict(id='c2', media_id='video', kind='video', scene='cooking',
+             start_sec=2, end_sec=90, has_audio=True, speaking=False, metrics={}),
+        dict(id='t0', media_id='video', kind='video', scene='cooking',
+             start_sec=2, end_sec=90, has_audio=True, speaking=True, metrics={}),
+        dict(id='t1', media_id='video', kind='video', scene='riding',
+             start_sec=2, end_sec=90, has_audio=True, speaking=True, metrics={}),
+    ]
+    inputs = dict(
+        shots=shots,
+        beat_maps=case['planner_inputs']['beat_maps'],
+        playlist=case['planner_inputs']['playlist'][:1],
+        preset=config['presets'][0],
+        settings=config['settings'],
+        transcripts=case['planner_inputs']['transcripts'],
+    )
+    plan = plan_roughcut(**inputs)
+    live_techs = {o['technique'] for o in plan['occurrences'] if o['live']}
+    assert live_techs == {'jcut', 'bed', 'duck', 'pause', 'action'}
+    edl = compile_roughcut_edl(
+        plan=plan, planner_inputs=inputs,
+        sources_by_media={'video': case['sources_by_media']['video']},
+        music_sources={'one': case['music_sources']['one']},
+        project_id='ride-cook', project_revision=1,
+    )
+    assert edl['audio_beds']
+    assert any('audio_lead_sec' in c for c in edl['clips'])
+    assert any(m['duck_regions'] for m in edl['music'])

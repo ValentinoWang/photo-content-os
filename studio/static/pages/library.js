@@ -1,4 +1,12 @@
-// H01 mounts this module once per visit. Slot roots stay mounted across searches.
+// H01 mounts this module once per visit. Slot roots stay mounted across searches and modal opens.
+import {frameUrlFor, openClipView} from '/ui/clipview.js';
+
+const PLUS_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>';
+const PLAY_OUTLINE_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>';
+const SPARK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0l1.58 6.14a2 2 0 0 0 1.44 1.44l6.14 1.58a.5.5 0 0 1 0 .96l-6.14 1.58a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/><path d="M20 3v4M22 5h-4M4 17v2M5 18H3"/></svg>';
+const STAR_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2.8 2.85 5.77 6.37.93-4.61 4.49 1.09 6.34L12 17.34l-5.7 2.99 1.09-6.34L2.78 9.5l6.37-.93z"/></svg>';
+const STAR_OUTLINE_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="m12 2.8 2.85 5.77 6.37.93-4.61 4.49 1.09 6.34L12 17.34l-5.7 2.99 1.09-6.34L2.78 9.5l6.37-.93z"/></svg>';
+
 const styles = new CSSStyleSheet();
 styles.replaceSync(`
 .lib10{container-type:inline-size;overflow-wrap:anywhere;color:var(--ink)}
@@ -6,370 +14,1254 @@ styles.replaceSync(`
 .lib10 :is(h1,h2,p){margin:0}
 .lib10 :is(p,dd){max-width:44em}
 .lib10 .ty-note{color:var(--ink-3)}
-.lib10 :is(.lib-head,.lib-fine,.lib-recent,.lib-meta,.lib-links){display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.lib10 .lib-head{justify-content:space-between;margin-bottom:20px}
-.lib10 .lib-head p{margin-top:5px}
-.lib10 .findbar{display:grid;grid-template-columns:minmax(0,1fr) 184px;gap:10px}
-.lib10 :is(input,select){background:var(--panel);border:1px solid var(--rule-2);border-radius:var(--r-md);padding:10px 12px;min-height:44px;min-width:0;width:100%;color:var(--ink)}
-.lib10 .findbar label{display:flex;position:relative}
-.lib10 .findbar input{padding-left:42px}
-.lib10 .findbar svg{position:absolute;left:14px;top:13px;color:var(--ink-3)}
+.lib10 .lib-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px 16px;flex-wrap:wrap;margin-bottom:20px}
+.lib10 .lib-head p{margin-top:4px}
+.lib10 .lib-add{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;padding:7px 14px;border-radius:10px;border:1px solid var(--rule-2);background:var(--panel);color:var(--ink-2);white-space:nowrap}
+.lib10 .lib-add svg{width:16px;height:16px;flex:none}
+.lib10 .lib-findbar{display:grid;grid-template-columns:minmax(0,1fr) 184px;gap:2px 10px}
+#app .lib10 :is(input,select),.lib10 :is(input,select){background:var(--panel);border:1px solid var(--rule-2);border-radius:12px;padding:6px 12px;min-height:46px;min-width:0;width:100%;color:var(--ink);font-size:var(--ty-body-size);font-weight:var(--ty-body-weight);line-height:var(--ty-body-lh)}
+#app .lib10 select,.lib10 select{appearance:none;-webkit-appearance:none;padding:6px 32px 6px 12px;background:linear-gradient(45deg,transparent 50%,var(--ink-3) 50%) calc(100% - 17px) 55%/5px 5px no-repeat,linear-gradient(135deg,var(--ink-3) 50%,transparent 50%) calc(100% - 12px) 55%/5px 5px no-repeat,var(--panel);max-width:100%;text-overflow:ellipsis}
+.lib10 .lib-findbar label{display:flex;position:relative}
+#app .lib10 .lib-findbar input,.lib10 .lib-findbar input{padding-left:42px}
+.lib10 input::placeholder{color:var(--ink-4)}
+.lib10 .lib-findbar svg{position:absolute;left:14px;top:14px;color:var(--ink-4)}
 .lib10 :focus-visible{outline:2px solid var(--ac);outline-offset:2px}
-.lib10 .lib-recent{margin-top:6px}
-.lib10 .lib-recent button,.lib10 .lib-chip{border:0;background:var(--raise);border-radius:var(--r-pill);padding:5px 10px;color:var(--ink-2)}
-.lib10 .lib-body{display:grid;grid-template-columns:minmax(0,1fr) 332px;gap:20px;margin-top:18px;align-items:start}
-.lib10 .lib-fine{justify-content:space-between;margin-bottom:14px}
-.lib10 .lib-fine label{flex:1 1 200px;max-width:390px;min-width:0}
-.lib10 .lib-fine .btn{min-height:44px}
+.lib10 .lib-meta{display:flex;align-items:center;justify-content:space-between;gap:0 16px;flex-wrap:wrap;margin-top:2px;padding-left:4px}
+.lib10 .lib-recent{display:flex;align-items:center;gap:0 2px;flex-wrap:wrap}
+.lib10 .lib-recent button{border:1px solid transparent;background:none;border-radius:10px;padding:5px 8px;min-height:32px;color:var(--ac-soft);cursor:pointer;font:inherit}
+.lib10 .lib-copies{display:inline-flex;align-items:center;gap:8px;margin-left:auto;color:var(--ink-3)}
+.lib10 .lib-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--warn);flex:none}
+.lib10 .lib-link{position:relative;border:1px solid transparent;border-radius:10px;background:none;min-height:32px;padding:5px 8px;color:var(--ac-soft);cursor:pointer}
+.lib10 .lib-wants{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;padding:1px;overflow-x:auto;scrollbar-width:none}
+.lib10 .lib-wants::-webkit-scrollbar{display:none}
+.lib10 .lib-wants button{position:relative;flex:0 0 auto;min-height:32px;padding:6px 12px;border:0;border-radius:var(--r-pill);color:var(--ink-3);background:var(--panel);box-shadow:inset 0 0 0 1px var(--rule);cursor:pointer;white-space:nowrap}
+.lib10 .lib-wants button i{font-style:normal;margin-left:5px}
+.lib10 .lib-wants button[aria-pressed=true]{background:var(--ac-bg);color:var(--ac-soft);box-shadow:var(--inset-ac)}
+.lib10 .lib-cut{flex:0 0 1px;align-self:center;height:18px;margin:0 5px;background:var(--rule-2)}
+.lib10 .lib-body{margin-top:18px}
+.lib10 .lib-poolhead{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;margin-bottom:10px}
+.lib10 .lib-poolhead>.ty-note{flex:0 0 auto;white-space:nowrap}
+.lib10 .lib-fine{display:flex;flex:0 1 440px;min-width:0}
+.lib10 .lib-fine-box{
+  display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;
+  padding:4px 4px 4px 10px;border:2px solid transparent;border-radius:16px;
+  background:linear-gradient(var(--panel),var(--panel)) padding-box,linear-gradient(105deg,var(--ai-violet),var(--ai-rose) 52%,var(--ai-indigo)) border-box;
+}
+.lib10 .lib-fine-box:focus-within{box-shadow:0 0 0 4px color-mix(in srgb,var(--ai-lilac) 50%,transparent)}
+.lib10 .lib-aimk{
+  flex:0 0 22px;display:grid;place-items:center;width:22px;height:22px;border-radius:7px;
+  color:var(--ai-violet);
+  background:linear-gradient(135deg,var(--ai-lilac),var(--ai-pink) 50%,var(--ai-blue));
+}
+.lib10 .lib-fine-box label{flex:1 1 auto;min-width:0;display:flex}
+#app .lib10 .lib-fine-box input,.lib10 .lib-fine-box input{border:0;background:none;min-height:36px;padding:6px 4px;border-radius:0}
+.lib10 .lib-fine-box input:focus-visible{outline:0}
+.lib10 .lib-aib{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;min-height:38px;color:var(--ink)}
+.lib10 .lib-aib svg{color:var(--ai-violet)}
 .lib10 .lib-wall{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px 14px}
-.lib10 .lib-card{display:grid;align-self:start;gap:5px;min-width:0;text-align:left;border:0;background:none;padding:0}
-.lib10 .lib-pic{position:relative;display:grid;place-items:center;background:var(--raise);color:var(--ink-2);border-radius:var(--r-md);overflow:hidden;aspect-ratio:16/10;margin-bottom:5px;width:100%}
-.lib10 .lib-pic img{position:absolute;width:100%;height:100%;object-fit:cover}
+.lib10 .lib-card{display:grid;align-self:start;gap:0;min-width:0;text-align:left;border:0;background:none;padding:0;cursor:pointer}
+.lib10 .lib-card>.ty-row-title{display:block;margin-top:10px}
+.lib10 .lib-card>.ty-note:not(.lib-pic){display:block;margin-top:2px}
+.lib10 .lib-pic{
+  position:relative;display:grid;place-items:center;
+  background:var(--raise);color:var(--ink-2);
+  border-radius:12px;overflow:hidden;aspect-ratio:16/10;width:100%;
+}
+.lib10 .lib-pic:after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ink) 8%,transparent);pointer-events:none}
+.lib10 .lib-pic img{position:absolute;width:100%;height:100%;object-fit:cover;transition:transform .3s}
+.lib10 .lib-pic.is-tall{background:var(--media-bg)}
+.lib10 .lib-pic.is-tall img{position:absolute;inset:0;margin:auto;width:auto;height:100%;max-width:100%;max-height:100%;object-fit:contain}
 .lib10 .lib-card[aria-pressed=true] .lib-pic{outline:3px solid var(--ac);outline-offset:1px}
-.lib10 .lib-pic small{position:absolute;bottom:8px;right:8px;background:var(--media-bg);color:var(--media-ink);border-radius:var(--r-sm);padding:3px 6px}
-.lib10 .lib-pic b{position:absolute;top:8px;left:8px;background:var(--ok-bg);color:var(--ok);padding:4px 8px;border-radius:var(--r-pill)}
-.lib10 .lib-side{min-width:0;border-radius:var(--r-lg);background:var(--panel);box-shadow:var(--shadow-card);border:1px solid var(--rule);overflow:hidden}
-.lib10 .lib-side .lib-pic{aspect-ratio:21/10;border-radius:0;margin:0}
-.lib10 .lib-pad{display:grid;gap:12px;padding:18px}
-.lib10 .lib-pad>[data-summary],.lib10 [data-fields]{display:contents}
-.lib10 .lib-pad>[data-slot]:empty,.lib10 [data-slot="said"]:not(:empty)+[data-spoken],.lib10 .lib-links:empty{display:none}
-.lib10 .lib-meta{border-top:1px solid var(--rule);padding-top:10px;align-items:start}
-.lib10 .lib-meta strong{flex:0 0 60px}
-.lib10 .lib-meta div{flex:1;min-width:0}
-.lib10 .lib-chip{display:inline-block;margin:0 4px 4px 0}
+.lib10 .lib-cvtl{position:absolute;left:8px;top:8px;right:8px;z-index:1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;pointer-events:none}
+.lib10 .lib-fav{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--media-scrim);color:var(--on-ac)}
+.lib10 .lib-pic b{display:inline-flex;align-items:center;gap:3px;background:var(--ok-bg);color:var(--ok-ink);padding:3px 8px;border-radius:var(--r-pill)}
+.lib10 .lib-pic small{position:absolute;bottom:8px;right:8px;background:var(--media-scrim);color:var(--on-ac);border-radius:6px;padding:3px 7px}
+.lib10 .lib-said{display:flex;gap:6px;align-items:flex-start;margin-top:6px;padding:6px 8px;border-radius:8px;background:var(--ac-bg);color:var(--ac-soft)}
+.lib10 .lib-said svg{flex:0 0 12px;width:12px;height:12px;margin-top:3px}
 .lib10 .lib-picks:not(:empty){display:grid;gap:6px;margin-bottom:16px}
 .lib10 .lib-picks button{display:grid;gap:4px;padding:12px;text-align:left;border:1px solid var(--rule);background:var(--panel);border-radius:var(--r-md)}
 .lib10 .lib-picks button[aria-pressed=true]{background:var(--ac-bg);border-color:var(--ac)}
 .lib10 .lib-warning{background:var(--warn-bg);color:var(--warn);border-radius:var(--r-md);padding:10px}
-.lib10 [data-more]{display:block;margin:18px auto}
-.lib10 [data-close]{display:none}
-.lib10 dialog{color:var(--ink);padding:0;border:0;border-radius:var(--r-lg);width:min(380px,100%);max-height:90dvh;overscroll-behavior:contain;background:var(--panel);box-shadow:var(--shadow-modal)}
-.lib10 dialog[open]{position:fixed;inset:auto 0 0 auto;margin:0}
-.lib10 dialog[open] [data-close]{display:block;position:absolute;right:12px;top:12px;min-width:42px;min-height:42px}
-@container (min-width:1320px){.lib10 .lib-wall{grid-template-columns:repeat(5,minmax(0,1fr))}}
+.lib10 .lib-more{margin:18px 0 0;color:var(--ink-3)}
+.lib10 .lib-more-retry{border:0;background:none;padding:4px 0;color:var(--ac-soft);cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.lib10 [data-slot-holder]{display:none}
+.lib10 [data-topicbox-host]:has(>:not([hidden])){margin-bottom:14px}
+.clipd .crf .lib-detail-err{color:var(--warn);margin-bottom:4px}
+.clipd .crf [data-addpart].lib-addpart-err{color:var(--warn)}
+.clipd .crf [data-addpart].lib-addpart-ok{color:var(--ok)}
+.clipd .crf .lib-undo{flex:none;white-space:nowrap;min-height:42px;padding:8px 14px;border:1px solid var(--rule-2);border-radius:var(--r-md);background:var(--panel);color:var(--ink)}
+.clipd .crf .lib-works-retry{margin-left:6px;border:0;background:none;padding:0;color:var(--ac-soft);cursor:pointer;font:inherit;text-decoration:underline}
+.clipd .crf .btn.pri.lib-take-ok{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok)}
+@media (hover:hover){
+  .lib10 .lib-card:hover .lib-pic img{transform:scale(1.03)}
+  .lib10 .lib-add:hover{border-color:var(--ac-2);color:var(--ink)}
+  .lib10 .lib-recent button:hover{color:var(--ac-hover);text-decoration:underline}
+  .lib10 .lib-link:hover{color:var(--ac-hover);text-decoration:underline}
+  .lib10 .lib-more-retry:hover{color:var(--ac-hover)}
+  .lib10 .lib-aib:hover{border-color:color-mix(in srgb,var(--ai-violet) 40%,var(--rule-2));background:color-mix(in srgb,var(--ai-lilac) 22%,var(--panel))}
+}
+@media(min-width:1181px){.lib10 .lib-wall{grid-template-columns:repeat(6,minmax(0,1fr))}}
+@container (min-width:1320px){.lib10 .lib-wall{grid-template-columns:repeat(6,minmax(0,1fr))}}
 @media(max-width:1180px){
- .lib10 .lib-body{grid-template-columns:minmax(0,1fr)}
- .lib10 .lib-wall{grid-template-columns:repeat(3,minmax(0,1fr))}
- .lib10 .lib-card[aria-pressed=true] .lib-pic{outline:0}
+  .lib10 .lib-wall{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .lib10 .lib-card[aria-pressed=true] .lib-pic{outline:0}
+}
+@media(max-width:760px){
+  .lib10 .lib-head{align-items:flex-start;margin-bottom:16px}
+  .lib10 .lib-add{position:relative}
+  .lib10 .lib-add::after{content:"";position:absolute;inset:-3px 0}
+  .lib10 .lib-findbar{grid-template-columns:minmax(0,1fr);gap:8px}
+  .lib10 .lib-meta{margin:4px 0 -4px;gap:0 2px}
+  .lib10 .lib-recent button{position:relative;z-index:1}
+  .lib10 .lib-recent button::after{content:"";position:absolute;inset:-5px 0 -6px 0}
+  .lib10 .lib-wants{flex-wrap:nowrap;margin:8px -16px -4px;padding:5px 16px}
+  .lib10 .lib-wants button::after{content:"";position:absolute;inset:-5px 0}
+  .lib10 .lib-copies{flex:1 1 100%;margin-left:0}
+  .lib10 .lib-poolhead{flex-wrap:wrap}
+  .lib10 .lib-poolhead>.ty-note{flex:1 1 100%;white-space:normal}
+  .lib10 .lib-fine{flex:1 1 100%}
+  .lib10 .lib-aib{min-height:40px}
+  .lib10 .lib-link{z-index:1;padding:5px 8px}
+  .lib10 .lib-link::after{content:"";position:absolute;inset:-6px -4px}
+  .clipd .crf .lib-undo{min-height:44px}
 }
 @media(max-width:680px){
- .lib10 .lib-wall{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 12px}
- .lib10 .findbar{grid-template-columns:minmax(0,1fr);gap:8px}
- .lib10 .lib-fine p{flex-basis:100%}
- .lib10 :is(input,select){font-size:var(--ty-card-title-size)}
- .lib10 dialog[open]{width:100%;max-width:100%;border-radius:var(--r-lg) var(--r-lg) 0 0}
+  .lib10 .lib-wall{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 12px}
+}
+@media (forced-colors:active){
+  .lib10 .lib-fine-box{border-color:CanvasText}
 }
 `);
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const ref = ({assetId,version}) => ({assetId,version});
-const same = (a,b) => a?.assetId === b?.assetId && a?.version === b?.version;
+const ref = ({assetId, version}) => ({assetId, version});
+const same = (a, b) => a?.assetId === b?.assetId && a?.version === b?.version;
+const takeKey = (item, seg) => JSON.stringify([
+  item?.assetId || '',
+  item?.version || 1,
+  seg && !seg.需补看 && seg.startMs != null ? seg.startMs : null,
+  seg && !seg.需补看 && seg.endMs != null ? seg.endMs : null,
+]);
+
 function clock(ms) {
-  const fraction = String(ms%1000).padStart(3,'0').replace(/0+$/,'');
-  return Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0')+(fraction?'.'+fraction:'');
+  const value = Math.max(0, Number(ms) || 0);
+  const totalSec = Math.floor(value / 1000);
+  return Math.floor(totalSec / 60) + ':' + String(totalSec % 60).padStart(2, '0');
 }
-const range = item => item.需补看 ? '还没细看' : clock(item.startMs)+' 到 '+clock(item.endMs);
+const secondsLabel = ms => {
+  const s = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+  return `${s} 秒`;
+};
+const isTallItem = item => {
+  const o = String(item?.orientation || '').trim().toLowerCase();
+  return o === '竖屏' || o === 'portrait' || o === 'vertical' || item?.tall === true;
+};
+function speechMatchesQuery(speech, query) {
+  const q = String(query || '').trim().toLowerCase();
+  const text = String(speech?.text || '').toLowerCase();
+  if (!q || !text) return false;
+  const terms = q.split(/\s+/).filter(Boolean);
+  return terms.some(t => text.includes(t));
+}
+const range = item => item.需补看 ? '还没细看' : clock(item.startMs) + ' 到 ' + clock(item.endMs);
 const projectName = item => item.projectName || (item.projectId ? '已关联项目' : '单独归档');
+const isVideoItem = item => {
+  if (!item) return false;
+  if (item.kind === 'photo') return false;
+  if (item.kind === 'video') return true;
+  return Boolean(item.durationMs || item.clipUrl);
+};
+
+function hasFilters(filters) {
+  if (!filters || typeof filters !== 'object') return false;
+  return Boolean(
+    filters.inWork || filters.starred || filters.unused ||
+    filters.place || filters.orientation || filters.capturedAt ||
+    (Array.isArray(filters.tags) && filters.tags.length)
+  );
+}
+
 function picture(item) {
-  const label = item.best ? '特别好' : item.starred ? '已收藏' : '';
-  return `<span class="lib-pic ty-note"><span data-thumb>${item.hasThumbnail?'正在读小图':'还没有小图'}</span>
-    ${label?`<b class="ty-label">${label}</b>`:''}
-    ${item.durationMs?`<small class="ty-label">${clock(item.durationMs)}</small>`:''}</span>`;
+  const badges = [];
+  if (item.starred) badges.push(`<span class="lib-fav" aria-hidden="true">${STAR_SVG}</span>`);
+  if (item.best) badges.push(`<b class="ty-label">${STAR_OUTLINE_SVG}特别好</b>`);
+  const corner = item.durationMs ? clock(item.durationMs) : (item.kind === 'photo' ? '照片' : '');
+  const tall = isTallItem(item);
+  return `<span class="lib-pic${tall ? ' is-tall' : ''} ty-note"><span data-thumb>${item.hasThumbnail || item.frame ? '正在读小图' : '还没有小图'}</span>
+    ${badges.length ? `<span class="lib-cvtl">${badges.join('')}</span>` : ''}
+    ${corner ? `<small class="ty-label">${esc(corner)}</small>` : ''}</span>`;
 }
 
-function card(item, index) {
-  return `<button type="button" class="lib-card" data-asset="${index}" aria-pressed="false">
+function card(item, index, query = '') {
+  const meta = item.original
+    ? `${esc(projectName(item))}，已修，有原片`
+    : `${esc(projectName(item))}，${item.useCount ? '用过 ' + item.useCount + ' 次' : '没用过'}${item.inWork && !item.useCount ? '，正在剪' : ''}`;
+  const showSpeech = speechMatchesQuery(item.speech, query);
+  return `<button type="button" class="lib-card" data-asset="${index}" aria-pressed="false" aria-haspopup="dialog">
     ${picture(item)}<span class="ty-row-title">${esc(item.title)}</span>
-    <span class="ty-note">${esc(projectName(item))}，${item.useCount?'用过 '+item.useCount+' 次':'没用过'}
-    ${item.original?' · 已修版，有原片':''}</span>
-    ${item.missingDescription?'<span class="ty-note">还没写描述</span>':''}
-    ${item.speech?`<span class="ty-note">${clock(item.speech.startMs)}「${esc(item.speech.text)}」</span>`:''}
-    ${item.chapter?`<span class="ty-note">${range(item.chapter)} ${esc(item.chapter.text)}</span>`:''}
-    ${item.partNo?`<span class="ty-note">${esc(item.sourceTitle || '原片')} · 第 ${Number(item.partNo)} 段</span>`:''}
+    <span class="ty-note">${meta}</span>
+    ${item.missingDescription ? '<span class="ty-note">还没写描述</span>' : ''}
+    ${showSpeech ? `<span class="lib-said ty-note">${PLAY_OUTLINE_SVG}<span>${clock(item.speech.startMs)}「${esc(item.speech.text)}」</span></span>` : ''}
+    ${item.chapter ? `<span class="ty-note">${range(item.chapter)} ${esc(item.chapter.text)}</span>` : ''}
+    ${item.partNo ? `<span class="ty-note">${esc(item.sourceTitle || '原片')} · 第 ${Number(item.partNo)} 段</span>` : ''}
   </button>`;
-}
-
-function detail(side, item, segment) {
-  const field = (name, html) => html ? `<div class="lib-meta"><strong class="ty-note">${name}</strong><div>${html}</div></div>` : '';
-  const tags = item.tags.map(t=>`<span class="lib-chip ty-note" data-design-component="chip">${esc(t)}</span>`).join('');
-  side.querySelector('[data-detail]').innerHTML = `<div class="player">${picture(item)}</div>
-    <button type="button" class="btn" data-close aria-label="关掉">×</button>`;
-  side.querySelector('[data-summary]').innerHTML = `<h2 class="sec-title ty-section-title">${esc(item.title)}</h2>
-    <p>${esc(item.facts || '还没写描述')}</p>
-    ${segment?field('选中的段',range(segment)+'<br>'+esc(segment.reason)):''}
-    ${item.chapter?field('大段目录',range(item.chapter)+' '+esc(item.chapter.text)):''}
-    ${field('哪天拍',esc(item.capturedAt?.slice(0,10)))}${field('在哪拍',esc(item.place))}
-    ${field('项目',esc(projectName(item)))}`;
-  const spoken = side.querySelector('[data-spoken]');
-  spoken.hidden = !item.speech;
-  spoken.innerHTML = item.speech ? field('说的话',clock(item.speech.startMs)+'「'+esc(item.speech.text)+'」') : '';
-  side.querySelector('[data-fields]').innerHTML = `
-    ${item.original?`<div class="lib-meta" data-design-id="library-orig" data-design-component="saidline">
-      <strong class="ty-note">原片</strong><div><span data-origword>这是已修版，原片也留着，没改名</span>
-      <button type="button" class="btn ty-note bare sm" data-original>看原片</button></div></div>`:''}
-    ${field('标签',tags)}${field('能公开',esc(item.publicStatus))}
-    ${item.partNo?field('来自',esc(item.sourceTitle || '原片')+'，第 '+Number(item.partNo)+' 段，'+
-       clock(item.sourceStartMs)+' 到 '+clock(item.sourceEndMs)):''}
-    <div class="lib-links">${(item.adjacent||[]).map((a,i)=>`<button type="button" class="btn" data-neighbor="${i}">${a.partNo<item.partNo?'上一段':'下一段'} · 第 ${Number(a.partNo)} 段</button>`).join('')}</div>`;
 }
 
 export function mount(ctx) {
   const {root, draft, signal, run, stateBlock} = ctx;
-  document.adoptedStyleSheets = [...document.adoptedStyleSheets,styles];
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, styles];
   root.innerHTML = `<div class="lib10 ty-body">
     <header class="lib-head" data-design-id="library-head" data-design-component="screen-head">
       <div><h1 class="ty-page-title">素材库</h1><p class="ty-note" data-count></p></div>
-      <button type="button" class="btn" data-add>＋ 添加素材</button>
+      <button type="button" class="btn ty-body lib-add" data-add>${PLUS_SVG}<span>添加素材</span></button>
     </header>
-    <form class="findbar" data-design-id="library-find" data-design-component="findbar">
-      <label data-field><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+    <form class="lib-findbar" data-design-id="library-find" data-design-component="findbar">
+      <label data-field><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
       <input type="search" data-poolfind maxlength="500" aria-label="在所有项目里找" placeholder="画面、地点、哪年哪月都行，几个词用空格隔开"></label>
       <select aria-label="在哪个项目里找" data-poolproject><option value="">所有项目</option></select>
-    </form><div class="lib-recent ty-note"></div>
-    <div data-slot="filter"></div><div data-slot="topics"></div>
+    </form>
+    <div class="lib-meta">
+      <div class="lib-recent ty-note"></div>
+      <small class="lib-copies ty-note" data-copies hidden></small>
+    </div>
+    <div class="lib-wants" role="group" aria-label="按标签找，可以选几个" data-design-id="library-filter" data-design-component="chip" data-filter hidden></div>
+    <div data-slot="topics"></div>
     <div class="lib-body"><section data-design-id="library-wall" data-design-component="clipcard">
-      <form class="lib-fine"><p class="ty-note">特别好的在前，再看收藏</p>
-        <label data-field><input data-finefind maxlength="500" aria-label="从找到的里面，想要什么样的" placeholder="想要什么样的？比如收尾用，安静一点"></label>
-        <button class="btn" type="submit" data-finego>细找</button>
-      </form>
+      <div class="lib-poolhead">
+        <p class="ty-note" data-poolnote>特别好的在前，再按拍摄时间从近到远</p>
+        <form class="lib-fine" hidden>
+          <div class="lib-fine-box">
+            <span class="lib-aimk" aria-hidden="true">${SPARK_SVG}</span>
+            <label data-field><input data-finefind maxlength="500" aria-label="从找到的里面，想要什么样的" placeholder="想要什么样的？比如：收尾用，安静一点"></label>
+            <button class="btn lib-aib" type="submit" data-finego>${SPARK_SVG}<span>AI 一键细找</span></button>
+          </div>
+        </form>
+      </div>
+      <div data-topicbox-host></div>
       <div data-feedback aria-live="polite"></div><div data-empty></div>
       <div data-picks class="lib-picks"></div><div data-slot="segments"></div>
-      <div data-pool class="lib-wall"></div><button type="button" class="btn" data-more hidden>再看一些</button>
-    </section>
-    <aside class="lib-side" data-assetside data-design-id="library-detail" data-design-component="player" hidden>
-      <div data-detail></div>
-      <div class="lib-pad">
-        <div data-summary></div>
-        <div data-slot="where"></div><div data-slot="said"></div>
-        <div data-spoken hidden></div><div data-fields></div>
-      </div>
+      <div data-pool class="lib-wall"></div><p class="lib-more ty-note" data-poolmore hidden></p>
+    </section></div>
+    <div data-slot-holder hidden>
+      <div data-slot="where"></div>
+      <div data-slot="said"></div>
       <div data-slot="tags"></div>
-    </aside></div><dialog aria-label="素材详情"></dialog></div>`;
+    </div></div>`;
+
   const $ = selector => root.querySelector(selector);
   const search = $('[data-poolfind]'), project = $('[data-poolproject]'), fine = $('[data-finefind]');
-  const wall = $('[data-pool]'), side = $('[data-assetside]'), dialog = $('dialog'), picks = $('[data-picks]');
-  const feedback = $('[data-feedback]'), empty = $('[data-empty]'), more = $('[data-more]');
-  const narrow = matchMedia('(max-width:1180px)');
-  const data = {hits:[],segments:[],selected:null,segment:null};
-  let pending, timer, lastSuccess, cursor, fineActive = false;
+  const filterBar = $('[data-filter]');
+  const copiesEl = $('[data-copies]');
+  const poolHead = $('.lib-poolhead'), poolNote = $('[data-poolnote]'), fineForm = $('.lib-fine');
+  const topicBoxHost = $('[data-topicbox-host]');
+  const wall = $('[data-pool]'), picks = $('[data-picks]');
+  const feedback = $('[data-feedback]'), empty = $('[data-empty]'), more = $('[data-poolmore]');
+  const slotNodes = {
+    where: $('[data-slot="where"]'),
+    said: $('[data-slot="said"]'),
+    tags: $('[data-slot="tags"]'),
+  };
+  const data = {hits: [], segments: [], selected: null, segment: null, facets: null, topicId: draft.topicId ?? null};
+  let pending, timer, lastSuccess, cursor, fineActive = false, modal = null;
+  let detailPending = null, detailSeq = 0;
+  let wherePending = null, whereSeq = 0;
+  let worksState = {status: 'idle', items: [], error: ''};
+  let whereByAsset = new Map();
+  let detailCache = new Map();
+  let detailErrorByAsset = new Map();
+  let takenByKey = new Map();
+  let takeNoteByKey = new Map();
+  let assetNoteById = new Map();
+  let takeBusyKeys = new Set();
+  let undoBusyKeys = new Set();
+  let moreLoading = false;
+  let moreFailed = false;
+  let hasScrolled = false;
+  let moreObserver = null;
+  let jobTimer = null;
   const thumbs = new Map();
+
   search.value = draft.query || '';
   fine.value = draft.fine || '';
-  draft.projectId ??= ctx.projectId || '';
+  draft.projectId ??= '';
   draft.filters ??= {};
   draft.recent ??= [];
+
   function projects(items) {
-    const names = new Map(items.map((p,i)=>[p.projectId,p.name || '项目 '+(i+1)]));
-    if (ctx.projectId) names.set(ctx.projectId,ctx.project?.title || '当前项目');
-    if (draft.projectId && !names.has(draft.projectId)) names.set(draft.projectId,'选中的项目');
-    project.replaceChildren(new Option('所有项目',''),...[...names].map(([key,v])=>new Option(v,key)));
+    const names = new Map(items.map((p, i) => [p.projectId, p.name || '项目 ' + (i + 1)]));
+    if (ctx.projectId && !names.has(ctx.projectId)) names.set(ctx.projectId, ctx.project?.title || '当前项目');
+    if (draft.projectId && !names.has(draft.projectId)) names.set(draft.projectId, '选中的项目');
+    project.replaceChildren(new Option('所有项目', ''), ...[...names].map(([key, v]) => new Option(v, key)));
     project.value = draft.projectId;
   }
   projects([]);
-  function emit() { root.dispatchEvent(new CustomEvent('library-change',{detail:data})); }
-  function paintThumb(host,item) {
+
+  function emit() { root.dispatchEvent(new CustomEvent('library-change', {detail: data})); }
+
+  function renderFilterBar(facets) {
+    if (!facets || typeof facets !== 'object') {
+      filterBar.hidden = true;
+      filterBar.replaceChildren();
+      return;
+    }
+    const active = hasFilters(draft.filters);
+    if (Number(facets.total) === 0 && !active) {
+      filterBar.hidden = true;
+      filterBar.replaceChildren();
+      return;
+    }
+    const selectedTags = new Set(Array.isArray(draft.filters.tags) ? draft.filters.tags : []);
+    const tagList = Array.isArray(facets.tags) ? facets.tags : [];
+    const whatTags = tagList.filter(t => t.category !== '能用在哪');
+    const useTags = tagList.filter(t => t.category === '能用在哪');
+    const orients = Array.isArray(facets.orientation) ? facets.orientation : [];
+
+    const pill = (label, count, pressed, attrs) =>
+      `<button class="ty-note" type="button" aria-pressed="${pressed ? 'true' : 'false'}" ${attrs}>${esc(label)}<i>${Number(count) || 0}</i></button>`;
+    const parts = [pill('全部', facets.total, !active, 'data-want="all"')];
+    const quickVisible = [
+      ['inWork', '正在剪的', facets.inWork],
+      ['starred', '收藏', facets.starred],
+      ['unused', '没用过', facets.unused],
+    ].filter(([key, , n]) => Number(n) > 0 || Boolean(draft.filters[key]));
+    if (quickVisible.length) {
+      parts.push('<span class="lib-cut" aria-hidden="true"></span>');
+      for (const [key, label, n] of quickVisible) {
+        parts.push(pill(label, n, Boolean(draft.filters[key]), `data-want="${key}"`));
+      }
+    }
+    if (whatTags.length) {
+      parts.push('<span class="lib-cut" aria-hidden="true"></span>');
+      for (const t of whatTags) {
+        parts.push(pill(t.value, t.count, selectedTags.has(t.value), `data-want-tag="${esc(t.value)}"`));
+      }
+    }
+    if (useTags.length) {
+      parts.push('<span class="lib-cut" aria-hidden="true"></span>');
+      for (const t of useTags) {
+        parts.push(pill(t.value, t.count, selectedTags.has(t.value), `data-want-tag="${esc(t.value)}"`));
+      }
+    }
+    if (orients.length) {
+      parts.push('<span class="lib-cut" aria-hidden="true"></span>');
+      for (const o of orients) {
+        parts.push(pill(o.value, o.count, draft.filters.orientation === o.value, `data-want-orient="${esc(o.value)}"`));
+      }
+    }
+    filterBar.innerHTML = parts.join('');
+    filterBar.hidden = false;
+  }
+
+  async function loadSecondCopy() {
+    try {
+      const resp = await fetch('/api/settings/archive/second-copy', {
+        mode: 'same-origin',
+        credentials: 'same-origin',
+        headers: {Accept: 'application/json'},
+        signal,
+      });
+      if (!resp.ok || signal.aborted) return;
+      const sc = await resp.json().catch(() => null);
+      if (signal.aborted) return;
+      const missing = Number(sc?.missingSecondCopyCount);
+      const hasDisk = Boolean(sc?.primaryExternal) || (Array.isArray(sc?.locations) && sc.locations.length > 0);
+      if (!sc || sc.state !== 'ready' || !sc.counted || !hasDisk || !Number.isFinite(missing) || missing <= 0) {
+        copiesEl.hidden = true;
+        copiesEl.replaceChildren();
+        return;
+      }
+      const text = sc.autoCopy ? `${missing} 个还差一份，插上外接盘就自动存` : `${missing} 个还差一份`;
+      copiesEl.innerHTML = `<i class="lib-dot" aria-hidden="true"></i><span>${esc(text)}</span><button type="button" class="lib-link ty-note" data-copies-detail>详情</button>`;
+      copiesEl.hidden = false;
+    } catch {
+      if (!signal.aborted) {
+        copiesEl.hidden = true;
+        copiesEl.replaceChildren();
+      }
+    }
+  }
+
+  function enrichItem(item) {
+    if (!item) return item;
+    const cached = detailCache.get(JSON.stringify(ref(item)));
+    let merged = cached
+      ? {
+          ...cached,
+          ...item,
+          segments: (Array.isArray(cached.segments) && cached.segments.length ? cached.segments : item.segments),
+          speechRows: cached.speechRows ?? item.speechRows,
+          tagRows: cached.tagRows ?? item.tagRows,
+          original: cached.original ?? item.original,
+          places: cached.places ?? item.places,
+        }
+      : item;
+    if (!merged.frame) {
+      const image = thumbs.get(JSON.stringify(ref(merged)));
+      if (image?.state === 'ready' && /^data:image\/(jpeg|png|webp);base64,/.test(image.src)) {
+        merged = {...merged, thumbSrc: image.src};
+      }
+    }
+    return merged;
+  }
+
+  function isDiskOffline(item) {
+    if (!item) return false;
+    const w = whereByAsset.get(item.assetId);
+    if (w && w.status) return w.status === 'disk_only_offline';
+    return item.places?.pc === false;
+  }
+
+  const assetKey = item => JSON.stringify(ref(item || {}));
+
+  function getActiveNote(cur, seg) {
+    if (!cur) return null;
+    return takeNoteByKey.get(takeKey(cur, seg)) || assetNoteById.get(assetKey(cur)) || null;
+  }
+
+  function getFooterNote(cur, seg) {
+    const activeNote = getActiveNote(cur, seg);
+    if (activeNote?.text) return activeNote.text;
+    if (isDiskOffline(cur)) return '原片在外接盘，插上再取';
+    if (worksState.status === 'error') return worksState.error || '作品列表没读到，稍后再试一次';
+    const video = isVideoItem(cur);
+    if (!video) return '加的是整张照片';
+    if (seg && !seg.需补看 && seg.startMs != null && seg.endMs != null) {
+      return `加的是 ${range(seg)}，${secondsLabel(seg.endMs - seg.startMs)}`;
+    }
+    return cur?.durationMs ? `加的是整条，${clock(cur.durationMs)}` : '加的是整条';
+  }
+
+  function modalFooterConfig() {
+    return {
+      select: worksState.items.length
+        ? {
+            label: '加进哪件作品',
+            value: draft.takeProjectId || worksState.items[0].projectId,
+            options: worksState.items.map(w => ({value: w.projectId, label: w.title || w.projectId})),
+          }
+        : undefined,
+      primaryLabel: '加进去',
+      primaryDisabled: false,
+      note: (cur, seg) => getFooterNote(cur, seg),
+      onPrimary: handleTake,
+    };
+  }
+
+  function syncModalFooter() {
+    if (!modal?.dialog?.isConnected) return;
+    const crf = modal.dialog.querySelector('.crf');
+    if (!crf) return;
+    const cur = modal.item;
+    const seg = modal.segment;
+    const key = takeKey(cur, seg);
+    const aKey = assetKey(cur);
+    const addPart = crf.querySelector('[data-addpart]');
+    const addSelect = crf.querySelector('[data-addto]');
+    const addBtn = crf.querySelector('[data-added]');
+    const addtoRow = crf.querySelector('.addto');
+    if (!addBtn || !addPart || !addtoRow) return;
+
+    let detailErrEl = crf.querySelector('[data-detail-err]');
+    if (!detailErrEl) {
+      detailErrEl = document.createElement('p');
+      detailErrEl.className = 'ty-note lib-detail-err';
+      detailErrEl.dataset.detailErr = '';
+      detailErrEl.hidden = true;
+      crf.prepend(detailErrEl);
+    }
+    if (cur && detailErrorByAsset.has(aKey)) {
+      detailErrEl.hidden = false;
+      detailErrEl.replaceChildren('这份的详细没读到 ');
+      const retryDetail = document.createElement('button');
+      retryDetail.type = 'button';
+      retryDetail.className = 'lib-works-retry';
+      retryDetail.dataset.detailRetry = '';
+      retryDetail.textContent = '再试一次';
+      retryDetail.onclick = () => loadDetail(cur, modal?.segment ?? null);
+      detailErrEl.append(retryDetail);
+    } else {
+      detailErrEl.hidden = true;
+      detailErrEl.replaceChildren();
+    }
+
+    let undoBtn = addtoRow.querySelector('[data-take-undo]');
+    if (!undoBtn) {
+      undoBtn = document.createElement('button');
+      undoBtn.type = 'button';
+      undoBtn.className = 'btn ty-body lib-undo';
+      undoBtn.dataset.takeUndo = '';
+      undoBtn.textContent = '撤回';
+      undoBtn.hidden = true;
+      undoBtn.onclick = () => handleUndo();
+      addtoRow.append(undoBtn);
+    }
+
+    if (worksState.items.length) {
+      const prevVal = addSelect.value || draft.takeProjectId || (ctx.projectId || '');
+      const validPrev = worksState.items.some(w => w.projectId === prevVal)
+        ? prevVal
+        : worksState.items[0].projectId;
+      draft.takeProjectId = validPrev;
+      const sigNow = [...addSelect.options].map(o => `${o.value}:${o.textContent}`).join('|');
+      const sigNext = worksState.items.map(w => `${w.projectId}:${w.title || w.projectId}`).join('|');
+      if (sigNow !== sigNext) {
+        addSelect.replaceChildren(...worksState.items.map(w => new Option(w.title || w.projectId, w.projectId)));
+      }
+      addSelect.value = validPrev;
+      addSelect.hidden = false;
+      addSelect.onchange = () => {
+        draft.takeProjectId = addSelect.value;
+        takeNoteByKey.delete(key);
+        syncModalFooter();
+      };
+    } else {
+      addSelect.hidden = true;
+    }
+
+    const taken = takenByKey.get(key);
+    const offline = isDiskOffline(cur);
+    const isTaking = takeBusyKeys.has(key);
+    const isUndoing = undoBusyKeys.has(key);
+    addBtn.classList.toggle('lib-take-ok', Boolean(taken));
+    if (offline) {
+      addBtn.textContent = '插上外接盘再取';
+      addBtn.disabled = true;
+      undoBtn.hidden = true;
+    } else if (taken) {
+      addBtn.textContent = '加好了';
+      addBtn.disabled = true;
+      undoBtn.hidden = false;
+      undoBtn.disabled = isUndoing;
+    } else if (isTaking) {
+      addBtn.textContent = '正在加…';
+      addBtn.disabled = true;
+      undoBtn.hidden = true;
+    } else {
+      addBtn.textContent = '加进去';
+      addBtn.disabled = worksState.status === 'loading' || (worksState.status === 'error' && !worksState.items.length);
+      undoBtn.hidden = true;
+    }
+
+    const activeNote = getActiveNote(cur, seg);
+    const noteText = getFooterNote(cur, seg);
+    addPart.textContent = noteText;
+    const isErr = activeNote?.tone === 'error' || (!activeNote && worksState.status === 'error') || (!activeNote && offline);
+    const isOk = activeNote?.tone === 'ok' || Boolean(taken && !activeNote);
+    addPart.classList.toggle('lib-addpart-err', isErr);
+    addPart.classList.toggle('lib-addpart-ok', !isErr && isOk);
+    if (worksState.status === 'error' && !worksState.items.length && !offline) {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'lib-works-retry';
+      retry.textContent = '再试一次';
+      retry.onclick = () => { takeNoteByKey.delete(key); loadWorks(true); };
+      addPart.append(' ', retry);
+    }
+  }
+
+  async function loadWorks(force = false) {
+    if (worksState.status === 'loading') return;
+    if (!force && worksState.status === 'ready') return;
+    worksState = {...worksState, status: 'loading', error: ''};
+    syncModalFooter();
+    try {
+      const {data: res} = await run('works.list', {}, {signal});
+      const items = Array.isArray(res?.works) ? res.works : [];
+      worksState = {status: 'ready', items, error: ''};
+      if (items.length && !items.some(w => w.projectId === draft.takeProjectId)) {
+        const preferred = ctx.projectId && items.some(w => w.projectId === ctx.projectId)
+          ? ctx.projectId
+          : items[0].projectId;
+        draft.takeProjectId = preferred;
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      worksState = {
+        status: 'error',
+        items: worksState.items,
+        error: error?.told || '作品列表没读到，稍后再试一次',
+      };
+    }
+    syncModalFooter();
+  }
+
+  async function handleTake(cur, seg, {target}) {
+    const key = takeKey(cur, seg);
+    if (!cur || takeBusyKeys.has(key)) return;
+    if (isDiskOffline(cur)) {
+      takeNoteByKey.set(key, {tone: 'error', text: '原片在外接盘，插上再取'});
+      syncModalFooter();
+      return;
+    }
+    const projectId = target || draft.takeProjectId || modal?.dialog?.querySelector('[data-addto]')?.value;
+    if (!projectId) {
+      takeNoteByKey.set(key, {tone: 'error', text: worksState.error || '先选一件作品再加'});
+      syncModalFooter();
+      return;
+    }
+    takeBusyKeys.add(key);
+    takeNoteByKey.delete(key);
+    syncModalFooter();
+    const itemPayload = {assetId: cur.assetId};
+    if (seg && !seg.需补看 && seg.startMs != null && seg.endMs != null) {
+      itemPayload.ranges = [{startMs: seg.startMs, endMs: seg.endMs}];
+    }
+    try {
+      // Save request intentionally omits page signal so it completes even if user navigates away.
+      const {data: res} = await run('footage.take', {
+        projectId,
+        items: [itemPayload],
+        key: crypto.randomUUID(),
+      });
+      if (!res?.receiptId) throw Object.assign(new Error('invalid'), {told: '没拿到回执，请先核对作品里有没有'});
+      takenByKey.set(key, {receiptId: res.receiptId, projectId, title: res.title || ''});
+      takeNoteByKey.set(key, {tone: 'ok', text: '加好了，原片没动'});
+      refresh({silent: true});
+    } catch (error) {
+      takeNoteByKey.set(key, {tone: 'error', text: error?.told || '没加进去，再试一次'});
+    } finally {
+      takeBusyKeys.delete(key);
+      syncModalFooter();
+    }
+  }
+
+  async function handleUndo() {
+    if (!modal) return;
+    const cur = modal.item;
+    const seg = modal.segment;
+    const key = takeKey(cur, seg);
+    if (undoBusyKeys.has(key)) return;
+    const rec = takenByKey.get(key);
+    if (!rec?.receiptId) return;
+    undoBusyKeys.add(key);
+    takeNoteByKey.delete(key);
+    syncModalFooter();
+    try {
+      // Undo write intentionally omits page signal.
+      await run('footage.take.undo', {receiptId: rec.receiptId, key: crypto.randomUUID()});
+      takenByKey.delete(key);
+      takeNoteByKey.set(key, {tone: 'ok', text: '已撤回，作品里的文件已去掉'});
+      refresh({silent: true});
+    } catch (error) {
+      takeNoteByKey.set(key, {tone: 'error', text: error?.told || '撤回没做成，再试一次'});
+    } finally {
+      undoBusyKeys.delete(key);
+      syncModalFooter();
+    }
+  }
+
+  function applyStarState(cur, starred, favorites) {
+    const k = JSON.stringify(ref(cur));
+    const prev = detailCache.get(k);
+    if (prev) detailCache.set(k, {...prev, starred, ...(Array.isArray(favorites) ? {favorites} : {})});
+    cur.starred = starred;
+    if (Array.isArray(favorites)) cur.favorites = favorites;
+    for (const h of data.hits) {
+      if (same(h, cur)) {
+        h.starred = starred;
+        if (Array.isArray(favorites)) h.favorites = favorites;
+      }
+    }
+  }
+
+  async function loadDetail(item, preferredSegment = null) {
+    if (!item?.assetId || !modal) return;
+    detailPending?.abort();
+    const controller = new AbortController();
+    detailPending = controller;
+    const seq = ++detailSeq;
+    const aKey = assetKey(item);
+    const reqSignal = AbortSignal.any([signal, controller.signal]);
+    try {
+      const {data: res} = await run('assets.show', ref(item), {signal: reqSignal});
+      if (reqSignal.aborted || seq !== detailSeq || !modal || !same(data.selected, item)) return;
+      if (res?.asset && same(res.asset, item)) {
+        detailErrorByAsset.delete(aKey);
+        const merged = {
+          ...item,
+          ...res.asset,
+          places: res.asset.places ?? item.places,
+          segments: Array.isArray(res.asset.segments) && res.asset.segments.length
+            ? res.asset.segments
+            : (Array.isArray(item.segments) && item.segments.length ? item.segments : (Array.isArray(res.segments) ? res.segments : [])),
+        };
+        detailCache.set(aKey, merged);
+        modal.update({item: enrichItem(merged)});
+        data.segment = modal.segment;
+        syncModalFooter();
+      } else {
+        detailErrorByAsset.set(aKey, true);
+        syncModalFooter();
+      }
+    } catch {
+      if (reqSignal.aborted || seq !== detailSeq || !modal || !same(data.selected, item)) return;
+      detailErrorByAsset.set(aKey, true);
+      syncModalFooter();
+    } finally {
+      if (detailPending === controller) detailPending = null;
+    }
+  }
+
+  async function loadWhere(item) {
+    if (!item?.assetId || !modal) return;
+    wherePending?.abort();
+    const controller = new AbortController();
+    wherePending = controller;
+    const seq = ++whereSeq;
+    const reqSignal = AbortSignal.any([signal, controller.signal]);
+    try {
+      const resp = await fetch(`/api/settings/archive/where?assetId=${encodeURIComponent(item.assetId)}`, {
+        mode: 'same-origin',
+        credentials: 'same-origin',
+        headers: {Accept: 'application/json'},
+        signal: reqSignal,
+      });
+      if (!resp.ok || reqSignal.aborted || seq !== whereSeq || !modal || !same(data.selected, item)) return;
+      const w = await resp.json().catch(() => null);
+      if (!w || reqSignal.aborted || seq !== whereSeq || !modal || !same(data.selected, item)) return;
+      whereByAsset.set(item.assetId, w);
+      syncModalFooter();
+    } catch {
+      // Ignore; item.places fallback still works.
+    } finally {
+      if (wherePending === controller) wherePending = null;
+    }
+  }
+
+  async function waitDeskJob(jobId, onDone) {
+    clearTimeout(jobTimer);
+    const poll = async () => {
+      if (signal.aborted) return;
+      try {
+        const res = await ctx.showJob?.(jobId);
+        const info = res?.data ?? res;
+        const state = info?.state || info?.stepReceipt?.state;
+        if (state === 'done') {
+          await onDone?.(info);
+          return;
+        }
+        if (state === 'failed' || state === 'stopped') {
+          if (data.selected) {
+            assetNoteById.set(assetKey(data.selected), {tone: 'error', text: state === 'stopped' ? '已经停下了，看过的留着' : '没看成，先没动原来的'});
+          }
+          syncModalFooter();
+          return;
+        }
+        jobTimer = setTimeout(poll, 800);
+      } catch {
+        jobTimer = setTimeout(poll, 1200);
+      }
+    };
+    jobTimer = setTimeout(poll, 500);
+  }
+
+  async function requestLook(refs, onWritten) {
+    if (!Array.isArray(refs) || !refs.length) return;
+    const clean = refs.map(ref).filter(r => r.assetId && Number.isInteger(r.version));
+    if (!clean.length) return;
+    const targetKeys = clean.map(assetKey);
+    try {
+      const {data: res} = await run('assets.look', {items: clean, key: crypto.randomUUID()});
+      const jobId = res?.jobId || res?.receipt?.jobId;
+      if (jobId && ctx.showJob) {
+        for (const k of targetKeys) {
+          assetNoteById.set(k, {tone: 'ok', text: '正在逐段看一遍，看完自动更新'});
+        }
+        syncModalFooter();
+        await waitDeskJob(jobId, async () => {
+          detailCache.clear();
+          await onWritten?.();
+          if (modal && data.selected) await loadDetail(data.selected);
+          refresh({silent: true});
+        });
+        return;
+      }
+      detailCache.clear();
+      await onWritten?.();
+      if (modal && data.selected) await loadDetail(data.selected);
+      refresh({silent: true});
+    } catch (error) {
+      if (error?.code === 'cancelled') return;
+      if (modal) {
+        for (const k of targetKeys) {
+          assetNoteById.set(k, {tone: 'error', text: error?.told || '这次没看成，再试一次'});
+        }
+        syncModalFooter();
+      } else {
+        feedback.innerHTML = stateBlock('error', {title: error?.told || '这次没看成，再试一次'});
+      }
+    }
+  }
+
+  function paintThumb(host, item) {
     const target = host.querySelector('[data-thumb]');
+    if (!target) return;
+    if (item.frame) {
+      const img = new Image();
+      img.alt = '';
+      img.loading = 'lazy';
+      img.onerror = () => {
+        const err = document.createElement('span');
+        err.dataset.thumb = '';
+        err.textContent = '这张读不出来';
+        img.replaceWith(err);
+      };
+      img.src = frameUrlFor(item.frame, 320);
+      target.replaceWith(img);
+      return;
+    }
     const image = thumbs.get(JSON.stringify(ref(item)));
-    if (!target || !image) return;
+    if (!image) return;
     if (image.state !== 'ready' || !/^data:image\/(jpeg|png|webp);base64,/.test(image.src)) {
-      target.textContent = image.state==='missing'?'还没有小图':'小图没读到';
+      target.textContent = image.state === 'missing' ? '还没有小图' : '这张读不出来';
       return;
     }
     const img = new Image();
     img.alt = '';
-    img.onerror = () => { target.textContent = '小图没读到'; };
+    img.onerror = () => { target.textContent = '这张读不出来'; };
     img.src = image.src;
     target.replaceWith(img);
   }
+
   async function loadThumbs(items) {
-    const refs = items.filter(h=>h.hasThumbnail && !thumbs.has(JSON.stringify(ref(h)))).map(ref);
+    const refs = items.filter(h => !h.frame && h.hasThumbnail && !thumbs.has(JSON.stringify(ref(h)))).map(ref);
     if (!refs.length) return;
     try {
-      const {data:result} = await run('assets.thumbnail',{assetVersions:refs});
-      for (const img of result.images) thumbs.set(JSON.stringify(ref(img)),img);
+      const {data: result} = await run('assets.thumbnail', {assetVersions: refs});
+      for (const img of result.images) thumbs.set(JSON.stringify(ref(img)), img);
     } catch {
       if (signal.aborted) return;
-      for (const key of refs) thumbs.set(JSON.stringify(key),{state:'unreadable'});
+      for (const key of refs) thumbs.set(JSON.stringify(key), {state: 'unreadable'});
     }
-    wall.querySelectorAll('[data-asset]').forEach((el,i)=>paintThumb(el,data.hits[i]));
-    if (data.selected) paintThumb(side,data.selected);
+    wall.querySelectorAll('[data-asset]').forEach((el, i) => paintThumb(el, data.hits[i]));
+    if (modal && data.selected) modal.update({item: enrichItem(data.selected)});
   }
-  function placeSide() {
-    dialog.close();
-    if (narrow.matches) dialog.append(side);
-    else $('.lib-body').append(side);
+
+  function syncPressed() {
+    wall.querySelectorAll('[data-asset]').forEach((el, i) =>
+      el.setAttribute('aria-pressed', String(same(data.hits[i], data.selected))));
+    picks.querySelectorAll('[data-pick]').forEach((el, i) =>
+      el.setAttribute('aria-pressed', String(data.segments[i] === data.segment)));
   }
-  placeSide();
-  narrow.addEventListener('change',placeSide,{signal});
-  function select(item,segment=null,open=true) {
+
+  function openModal(item, segment = null) {
+    const enriched = enrichItem(item);
+    const enrichedHits = data.hits.map(enrichItem);
+    const index = enrichedHits.findIndex(h => same(h, item));
+    if (modal) {
+      modal.update({item: enriched, items: enrichedHits, index, segment, slots: slotNodes});
+      syncModalFooter();
+      loadWorks();
+      loadDetail(item, segment);
+      loadWhere(item);
+      return;
+    }
+    modal = openClipView({
+      item: enriched,
+      items: enrichedHits,
+      index,
+      segment,
+      slots: slotNodes,
+      ariaLabel: '看一个素材',
+      hideProject: true,
+      defaultToFirstSegment: true,
+      showUnusedUsedRow: true,
+      segments: cur => Array.isArray(cur?.segments) ? cur.segments : [],
+      frameUrl: cur => cur?.frame || cur?.thumbSrc || '',
+      clipUrl: cur => cur?.clipUrl || '',
+      star: {
+        isPressed: cur => Boolean(cur?.starred),
+        labelOff: '收藏',
+        labelOn: '已收藏',
+        async onToggle(cur, btn, syncStar) {
+          if (btn.disabled) return;
+          btn.disabled = true;
+          const aKey = assetKey(cur);
+          const nextAction = cur.starred ? 'unstar' : 'star';
+          try {
+            const {data: res} = await run('assets.add', {
+              assetId: cur.assetId,
+              version: cur.version,
+              action: nextAction,
+              key: crypto.randomUUID(),
+            });
+            applyStarState(cur, Boolean(res?.starred), res?.favorites);
+            syncStar();
+            assetNoteById.set(aKey, {tone: 'ok', text: res?.starred ? '已收藏，下次排在前面' : '已取消收藏'});
+            syncModalFooter();
+            refresh({silent: true});
+          } catch (error) {
+            if (error?.code !== 'cancelled') {
+              assetNoteById.set(aKey, {tone: 'error', text: error?.told || '收藏没存成，再试一次'});
+              syncModalFooter();
+            }
+          } finally {
+            btn.disabled = false;
+          }
+        },
+      },
+      footer: modalFooterConfig(),
+      onLookOne(cur) {
+        requestLook([ref(cur)], async () => {
+          await loadDetail(cur);
+        });
+      },
+      onNavigate(next) {
+        data.selected = data.hits.find(h => same(h, next)) || next;
+        data.segment = null;
+        syncPressed();
+        emit();
+        syncModalFooter();
+        loadDetail(data.selected);
+        loadWhere(data.selected);
+      },
+      onSelectSegment(seg) {
+        data.segment = seg;
+        syncPressed();
+        emit();
+        syncModalFooter();
+      },
+      onOriginal(cur) {
+        if (cur?.original) inspect(cur.original);
+      },
+      onNeighbor(adj) {
+        inspect(adj);
+      },
+      onClose() {
+        detailPending?.abort();
+        wherePending?.abort();
+        data.selected = null;
+        data.segment = null;
+        modal = null;
+        syncPressed();
+        emit();
+      },
+    });
+    syncModalFooter();
+    loadWorks();
+    loadDetail(item, segment);
+    loadWhere(item);
+  }
+
+  function select(item, segment = null, open = true) {
     data.selected = item;
     data.segment = segment;
-    wall.querySelectorAll('[data-asset]').forEach((el,i)=>el.setAttribute('aria-pressed',same(data.hits[i],item)));
-    picks.querySelectorAll('[data-pick]').forEach((el,i)=>el.setAttribute('aria-pressed',data.segments[i]===segment));
-    side.hidden = !item;
-    if (item) {
-      detail(side,item,segment);
-      paintThumb(side,item);
-      if (open && narrow.matches && !dialog.open) dialog.showModal();
-    } else dialog.close();
+    syncPressed();
+    if (item && open) {
+      openModal(item, segment);
+    } else if (!item && modal) {
+      modal.close();
+    }
     emit();
   }
-  function list(result,append) {
+
+  function renderMore() {
+    if (!cursor) {
+      more.hidden = true;
+      more.replaceChildren();
+      return;
+    }
+    more.hidden = false;
+    if (moreFailed) {
+      more.innerHTML = '<button type="button" class="lib-more-retry ty-note" data-more-retry>没读到后面的，再试一次</button>';
+      return;
+    }
+    if (moreLoading) {
+      more.textContent = '正在读后面的…';
+      return;
+    }
+    more.textContent = `先放 ${data.hits.length} 个，往下滚接着看`;
+  }
+
+  function list(result, append, silent = false) {
     if (!Array.isArray(result?.hits) || !Array.isArray(result.projects) ||
-        result.hits.some(h=>!h?.assetId || !Number.isInteger(h.version) || !Array.isArray(h.tags))) throw Error();
+        result.hits.some(h => !h?.assetId || !Number.isInteger(h.version) || !Array.isArray(h.tags))) throw Error();
+    const prevCursor = cursor;
     data.hits = append ? data.hits.concat(result.hits) : result.hits;
     data.revision = result.revision;
-    data.segments = [];
-    fineActive = false;
-    cursor = result.cursor;
-    more.hidden = !cursor;
-    picks.replaceChildren();
+    data.facets = result.facets ?? null;
+    if (!silent) {
+      data.segments = [];
+      fineActive = false;
+      picks.replaceChildren();
+      if (!append) ctx.library.clearFine?.();
+    }
+    moreLoading = false;
+    moreFailed = false;
+    cursor = append && (!result.hits.length || result.cursor === prevCursor) ? null : result.cursor;
+    renderMore();
     projects(result.projects);
+    renderFilterBar(result.facets);
+    const otherFilter = [draft.query,
+      draft.filters.place, draft.filters.orientation, draft.filters.capturedAt,
+      ...(draft.filters.tags || []), draft.filters.inWork && '正在剪的',
+      draft.filters.starred && '收藏', draft.filters.unused && '没用过'].filter(Boolean).join(' ');
     const filter = [draft.query, draft.projectId && project.selectedOptions[0].text,
       draft.filters.place, draft.filters.orientation, draft.filters.capturedAt,
-      ...(draft.filters.tags || []),draft.filters.starred && '收藏',draft.filters.unused && '没用过'].filter(Boolean).join(' ');
-    $('[data-count]').textContent = filter?'找到 '+result.total+' 个':'一共 '+result.total+' 个原片，都归档在一处';
-    empty.innerHTML = data.hits.length ? '' : filter?stateBlock('filtered',{filter}):
-      stateBlock('empty',{title:'还没有归档的素材',detail:'新拍的先放进整理台，归档好了就能在这里找',label:'去整理台'});
-    $('.lib-fine p').textContent = data.hits.length>50 && !draft.projectId ?
-      '细找只看前 50 个，缩小范围能找得更准' : '特别好的在前，再看收藏';
-    if (draft.query && data.hits.length) draft.recent = [draft.query,...draft.recent.filter(q=>q!==draft.query)].slice(0,3);
-    $('.lib-recent').innerHTML = draft.recent.length?'最近找过'+draft.recent.map((q,i)=>
-      `<button type="button" data-recent="${i}">${esc(q)}</button>`).join(''):'';
-    if (!append) thumbs.clear();
-    wall.innerHTML = data.hits.map(card).join('');
-    wall.querySelectorAll('[data-asset]').forEach((el,i)=>paintThumb(el,data.hits[i]));
-    select(append?data.selected:data.hits[0] || null,null,false);
+      ...(draft.filters.tags || []), draft.filters.inWork && '正在剪的',
+      draft.filters.starred && '收藏', draft.filters.unused && '没用过'].filter(Boolean).join(' ');
+    const isSearching = Boolean(filter);
+    if (result.libraryTotal != null) data.libraryTotal = result.libraryTotal;
+    else if (!draft.projectId && result.facets?.total != null) data.libraryTotal = result.facets.total;
+    const totalAll = result.libraryTotal ?? (draft.projectId ? data.libraryTotal : null) ?? result.facets?.total ?? result.total;
+    $('[data-count]').textContent = '一共 ' + totalAll + ' 个原片，都归档在一处';
+    poolHead.hidden = data.hits.length === 0;
+    fineForm.hidden = !isSearching || data.hits.length === 0;
+    poolNote.textContent = isSearching ? '找到 ' + result.total + ' 个' : '特别好的在前，再按拍摄时间从近到远';
+    const emptyProjectOnly = Boolean(draft.projectId && !otherFilter);
+    empty.innerHTML = data.hits.length ? ''
+      : emptyProjectOnly ? stateBlock('empty', {title: '这个项目里还没有素材', action: 'allProjects', label: '看所有项目'})
+      : filter ? stateBlock('filtered', {filter})
+      : stateBlock('empty', {title: '还没有归档的素材', detail: '新拍的先放进整理台，归档好了就能在这里找', label: '去整理台'});
+    if (draft.query && data.hits.length) draft.recent = [draft.query, ...draft.recent.filter(q => q !== draft.query)].slice(0, 3);
+    $('.lib-recent').innerHTML = draft.recent.length ? '<span>最近找过</span>' + draft.recent.map((q, i) =>
+      `<button type="button" data-recent="${i}">${esc(q)}</button>`).join('') : '';
+    if (!append && !silent) thumbs.clear();
+    wall.innerHTML = data.hits.map((item, idx) => card(item, idx, draft.query)).join('');
+    wall.querySelectorAll('[data-asset]').forEach((el, i) => paintThumb(el, data.hits[i]));
+    if (silent && modal && data.selected) {
+      syncPressed();
+    } else {
+      select(append ? data.selected : null, null, false);
+    }
     loadThumbs(result.hits);
   }
+
   function showPicks(result) {
-    if (!Array.isArray(result?.segments) || result.segments.some(s=>!s?.assetId || typeof s.reason!=='string' ||
-        (s.需补看 ? s.startMs!==null || s.endMs!==null : !(s.endMs>s.startMs && s.startMs>=0)))) throw Error();
+    if (!Array.isArray(result?.segments) || result.segments.some(s => !s?.assetId || typeof s.reason !== 'string' ||
+        (s.需补看 ? s.startMs !== null || s.endMs !== null : !(s.endMs > s.startMs && s.startMs >= 0)))) throw Error();
     data.segments = result.segments;
     fineActive = true;
     const review = result.reviewCount && ctx.library.requestReview ?
       '<button type="button" class="btn" data-review>先看一遍</button>' : '';
-    const note = result.reviewCount?`<p class="lib-warning">有 ${Number(result.reviewCount)} 段要先看一遍，约 ${Number(result.estimateCny)} 元</p>${review}`:'';
-    picks.innerHTML = note + (data.segments.length?data.segments.map((s,i)=>
+    const note = result.reviewCount ? `<p class="lib-warning">有 ${Number(result.reviewCount)} 段要先看一遍，用 Codex 额度</p>${review}` : '';
+    picks.innerHTML = note + (data.segments.length ? data.segments.map((s, i) =>
       `<button type="button" data-pick="${i}" aria-pressed="false"><strong class="ty-row-title">${esc(s.title)} · ${range(s)}</strong>
-      <span class="ty-note">${esc(s.reason)}</span></button>`).join(''):'<p>这几个里没有合适的一段，换个说法再试试</p>');
+      <span class="ty-note">${esc(s.reason)}</span></button>`).join('') : '<p>这几个里没有合适的一段，换个说法再试试</p>');
     emit();
   }
-  async function read(op,args,paint) {
-    pending?.abort();
+
+  async function read(op, args, paint, {silent = false, append = false} = {}) {
+    if (!silent && !append) pending?.abort();
     const controller = new AbortController();
-    pending = controller;
-    const request = AbortSignal.any([signal,controller.signal]);
+    if (!silent) pending = controller;
+    const request = AbortSignal.any([signal, controller.signal]);
     if (request.aborted) return;
-    feedback.replaceChildren();
+    if (append) {
+      moreLoading = true;
+      moreFailed = false;
+      renderMore();
+    } else if (!silent) {
+      feedback.replaceChildren();
+    }
     const start = performance.now();
     const loading = () => {
-      feedback.innerHTML = stateBlock('loading',{seconds:Math.floor((performance.now()-start)/1000),stoppable:true});
+      if (silent || append) return;
+      feedback.innerHTML = stateBlock('loading', {seconds: Math.floor((performance.now() - start) / 1000), stoppable: true});
     };
-    const delay = setTimeout(loading,300);
-    const interval = setInterval(()=>{if(performance.now()-start>=4000) loading();},1000);
-    function stop() { clearTimeout(delay); clearInterval(interval); }
-    request.addEventListener('abort',stop,{once:true});
+    const delay = silent || append ? null : setTimeout(loading, 300);
+    const interval = silent || append ? null : setInterval(() => { if (performance.now() - start >= 4000) loading(); }, 1000);
+    function stop() { if (delay) clearTimeout(delay); if (interval) clearInterval(interval); }
+    request.addEventListener('abort', stop, {once: true});
     try {
-      const {data:result} = await run(op,args,{signal:request});
+      const {data: result} = await run(op, args, {signal: request});
       if (request.aborted) return;
-      feedback.replaceChildren();
+      if (!silent && !append) feedback.replaceChildren();
       paint(result);
-      lastSuccess = new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+      lastSuccess = new Date().toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
     } catch (error) {
-      if (request.aborted) return;
+      if (request.aborted || silent) return;
+      if (append) {
+        moreLoading = false;
+        moreFailed = true;
+        renderMore();
+        return;
+      }
       if (error.state === 'expired') {
         ctx.onFailure?.(error);
         return;
       }
-      const state = ['denied','offline'].includes(error.state)?error.state:'error';
+      const state = ['denied', 'offline'].includes(error.state) ? error.state : 'error';
       const options = {lastSuccess};
-      if (state==='denied') Object.assign(options,{title:'素材库所在的文件夹不让读',detail:'请在系统设置里允许制作台访问文件和文件夹'});
-      if (state==='error' && op==='assets.segments') options.title='细找没做成，搜出来的素材照样能看';
-      feedback.innerHTML = stateBlock(state,options);
+      if (state === 'denied') Object.assign(options, {title: '素材库所在的文件夹不让读', detail: '请在系统设置里允许制作台访问文件和文件夹'});
+      if (state === 'error' && op === 'assets.segments') options.title = '细找没做成，搜出来的素材照样能看';
+      feedback.innerHTML = stateBlock(state, options);
       const retry = feedback.querySelector('[data-state-action=retry]');
-      if (retry) retry.onclick = ()=>read(op,args,paint);
+      if (retry) retry.onclick = () => read(op, args, paint);
     } finally {
       stop();
-      request.removeEventListener('abort',stop);
-      if (pending===controller) pending=null;
+      request.removeEventListener('abort', stop);
+      if (pending === controller) pending = null;
     }
   }
-  function refresh(append=false) {
+
+  function refresh(opts = false) {
+    const append = typeof opts === 'boolean' ? opts : Boolean(opts?.append);
+    const silent = typeof opts === 'object' && Boolean(opts?.silent);
+    if (append && (!cursor || moreLoading)) return;
     clearTimeout(timer);
     timer = null;
     draft.query = search.value.trim();
     draft.projectId = project.value;
-    return read('assets.list',{query:draft.query,projectId:draft.projectId || undefined,filters:draft.filters,
-      limit:50,cursor:append?cursor:undefined},result=>list(result,append));
+    if (!append && !silent) {
+      moreLoading = false;
+      moreFailed = false;
+      hasScrolled = false;
+    }
+    return read('assets.list', {
+      query: draft.query, projectId: draft.projectId || undefined, filters: draft.filters,
+      limit: 50, cursor: append ? cursor : undefined,
+    }, result => list(result, append, silent), {silent, append});
   }
+
   function refine() {
     clearTimeout(timer);
     draft.fine = fine.value;
-    const direct = draft.projectId && !draft.query && !Object.keys(draft.filters).length;
-    const args = {query:fine.value,projectId:draft.projectId || undefined,filters:draft.filters};
-    if (!direct) args.assetVersions = data.hits.slice(0,50).map(ref);
-    return read('assets.segments',args,showPicks);
+    const direct = draft.projectId && !draft.query && !hasFilters(draft.filters);
+    const args = {query: fine.value, projectId: draft.projectId || undefined, filters: draft.filters};
+    if (!direct) args.assetVersions = data.hits.slice(0, 50).map(ref);
+    return read('assets.segments', args, showPicks);
   }
-  function inspect(item,segment=null) {
-    const match = data.hits.find(h=>same(h,item));
-    if (match) return select(match,segment);
-    return read('assets.show',ref(item),result=>{
-      select(result.asset,segment);
-      loadThumbs([result.asset]);
+
+  function inspect(item, segment = null) {
+    const match = data.hits.find(h => same(h, item));
+    if (match) return select(match, segment, true);
+    return read('assets.show', ref(item), result => {
+      const asset = result.asset;
+      if (asset) detailCache.set(JSON.stringify(ref(asset)), asset);
+      select(asset, segment, true);
+      loadThumbs([asset]);
     });
   }
-  // Slots share this object via H01. F12 installs requestReview(refs, onWritten)
-  // to obtain approval and only calls onWritten after the new text is persisted.
-  ctx.library = {data,refresh,refine,showPicks,select,
-    filter(filters){draft.filters=filters;return refresh();},
-    reviewed(){return fineActive?refine():refresh();}};
-  $('.findbar').onsubmit = e=>{e.preventDefault();refresh();};
-  $('.lib-fine').onsubmit = async e=>{
+
+  function toggleFilter(button) {
+    const next = {...draft.filters};
+    if (Array.isArray(next.tags)) next.tags = [...next.tags];
+    const d = button.dataset;
+    if (d.want === 'all') {
+      draft.filters = {};
+      refresh();
+      return;
+    }
+    if (d.want === 'inWork' || d.want === 'starred' || d.want === 'unused') {
+      if (next[d.want]) delete next[d.want];
+      else next[d.want] = true;
+    } else if ('wantTag' in d) {
+      const tag = d.wantTag;
+      const listNow = Array.isArray(next.tags) ? next.tags : [];
+      if (listNow.includes(tag)) {
+        const rest = listNow.filter(t => t !== tag);
+        if (rest.length) next.tags = rest;
+        else delete next.tags;
+      } else {
+        next.tags = [...listNow, tag];
+      }
+    } else if ('wantOrient' in d) {
+      if (next.orientation === d.wantOrient) delete next.orientation;
+      else next.orientation = d.wantOrient;
+    }
+    draft.filters = next;
+    refresh();
+  }
+
+  // Slots share this object via H01. library-segments overrides refine/clearFine,
+  // library-topics reads topicId and topicBoxHost.
+  ctx.library = {
+    data,
+    refresh,
+    refine,
+    showPicks,
+    select,
+    inspect,
+    requestReview: requestLook,
+    topicId: draft.topicId ?? null,
+    topicBoxHost,
+    clearFine: null,
+    setFineActive(active) { fineActive = Boolean(active); },
+    filter(filters) { draft.filters = filters; return refresh(); },
+    reviewed() { return fineActive ? ctx.library.refine() : refresh(); },
+  };
+  $('.lib-findbar').onsubmit = e => { e.preventDefault(); refresh(); };
+  fineForm.onsubmit = async e => {
     e.preventDefault();
-    if (timer || pending) {
+    if (timer || pending || search.value.trim() !== draft.query) {
       await refresh();
       if (feedback.childElementCount) return;
     }
-    if (!signal.aborted) refine();
+    if (!signal.aborted) ctx.library.refine();
   };
-  search.oninput = e=>{
+  search.oninput = e => {
     pending?.abort();
     feedback.replaceChildren();
-    more.hidden=true;
-    draft.query=search.value;
+    more.hidden = true;
+    draft.query = search.value;
     clearTimeout(timer);
-    if (!e.isComposing) timer=setTimeout(()=>refresh(),350);
+    if (!e.isComposing) timer = setTimeout(() => refresh(), 350);
   };
-  fine.oninput = ()=>{draft.fine=fine.value;};
-  project.onchange = ()=>refresh();
-  more.onclick = ()=>refresh(true);
-  $('[data-add]').onclick = ()=>ctx.go('inbox');
-  root.addEventListener('click',e=>{
-    const button=e.target.closest('button');
-    if (!button || button.closest('[data-slot]')) return;
-    const d=button.dataset;
-    if ('review' in d && ctx.library.requestReview) {
-      const unseen = data.segments.filter(s=>s.需补看).map(ref);
-      ctx.library.requestReview(unseen,ctx.library.reviewed);
+  fine.oninput = () => { draft.fine = fine.value; };
+  project.onchange = () => refresh();
+  $('[data-add]').onclick = () => ctx.go('inbox');
+  const maybeLoadMore = () => {
+    if (!hasScrolled || !cursor || moreLoading || moreFailed || pending || more.hidden) return;
+    const rect = more.getBoundingClientRect();
+    if (rect.top <= window.innerHeight + 120) refresh(true);
+  };
+  window.addEventListener('scroll', () => {
+    if (window.scrollY > 0) {
+      hasScrolled = true;
+      maybeLoadMore();
     }
-    if ('asset' in d) select(data.hits[d.asset]);
-    if ('pick' in d) {const segment=data.segments[d.pick];inspect(segment,segment);}
-    if ('neighbor' in d) inspect(data.selected.adjacent[d.neighbor]);
-    if ('original' in d) inspect(data.selected.original);
-    if ('close' in d) dialog.close();
-    if ('recent' in d) {search.value=draft.recent[d.recent];refresh();}
-    if (d.stateAction==='clear') {search.value='';project.value='';draft.filters={};refresh();}
-    if (d.stateAction==='continue') ctx.go('inbox');
-    if (d.stateAction==='settings') ctx.go('settings');
-    if (d.stateAction==='stop') {pending?.abort();pending=null;feedback.replaceChildren();}
-  },{signal});
+  }, {passive: true, signal});
+  window.addEventListener('wheel', e => {
+    if (e.deltaY > 0) {
+      hasScrolled = true;
+      maybeLoadMore();
+    }
+  }, {passive: true, signal});
+  if (typeof IntersectionObserver !== 'undefined') {
+    moreObserver = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting)) maybeLoadMore();
+    }, {rootMargin: '0px 0px 120px 0px'});
+    moreObserver.observe(more);
+  }
+  root.addEventListener('click', e => {
+    const button = e.target.closest('button');
+    if (!button || button.closest('[data-slot]')) return;
+    const d = button.dataset;
+    if ('moreRetry' in d) { refresh(true); return; }
+    if ('copiesDetail' in d) { ctx.go('settings'); return; }
+    if ('want' in d || 'wantTag' in d || 'wantOrient' in d) { toggleFilter(button); return; }
+    if ('review' in d && ctx.library.requestReview) {
+      const unseen = data.segments.filter(s => s.需补看).map(ref);
+      ctx.library.requestReview(unseen, ctx.library.reviewed);
+      return;
+    }
+    if ('asset' in d) select(data.hits[d.asset], null, true);
+    if ('pick' in d) { const segment = data.segments[d.pick]; inspect(segment, segment); }
+    if ('recent' in d) { search.value = draft.recent[d.recent]; refresh(); }
+    if (d.stateAction === 'allProjects') { project.value = ''; draft.projectId = ''; refresh(); }
+    if (d.stateAction === 'clear') { search.value = ''; project.value = ''; draft.filters = {}; refresh(); }
+    if (d.stateAction === 'continue') ctx.go('inbox');
+    if (d.stateAction === 'settings') ctx.go('settings');
+    if (d.stateAction === 'stop') { pending?.abort(); pending = null; feedback.replaceChildren(); }
+  }, {signal});
+
   refresh();
-  return {data,dispose(){
-    clearTimeout(timer);
-    pending?.abort();
-    dialog.close();
-    document.adoptedStyleSheets=document.adoptedStyleSheets.filter(s=>s!==styles);
-  }};
+  loadSecondCopy();
+  return {
+    data,
+    dispose() {
+      clearTimeout(timer);
+      clearTimeout(jobTimer);
+      moreObserver?.disconnect();
+      moreObserver = null;
+      pending?.abort();
+      detailPending?.abort();
+      wherePending?.abort();
+      modal?.dispose();
+      modal = null;
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== styles);
+    },
+  };
 }

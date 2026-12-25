@@ -19,7 +19,9 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from scripts.atomic_write import atomic_write_stream, write_json_atomic
+from scripts.media import file_sha256
 from studio.roughcut.constants import (
+    FILM_CHECK_TITLES,
     FILM_COPY_CHUNK_BYTES,
     FILM_FILENAME,
     FILM_LEDGER_FILENAME,
@@ -31,6 +33,7 @@ from studio.roughcut.constants import (
     FILM_STATE_CHECKING,
     FILM_STATE_FAILED,
     FILM_STATE_PENDING,
+    FILM_STATE_READY,
     FILM_VERSIONS_DIRNAME,
 )
 from studio.roughcut.film_checks import run_film_checks
@@ -53,14 +56,6 @@ class FilmStoreError(ValueError):
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(FILM_COPY_CHUNK_BYTES):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _thread_lock_for(path: Path) -> threading.RLock:
@@ -141,11 +136,12 @@ def _read_ledger(project_dir: Path, project_id: str) -> dict[str, Any]:
             "schema": "studio.films.v1",
             "projectId": project_id,
             "currentVersionId": None,
+            "finalVersionId": None,
             "lastUpdatedAt": None,
             "versions": [],
         }
     except PermissionError as exc:
-        raise FilmStoreError(403, "denied", "成片目录不让读，请检查文件夹权限") from exc
+        raise FilmStoreError(403, "folder_denied", "成片目录不让读，请检查文件夹权限") from exc
     except OSError as exc:
         raise FilmStoreError(503, "films_unreadable", "成片没读到，文件还在作品里") from exc
     try:
@@ -173,6 +169,9 @@ def _write_ledger(project_dir: Path, ledger: Mapping[str, Any]) -> None:
 def _public_version(record: Mapping[str, Any]) -> dict[str, Any]:
     out = copy.deepcopy(dict(record))
     out.pop("storedPath", None)
+    shot_starts = out.get("shotStarts")
+    if not (isinstance(shot_starts, list) and len(shot_starts) > 0):
+        out.pop("shotStarts", None)
     return out
 
 
@@ -257,7 +256,7 @@ def receive_film(
     except FileNotFoundError as exc:
         raise FilmStoreError(422, "film_invalid", "没找到要收的成片文件") from exc
     except PermissionError as exc:
-        raise FilmStoreError(403, "denied", "成片文件不让读，请检查文件夹权限") from exc
+        raise FilmStoreError(403, "folder_denied", "成片文件不让读，请检查文件夹权限") from exc
     except OSError as exc:
         raise FilmStoreError(422, "film_invalid", "成片文件读不到，请重新放进来") from exc
     if not src.is_file():
@@ -265,7 +264,7 @@ def receive_film(
     size = src.stat().st_size
     if size <= 0 or size > FILM_MAX_BYTES:
         raise FilmStoreError(422, "film_invalid", "成片文件大小不对，请重新导出")
-    actual_sha = _file_sha256(src)
+    actual_sha = file_sha256(src)
     if actual_sha != expected_sha:
         raise FilmStoreError(422, "film_invalid", "成片文件和指纹对不上，请重新放进来")
 
@@ -372,9 +371,25 @@ def receive_film(
             target_record["errorCodes"] = list(checked.get("errorCodes", []))
             target_record["checkSummary"] = dict(checked.get("summary", {}))
             meta = checked.get("meta") or {}
-            for field in ("durationSeconds", "width", "height", "fps", "frameCount"):
+            for field in (
+                "durationSeconds",
+                "width",
+                "height",
+                "fps",
+                "frameCount",
+                "colorTransfer",
+                "colorPrimaries",
+                "colorSpace",
+                "pixFmt",
+                "hdr",
+            ):
                 if meta.get(field) is not None:
                     target_record[field] = meta[field]
+            shot_starts = checked.get("shotStarts")
+            if isinstance(shot_starts, list) and len(shot_starts) > 0:
+                target_record["shotStarts"] = list(shot_starts)
+            elif plan is not None or resolved_plan_ref is not None:
+                target_record.pop("shotStarts", None)
             history = list(target_record.get("checkHistory", []))
             history.append({
                 "checkedAt": _now_iso(),
@@ -415,8 +430,82 @@ def list_films(base_dir: Path, *, project_id: str) -> dict[str, Any]:
         return {
             "projectId": project_id,
             "currentVersionId": ledger.get("currentVersionId"),
+            "finalVersionId": ledger.get("finalVersionId"),
             "lastUpdatedAt": ledger.get("lastUpdatedAt"),
             "versions": versions,
+        }
+
+
+def film_media_map(base_dir: Path, *, project_id: str) -> dict[str, bool]:
+    """Return {versionId: has_video} without exposing local paths.
+
+    Poster thumbnails are generated on first request by the media route, so
+    callers emit posterSrc whenever the video file itself exists.
+    """
+    project_dir = _safe_project_dir(base_dir, project_id)
+    with _project_lock(project_dir):
+        ledger = _read_ledger(project_dir, project_id)
+        result: dict[str, bool] = {}
+        for row in ledger["versions"]:
+            vid = row.get("versionId")
+            stored = row.get("storedPath")
+            if not isinstance(vid, str) or not isinstance(stored, str) or not stored:
+                continue
+            try:
+                has_video = Path(stored).is_file()
+            except OSError:
+                has_video = False
+            result[vid] = has_video
+        return result
+
+
+def check_version_finalizable(record: Mapping[str, Any]) -> None:
+    """Reject versions with failed or unfinished checks; 'warn' and 'unknown' do not block."""
+    checks = record.get("checks") or []
+    failed_titles: list[str] = []
+    for item in checks:
+        if isinstance(item, Mapping) and item.get("status") == "fail":
+            title = item.get("title") or FILM_CHECK_TITLES.get(str(item.get("id") or ""), "检查项")
+            if title not in failed_titles:
+                failed_titles.append(str(title))
+    if failed_titles:
+        raise FilmStoreError(409, "version_failed", f"「{'、'.join(failed_titles)}」没过，不能定为这一版")
+    state = record.get("state")
+    if state == FILM_STATE_FAILED:
+        raise FilmStoreError(409, "version_failed", "这一版检查没过，不能定为这一版")
+    if state in {FILM_STATE_PENDING, FILM_STATE_CHECKING}:
+        raise FilmStoreError(409, "version_failed", "这一版还没检查完，不能定为这一版")
+    if state != FILM_STATE_READY:
+        raise FilmStoreError(409, "version_failed", "这一版检查状态异常，不能定为这一版")
+
+
+def set_final(base_dir: Path, *, project_id: str, version_id: str) -> dict[str, Any]:
+    """Persist finalVersionId in the project's film ledger under lock."""
+    if not isinstance(version_id, str) or not version_id.strip():
+        raise FilmStoreError(422, "film_invalid", "缺少成片版本号")
+    project_dir = _safe_project_dir(base_dir, project_id)
+    with _project_lock(project_dir):
+        ledger = _read_ledger(project_dir, project_id)
+        match = next(
+            (
+                row
+                for row in ledger["versions"]
+                if row.get("versionId") == version_id
+                and (row.get("projectId") in (None, project_id))
+            ),
+            None,
+        )
+        if match is None:
+            raise FilmStoreError(404, "film_not_found", "没找到这一版成片")
+        check_version_finalizable(match)
+        now = _now_iso()
+        ledger["finalVersionId"] = version_id
+        ledger["lastUpdatedAt"] = now
+        _write_ledger(project_dir, ledger)
+        return {
+            "finalVersionId": version_id,
+            "lastUpdatedAt": now,
+            "version": _public_version(match),
         }
 
 

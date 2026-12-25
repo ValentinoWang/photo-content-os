@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from atomic_write import atomic_write_text
+import fcntl
 from fractions import Fraction
 import json
 import math
@@ -26,7 +27,6 @@ from ..constants import FPS, FPS_TOLERANCE, HDR_TRANSFERS, MIN_CAPTION_SECONDS, 
 _PROJECT = "concat-project"
 _RECEIPT = "render-result.json"
 _LOG = "concat-mcp.jsonl"
-_RETURN_MANIFEST = ".studio-return.json"
 
 
 def _video_stream(path: Path) -> dict:
@@ -279,6 +279,39 @@ def _delivery_spec(requested: dict | None, video: dict, fps: float) -> dict | No
     return requested
 
 
+def _build_sources_receipt(media_rows: list[dict], *, project_dir: Path | None = None) -> list[dict]:
+    """Record stable mediaId/path/sha256/size fingerprints for every used file."""
+    from pipeline.shot_segments import cached_sha256
+
+    entries: list[dict] = []
+    seen_ids: set[str] = set()
+    for row in media_rows:
+        if not isinstance(row, dict) or not row.get("id") or not row.get("path"):
+            continue
+        mid = str(row["id"])
+        if mid in seen_ids:
+            continue
+        seen_ids.add(mid)
+        raw_path = Path(row["path"]).expanduser()
+        resolved = (project_dir / raw_path).resolve() if (project_dir and not raw_path.is_absolute()) else raw_path.resolve()
+        try:
+            st = resolved.stat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        digest = cached_sha256(resolved, st)
+        if not digest:
+            continue
+        entries.append({
+            "mediaId": mid,
+            "path": str(resolved),
+            "sha256": digest,
+            "size": int(st.st_size),
+        })
+    return entries
+
+
 def _export_options(spec: dict, fps: float) -> dict:
     if not isinstance(spec, dict):
         raise BackendError("concat_delivery_spec_invalid")
@@ -292,7 +325,8 @@ def _export_options(spec: dict, fps: float) -> dict:
             or (hdr and (transfer not in HDR_TRANSFERS or depth != 10))
             or (not hdr and (transfer not in {"bt709", "smpte170m", "iec61966-2-1"} or depth not in (8, 10)))):
         raise BackendError("concat_delivery_color_unsupported")
-    return {"fps": rate, "hdr": hdr, "colorTransfer": transfer, "bitDepth": depth}
+    frac = Fraction(str(rate)).limit_denominator(1001)
+    return {"rateNum": frac.numerator, "rateDen": frac.denominator, "hdr": hdr, "tenBit": depth == 10}
 
 
 def _verify_export(output: Path, fps: float, spec: dict | None) -> None:
@@ -351,17 +385,25 @@ def _edl_cues(edl: dict, key: str, duration: float) -> list[dict]:
 
 
 def _add_annotations(mcp, call, output_dir: Path, cues: list[dict]) -> dict:
-    # Only use title_add when the server declares both styling and track placement.
+    # Only use title_add when the server declares track placement and nested style fields.
     style = {"color": "#FFFF00", "offsetY": -0.35, "fontSize": 0.05}
     if hasattr(mcp, "_request"):
         tools = mcp._request("tools/list", {}, deadline=time.monotonic() + 15, label="tools/list")
         title = next((t for t in tools["tools"] if t["name"] == "title_add"), {})
         fields = title.get("inputSchema", {}).get("properties", {})
-        if {"trackId", "start", "duration", "text", *style} <= fields.keys():
+        style_schema = fields.get("style", {})
+        style_variants = style_schema.get("anyOf") or style_schema.get("oneOf") or [style_schema]
+        style_props = next(
+            (v.get("properties", {}) for v in style_variants if isinstance(v, dict) and isinstance(v.get("properties"), dict)),
+            {},
+        )
+        if ({"trackId", "start", "duration", "offsetY", "style"} <= fields.keys()
+                and {"content", "color", "fontSize"} <= style_props.keys()):
             track = call("track_add")["createdId"]
             for cue in cues:
                 call("title_add", trackId=track, start=cue["start"], duration=cue["end"] - cue["start"],
-                     text=cue["text"], **style)
+                     offsetY=style["offsetY"],
+                     style={"content": cue["text"], "color": style["color"], "fontSize": style["fontSize"]})
             return {"mode": "project", "track": track, "count": len(cues)}
     path = output_dir / "annotations.json"
     write_json(path, {"position": "top", "style": style, "annotations": cues})
@@ -375,6 +417,101 @@ def _check_text_track(actual: list[dict], expected: list[dict], fps: float, key:
                 not abs(row[k] - cue[k]) <= 1 / fps + 1e-4 for k in ("start", "end"))
             for row, cue in zip(sorted(actual, key=lambda c: c["start"]), expected)):
         raise BackendError(f"concat_{key}_readback_mismatch")
+
+
+def _read_pid_lock(lock_path: Path) -> tuple[bool | None, int | None]:
+    """Inspect an OS flock + first-line PID lock file without mutating it.
+
+    Returns ``(state, pid)`` where ``state`` is ``True`` (held/live),
+    ``False`` (absent/stale), or ``None`` (unreadable/ambiguous).
+    """
+    try:
+        st = lock_path.lstat()
+    except FileNotFoundError:
+        return False, None
+    except OSError:
+        return None, None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None, None
+    try:
+        with lock_path.open("rb") as handle:
+            locked = False
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                locked = True
+            except OSError:
+                return None, None
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            try:
+                raw = handle.readline(64).decode("utf-8").strip()
+            except (OSError, UnicodeDecodeError):
+                return (True, None) if locked else (None, None)
+    except FileNotFoundError:
+        return False, None
+    except OSError:
+        return None, None
+
+    pid: int | None = None
+    if raw.isdigit():
+        candidate = int(raw)
+        if candidate > 0:
+            pid = candidate
+
+    if locked:
+        return True, pid
+    if pid is None:
+        return None, None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False, None
+    except PermissionError:
+        return True, pid
+    except OSError:
+        return None, None
+    return True, pid
+
+
+def _resolve_project_dir(project_dir: Path) -> Path:
+    directory = Path(project_dir).expanduser()
+    try:
+        resolved = directory.resolve()
+    except OSError:
+        return directory
+    if resolved.name == _PROJECT:
+        return resolved
+    return resolved / _PROJECT
+
+
+def _lock_state(project_dir: Path) -> tuple[bool | None, int | None]:
+    project = _resolve_project_dir(project_dir)
+    parts = project.parts
+    if len(parts) >= 3 and parts[0] == "/" and parts[1] == "Volumes":
+        try:
+            if not Path(parts[0], parts[1], parts[2]).is_dir():
+                return None, None
+        except OSError:
+            return None, None
+    return _read_pid_lock(project / "concat.lock")
+
+
+def project_open(project_dir: Path) -> bool | None:
+    """Return True if open in Concat, False if not, or None if lock state is unreadable."""
+    state, _ = _lock_state(project_dir)
+    return state
+
+
+def _focus_existing_window(app: Path, pid: int | None) -> None:
+    if pid is not None:
+        script = f'tell application "System Events" to set frontmost of (first process whose unix id is {pid}) to true'
+        result = subprocess.run(["/usr/bin/osascript", "-e", script],
+                                capture_output=True, text=True, timeout=15, check=False)
+        if result.returncode == 0:
+            return
+    subprocess.run(["/usr/bin/open", "-a", str(app)],
+                   check=True, capture_output=True, text=True, timeout=15)
 
 
 def _owned_project(directory: Path) -> tuple[Path, dict]:
@@ -445,22 +582,6 @@ def _apply_duck_keyframes(call, *, clip_id: str, timeline_start: float, duration
             points[at] = v
     for at, value in sorted(points.items()):
         call("keyframe_set", clipId=clip_id, property="volume", at=at, value=value)
-
-
-def _write_studio_return_manifest(project: Path, *, project_id: str, project_revision: int,
-                                  studio_origin: str | None = None, return_nonce: str | None = None) -> Path:
-    manifest = {
-        "schema": "concat_studio_return_v1",
-        "projectId": project_id,
-        "projectRevision": project_revision,
-        "studioOrigin": (studio_origin or os.environ.get("CONTENT_OS_STUDIO_ORIGIN") or "http://127.0.0.1:53481").rstrip("/"),
-        "returnPath": "/api/concat/return",
-        "nonce": return_nonce or "",
-        "outputFile": str((project.parent / "studio-return.mp4").resolve()),
-    }
-    target = project / _RETURN_MANIFEST
-    write_json(target, manifest)
-    return target
 
 
 class Backend:
@@ -590,7 +711,8 @@ class Backend:
             })
             receipt.update(status="candidate", manifest=str(manifest), output=str(output), time_map=actual["time_map"],
                            duration=actual["duration"], frames=render.get("frame"),
-                           removed_seconds=sum(end - start for start, end in cuts) / fps)
+                           removed_seconds=sum(end - start for start, end in cuts) / fps,
+                           sources=_build_sources_receipt(state.get("media") or [], project_dir=project))
         except (OSError, ValueError, TypeError, KeyError, StopIteration) as exc:
             receipt["reason"] = str(exc) or f"concat_invalid_state:{type(exc).__name__}"
             write_json(output_dir / _RECEIPT, receipt)
@@ -643,7 +765,6 @@ class Backend:
 
     def generate_from_edl(self, *, edl_path: Path, output_dir: Path, media_root: Path,
                           project_id: str, project_revision: int,
-                          studio_origin: str | None = None, return_nonce: str | None = None,
                           timeout_seconds: float = 120) -> dict:
         """Build a multi-source editable Concat project directly from a normalized Vlog EDL."""
         if (not isinstance(project_id, str) or not project_id.strip()
@@ -674,8 +795,19 @@ class Backend:
         try:
             video = _video_stream(first_source)
             rate = _video_rate(video) or Fraction(FPS)
+            req_spec = edl.get("delivery_spec")
+            if isinstance(req_spec, dict) and type(req_spec.get("fps")) in (int, float):
+                spec_fps = float(req_spec["fps"])
+                if abs(float(rate) - spec_fps) > FPS_TOLERANCE:
+                    raw_r = video.get("r_frame_rate")
+                    try:
+                        r_rate = Fraction(str(raw_r))
+                    except (ValueError, ZeroDivisionError):
+                        r_rate = None
+                    if r_rate and r_rate > 0 and abs(float(r_rate) - spec_fps) <= FPS_TOLERANCE:
+                        rate = r_rate
             fps = float(rate)
-            spec = _delivery_spec(edl.get("delivery_spec"), video, fps)
+            spec = _delivery_spec(req_spec, video, fps)
             receipt.update(fps=fps, delivery_spec=spec)
             duration = max(parse_time_range(row["time_range"])[1] for row in clips)
             captions = _edl_cues(edl, "captions", duration)
@@ -823,13 +955,10 @@ class Backend:
                     "start": float(row["start"]), "end": float(row["end"]),
                     "source_start": float(row["sourceStart"]),
                 })
-            _write_studio_return_manifest(
-                project, project_id=project_id, project_revision=project_revision,
-                studio_origin=studio_origin, return_nonce=return_nonce,
-            )
             receipt.update(
                 status="candidate",
                 duration=float(actual["timeline"]["duration"]),
+                sources=_build_sources_receipt(actual.get("media") or [], project_dir=project),
                 readback={
                     "fps": actual_fps, "captions": text_rows,
                     "pictures": pictures,
@@ -866,13 +995,25 @@ class Backend:
         return {"editor_backend": "concat", "relinked": True, "clip_id": clip_id,
                 "file": str(target_file), "media_count": len(state.get("media", []))}
 
-    def open_for_refine(self, *, project_dir: Path) -> dict:
+    def open_for_refine(self, *, project_dir: Path, app: Path | None = None,
+                        studio_url: str | None = None) -> dict:
         project, _ = _owned_project(project_dir)
-        app = _app()
-        _require_app(app)
+        target_app = _app() if app is None else Path(app).expanduser().resolve()
+        _require_app(target_app)
+        if studio_url is not None:
+            if not isinstance(studio_url, str) or not studio_url.strip() or any(ch in studio_url for ch in "\r\n\x00"):
+                raise BackendError("concat_open_failed:invalid_studio_url")
+        state, pid = _lock_state(project)
+        if state is None:
+            raise BackendError("concat_open_failed:lock_unreadable")
         try:
-            subprocess.run(["/usr/bin/open", "-n", "-a", str(app), "--args", "--project", str(project)],
-                           check=True, capture_output=True, text=True, timeout=15)
+            if state is True:
+                _focus_existing_window(target_app, pid)
+            else:
+                cmd = ["/usr/bin/open", "-n", "-a", str(target_app), "--args", "--project", str(project)]
+                if studio_url is not None:
+                    cmd.extend(["--studio-url", studio_url.strip()])
+                subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=15)
         except subprocess.CalledProcessError as exc:
             raise BackendError(f"concat_open_failed:{exc.returncode}:{exc.stderr.strip()}") from exc
         except (OSError, subprocess.TimeoutExpired) as exc:

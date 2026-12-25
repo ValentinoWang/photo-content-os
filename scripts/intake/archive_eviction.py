@@ -236,10 +236,10 @@ def _load_index_or_error(app: Any) -> dict[str, Any]:
     try:
         return asset_library_index.load_index(path)
     except PermissionError as exc:
-        raise ArchiveEvictionError(403, "denied", "素材库所在的文件夹不让读") from exc
+        raise ArchiveEvictionError(403, "folder_denied", "素材库所在的文件夹不让读") from exc
     except (asset_library_index.AssetIndexError, OSError, ValueError, json.JSONDecodeError) as exc:
         if isinstance(exc.__cause__, PermissionError):
-            raise ArchiveEvictionError(403, "denied", "素材库所在的文件夹不让读") from exc
+            raise ArchiveEvictionError(403, "folder_denied", "素材库所在的文件夹不让读") from exc
         raise ArchiveEvictionError(
             503, "index_unreadable", "素材索引读不到，原来的文件没有动"
         ) from exc
@@ -387,13 +387,37 @@ def _stable_media_id(asset: Mapping[str, Any], relative_path: str) -> str:
     return media_id(relative_path or aid)
 
 
+def _parse_capture_local(value: object) -> datetime | None:
+    """Parse capture dates with or without timezone into naive host-local time for ordering."""
+    if isinstance(value, datetime):
+        if value.tzinfo is not None and value.utcoffset() is not None:
+            return value.astimezone().replace(tzinfo=None)
+        return value
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if re.fullmatch(r"\d{8}", text):
+        text = f"{text[:4]}-{text[4:6]}-{text[6:8]}"
+    elif text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None and parsed.utcoffset() is not None:
+        return parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
 def _earliest_sort_key(asset: Mapping[str, Any]) -> tuple[int, str, str]:
     latest = _latest_version(asset)
     for container in (asset, latest):
         for field in ("capturedAt", "captured_at", "createdAt", "created_at", "recordedAt"):
-            parsed = _parse_iso(container.get(field))
+            parsed = _parse_capture_local(container.get(field))
             if parsed is not None:
-                return (0, _iso_utc(parsed), _asset_id(asset))
+                return (0, parsed.isoformat(timespec="microseconds"), _asset_id(asset))
     return (1, _asset_relpath(asset), _asset_id(asset))
 
 
@@ -1532,6 +1556,17 @@ def restore_copy(
     receipt_id = receipt_ref.get("receiptId") if isinstance(receipt_ref, Mapping) else receipt_ref
     if not isinstance(receipt_id, str) or not receipt_id.strip():
         raise ArchiveEvictionError(400, "invalid_receipt_id", "缺少恢复凭证编号")
+    if receipt_id.startswith("tier:"):
+        from intake import footage_tiers
+        try:
+            return footage_tiers.restore_tier_trashed_item(
+                receipt_id,
+                app=app,
+                trash_backend=trash_backend,
+                operator=operator,
+            )
+        except footage_tiers.FootageTiersError as exc:
+            raise ArchiveEvictionError(exc.status, exc.code, exc.message) from exc
     now_dt = _utc_now(now)
     timestamp = _iso_utc(now_dt)
 
@@ -1643,17 +1678,21 @@ def restore_copy(
 
 
 def _handle_binding(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    from intake import project_usage
+
     try:
         if op == "footage.clean.list":
-            data = list_cleanable(ctx.app)
+            in_use_assets = project_usage.assets_in_use(ctx.app)
+            data = list_cleanable(ctx.app, in_use_assets=in_use_assets)
             return 200, {"ok": True, "data": data}
         if op == "footage.clean.evict":
+            in_use_assets = project_usage.assets_in_use(ctx.app)
             raw_key = value.get("key") or ctx.headers.get("Idempotency-Key")
             if not raw_key:
                 raw_key = hashlib.sha256(
                     json.dumps(sorted(value["assetIds"]), separators=(",", ":")).encode("utf-8")
                 ).hexdigest()
-            data = clean_redundant(ctx.app, value["assetIds"], key=raw_key)
+            data = clean_redundant(ctx.app, value["assetIds"], key=raw_key, in_use_assets=in_use_assets)
             if data["status"] == "blocked" and data["blocked"]:
                 first = data["blocked"][0]
                 return 409, {
@@ -1667,6 +1706,8 @@ def _handle_binding(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict
             return 200, {"ok": True, "data": data}
         data = restore_copy(ctx.app, value["receiptId"])
         return 200, {"ok": True, "data": data}
+    except project_usage.UsageUnreadable as exc:
+        return exc.status, {"ok": False, "error": {"code": exc.code, "message": exc.message}}
     except ArchiveEvictionError as exc:
         return exc.status, {"ok": False, "error": {"code": exc.code, "message": exc.message}}
 
@@ -1764,6 +1805,15 @@ def footage_bindings():
         },
     }, _handle_binding
 
+    from intake import work_copies
+    yield from work_copies.footage_bindings()
+
+
+def footage_boot(app: Any) -> None:
+    """Relay boot-time recovery to intake.work_copies."""
+    from intake import work_copies
+    work_copies.footage_boot(app)
+
 
 __all__ = [
     "ArchiveEvictionError",
@@ -1776,6 +1826,7 @@ __all__ = [
     "clean_redundant",
     "evict_copy",
     "footage_bindings",
+    "footage_boot",
     "list_cleanable",
     "list_recent_trashed",
     "restore_copy",

@@ -8,7 +8,7 @@ from music_library.errors import MusicError
 from studio._project_paths import ProjectStoreError
 from studio.desk.sessions import DeskError
 
-ALLOWED_SOURCES = frozenset({"cut", "direct"})
+ALLOWED_SOURCES = frozenset({"cut", "direct", "plan"})
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,160}$")
 _RETURN_KEYS = frozenset({"screen", "projectId", "jobId", "draftKey"})
 
@@ -34,7 +34,7 @@ def validate_return_to(return_to: Any) -> dict[str, str]:
         raise DeskError(422, "invalid_return_to", "返回位置包含不认识的内容，请重新进来选歌。")
     screen = return_to.get("screen")
     if screen not in ALLOWED_SOURCES:
-        raise DeskError(422, "invalid_return_to", "只支持从配乐卡点或脚本直出进来选歌。")
+        raise DeskError(422, "invalid_return_to", "只支持从配乐卡点、脚本直出或剪辑方案进来选歌。")
     project_id = _optional_id(return_to.get("projectId"), field="作品编号")
     if not project_id:
         raise DeskError(422, "invalid_return_to", "缺少要选歌的作品，请重新进来。")
@@ -57,7 +57,7 @@ def _resolve_project_context(app: Any, return_to: dict[str, str], *, expected_re
             raise DeskError(409, "context_changed", "这件作品已经变化或不存在，请回到刚才那处重新选歌。") from exc
         raise DeskError(503, "context_unreadable", "作品信息没读到，请稍后再试。") from exc
     except PermissionError as exc:
-        raise DeskError(403, "denied", "系统不让读取这件作品，请先在设置与诊断里检查。") from exc
+        raise DeskError(403, "folder_denied", "系统不让读取这件作品，请先在设置与诊断里检查。") from exc
     except OSError as exc:
         raise DeskError(503, "context_unreadable", "作品信息没读到，请稍后再试。") from exc
 
@@ -96,13 +96,13 @@ def music_list(app: Any, *, return_to: Any = None, expected_revision: Any = None
     try:
         payload = app.media_review.music_payload()
     except PermissionError as exc:
-        raise DeskError(403, "denied", "音乐库所在的文件夹不让读，请先在设置与诊断里检查。") from exc
+        raise DeskError(403, "folder_denied", "音乐库所在的文件夹不让读，请先在设置与诊断里检查。") from exc
     except MusicError as exc:
         # Preserve unreadable / corrupt state; never substitute an empty list.
         raise DeskError(503, "music_unreadable", "音乐没读到，收过的歌还在。") from exc
     except (OSError, ValueError, KeyError, TypeError) as exc:
         if isinstance(exc.__cause__, PermissionError):
-            raise DeskError(403, "denied", "音乐库所在的文件夹不让读，请先在设置与诊断里检查。") from exc
+            raise DeskError(403, "folder_denied", "音乐库所在的文件夹不让读，请先在设置与诊断里检查。") from exc
         raise DeskError(503, "music_unreadable", "音乐没读到，收过的歌还在。") from exc
 
     tracks = payload.get("tracks")
@@ -145,10 +145,10 @@ def choose_track(
     try:
         tracks = app.media_review.tracks()
     except PermissionError as exc:
-        raise DeskError(403, "denied", "音乐库所在的文件夹不让读，请先在设置与诊断里检查。") from exc
+        raise DeskError(403, "folder_denied", "音乐库所在的文件夹不让读，请先在设置与诊断里检查。") from exc
     except (MusicError, OSError, ValueError, KeyError, TypeError) as exc:
         if isinstance(exc.__cause__, PermissionError):
-            raise DeskError(403, "denied", "音乐库所在的文件夹不让读，请先在设置与诊断里检查。") from exc
+            raise DeskError(403, "folder_denied", "音乐库所在的文件夹不让读，请先在设置与诊断里检查。") from exc
         raise DeskError(503, "music_unreadable", "音乐没读到，收过的歌还在。") from exc
 
     if not any(isinstance(track, dict) and track.get("file_sha256") == cleaned_id for track in tracks):

@@ -964,3 +964,81 @@ def test_partial_publish_failure_cleans_new_parts_keeps_existing(env_dirs, monke
     assert not part2.exists()
     assert not part3.exists()
     assert src.is_file() and _sha256(src) == hashlib.sha256(orig_bytes).hexdigest()
+
+
+def test_update_index_for_split_writes_part_facts_and_shifts_speech_and_segments(env_dirs):
+    """Splitting into 3 parts records each part's duration/capturedAt/facts/place/orientation and shifts part 2 speech within <=1ms."""
+    index_path = env_dirs.state_dir / "asset-library" / asset_library_index.INDEX_NAME
+    index = asset_library_index.empty_index()
+    src_entry = {
+        "asset_id": "longsrc00001",
+        "title": "长口播原片",
+        "category": "video",
+        "public_status": "internal",
+        "card_path": "cards/longsrc00001.asset.md",
+        "icloud_copy": None,
+        "source_project": None,
+        "source": "batch:b1",
+        "source_relative_path": "素材归档/2026/20260515_山路/long.mp4",
+        "source_sha256": "a" * 64,
+        "source_size": 1000,
+        "notes": "",
+        "tags": [{"category": "free", "value": "开场", "source": "ai"}],
+        "uses": [],
+        "cuts": [],
+        "place": "山路",
+        "facts": "全程边走边聊",
+        "width": 1080,
+        "height": 1920,
+        "orientation": "竖屏",
+        "capturedAt": "2026-05-15T18:50:00",
+        "segments": [
+            {"startMs": 1000, "endMs": 3000, "visual": "出发"},
+            {"startMs": 5500, "endMs": 8200, "visual": "转弯"},
+            {"startMs": 11000, "endMs": 13000, "visual": "到达"},
+        ],
+        "speech": [
+            {"startMs": 500, "endMs": 2000, "text": "第一段话", "source": "whisper"},
+            {"startMs": 6000, "endMs": 8500, "text": "第二段话", "source": "human"},
+            {"startMs": 12000, "endMs": 14000, "text": "第三段话", "source": "whisper"},
+        ],
+    }
+    index, _ = asset_library_index.upsert_asset(index, src_entry)
+    asset_library_index.save_index(index_path, index)
+
+    parts = [
+        {"assetId": "part00000001", "no": 1, "relativePath": "p1.mp4", "sha256": "1" * 64, "bytes": 300,
+         "startMs": 0, "endMs": 5000, "durationMs": 5000},
+        {"assetId": "part00000002", "no": 2, "relativePath": "p2.mp4", "sha256": "2" * 64, "bytes": 350,
+         "startMs": 5000, "endMs": 10000, "durationMs": 5000},
+        {"assetId": "part00000003", "no": 3, "relativePath": "p3.mp4", "sha256": "3" * 64, "bytes": 350,
+         "startMs": 10000, "endMs": 15000, "durationMs": 5000},
+    ]
+    added, _ = slv._update_index_for_split(index_path, "longsrc00001", parts)
+    assert added == ["part00000001", "part00000002", "part00000003"]
+
+    reloaded = asset_library_index.load_index(index_path)
+    p1 = asset_library_index.get_asset(reloaded, "part00000001")
+    p2 = asset_library_index.get_asset(reloaded, "part00000002")
+    p3 = asset_library_index.get_asset(reloaded, "part00000003")
+    assert p1["durationMs"] == 5000 and p1["capturedAt"] == "2026-05-15T18:50:00"
+    assert p2["durationMs"] == 5000 and p2["capturedAt"] == "2026-05-15T18:50:05"
+    assert p3["durationMs"] == 5000 and p3["capturedAt"] == "2026-05-15T18:50:10"
+    for p in (p1, p2, p3):
+        assert p["orientation"] == "竖屏"
+        assert (p["width"], p["height"]) == (1080, 1920)
+        assert p["place"] == "山路"
+        assert p["versions"][-1]["facts"] == "全程边走边聊"
+        assert p["public_status"] == "还没定"
+
+    p2_speech = p2["versions"][-1]["speech"]
+    assert len(p2_speech) == 1
+    assert p2_speech[0]["text"] == "第二段话"
+    assert p2_speech[0]["source"] == "human"
+    assert abs(p2_speech[0]["startMs"] - 1000) <= 1
+    assert abs(p2_speech[0]["endMs"] - 3500) <= 1
+    p2_segs = p2["versions"][-1]["segments"]
+    assert len(p2_segs) == 1
+    assert abs(p2_segs[0]["startMs"] - 500) <= 1
+    assert abs(p2_segs[0]["endMs"] - 3200) <= 1
+

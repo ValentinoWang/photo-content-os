@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import subprocess
 from fractions import Fraction
@@ -470,13 +471,111 @@ def extract_video_meta(video: Path, probe: Callable[[Path], Mapping[str, Any]] |
             frame_count = int(nb_frames)
         except (ValueError, TypeError):
             frame_count = None
-    return {
+    meta: dict[str, Any] = {
         "width": video_stream.get("width"),
         "height": video_stream.get("height"),
         "durationSeconds": float(duration) if duration is not None else None,
         "fps": fps,
         "frameCount": frame_count,
     }
+    color_transfer = video_stream.get("color_transfer")
+    color_primaries = video_stream.get("color_primaries")
+    color_space = video_stream.get("color_space")
+    pix_fmt = video_stream.get("pix_fmt")
+    if isinstance(color_transfer, str) and color_transfer:
+        meta["colorTransfer"] = color_transfer
+    if isinstance(color_primaries, str) and color_primaries:
+        meta["colorPrimaries"] = color_primaries
+    if isinstance(color_space, str) and color_space:
+        meta["colorSpace"] = color_space
+    if isinstance(pix_fmt, str) and pix_fmt:
+        meta["pixFmt"] = pix_fmt
+    if color_transfer or color_primaries or color_space:
+        meta["hdr"] = bool(
+            color_transfer in {"arib-std-b67", "smpte2084"}
+            or color_primaries == "bt2020"
+            or color_space in {"bt2020nc", "bt2020c"}
+        )
+    return meta
+
+
+def _as_nonneg_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if not isinstance(value, (int, float, str)):
+        return None
+    try:
+        num = float(value)
+    except (ValueError, TypeError):
+        return None
+    if not math.isfinite(num) or num < 0.0:
+        return None
+    return num
+
+
+def _normalize_starts(raw_values: list[float], duration_seconds: float | None = None) -> list[float] | None:
+    if not raw_values:
+        return None
+    rounded = sorted({round(v, 3) for v in raw_values})
+    if not rounded or rounded[0] != 0.0:
+        return None
+    dur = _as_nonneg_float(duration_seconds)
+    if dur is not None and dur > 0.0:
+        rounded = [v for v in rounded if v < dur]
+        if not rounded or rounded[0] != 0.0:
+            return None
+    return rounded
+
+
+def extract_shot_starts(
+    plan: Mapping[str, Any] | None,
+    *,
+    duration_seconds: float | None = None,
+) -> list[float] | None:
+    """Extract ascending output-timeline segment start times (starting at 0.0) from a plan.
+
+    Reads output positions from ``time_map`` (``output_start``) or ``clips``
+    (``output_start`` / ``timeline_start_sec`` / ``timeline_start`` / ``start``).
+    ``executed_cuts`` records removed source intervals, so it is ignored unless a
+    row explicitly provides ``output_start``.
+    """
+    if not isinstance(plan, Mapping):
+        return None
+
+    for field in ("time_map", "clips", "executed_cuts"):
+        rows = plan.get(field)
+        if not isinstance(rows, list) or not rows:
+            continue
+        if field == "time_map":
+            key_groups = (("output_start", "outputStart"),)
+        elif field == "executed_cuts":
+            key_groups = (("output_start", "outputStart"),)
+        else:
+            key_groups = (
+                ("output_start", "outputStart", "timeline_start_sec", "timelineStartSec", "timeline_start", "timelineStart"),
+                ("start", "startSeconds"),
+            )
+        for keys in key_groups:
+            values: list[float] = []
+            valid = True
+            for row in rows:
+                if not isinstance(row, Mapping):
+                    valid = False
+                    break
+                found = None
+                for key in keys:
+                    if key in row and row[key] is not None:
+                        found = _as_nonneg_float(row[key])
+                        break
+                if found is None:
+                    valid = False
+                    break
+                values.append(found)
+            if valid and values:
+                normalized = _normalize_starts(values, duration_seconds=duration_seconds)
+                if normalized is not None:
+                    return normalized
+    return None
 
 
 def run_film_checks(
@@ -524,7 +623,7 @@ def run_film_checks(
     )
     has_fail = any(item["status"] == "fail" for item in checks_list) or inspected.get("status") == "failed"
     state = "check_failed" if has_fail else "ready"
-    return {
+    result: dict[str, Any] = {
         "state": state,
         "checks": checks_list,
         "summary": summary,
@@ -533,3 +632,7 @@ def run_film_checks(
         "errorCodes": sorted({code for item in checks_list for code in item.get("errorCodes", [])}),
         "planError": plan_error,
     }
+    shot_starts = extract_shot_starts(loaded_plan, duration_seconds=meta.get("durationSeconds"))
+    if shot_starts is not None:
+        result["shotStarts"] = shot_starts
+    return result

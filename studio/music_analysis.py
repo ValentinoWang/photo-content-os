@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import math
 import re
 import statistics
@@ -18,6 +19,7 @@ from music_library.errors import MusicError
 from runtime_paths import local_media_root
 
 ROOT = Path(__file__).resolve().parents[1]
+LOGGER = logging.getLogger(__name__)
 _analysis_queues = weakref.WeakSet()
 _analysis_queues_lock = threading.Lock()
 
@@ -175,7 +177,10 @@ def load_beat_map(track_id: str, *, media_root: Path | None = None) -> dict:
                 if beat_state.get('status') in ('queued', 'analyzing'):
                     raise BeatMapUnavailable(beat_state['status'], track_id)
                 if beat_state.get('status') == 'failed':
-                    raise BeatMapUnavailable('beat_failed', track_id, beat_state['failure']['code'])
+                    code = beat_state['failure']['code']
+                    if code == 'result_unreadable':
+                        raise BeatMapUnavailable('result_unreadable', track_id)
+                    raise BeatMapUnavailable('beat_failed', track_id, code)
         path = folder / 'analysis.json'
         try:
             data = json.loads(path.read_text(encoding='utf-8'))
@@ -241,6 +246,7 @@ class AnalysisQueue:
         self.errors = {}
         self.thread = None
         self.stopping = False
+        self._scanning = False
         with _analysis_queues_lock:
             _analysis_queues.add(self)
 
@@ -248,7 +254,7 @@ class AnalysisQueue:
         with self.condition:
             if self.thread:
                 return
-            self.enqueue_missing()
+            self._scanning = not self.stopping
             self.thread = threading.Thread(target=self._loop, name='music-analysis', daemon=True)
             self.thread.start()
         if server is not None:
@@ -259,8 +265,26 @@ class AnalysisQueue:
             server.server_close = close
 
     def enqueue_missing(self):
-        for track in self.library.list_tracks():
-            self.enqueue_if_missing(track)
+        try:
+            tracks = self.library.list_tracks()
+        except Exception as exc:
+            LOGGER.warning('曲库无法读取，跳过启动补分析：%s', exc, exc_info=True)
+            with self.condition:
+                self.errors['__library__'] = {p: failure('result_unreadable') for p in ('beat', 'tags')}
+            return
+        with self.condition:
+            self.errors.pop('__library__', None)
+        for track in tracks:
+            if self.stopping:
+                return
+            identifier = track.get('file_sha256') if isinstance(track, dict) else None
+            try:
+                self.enqueue_if_missing(track)
+            except Exception as exc:
+                LOGGER.warning('曲目 %s 分析文件无法读取，跳过补分析：%s', identifier, exc, exc_info=True)
+                if identifier:
+                    with self.condition:
+                        self.errors[identifier] = {p: failure('result_unreadable') for p in ('beat', 'tags')}
 
     def enqueue_if_missing(self, track):
         with self.condition:
@@ -300,6 +324,13 @@ class AnalysisQueue:
             return result
 
     def _loop(self):
+        try:
+            if not self.stopping:
+                self.enqueue_missing()
+        finally:
+            with self.condition:
+                self._scanning = False
+                self.condition.notify_all()
         while True:
             with self.condition:
                 self.condition.wait_for(lambda: self.pending or self.stopping)
@@ -337,7 +368,7 @@ class AnalysisQueue:
 
     def wait_idle(self, timeout=180):
         with self.condition:
-            return self.condition.wait_for(lambda: not self.pending and self.active is None, timeout=timeout)
+            return self.condition.wait_for(lambda: not self._scanning and not self.pending and self.active is None, timeout=timeout)
 
     def close(self):
         with self.condition:

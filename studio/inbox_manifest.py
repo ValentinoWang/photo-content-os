@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import threading
 import uuid
@@ -81,6 +82,219 @@ def load_scan(scan_id: str) -> dict | None:
     if not re.fullmatch("[a-f0-9]{64}", scan_id):
         raise ValueError("这次整理已失效")
     return _read(scan_id + ".json")
+
+
+def _latest_scan_entry() -> tuple[str, int] | None:
+    """Return (scan_id, latest_mtime_ns) for the most recently active non-empty scan."""
+    from media_ops.scan_media_manifest import staging_root
+
+    root = staging_root()
+    scan_re = re.compile(r"^([a-f0-9]{64})\.json$")
+    state_re = re.compile(r"^desk-state-([a-f0-9]{64})\.json$")
+    candidates: list[tuple[int, bool, str, str]] = []
+    scans_present: set[str] = set()
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                name = entry.name
+                scan_match = scan_re.match(name)
+                state_match = None if scan_match else state_re.match(name)
+                if not scan_match and not state_match:
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    continue
+                if scan_match:
+                    ident = scan_match.group(1)
+                    scans_present.add(ident)
+                    candidates.append((st.st_mtime_ns, True, name, ident))
+                else:
+                    candidates.append((st.st_mtime_ns, False, name, state_match.group(1)))
+    except FileNotFoundError:
+        return None
+
+    candidates.sort(reverse=True)
+    seen_scans: set[str] = set()
+    for mtime_ns, is_scan, name, ident in candidates:
+        if is_scan:
+            scan_id = ident
+            if scan_id in seen_scans:
+                continue
+        else:
+            state = _read(name)
+            if state is None:
+                continue
+            scan_id = state.get("scanId")
+            if not isinstance(scan_id, str) or not re.fullmatch("[a-f0-9]{64}", scan_id):
+                raise ValueError("整理进度读不到")
+            if scan_id in seen_scans or scan_id not in scans_present:
+                continue
+        manifest = load_scan(scan_id)
+        if manifest is None:
+            seen_scans.add(scan_id)
+            continue
+        items = manifest.get("items")
+        if not isinstance(items, list):
+            raise ValueError("扫描清单读不到")
+        if any(isinstance(row, dict) and row.get("media_type") != "metadata" for row in items):
+            return scan_id, mtime_ns
+        seen_scans.add(scan_id)
+    return None
+
+
+def latest_scan_id() -> str | None:
+    """Return the most recently active non-empty scan ID in staging_root(), or None."""
+    entry = _latest_scan_entry()
+    return entry[0] if entry is not None else None
+
+
+def _desk_jobs_dir(app) -> Path | None:
+    state_dir = getattr(getattr(app, "store", None), "state_dir", None) or getattr(app, "state_dir", None)
+    if not state_dir:
+        return None
+    return Path(state_dir) / "desk-jobs"
+
+
+def _effective_job_state(record: dict) -> str:
+    raw_state = str(record.get("state") or "")
+    if raw_state in ("running", "stopping") and not jobs._live(record.get("owner")):
+        return "interrupted"
+    return raw_state
+
+
+def find_footage_job(app, scan_id: str) -> tuple[dict | None, str, bool]:
+    """Return (latest_job_record, effective_state, unreadable_newer) for a scan_id.
+
+    Logs a warning for every unreadable desk-jobs file instead of swallowing it.
+    """
+    folder = _desk_jobs_dir(app)
+    if folder is None or not folder.is_dir():
+        return None, "", False
+    log = logging.getLogger(__name__)
+    matched: list[tuple[int, dict, str]] = []
+    unreadable_mtimes: list[int] = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            mtime_ns = path.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        try:
+            record = jobs._read(path)
+        except (jobs.JobError, OSError) as exc:
+            log.warning("扫描任务记录读坏了 %s: %s", path.stem, exc)
+            unreadable_mtimes.append(mtime_ns)
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get("kind") != "footage" or record.get("inputRevision") != scan_id:
+            continue
+        matched.append((mtime_ns, record, _effective_job_state(record)))
+    if not matched:
+        return None, "", bool(unreadable_mtimes)
+    matched.sort(key=lambda item: item[0], reverse=True)
+    best_mtime, best_record, best_state = matched[0]
+    unreadable_newer = any(m >= best_mtime for m in unreadable_mtimes)
+    return best_record, best_state, unreadable_newer
+
+
+def _read_parts_items(scan_id: str) -> list[dict]:
+    parts_dir = _cache(scan_id + ".parts")
+    if not parts_dir.is_dir():
+        return []
+    items: list[dict] = []
+    for path in sorted(parts_dir.glob("*.json")):
+        if path.is_symlink():
+            raise ValueError("暂存区读不到")
+        part = read_json_object(path, error=ValueError)
+        rows = part.get("items")
+        if isinstance(rows, list):
+            items.extend(row for row in rows if isinstance(row, dict))
+    return items
+
+
+def load_partial_scan(app, scan_id: str) -> dict | None:
+    """Synthesize a read-only partial scan from durable checkpoints after a crash."""
+    if not re.fullmatch("[a-f0-9]{64}", scan_id):
+        return None
+    record, eff_state, _ = find_footage_job(app, scan_id)
+    if record is None or eff_state not in ("stopped", "interrupted"):
+        return None
+    items = _read_parts_items(scan_id)
+    if not any(row.get("media_type") != "metadata" for row in items):
+        return None
+    owner = record.get("owner") if isinstance(record.get("owner"), dict) else {}
+    return {
+        "placeholders": 0,
+        "disconnected": 0,
+        "incomplete": True,
+        "project_dir": str(owner.get("folder") or ""),
+        "manifest_version": 2,
+        "items": items,
+    }
+
+
+def _latest_partial_scan_entry(app) -> tuple[str, int] | None:
+    """Return (scan_id, latest_mtime_ns) for the newest stopped/interrupted footage job with checkpoints."""
+    folder = _desk_jobs_dir(app)
+    if folder is None or not folder.is_dir():
+        return None
+    log = logging.getLogger(__name__)
+    candidates: list[tuple[int, str]] = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            record = jobs._read(path)
+        except (jobs.JobError, OSError) as exc:
+            log.warning("扫描任务记录读坏了 %s: %s", path.stem, exc)
+            continue
+        if not isinstance(record, dict) or record.get("kind") != "footage":
+            continue
+        if _effective_job_state(record) not in ("stopped", "interrupted"):
+            continue
+        sid = record.get("inputRevision")
+        if not isinstance(sid, str) or not re.fullmatch("[a-f0-9]{64}", sid):
+            continue
+        try:
+            mtime_ns = path.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        candidates.append((mtime_ns, sid))
+    candidates.sort(reverse=True)
+    for job_mtime_ns, sid in candidates:
+        parts_dir = _cache(sid + ".parts")
+        if not parts_dir.is_dir():
+            continue
+        latest_ns = job_mtime_ns
+        for part_path in parts_dir.glob("*.json"):
+            try:
+                latest_ns = max(latest_ns, part_path.stat().st_mtime_ns)
+            except OSError:
+                continue
+        items = _read_parts_items(sid)
+        if any(row.get("media_type") != "metadata" for row in items):
+            return sid, latest_ns
+    return None
+
+
+def latest_partial_scan_id(app) -> str | None:
+    """Find the most recent stopped/interrupted footage job that has durable checkpoints."""
+    entry = _latest_partial_scan_entry(app)
+    return entry[0] if entry is not None else None
+
+
+def latest_active_scan_id(app) -> str | None:
+    """Pick whichever is newer: the latest complete scan or latest partial/interrupted scan."""
+    full_entry = _latest_scan_entry()
+    partial_entry = _latest_partial_scan_entry(app)
+    if full_entry is None:
+        return partial_entry[0] if partial_entry is not None else None
+    if partial_entry is None:
+        return full_entry[0]
+    if partial_entry[1] > full_entry[1]:
+        return partial_entry[0]
+    return full_entry[0]
 
 
 def _thumbnail(row: dict, generate: bool) -> str | None:
@@ -370,6 +584,17 @@ def _dispatch(app, op, value):
         if record["kind"] != "footage":
             raise jobs.JobError("job_missing", 404)
         if op == "footage.job":
+            if args["action"] == "resume" and record["state"] == "done":
+                existing = load_scan(record["inputRevision"])
+                if isinstance(existing, dict) and isinstance(existing.get("placeholders"), int) and not isinstance(existing.get("placeholders"), bool) and existing["placeholders"] > 0:
+                    from studio.settings.folders import FolderError, _inspect
+                    owner_folder = (record.get("owner") or {}).get("folder")
+                    if not isinstance(owner_folder, str) or not owner_folder.strip():
+                        raise jobs.JobError("not_resumable", 409)
+                    folder = _inspect(Path(owner_folder), app.store.state_dir).path
+                    if _source(folder) != record["inputRevision"]:
+                        raise FolderError()
+                    return 200, _launch(app, folder, record["inputRevision"])
             actions = {"show": jobs.show_job, "stop": jobs.stop_job, "resume": jobs.resume_job}
             return 200, actions[args["action"]](app, job_id)
         owner = record["owner"]

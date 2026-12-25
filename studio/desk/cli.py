@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing
 from http.client import HTTPConnection, HTTPException
@@ -34,7 +36,28 @@ def _invalid_number(_):
     raise _unreadable()
 
 
-def _request(port, path, *, body=None, headers=None, timeout=10):
+DEFAULT_REQUEST_TIMEOUT = 10
+FOOTAGE_OPEN_TIMEOUT_SECONDS = 30 * 60
+FOOTAGE_OPEN_NOTICE_SECONDS = 3
+FOOTAGE_OPEN_NOTICE = "正在核对原片，大文件第一次要几分钟"
+
+_ERROR_ABS_PATH_RE = re.compile(
+    r"(?:/(?:Users|Volumes|private|tmp|var|home|etc|opt|mnt|root|Library|System|Applications|usr|bin|sbin|dev)(?:/|$)"
+    r"|(?:^|[\s\"'‘’“”（）()\[\]{},;，；:：])/(?!api/|media/|covers?/|samples?/|previews?/)[^\s/]+/[^\s]*"
+    r"|(?<![A-Za-z0-9])[A-Za-z]:(?:\\|/(?!/))"
+    r"|\\\\[^\s\\]+\\)"
+)
+
+
+def _safe_error_message(message, fallback):
+    if not isinstance(message, str) or not message:
+        return fallback
+    if message.startswith(("/", "\\")) or _ERROR_ABS_PATH_RE.search(message):
+        return fallback
+    return message
+
+
+def _request(port, path, *, body=None, headers=None, timeout=DEFAULT_REQUEST_TIMEOUT):
     # No proxy, redirects, cookie jar or catalog-supplied URL.
     with closing(HTTPConnection("127.0.0.1", port, timeout=timeout)) as client:
         payload = None if body is None else json.dumps(body, allow_nan=False).encode()
@@ -52,6 +75,35 @@ def _request(port, path, *, body=None, headers=None, timeout=10):
         if not isinstance(value, dict) or 300 <= response.status < 400:
             raise _unreadable()
         return response.status, value
+
+
+def _request_with_notice(
+    port,
+    path,
+    *,
+    body=None,
+    headers=None,
+    timeout=FOOTAGE_OPEN_TIMEOUT_SECONDS,
+    notice_after=FOOTAGE_OPEN_NOTICE_SECONDS,
+    notice=FOOTAGE_OPEN_NOTICE,
+):
+    done = threading.Event()
+
+    def _emit():
+        if not done.wait(notice_after) and not done.is_set():
+            try:
+                sys.stderr.write(notice + "\n")
+                sys.stderr.flush()
+            except OSError:
+                pass
+
+    watcher = threading.Thread(target=_emit, daemon=True)
+    watcher.start()
+    try:
+        return _request(port, path, headers=headers, body=body, timeout=timeout)
+    finally:
+        done.set()
+        watcher.join(timeout=0.5)
 
 
 def _ready(port):
@@ -100,7 +152,8 @@ def command_spec(operation):
     name = operation.get("command", op.replace(".", " ")).removeprefix("desk ")
     words = name.split()
     groups = {"works", "footage", "photos", "shots", "cut", "film", "script", "speech",
-              "direct", "music", "clips", "assets", "inbox", "jobs", "agent", "asks"}
+              "direct", "music", "clips", "assets", "inbox", "jobs", "agent", "asks",
+              "tags", "topics"}
     verbs = {"list", "show", "add", "draft", "submit", "open", "stop", "restore"}
     if name not in {"status", "doctor"} and not (
         len(words) == 2 and words[0] in groups and words[1] in verbs
@@ -171,7 +224,7 @@ def _parse(spec, args):
     return value, key
 
 
-def _check_output(value, token) -> bool:
+def _check_output(value, token, *, allow_path_field=False, _allow_data_path=False) -> bool:
     """Reject secrets, redact objects in place and flag paths for the nearest named field."""
     if isinstance(value, dict):
         omitted = []
@@ -179,7 +232,12 @@ def _check_output(value, token) -> bool:
             if (name in {"csrfToken", "agentToken", "cookie", "ticket"}
                     or token in name or "/_studio/session#" in name):
                 raise _unreadable()
-            if _check_output(item, token):
+            if allow_path_field and name == "path" and isinstance(item, str):
+                if token in item or "/_studio/session#" in item:
+                    raise _unreadable()
+                continue
+            child_allow = _allow_data_path and name == "data"
+            if _check_output(item, token, allow_path_field=child_allow):
                 omitted.append(name)
         if omitted:
             for name in omitted:
@@ -204,40 +262,55 @@ def _check_output(value, token) -> bool:
     return False
 
 
-def _run(port, argv):
+def _detect_identity(env=None):
+    source = os.environ if env is None else env
+    if source.get("CLAUDECODE"):
+        return "claude-code"
+    if source.get("CODEX_THREAD_ID"):
+        return "codex"
+    return "mediapilot-desk"
+
+
+def _run_op(port, argv):
     if not argv:
-        return _request(port, "/_studio/open", headers={"Origin": f"http://127.0.0.1:{port}"})
-    identity = "mediapilot-desk"
+        status, body = _request(port, "/_studio/open", headers={"Origin": f"http://127.0.0.1:{port}"})
+        return None, status, body
+    identity = _detect_identity()
     token = agent_token(_state(), identity)
     headers = {"Authorization": "Bearer " + token, "X-Desk-Agent": identity}
     status, catalog = _request(port, CATALOG_PATH, headers=headers)
     if status != 200:
         _check_output(catalog, token)
-        return status, catalog
+        return None, status, catalog
     help_data = help_json(catalog)
     if argv in (["help"], ["help", "--json"], ["--help"]):
         _check_output(help_data, token)
-        return 200, {"ok": True, "data": help_data}
+        return None, 200, {"ok": True, "data": help_data}
     args = [a for a in argv if a != "--json"]
     matches = [c for c in help_data["commands"] if args[:len(c["command"].split())] == c["command"].split()]
     if len(matches) != 1:
         raise _invalid()
     spec = matches[0]
+    op = spec["op"]
     value, key = _parse(spec, args[len(spec["command"].split()):])
     status, bootstrap = _request(port, "/api/bootstrap")
     if status != 200:
         _check_output(bootstrap, token)
-        return status, bootstrap
+        return None, status, bootstrap
     if bootstrap.get("ok") is not True or not bootstrap.get("csrfToken"):
         raise _unreadable()
     headers.update({"Content-Type": "application/json", "X-Content-OS-CSRF": bootstrap["csrfToken"],
                     "Idempotency-Key": key})
-    path = RUN_PATH.format(op=spec["op"])
+    path = RUN_PATH.format(op=op)
+    is_footage_open = op == "footage.open"
     try:
-        status, body = _request(port, path, headers=headers, body=value)
+        if is_footage_open:
+            status, body = _request_with_notice(port, path, headers=headers, body=value)
+        else:
+            status, body = _request(port, path, headers=headers, body=value)
         if not body or ("ok" in body and type(body["ok"]) is not bool):
             raise _unreadable()
-        _check_output(body, token)
+        _check_output(body, token, _allow_data_path=is_footage_open)
     except (HTTPException, OSError, DeskError):
         if spec["cost"]:
             raise DeskError(503, "charge_unknown", "费用还没核实，请先查看记录。") from None
@@ -254,10 +327,15 @@ def _run(port, argv):
                 if isinstance(items, list) and field not in {"next", "failed", "omitted"} and len(items) > limit:
                     data[field] = items[:limit]
                     data["truncated"] = True
+    return op, status, body
+
+
+def _run(port, argv):
+    _op, status, body = _run_op(port, argv)
     return status, body
 
 
-def _result(status, body, port):
+def _result(status, body, port, *, allow_error_message=False):
     meta = {"ok", "error", "next", "waiting", "cost"}
     data = body.get("data", {k: v for k, v in body.items() if k not in meta})
     fields = data if isinstance(data, dict) else {}
@@ -284,6 +362,10 @@ def _result(status, body, port):
             exit_code, say = 5, "内容刚被改过，请重新读取。"
         elif code == "charge_unknown":
             exit_code, say, retry = 5, "费用还没核实，请先查看记录。", "reconcile"
+        elif code == "folder_denied":
+            exit_code, say = 3, "有个文件夹不让读，请在这台电脑的系统设置里允许制作台读取。"
+        elif code == "outside_allowed":
+            exit_code, say = 3, "文件不在允许读取的目录里。"
         elif status in {401, 403} or code in {"unauthenticated", "forbidden", "denied", "revoked"}:
             exit_code, say = 3, "没有这项权限，请检查授权。"
         elif status in {400, 404, 422}:
@@ -291,7 +373,11 @@ def _result(status, body, port):
         else:
             exit_code, say = 5, "工作台暂时无法处理，请稍后再试。"
             retry = "later"
-        result["error"] = dict(code=code, say=error.get("say", say), retry=retry)
+        if allow_error_message:
+            chosen_say = _safe_error_message(error.get("say") or error.get("message"), say)
+        else:
+            chosen_say = error.get("say", say)
+        result["error"] = dict(code=code, say=chosen_say, retry=retry)
         return exit_code, result
     if fields.get("jobId") and (status == 202 or fields.get("state") in {None, "queued", "running", "stopping"}
                                 or waiting.get("on") == "job"):
@@ -308,8 +394,8 @@ def _result(status, body, port):
 def main(argv=None, *, port=8765):
     try:
         _ensure_studio(port)
-        status, body = _run(port, list(sys.argv[1:] if argv is None else argv))
-        code, result = _result(status, body, port)
+        op, status, body = _run_op(port, list(sys.argv[1:] if argv is None else argv))
+        code, result = _result(status, body, port, allow_error_message=(op == "footage.open"))
     except DeskError as exc:
         code, result = _result(exc.status, {"ok": False, "error": {"code": exc.code, "say": str(exc)}}, port)
     except (OSError, HTTPException):

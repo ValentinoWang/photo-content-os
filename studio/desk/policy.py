@@ -26,11 +26,15 @@ LEGACY_APPROVAL_KIND: dict[str, str] = {
 }
 
 SETTINGS_ONLY_OPS = frozenset({
+    "updateActiveModel",
     "updateAnalysisBudget",
     "saveModelProvider",
     "probeModelProvider",
     "saveArchiveLifecycle",
     "addArchiveLocation",
+    "pickArchiveFolder",
+    "startSecondCopyVerify",
+    "stopSecondCopyVerify",
     "pairUpstream",
     "refreshUpstream",
     "logoutUpstream",

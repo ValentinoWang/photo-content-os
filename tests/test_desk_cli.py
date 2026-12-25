@@ -38,6 +38,8 @@ def studio(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     registry = Registry()
     calls = []
 
@@ -165,6 +167,8 @@ def test_v3_failures_preserve_retry_and_partial_results(monkeypatch, studio, cap
         (200, {"ok": True, "data": {"coverUrl": "/media/" + token}}, 5),
         (200, {"ok": True, "data": {"files": ["/tmp/example", "/media/" + token]}}, 5),
         (403, {"ok": False, "error": {"code": "denied"}}, 3),
+        (403, {"ok": False, "error": {"code": "folder_denied", "message": "成片目录不让读"}}, 3),
+        (403, {"ok": False, "error": {"code": "outside_allowed", "message": "成片文件不在允许读取的目录里"}}, 3),
         (409, {"ok": False, "error": {"code": "revision_conflict"}}, 5),
         (207, {"ok": True, "data": {"failed": ["part"]}}, 6),
         (503, {"ok": False, "error": {"code": "busy", "message": "/private/example"}}, 5),
@@ -178,6 +182,12 @@ def test_v3_failures_preserve_retry_and_partial_results(monkeypatch, studio, cap
             assert token not in str(body) and "secret" not in str(body)
         if code == 6:
             assert body["data"]["failed"] == ["part"]
+        if status == 403 and payload["error"]["code"] == "folder_denied":
+            assert body["error"]["code"] == "folder_denied"
+            assert body["error"]["say"] == "有个文件夹不让读，请在这台电脑的系统设置里允许制作台读取。"
+        if status == 403 and payload["error"]["code"] == "outside_allowed":
+            assert body["error"]["code"] == "outside_allowed"
+            assert body["error"]["say"] == "文件不在允许读取的目录里。"
         if status == 409:
             expected = ("charge_unknown", "reconcile") if payload["error"]["code"] == "charge_unknown" else (
                 "version_changed", "reread")
@@ -340,3 +350,314 @@ try {
                          input=links[0], capture_output=True, text=True, timeout=75)
     assert run.returncode == 0, run.stderr.replace(links[0], "[redacted]")[-500:]
     assert run.stdout.splitlines() == ["204", "403"]
+
+
+def test_cli_identity_claude_code(studio, monkeypatch, capsys):
+    server, calls = studio
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    assert cli.main(["works", "list"], port=server.server_port) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert calls[-1][2]["X-Desk-Agent"] == "claude-code"
+
+
+def test_cli_identity_codex(studio, monkeypatch, capsys):
+    server, calls = studio
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "thread-synthetic-1")
+    assert cli.main(["works", "list"], port=server.server_port) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert calls[-1][2]["X-Desk-Agent"] == "codex"
+
+
+def test_cli_identity_default_cli(studio, monkeypatch, capsys):
+    server, calls = studio
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    assert cli.main(["works", "list"], port=server.server_port) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert calls[-1][2]["X-Desk-Agent"] == "mediapilot-desk"
+
+
+def test_tags_topics_commands_and_footage_open_path_allowlist(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+
+    registry = Registry()
+
+    def run(_headers, op, _value):
+        if op == "footage.open":
+            return 200, {
+                "ok": True,
+                "data": {
+                    "assetId": "a1",
+                    "path": "/Users/demo/.photo-content-os/fetch-cache/abc-2000-5000.mp4",
+                    "message": "/Users/demo/secret-message.txt",
+                    "nested": {"path": "/Users/demo/nested-secret.mp4"},
+                },
+            }
+        if op == "works.list":
+            return 200, {
+                "ok": True,
+                "data": {"path": "/Users/demo/should-be-redacted.mp4", "items": []},
+            }
+        return 200, {"ok": True, "data": {"items": []}}
+
+    for op, props in (
+        ("tags.list", {"limit": {"type": "integer", "minimum": 1}}),
+        ("topics.list", {"limit": {"type": "integer", "minimum": 1}}),
+        ("works.list", {"limit": {"type": "integer", "minimum": 1}}),
+        ("footage.open", {"assetId": {"type": "string"}, "key": {"type": "string"}}),
+    ):
+        params = dict(type="object", properties=props, additionalProperties=False)
+        if op == "footage.open":
+            params["required"] = ["assetId", "key"]
+        registry.register(
+            "base",
+            dict(op=op, parameters=params, authorization="agent", cost=False,
+                 stoppable=False, resumable=False, responses={"200": {"type": "object"}}),
+            run,
+        )
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, status, value):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(json.dumps(value).encode())
+
+        def do_GET(self):
+            self.reply(200, {
+                "/api/health": {"ok": True, "status": "ready", "localOnly": True},
+                "/api/bootstrap": {"ok": True, "csrfToken": "local"},
+                "/api/desk/catalog": registry.catalog(),
+            }[self.path])
+
+        def do_POST(self):
+            value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.reply(*registry.dispatch(self.headers, self.path.split("/")[-1], value))
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    issue_session(tmp_path / ".photo-content-os/studio", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(cli, "_spawn", lambda *_: pytest.fail("restarted a live service"))
+    with serving(server):
+        # tags list and topics list are accepted and dispatched
+        for cmd in (["tags", "list"], ["topics", "list"]):
+            assert cli.main(cmd, port=server.server_port) == 0
+            assert json.loads(capsys.readouterr().out)["ok"] is True
+
+        # footage.open preserves data.path ONLY; message and nested.path are still redacted
+        assert cli.main(["footage", "open", "a1"], port=server.server_port) == 0
+        opened = json.loads(capsys.readouterr().out)
+        assert opened["ok"] is True
+        assert opened["data"]["path"] == "/Users/demo/.photo-content-os/fetch-cache/abc-2000-5000.mp4"
+        assert "message" not in opened["data"]
+        assert "message" in opened["data"]["omitted"]
+        assert "path" not in opened["data"]["nested"]
+        assert "path" in opened["data"]["nested"]["omitted"]
+
+        # Another op returning absolute path named "path" is STILL redacted
+        assert cli.main(["works", "list"], port=server.server_port) == 0
+        works = json.loads(capsys.readouterr().out)
+        assert "path" not in works["data"]
+        assert "path" in works["data"]["omitted"]
+
+        # Secret token inside footage.open data.path is still rejected
+        token = cli.agent_token(cli._state(), "mediapilot-desk")
+        monkeypatch.setattr(Registry, "dispatch", lambda *_: (
+            200, {"ok": True, "data": {"path": f"/tmp/{token}/clip.mp4"}}
+        ))
+        assert cli.main(["footage", "open", "a1"], port=server.server_port) == 5
+        rejected = json.loads(capsys.readouterr().out)
+        assert rejected["error"]["code"] == "invalid_response"
+        assert token not in json.dumps(rejected)
+
+
+def test_footage_open_slow_waits_with_stderr_notice_and_other_op_times_out(monkeypatch, tmp_path, capsys):
+    import threading
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+
+    assert cli.FOOTAGE_OPEN_TIMEOUT_SECONDS == 30 * 60
+    assert cli.DEFAULT_REQUEST_TIMEOUT == 10
+
+    registry = Registry()
+    release_slow_works = threading.Event()
+
+    def run(_headers, op, _value):
+        if op == "footage.open":
+            threading.Event().wait(12.0)
+            return 200, {
+                "ok": True,
+                "data": {"assetId": "a1", "path": "/Volumes/T7/clip.mp4"},
+            }
+        release_slow_works.wait(12.0)
+        return 200, {"ok": True, "data": {"items": []}}
+
+    for op, props, req in (
+        ("footage.open", {"assetId": {"type": "string"}, "key": {"type": "string"}}, ["assetId", "key"]),
+        ("works.list", {"limit": {"type": "integer", "minimum": 1}}, None),
+    ):
+        params = dict(type="object", properties=props, additionalProperties=False)
+        if req:
+            params["required"] = req
+        registry.register(
+            "base",
+            dict(op=op, parameters=params, authorization="agent", cost=False,
+                 stoppable=False, resumable=False,
+                 responses={s: {"type": "object"} for s in ("200", "404", "409", "422", "500", "503")}),
+            run,
+        )
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, status, value):
+            try:
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(json.dumps(value).encode())
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def do_GET(self):
+            self.reply(200, {
+                "/api/health": {"ok": True, "status": "ready", "localOnly": True},
+                "/api/bootstrap": {"ok": True, "csrfToken": "local"},
+                "/api/desk/catalog": registry.catalog(),
+            }[self.path])
+
+        def do_POST(self):
+            value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.reply(*registry.dispatch(self.headers, self.path.split("/")[-1], value))
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    issue_session(tmp_path / ".photo-content-os/studio", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(cli, "_spawn", lambda *_: pytest.fail("restarted a live service"))
+    with serving(server):
+        try:
+            # footage.open taking 12s succeeds, emits notice on stderr, keeps stdout clean JSON
+            assert cli.main(["footage", "open", "a1"], port=server.server_port) == 0
+            captured = capsys.readouterr()
+            assert "正在核对原片，大文件第一次要几分钟" in captured.err
+            assert "正在核对原片" not in captured.out
+            lines = captured.out.splitlines()
+            assert len(lines) == 1
+            parsed = json.loads(lines[0])
+            assert parsed["ok"] is True
+            assert parsed["data"]["path"] == "/Volumes/T7/clip.mp4"
+
+            # Another op taking 12s still times out at 10s
+            assert cli.main(["works", "list"], port=server.server_port) == 5
+            captured_other = capsys.readouterr()
+            assert "正在核对原片" not in captured_other.err
+            other = json.loads(captured_other.out)
+            assert other["ok"] is False
+            assert other["error"]["code"] == "studio_unavailable"
+        finally:
+            release_slow_works.set()
+
+
+def test_error_message_policy_for_footage_open_and_other_ops(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+
+    registry = Registry()
+    next_response = {"status": 500, "body": {"ok": False, "error": {"code": "boom", "message": "Internal DB error"}}}
+
+    def run(_headers, _op, _value):
+        return next_response["status"], json.loads(json.dumps(next_response["body"]))
+
+    for op, props, req in (
+        ("footage.open", {"assetId": {"type": "string"}, "key": {"type": "string"}}, ["assetId", "key"]),
+        ("works.list", {"limit": {"type": "integer", "minimum": 1}}, None),
+    ):
+        params = dict(type="object", properties=props, additionalProperties=False)
+        if req:
+            params["required"] = req
+        registry.register(
+            "base",
+            dict(op=op, parameters=params, authorization="agent", cost=False,
+                 stoppable=False, resumable=False,
+                 responses={s: {"type": "object"} for s in ("200", "404", "409", "422", "500", "503")}),
+            run,
+        )
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, status, value):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(json.dumps(value).encode())
+
+        def do_GET(self):
+            self.reply(200, {
+                "/api/health": {"ok": True, "status": "ready", "localOnly": True},
+                "/api/bootstrap": {"ok": True, "csrfToken": "local"},
+                "/api/desk/catalog": registry.catalog(),
+            }[self.path])
+
+        def do_POST(self):
+            value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.reply(*registry.dispatch(self.headers, self.path.split("/")[-1], value))
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    issue_session(tmp_path / ".photo-content-os/studio", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(cli, "_spawn", lambda *_: pytest.fail("restarted a live service"))
+    with serving(server):
+        # 1) Other op returning 500 with English message -> generic Chinese sentence
+        next_response.update(status=500, body={"ok": False, "error": {"code": "boom", "message": "Internal DB error"}})
+        assert cli.main(["works", "list"], port=server.server_port) == 5
+        other_500 = json.loads(capsys.readouterr().out)
+        assert other_500["error"]["say"] == "工作台暂时无法处理，请稍后再试。"
+        assert "Internal DB error" not in json.dumps(other_500)
+
+        # 2) Other op returning 404 with English message -> generic 404 sentence
+        next_response.update(status=404, body={"ok": False, "error": {"code": "missing", "message": "Not found in store"}})
+        assert cli.main(["works", "list"], port=server.server_port) == 2
+        other_404 = json.loads(capsys.readouterr().out)
+        assert other_404["error"]["say"] == "请检查命令和填写的内容。"
+
+        # 3) footage.open clean Chinese message -> preserved
+        next_response.update(status=409, body={"ok": False, "error": {"code": "drive_offline", "message": "在「T7素材盘」上，插上再取"}})
+        assert cli.main(["footage", "open", "a1"], port=server.server_port) == 5
+        clean_msg = json.loads(capsys.readouterr().out)
+        assert clean_msg["error"]["say"] == "在「T7素材盘」上，插上再取"
+
+        # 4) footage.open message containing absolute path anywhere -> replaced with generic sentence
+        for bad_msg in (
+            "打开 /Users/x/a.mov 失败",
+            "在/Users/x/a.mov上出错",
+            "磁盘 /Volumes/T7/clip.mov 断开",
+            "找不到 C:\\Media\\clip.mov",
+            "文件 /custom/dir/a.mov 坏了",
+        ):
+            next_response.update(status=503, body={"ok": False, "error": {"code": "asset_unreadable", "message": bad_msg}})
+            assert cli.main(["footage", "open", "a1"], port=server.server_port) == 5
+            res = json.loads(capsys.readouterr().out)
+            assert res["error"]["say"] == "工作台暂时无法处理，请稍后再试。"
+
+        # 5) footage.open 422 message with path -> generic 422 sentence
+        next_response.update(status=422, body={"ok": False, "error": {"code": "invalid_range", "message": "读取 /Users/x/a.mov 失败"}})
+        assert cli.main(["footage", "open", "a1"], port=server.server_port) == 2
+        res_422 = json.loads(capsys.readouterr().out)
+        assert res_422["error"]["say"] == "请检查命令和填写的内容。"
+
+        # 6) footage.open non-string message -> generic sentence
+        next_response.update(status=503, body={"ok": False, "error": {"code": "asset_unreadable", "message": {"bad": 1}}})
+        assert cli.main(["footage", "open", "a1"], port=server.server_port) == 5
+        res_non_str = json.loads(capsys.readouterr().out)
+        assert res_non_str["error"]["say"] == "工作台暂时无法处理，请稍后再试。"
+
+        # 7) footage.open say containing absolute path -> generic sentence
+        next_response.update(status=503, body={"ok": False, "error": {"code": "asset_unreadable", "say": "读取 /Users/x/a.mov 失败"}})
+        assert cli.main(["footage", "open", "a1"], port=server.server_port) == 5
+        res_say_path = json.loads(capsys.readouterr().out)
+        assert res_say_path["error"]["say"] == "工作台暂时无法处理，请稍后再试。"
+

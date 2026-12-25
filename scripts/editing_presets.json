@@ -11,14 +11,16 @@
     "cut_fade_sec": 0.03,
     "song_entry_after_sec": 8,
     "swap_min_shot_index": 7,
-    "bed_min_clips": 3
+    "bed_min_clips": 3,
+    "action_min_peak": 0.02,
+    "action_peak_ratio": 2
   },
   "presets": [
     {
       "id": "trip",
       "name": "轻快旅行",
       "category": "旅行",
-      "description": "路上一段段往前走，到了校运会再提速，结尾慢下来。",
+      "description": "先慢走，后面提速。",
       "beats_per_cut": {
         "quiet": 8,
         "build": 4,
@@ -37,7 +39,7 @@
       "id": "race",
       "name": "赛场热血",
       "category": "运动",
-      "description": "比赛镜头放到前面，切得更密，动作做完再切。",
+      "description": "动作镜头放前面，切得更密。",
       "beats_per_cut": {
         "quiet": 4,
         "build": 2,
@@ -55,7 +57,7 @@
       "id": "calm",
       "name": "松弛日常",
       "category": "日常",
-      "description": "镜头留得久，多听现场声和你说的话。",
+      "description": "镜头留得久，多听现场声。",
       "beats_per_cut": {
         "quiet": 8,
         "build": 8,
@@ -105,7 +107,7 @@
       "id": "diary",
       "name": "自拍日记",
       "category": "日常",
-      "description": "以你说的话为主线，路上和比赛镜头穿插进来。",
+      "description": "以你说的话为主线，其他镜头穿插进来。",
       "beats_per_cut": {
         "quiet": 8,
         "build": 4,

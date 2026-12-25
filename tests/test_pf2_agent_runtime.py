@@ -15,7 +15,7 @@ adapter = native_tests.adapter
 contract = native_tests.contract
 
 
-@unittest.skipUnless(native_tests.AGENT_AVAILABLE and os.getenv('VIDEO_RENDER_PLAYWRIGHT_MODULE'), 'Requires mediapilot 0.3.0 Agent and pinned browser')
+@unittest.skipUnless(native_tests.AGENT_AVAILABLE and os.getenv('VIDEO_RENDER_PLAYWRIGHT_MODULE'), 'Requires mediapilot 0.3.0 或 0.4.0 Agent and pinned browser')
 class Stage5RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.f = native_tests.NativeRuntimeTests('test_native_composition_projection_and_replay')

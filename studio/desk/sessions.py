@@ -12,8 +12,12 @@ from threading import Lock
 from time import monotonic
 from urllib.parse import urlsplit
 
-from scripts.media import write_text_atomic
+from scripts.atomic_write import write_json_atomic
+from scripts.media import read_json_object, utc_now_iso, write_text_atomic
 from studio.project_store import _lock_file, _unlock_file
+
+REVOKED_ERROR_MESSAGE = "这个助手的权限已经撤掉了。要接着用，请在制作台「设置 › AI 助手」里点「重新允许」。"
+_AGENT_USED_THROTTLE_SECONDS = 60.0
 
 
 class DeskError(Exception):
@@ -50,6 +54,7 @@ class _Sessions:
         self._lock = Lock()
         self._tickets = {}
         self._grants = {}
+        self._agent_used_at = {}
         self._last_open = None
         self._ticket = None
 
@@ -118,24 +123,84 @@ class _Sessions:
             if not any(actor is grant and monotonic() < end for grant, end in self._grants.values()):
                 raise _denied()
 
+    def _record_agent_used(self, identity: str) -> None:
+        now = monotonic()
+        with self._lock:
+            prev = self._agent_used_at.get(identity)
+            if prev is not None and now - prev < _AGENT_USED_THROTTLE_SECONDS:
+                return
+            self._agent_used_at[identity] = now
+        meta_path = self.state_dir / "agents" / f"{identity}.meta.json"
+        try:
+            with _locked(meta_path):
+                write_json_atomic(
+                    meta_path,
+                    {"lastUsedAt": utc_now_iso()},
+                    sort_keys=True,
+                    mode=None if sys.platform == "win32" else 0o600,
+                    fsync=True,
+                    random_temp=True,
+                    cleanup="always",
+                )
+        except (OSError, ValueError):
+            # Recording usage must never block a valid agent request.
+            pass
+
     def verify_agent(self, identity: str, token: str) -> bool:
         """Check an existing identity without provisioning a new one on a miss."""
         if not isinstance(token, str) or not token.isascii() or not token:
             return False
         stored = self.agent_token(identity, provision=False)
-        return bool(stored) and secrets.compare_digest(stored, token)
+        ok = bool(stored) and secrets.compare_digest(stored, token)
+        if ok:
+            self._record_agent_used(identity)
+        return ok
 
     def agent_token(self, identity: str, *, provision=True) -> str:
         return agent_token(self.state_dir, identity, provision=provision)
+
+
+def _revoked_path(state_dir: Path) -> Path:
+    return Path(state_dir).expanduser().resolve() / "agents" / "revoked.json"
+
+
+def _read_revoked_unlocked(ledger: Path) -> dict[str, str]:
+    try:
+        info = ledger.lstat()
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise DeskError(503, "revocation_unreadable", "无法读取已撤掉的助手名单。") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise DeskError(503, "revocation_unreadable", "无法读取已撤掉的助手名单。")
+    try:
+        loaded = read_json_object(ledger, error=ValueError)
+        if not all(isinstance(k, str) and isinstance(v, str) for k, v in loaded.items()):
+            raise ValueError("invalid revocation ledger entry")
+        return dict(loaded)
+    except (OSError, ValueError) as exc:
+        raise DeskError(503, "revocation_unreadable", "无法读取已撤掉的助手名单。") from exc
+
+
+def read_revoked(state_dir: Path) -> dict[str, str]:
+    ledger = _revoked_path(state_dir)
+    with _locked(ledger):
+        return _read_revoked_unlocked(ledger)
 
 
 def agent_token(state_dir: Path, identity: str, *, provision=True) -> str:
     """Provision a local agent explicitly. Never rotate on a read failure."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", identity):
         raise ValueError("无法识别请求方。")
-    path = state_dir / "agents" / (identity + ".token")
+    agents_dir = Path(state_dir).expanduser().resolve() / "agents"
+    ledger = agents_dir / "revoked.json"
+    path = agents_dir / (identity + ".token")
     try:
-        with _locked(path):
+        # Always lock revoked.json before <id>.token to avoid deadlocks with revoke/allow.
+        with _locked(ledger), _locked(path):
+            if provision:
+                if identity in _read_revoked_unlocked(ledger):
+                    raise DeskError(403, "agent_revoked", REVOKED_ERROR_MESSAGE)
             try:
                 info = path.lstat()
             except FileNotFoundError:
@@ -147,10 +212,14 @@ def agent_token(state_dir: Path, identity: str, *, provision=True) -> str:
                 return token
             if not stat.S_ISREG(info.st_mode) or (sys.platform != "win32" and stat.S_IMODE(info.st_mode) != 0o600):
                 raise PermissionError("凭据权限异常。")
+            if not provision and identity in _read_revoked_unlocked(ledger):
+                return ""
             token = path.read_text(encoding="ascii")
             if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
                 raise ValueError("凭据内容损坏。")
             return token
+    except DeskError:
+        raise
     except (OSError, ValueError) as exc:
         raise DeskError(503, "credential_unreadable", "无法读取本机凭据。") from exc
 

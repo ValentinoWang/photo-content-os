@@ -5,6 +5,7 @@ from contextlib import contextmanager
 
 from studio.desk.sessions import DeskError
 from studio.project_store import ProjectStore, ProjectStoreError, _public
+from studio.settings import work_facts
 from studio.settings.folders import FolderError, _inspect, _resolve, pick_folder
 
 
@@ -109,15 +110,87 @@ def add_work(app, *, title=None, selection_id=None, folder_ref=None, project_id=
     return _detail(app, project, writer.choice)
 
 
+def _safe_asks(app):
+    state_dir = getattr(getattr(app, 'store', None), 'state_dir', None)
+    try:
+        return work_facts.read_pending_asks(state_dir)
+    except (DeskError, OSError, ValueError, TypeError, KeyError):
+        # Unreadable ask files are surfaced by the homepage approval block, not per work.
+        return []
+
+
+def _safe_cards_bound(app):
+    selection = getattr(app, 'project_selection', None)
+    list_cards = getattr(selection, 'list_cards', None)
+    if not callable(list_cards):
+        return set(), False
+    try:
+        cards = list_cards()
+    except (DeskError, OSError, ValueError, TypeError, KeyError):
+        return set(), True
+    if not isinstance(cards, list):
+        return set(), True
+    return {
+        card['projectId']
+        for card in cards
+        if isinstance(card, dict) and card.get('cardState') == 'confirmed' and isinstance(card.get('projectId'), str)
+    }, False
+
+
 def _list(app, selection_id):
     rows = []
+    asks = _safe_asks(app)
+    bound, cards_unreadable = _safe_cards_bound(app)
     for project in app.store.list_projects():
         row = _detail(app, project)
+        pid = row['projectId']
+        flags = {'handoff'} if cards_unreadable else set()
+        handoff = None
+        if not cards_unreadable and pid in bound and hasattr(app, 'video_handoff_projection'):
+            try:
+                handoff = app.video_handoff_projection(pid)
+            except (ProjectStoreError, DeskError, OSError, ValueError, TypeError, KeyError):
+                flags.add('handoff')
         # A new source is not an old project. Do not inspect unselected media.
         if row['sourceMode'] == 'workspace':
-            piece = app.media_review.piece(project)
-            row.update(groupId=piece['group_id'], groupTitle=piece.get('group_title', '其他作品'),
-                       **{key: piece[key] for key in ('videos', 'photos', 'cover', 'pending', 'versions', 'status')})
+            try:
+                piece = app.media_review.piece(project)
+            except (ProjectStoreError, OSError, ValueError, TypeError, KeyError):
+                row.update(
+                    groupId='other', groupTitle='其他作品', videos=None, photos=None,
+                    cover=None, pending=False, versions=None, status='unreadable',
+                    facts=work_facts.unreadable_work_facts(from_desk=row['fromDesk']),
+                )
+                rows.append(row)
+                continue
+            review = None
+            job = None
+            if piece['status'] in ('review', 'partial', 'running') or piece.get('pending'):
+                try:
+                    review = app.media_review.shots(pid)
+                    progress = review.get('progress') if isinstance(review, dict) else None
+                    if progress is not None:
+                        state = progress['status']
+                        job = {'state': 'done' if state == 'complete' else state}
+                except (ProjectStoreError, OSError, ValueError, TypeError, KeyError):
+                    flags.add('review')
+            try:
+                _group, _step, _action, facts = work_facts.project_work_facts(
+                    app, piece, review=review, job=job, handoff=handoff,
+                    asks=asks, from_desk=row['fromDesk'], unreadable=flags,
+                )
+            except (ValueError, TypeError, KeyError):
+                facts = work_facts.unreadable_work_facts(from_desk=row['fromDesk'])
+            row.update(
+                groupId=piece['group_id'], groupTitle=piece.get('group_title', '其他作品'),
+                **{key: piece[key] for key in ('videos', 'photos', 'cover', 'pending', 'versions', 'status')},
+                facts=facts,
+            )
+        else:
+            row['facts'] = work_facts.facts_for_unconnected(
+                project_id=pid, source_mode=row['sourceMode'], from_desk=row['fromDesk'],
+                asks=asks, handoff=handoff, unreadable=flags,
+            )
         rows.append(row)
     return {'works': rows, 'defaultTitle': _selection_title(app, selection_id)}
 

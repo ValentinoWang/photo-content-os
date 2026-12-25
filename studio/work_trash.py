@@ -336,6 +336,9 @@ class WorkTrash:
 
     def restore_reason(self, deletion, *, verify_fingerprint=False):
         if deletion['folder_status'] != 'trash':
+            original_path = deletion.get('original_path') or ''
+            if original_path and not os.path.lexists(original_path):
+                return 'trash_item_missing'
             return None
         destination = Path(deletion['original_path'])
         location = self.backend.location(deletion['trash_location'])
