@@ -425,6 +425,7 @@ export function mount(ctx) {
   const feedback = root.querySelector('[data-feedback]'), results = root.querySelector('[data-results]');
   const select = root.querySelector('[data-select]');
   let works, defaultTitle, choosing = false, paintGen = 0, loadGen = 0;
+  let pendingOpen = typeof ctx.open === 'string' ? ctx.open.trim() : '';
   let observer = null;
   const summaries = new Map();
   const inFlight = new Set();
@@ -598,6 +599,19 @@ export function mount(ctx) {
           <button type="button" class="btn sm ty-note" data-work="${esc(w.projectId)}">开始做</button></li>`).join('')}</ul></details>` : ''}`;
     observeGroups();
   }
+  function stripOpenFromUrl() {
+    const params = new URLSearchParams(location.hash.slice(1));
+    if (params.get('view') !== 'projects' || !params.has('open')) return;
+    params.delete('open');
+    const nextHash = params.toString();
+    history.replaceState(null, '', `${location.pathname}${location.search}${nextHash ? '#' + nextHash : ''}`);
+  }
+  function activateWork(work, {files = false, trigger = null} = {}) {
+    if (!work) return;
+    if (!work.connected || choosing) openWork(ctx, work, null, trigger);
+    else if (work.sourceMode === 'selection') readSource(work);
+    else ctx.go(files ? 'files' : ((filmCount(work) ?? 0) > 0 ? 'film' : 'shots'), {projectId: work.projectId});
+  }
   function validCount(v) {
     return v === null || (Number.isInteger(v) && v >= 0);
   }
@@ -618,6 +632,14 @@ export function mount(ctx) {
       queued.clear();
       inFlight.clear();
       paint();
+      if (pendingOpen) {
+        const targetId = pendingOpen;
+        pendingOpen = '';
+        stripOpenFromUrl();
+        const work = works.find(w => w.projectId === targetId);
+        if (work) activateWork(work);
+        else feedback.innerHTML = `<div class="desk-state" role="status">${glyph('alert')}<strong class="ty-body">这台电脑上没有找到这件作品，下面是现在有的作品</strong></div>`;
+      }
     }, {stoppable:true, detail:'已打开的作品还能继续使用。'});
   }
   root.addEventListener('dragover', event => event.preventDefault(), {signal});
@@ -644,9 +666,7 @@ export function mount(ctx) {
       paint();
     } else if (d.work || d.files) {
       const work = works.find(w => w.projectId === (d.work || d.files));
-      if (!work.connected || choosing) openWork(ctx,work,null,button);
-      else if (work.sourceMode==='selection') readSource(work);
-      else ctx.go(d.files?'files':((filmCount(work) ?? 0) > 0 ? 'film' : 'shots'),{projectId:work.projectId});
+      activateWork(work, {files: Boolean(d.files), trigger: button});
     }
   }, {signal});
   paint();

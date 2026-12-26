@@ -468,10 +468,21 @@ account.querySelector('.account-menu').onclick = async event => {
   } catch (error) { notice(error.message,true); }
 };
 
+function projectQueryTarget() {
+  const hashParams = new URLSearchParams(location.hash.slice(1));
+  if (hashParams.get('view')) return '';
+  return new URLSearchParams(location.search).get('project')?.trim() || '';
+}
+
 function routeFromLocation() {
   const hash = location.hash.slice(1);
   const params = Object.fromEntries(new URLSearchParams(hash));
   if (params.view) return params;
+  const open = projectQueryTarget();
+  if (open) {
+    history.replaceState(null, '', `/#view=projects&open=${encodeURIComponent(open)}`);
+    return {view: 'projects', open};
+  }
   if (location.pathname.startsWith('/app/project/')) {
     return {view:'piece',piece:decodeURIComponent(location.pathname.slice(13))};
   }
@@ -595,7 +606,7 @@ function navigate(event) {
   $('#desk-page').replaceWith(root);
   activePage = mountPage(screen, {
     root, status:statusRegion, projectId, project, revision:project?.revision,
-    jobId:route.jobId, draftKey:route.draftKey, tab:route.tab, updateFrame,
+    jobId:route.jobId, draftKey:route.draftKey, tab:route.tab, open:route.open, updateFrame,
     fallback:() => legacy(route), onFailure:error => showFailure(error, navigate),
     activate() {
       // Old views own private timers and a global router with no dispose method.
@@ -680,6 +691,10 @@ async function bootstrap() {
       window.addEventListener('hashchange',navigate,true);
     }
     const openPage = activePage;
+    if (!activePage && projectQueryTarget()) {
+      stopLoading();
+      navigate();
+    }
     const results = await Promise.allSettled([refreshAccount(),api('/api/diagnostics'),
       api('/api/settings/analysis-budget'),api('/api/setup/state'),api('/api/upstream/tasks'),
       api('/api/review/music-settings')]);

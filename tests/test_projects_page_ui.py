@@ -697,3 +697,253 @@ try {
   await browser.close();
 }
 """
+
+
+def test_project_query_link_opens_piece_in_browser(tmp_path: Path, monkeypatch):
+    """Real-browser test for ?project=<id> handoff link (L49)."""
+    media_root = tmp_path / "media"
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("LOCAL_MEDIA_ROOT", str(media_root))
+
+    group_dir = media_root / "trip_group"
+    write_json_atomic(group_dir / "project-manifest.json", {"title": "旅行素材"})
+    w_film = group_dir / "with_film"
+    w_shots = group_dir / "no_film"
+    write_json_atomic(w_film / "project-manifest.json", {"title": "已有成片的作品"})
+    write_json_atomic(w_shots / "project-manifest.json", {"title": "还没出片的作品"})
+
+    server = serve(state_dir=state_dir, port=0)
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+    thread.start()
+    app = next(
+        cell.cell_contents
+        for cell in server.RequestHandlerClass._write_request.__closure__
+        if hasattr(cell.cell_contents, "direct_video")
+    )
+    app.media_root = media_root
+
+    try:
+        p_film = app.store.create_project(title="已有成片的作品", local_workspace=str(w_film))
+        p_shots = app.store.create_project(title="还没出片的作品", local_workspace=str(w_shots))
+        p_unconnected = app.store.create_project(title="还没连文件夹的作品")
+
+        _seed_work_media(
+            w_film, state_dir, p_film["id"], video_count=3, photo_count=1,
+            cover_palette=((140, 170, 190), (80, 100, 110), (40, 50, 60)),
+        )
+        _seed_work_media(
+            w_shots, state_dir, p_shots["id"], video_count=2, photo_count=1,
+            cover_palette=((180, 140, 110), (90, 75, 65), (35, 35, 45)),
+        )
+        _write_films(state_dir, p_film["id"], [58])
+
+        node, module = _resolve_node_and_playwright()
+        cookie_header = server.desk_sessions.exchange(server.desk_sessions.link.split("#")[1]).split(";")[0]
+        cookie_name, cookie_value = cookie_header.split("=", 1)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        config = {
+            "origin": origin,
+            "cookieName": cookie_name,
+            "cookieValue": cookie_value,
+            "pids": {
+                "film": p_film["id"],
+                "shots": p_shots["id"],
+                "unconnected": p_unconnected["id"],
+            },
+        }
+        with patch("studio.settings.work_status.device_status", return_value={"running": False}):
+            result = subprocess.run(
+                [node, "--input-type=module", "-", module, _resolve_browser_executable() or "", json.dumps(config)],
+                cwd=ROOT,
+                input=OPEN_LINK_BROWSER,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        assert result.returncode == 0, (result.stderr or result.stdout)[-2500:]
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+OPEN_LINK_BROWSER = r"""
+import assert from 'node:assert/strict';
+const [module, executable, raw] = process.argv.slice(2);
+const {chromium} = await import(module);
+const {origin, cookieName, cookieValue, pids} = JSON.parse(raw);
+const cookie = {name: cookieName, value: cookieValue, url: origin, httpOnly: true, sameSite: 'Strict'};
+const browser = await chromium.launch({executablePath: executable || undefined});
+const errors = [];
+
+const hashParams = page => page.evaluate(() => ({
+  search: location.search,
+  hash: location.hash,
+  params: Object.fromEntries(new URLSearchParams(location.hash.slice(1))),
+}));
+
+try {
+  const ctx = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: 'reduce'});
+  await ctx.addCookies([cookie]);
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(15000);
+  let allowWorksFail = false;
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', msg => {
+    if (msg.type() !== 'error') return;
+    if (allowWorksFail && /503|works\.list/.test(msg.text())) return;
+    errors.push(msg.text());
+  });
+
+  // 1) Piece with films opens film, and pressing Back once lands on projects without bouncing back.
+  await page.goto(`${origin}/?project=${encodeURIComponent(pids.film)}`);
+  await page.locator('[data-design-id="film-head"]').waitFor();
+  {
+    const loc = await hashParams(page);
+    assert.equal(loc.search, '', `expected query cleared: ${JSON.stringify(loc)}`);
+    assert.equal(loc.params.view, 'film', `expected film view: ${JSON.stringify(loc)}`);
+    assert.equal(loc.params.projectId, pids.film, `expected film projectId: ${JSON.stringify(loc)}`);
+  }
+  await page.goBack();
+  await page.locator(`button.work[data-work="${pids.film}"]`).waitFor();
+  await page.waitForTimeout(350);
+  {
+    const loc = await hashParams(page);
+    assert.equal(loc.params.view, 'projects', `Back should stay on projects: ${JSON.stringify(loc)}`);
+    assert.equal(loc.params.open, undefined, `open must be stripped before opening: ${JSON.stringify(loc)}`);
+  }
+  await page.reload();
+  await page.locator(`button.work[data-work="${pids.film}"]`).waitFor();
+  await page.waitForTimeout(250);
+  assert.equal((await hashParams(page)).params.view, 'projects', 'reload after Back must stay on projects');
+
+  // 2) Piece without films opens shots, and pressing Back once lands on projects without bouncing back.
+  await page.goto(`${origin}/?project=${encodeURIComponent(pids.shots)}`);
+  await page.waitForFunction(() => new URLSearchParams(location.hash.slice(1)).get('view') === 'shots');
+  await page.locator('#desk-page .wf-head, #desk-page .sh-stage-card, #desk-page [data-design-id="shots-grid"]').first().waitFor();
+  {
+    const loc = await hashParams(page);
+    assert.equal(loc.search, '', `expected query cleared for shots: ${JSON.stringify(loc)}`);
+    assert.equal(loc.params.view, 'shots', `expected shots view: ${JSON.stringify(loc)}`);
+    assert.equal(loc.params.projectId, pids.shots, `expected shots projectId: ${JSON.stringify(loc)}`);
+  }
+  await page.goBack();
+  await page.locator(`button.work[data-work="${pids.shots}"]`).waitFor();
+  await page.waitForTimeout(350);
+  {
+    const loc = await hashParams(page);
+    assert.equal(loc.params.view, 'projects', `Back from shots should stay on projects: ${JSON.stringify(loc)}`);
+    assert.equal(loc.params.open, undefined, `open must remain stripped: ${JSON.stringify(loc)}`);
+  }
+
+  // 3) Missing piece ID stays on projects, renders the exact notice, and keeps the works list visible.
+  await page.goto(`${origin}/?project=missing-piece-404`);
+  await page.locator(`button.work[data-work="${pids.film}"]`).waitFor();
+  await page.locator(`button.work[data-work="${pids.shots}"]`).waitFor();
+  {
+    const feedbackText = (await page.locator('[data-feedback]').innerText()).trim();
+    assert.ok(
+      feedbackText.includes('这台电脑上没有找到这件作品，下面是现在有的作品'),
+      `expected missing piece notice, got: ${feedbackText}`,
+    );
+    const loc = await hashParams(page);
+    assert.equal(loc.search, '', `query should be cleared on missing piece: ${JSON.stringify(loc)}`);
+    assert.equal(loc.params.view, 'projects', `missing piece stays on projects: ${JSON.stringify(loc)}`);
+  }
+
+  // 4) works.list read failure shows the original error state (never missing notice) and retry still opens the piece.
+  let failedOnce = false;
+  allowWorksFail = true;
+  await page.route('**/api/desk/run/works.list', async route => {
+    if (!failedOnce) {
+      failedOnce = true;
+      return route.fulfill({status: 503, json: {ok: false, error: {code: 'works_unreadable'}}});
+    }
+    return route.continue();
+  });
+  await page.goto(`${origin}/?project=${encodeURIComponent(pids.shots)}`);
+  await page.locator('[data-feedback] [data-design-state="error"]').waitFor();
+  {
+    const bodyText = await page.locator('#desk-page').innerText();
+    assert.ok(!bodyText.includes('这台电脑上没有找到这件作品'), `read failure must not claim piece missing: ${bodyText}`);
+    const loc = await hashParams(page);
+    assert.equal(loc.params.open, pids.shots, `open must remain until list succeeds: ${JSON.stringify(loc)}`);
+  }
+  await page.locator('[data-feedback] [data-state-action="retry"]').click();
+  await page.waitForFunction(() => new URLSearchParams(location.hash.slice(1)).get('view') === 'shots');
+  await page.locator('#desk-page .wf-head, #desk-page .sh-stage-card, #desk-page [data-design-id="shots-grid"]').first().waitFor();
+  await page.unroute('**/api/desk/run/works.list');
+  allowWorksFail = false;
+
+  // 5) Existing #view=library takes precedence over ?project=.
+  await page.goto(`${origin}/?project=${encodeURIComponent(pids.film)}#view=library`);
+  await page.locator('[data-design-id="library-head"]').waitFor();
+  await page.waitForTimeout(300);
+  {
+    const loc = await hashParams(page);
+    assert.equal(loc.params.view, 'library', `#view=library must win over ?project=: ${JSON.stringify(loc)}`);
+  }
+
+  // 6) Hold /api/setup/state until unconnected piece dialog opens; late release must keep the dialog open.
+  const pageHeld = await ctx.newPage();
+  pageHeld.setDefaultTimeout(15000);
+  pageHeld.on('pageerror', e => errors.push(e.message));
+  pageHeld.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  let releaseSetup;
+  const heldSetup = new Promise(resolve => { releaseSetup = resolve; });
+  await pageHeld.route('**/api/setup/state', async route => {
+    await heldSetup;
+    await route.continue();
+  });
+  await pageHeld.goto(`${origin}/?project=${encodeURIComponent(pids.unconnected)}`, {waitUntil: 'domcontentloaded'});
+  await pageHeld.locator('dialog.desk-sheet[open]').waitFor();
+  {
+    const dlgText = await pageHeld.locator('dialog.desk-sheet[open]').innerText();
+    assert.ok(dlgText.includes('连接素材文件夹') && dlgText.includes('还没连文件夹的作品'), `unexpected dialog text: ${dlgText}`);
+    const loc = await hashParams(pageHeld);
+    assert.equal(loc.search, '');
+    assert.equal(loc.params.view, 'projects');
+    assert.equal(loc.params.open, undefined);
+  }
+  const started = pageHeld.waitForRequest(req => req.url().endsWith('/api/desk/run/status'), {timeout: 15000});
+  releaseSetup();
+  await started;
+  await pageHeld.waitForTimeout(200);
+  assert.equal(
+    await pageHeld.locator('dialog.desk-sheet[open]').count(),
+    1,
+    'late /api/setup/state must not close the unconnected piece dialog',
+  );
+  await pageHeld.reload();
+  await pageHeld.locator('[data-design-id="projects-head"]').waitFor();
+  await pageHeld.waitForTimeout(250);
+  assert.equal(await pageHeld.locator('dialog.desk-sheet[open]').count(), 0, 'reload must not reopen consumed dialog');
+  await pageHeld.close();
+
+  // 7) Unauthenticated / expired session shows expired state first, then opens the piece after recovery.
+  const ctxAnon = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: 'reduce'});
+  const pageAnon = await ctxAnon.newPage();
+  pageAnon.setDefaultTimeout(15000);
+  pageAnon.on('pageerror', e => errors.push(e.message));
+  await pageAnon.goto(`${origin}/?project=${encodeURIComponent(pids.film)}`);
+  await pageAnon.locator('#desk-status [data-design-state="expired"]').waitFor({state: 'visible'});
+  await ctxAnon.addCookies([cookie]);
+  await pageAnon.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await pageAnon.locator('#desk-status [data-design-state="expired"]').waitFor({state: 'detached'});
+  await pageAnon.locator('[data-design-id="film-head"]').waitFor();
+  {
+    const loc = await hashParams(pageAnon);
+    assert.equal(loc.search, '');
+    assert.equal(loc.params.view, 'film');
+    assert.equal(loc.params.projectId, pids.film);
+  }
+  await ctxAnon.close();
+
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}
+"""
