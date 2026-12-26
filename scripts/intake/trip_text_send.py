@@ -466,8 +466,22 @@ def reconcile_sent(
         return False
 
 
+def show_trip(app: Any, trip_id: str) -> dict[str, Any]:
+    """Reconcile any leftover `sending` marker when no in-process op is active, then return local trip view."""
+    trip_text._trip_state_path(app, trip_id)
+    state = trip_text._read_trip_state(app, trip_id)
+    if state.get("sending") is not None and active_footage_op(trip_text._state_dir(app), trip_id) is None:
+        index = trip_text._load_index(app)
+        group = trip_text._group_trips(index).get(trip_id)
+        if group is not None:
+            reconcile_sent(app, trip_id, group, state["sending"])
+    return trip_text.show_trip(app, trip_id)
+
+
 def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     try:
+        if op == "trip_text.show":
+            return 200, {"ok": True, "data": show_trip(ctx.app, value["tripId"])}
         if op == "trip_text.link":
             return 200, {"ok": True, "data": link_state(ctx.app)}
         if op == "trip_text.send":
@@ -488,7 +502,7 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, An
 
 
 def footage_bindings():
-    """Yield (spec, handler) pairs for trip_text.{link,send,withdraw}."""
+    """Yield (spec, handler) pairs for trip_text.{show,link,send,withdraw}."""
     text = {"type": "string"}
     nonempty = {"type": "string", "minLength": 1}
     version_num = {"type": "integer", "minimum": 1}
@@ -506,6 +520,23 @@ def footage_bindings():
         }
 
     err_responses = {code: failure for code in ("400", "403", "404", "409", "422", "502", "503")}
+    show_err_responses = {code: failure for code in ("400", "403", "404", "409", "422", "503")}
+
+    yield {
+        "op": "trip_text.show",
+        "authorization": "agent",
+        "readOnly": True,
+        "cost": False,
+        "stoppable": False,
+        "resumable": False,
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["tripId"],
+            "properties": {**common, "tripId": nonempty},
+        },
+        "responses": {"200": ok("trip", "name", "clips", "counts", "hidden", "unseen", "revision", "sent"), **show_err_responses},
+    }, _handle
 
     yield {
         "op": "trip_text.link",
@@ -591,5 +622,6 @@ __all__ = [
     "link_state",
     "reconcile_sent",
     "send_trip",
+    "show_trip",
     "withdraw_trip",
 ]

@@ -18,7 +18,6 @@ from scripts.constants import ALLOWED_SHOTS
 from scripts.intake import asset_library_index, segment_actions, text_search
 from scripts.media import now_iso
 from studio.desk.policy import is_trusted_web
-from studio.script_sheet import desk_port
 
 _log = logging.getLogger("intake.trip_text")
 
@@ -854,12 +853,6 @@ def show_trip(app: Any, trip_id: str) -> dict[str, Any]:
     if group is None:
         raise TripTextError(404, "trip_missing", "没找到这一趟拍摄，请刷新后再试。")
     state = _read_trip_state(app, trip_id)
-    if state.get("sending") is not None and desk_port.active_footage_op(_state_dir(app), trip_id) is None:
-        # 延迟导入以避开 trip_text_send -> trip_text 的循环引用。
-        from scripts.intake import trip_text_send
-
-        if trip_text_send.reconcile_sent(app, trip_id, group, state["sending"]):
-            state = _read_trip_state(app, trip_id)
     terms = _load_terms()
     view, _, _ = _assemble_trip(group, state, terms, int(index.get("revision") or 0))
     return view
@@ -1298,8 +1291,6 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, An
     try:
         if op == "trip_text.list":
             return 200, {"ok": True, "data": list_trips(ctx.app)}
-        if op == "trip_text.show":
-            return 200, {"ok": True, "data": show_trip(ctx.app, value["tripId"])}
         if op == "trip_text.mark":
             return 200, {"ok": True, "data": mark_rows(ctx.app, value["tripId"], value["rows"], value["on"])}
         if op == "trip_text.label":
@@ -1338,7 +1329,7 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, An
 
 
 def footage_bindings():
-    """Yield (spec, handler) pairs for trip_text.{list,show,mark,label,fix,unfix}."""
+    """Yield (spec, handler) pairs for trip_text.{list,mark,label,fix,unfix}."""
     text = {"type": "string"}
     nonempty = {"type": "string", "minLength": 1}
     version_num = {"type": "integer", "minimum": 1}
@@ -1370,22 +1361,6 @@ def footage_bindings():
             "properties": dict(common),
         },
         "responses": {"200": ok("trips", "latest"), **err_responses},
-    }, _handle
-
-    yield {
-        "op": "trip_text.show",
-        "authorization": "agent",
-        "readOnly": True,
-        "cost": False,
-        "stoppable": False,
-        "resumable": False,
-        "parameters": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["tripId"],
-            "properties": {**common, "tripId": nonempty},
-        },
-        "responses": {"200": ok("trip", "name", "clips", "counts", "hidden", "unseen", "revision", "sent"), **err_responses},
     }, _handle
 
     yield {

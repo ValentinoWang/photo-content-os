@@ -970,10 +970,10 @@ def test_kill_mid_send_new_app_reconciles_and_offline_show_capped_8s(tmp_path: P
     app0.asset_index_path = idx_path
     app0.planning_command = cli_cmd
     tid = trip_text._trip_id_for("archive/2026-12-20_山谷")
-    s0 = trip_text.show_trip(app0, tid)
+    s0 = trip_text_send.show_trip(app0, tid)
     r0 = s0["clips"][0]["rows"][0]
     trip_text.mark_rows(app0, tid, [{"rowId": r0["rowId"], "digest": r0["digest"]}], True)
-    s1 = trip_text.show_trip(app0, tid)
+    s1 = trip_text_send.show_trip(app0, tid)
     req = _send_payload_from_show(s1)
 
     # Spawn a separate process that runs send_trip, then SIGKILL it mid-CLI!
@@ -1031,7 +1031,7 @@ def test_kill_mid_send_new_app_reconciles_and_offline_show_capped_8s(tmp_path: P
     app_new = StudioApplication(ProjectStore(state_dir))
     app_new.asset_index_path = idx_path
     app_new.planning_command = cli_cmd
-    reconciled = trip_text.show_trip(app_new, tid)
+    reconciled = trip_text_send.show_trip(app_new, tid)
     assert reconciled["sent"] is not None
     assert reconciled["sent"]["rows"] == 1
     assert reconciled["clips"][0]["rows"][0]["sent"] == "yes"
@@ -1049,7 +1049,7 @@ def test_kill_mid_send_new_app_reconciles_and_offline_show_capped_8s(tmp_path: P
     app_offline.planning_command = cli_cmd
 
     t0 = time.monotonic()
-    shown_off = trip_text.show_trip(app_offline, tid)
+    shown_off = trip_text_send.show_trip(app_offline, tid)
     elapsed_first = time.monotonic() - t0
     assert elapsed_first < 10.0, f"reconcile exceeded 8s budget: {elapsed_first:.2f}s"
     assert len(shown_off["clips"]) == 1
@@ -1060,7 +1060,7 @@ def test_kill_mid_send_new_app_reconciles_and_offline_show_capped_8s(tmp_path: P
     # Second open immediately hits 60s cooldown -> fast (< 1s) and zero new `footage show` calls!
     show_count_before = sum(1 for c in read_fake_cli_state(cli_state)["calls"] if c["argv"][:2] == ["footage", "show"])
     t1 = time.monotonic()
-    shown_off2 = trip_text.show_trip(app_offline, tid)
+    shown_off2 = trip_text_send.show_trip(app_offline, tid)
     elapsed_second = time.monotonic() - t1
     show_count_after = sum(1 for c in read_fake_cli_state(cli_state)["calls"] if c["argv"][:2] == ["footage", "show"])
     assert elapsed_second < 1.0
