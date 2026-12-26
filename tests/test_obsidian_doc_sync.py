@@ -90,6 +90,9 @@ class ObsidianDocSyncTest(unittest.TestCase):
         self.assertTrue(any("source doc is newer than Obsidian target" in error for error in errors))
 
     def test_document_contract_commands_run_with_system_python_without_media_dependencies(self) -> None:
+        obsidian_dir = check_obsidian_doc_sync.default_obsidian_root()
+        if not obsidian_dir.is_dir():
+            self.skipTest(f"缺少本地 Obsidian 知识库目录：{obsidian_dir}")
         root = Path(__file__).resolve().parents[1]
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         for script, extra_args in (

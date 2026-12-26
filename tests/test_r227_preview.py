@@ -200,9 +200,11 @@ def test_studio_render_to_actual_preview_ref(rendered, tmp_path, monkeypatch):
     # Exercise the supported pre-captioned native-export branch without relying
     # on this host's optional FFmpeg drawtext build.
     from PIL import Image, ImageDraw, ImageFont
+    import os
+    from video_tools.video_subtitles import _caption_font
     caption = Image.new('RGBA', (160, 90))
     draw = ImageDraw.Draw(caption)
-    font = ImageFont.truetype('/System/Library/Fonts/STHeiti Medium.ttc', 12)
+    font = ImageFont.truetype(os.environ.get('DIRECT_VIDEO_FONT') or str(_caption_font()), 12)
     draw.rectangle((60, 68, 100, 88), fill=(0, 0, 0, 220))
     draw.text((68, 70), '测试', fill='white', font=font)
     caption.save(tmp_path/'caption.png')

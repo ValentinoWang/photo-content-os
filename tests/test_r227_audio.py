@@ -315,7 +315,7 @@ def test_handoff_probe_failure_does_not_create_pack(tmp_path):
 @pytest.mark.parametrize("backend", ["openfilm", "openchatcut"])
 @pytest.mark.parametrize("payload", [{"clips": [{"audio_mute": False}]}, {"audio_beds": []}, {"music": [{"duck_regions": []}]}])
 def test_unsupported_backends_refuse_before_runtime(tmp_path, backend, payload):
-    adapter = importlib.import_module(f"edit_backends.{backend}_adapter").Backend()
+    adapter = importlib.import_module(f"edit_backends.editors.{backend}_adapter").Backend()
     suggestions = tmp_path / "suggestions.json"
     suggestions.write_text(json.dumps({"suggestions": [], **payload}))
     with patch.object(adapter, "probe", side_effect=AssertionError("runtime must not start")):

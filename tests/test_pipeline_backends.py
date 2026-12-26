@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,15 @@ for path in (SYSTEM, SYSTEM / "scripts"):
 from studio.settings.chatcut_mcp import ChatCutMcp, LocalMcpSession, McpError
 from edit_backends.editors import chatcut_handoff as handoff, kdenlive_render as renderer
 from media import file_sha256
+
+
+def _melt_version() -> tuple[int, ...] | None:
+    exe = renderer.melt_executable()
+    if not exe:
+        return None
+    proc = subprocess.run([exe, "--version"], capture_output=True, text=True, check=False)
+    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", proc.stdout + proc.stderr)
+    return tuple(int(part) for part in match.groups() if part is not None) if match else None
 
 
 class FakeSession:
@@ -208,6 +218,9 @@ class MeltPipelineTests(unittest.TestCase):
         blue, red = frame(0), frame(1.2)
         self.assertGreater(blue[2], blue[0] + 100)
         self.assertGreater(red[0], red[2] + 100)
+        version = _melt_version()
+        if version is not None and version < (7, 39):
+            self.skipTest(f"需要 melt >= 7.39.0（当前 {'.'.join(map(str, version))} 不支持 subtitle 滤镜烧录字幕）")
         caption = frame(0.3)
         self.assertGreater(sum(1 for i in range(0, len(caption), 3) if min(caption[i:i+3]) > 180), 10)
     def test_hash_mismatch_and_subtitle_nonmonotonic_reject(self):

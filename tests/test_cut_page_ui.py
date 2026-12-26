@@ -804,39 +804,16 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
     if (hardReload) {
       await page.goto('about:blank');
     }
+    // The app opens this page itself as the last step of its start-up and asks for the unread count right after.
+    // Mounting it by hand as well leaves two copies racing: the late one replaces every button on the page.
+    const started = page.waitForRequest(req => req.url().endsWith('/api/desk/run/status'), { timeout: 30000 });
     await page.goto(cfg.origin + '/#view=cut&projectId=' + encodeURIComponent(cfg.pid), { waitUntil: 'load' });
-    const info = await page.evaluate(async ({ pid }) => {
-      document.querySelector('.topbar')?.setAttribute('hidden', '');
-      document.querySelector('#review-screen')?.setAttribute('hidden', '');
-      const root = document.querySelector('#desk-page');
-      root.hidden = false;
-      const [boot, cat] = await Promise.all([
-        fetch('/api/bootstrap').then(r => r.json()),
-        fetch('/api/desk/catalog').then(r => r.json()),
-      ]);
+    await started;
+    await page.waitForFunction(async ({ pid }) => {
       const desk = await import('/ui/desk.js');
-      desk.configureDesk(boot.csrfToken, cat.operations || []);
-      const status = document.createElement('div');
-      const h = desk.mountPage('cut', {
-        root,
-        status,
-        projectId: pid,
-        fallback: () => {},
-        onFailure: e => { window.__lastFail = String(e?.message || e); },
-      });
-      await h.ready;
-      return { state: h.state, fail: window.__lastFail || null, opsCount: (cat.operations || []).length };
-    }, { pid: cfg.pid });
-    if (info.state !== 'ready' && info.state !== 'arranging') {
-      throw new Error('bootCut did not reach ready: ' + JSON.stringify(info));
-    }
-    if (info.state === 'arranging') {
-      await page.waitForFunction(async ({ pid }) => {
-        const desk = await import('/ui/desk.js');
-        const r = await desk.run('cut.show', { projectId: pid });
-        return r.data.stage === 'ready';
-      }, { pid: cfg.pid }, { timeout: 20000 });
-    }
+      const r = await desk.run('cut.show', { projectId: pid });
+      return r.data.stage === 'ready';
+    }, { pid: cfg.pid }, { timeout: 20000 });
   };
 
   await bootCut();

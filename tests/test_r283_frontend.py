@@ -17,8 +17,9 @@ def test_library_shared_components_and_csp():
 def test_library_fixtures_and_retired_empty_state():
     import json
     folder = ROOT / 'tests/fixtures/r278-direct'
+    expected_styles = len(json.loads((ROOT / 'scripts/direct_video/style_library/index.json').read_text()))
     assert len(list(folder.glob('*.json'))) == 19
     for path in [*folder.glob('*.json'), *(ROOT / 'tests/fixtures/r283-direct').glob('*.json')]:
         data = json.loads(path.read_text())
-        assert len(data['styles']['library']) == 9, path.name
+        assert len(data['styles']['library']) == expected_styles, path.name
     assert not (folder / 'first-none-r278.json').exists()

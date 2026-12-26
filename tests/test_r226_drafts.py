@@ -235,11 +235,19 @@ def test_nonframe_cuts_use_explicit_editor_tolerance(case):
 def test_heic_photo_is_prepared_without_rewriting_original(case,monkeypatch):
     import pillow_heif
     import hashlib
+    import shutil
     def no_parent_encoding(*args,**kwargs):
         pytest.fail('Generate HEIC fixtures in a subprocess, not with pillow_heif in pytest')
     monkeypatch.setattr(pillow_heif,'from_pillow',no_parent_encoding)
     heic=case['workspace']/'synthetic.heic'
-    run(['sips','-s','format','heic',case['workspace']/'photo.png','--out',heic])
+    if shutil.which('sips'):
+        run(['sips','-s','format','heic',case['workspace']/'photo.png','--out',heic])
+    else:
+        run([sys.executable,'-c',
+             'import sys, pillow_heif; from PIL import Image; '
+             'pillow_heif.register_heif_opener(); '
+             'Image.open(sys.argv[1]).save(sys.argv[2], format="HEIF")',
+             case['workspace']/'photo.png',heic])
     digest=hashlib.sha256(heic.read_bytes()).hexdigest()
     args=copy.deepcopy(case)
     args['planner_inputs']['shots']=[dict(id='still',media_id='photo',kind='photo',scene='travel')]

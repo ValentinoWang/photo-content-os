@@ -30,11 +30,13 @@ class LLMCreativeScriptsTest(unittest.TestCase):
                 self.assertNotIn(token, combined)
 
     def test_material_match_prompt_puts_execution_before_macro_rationale(self) -> None:
-        text = (ROOT / "scripts" / "creative/match_materials_to_brief.py").read_text(encoding="utf-8")
+        script_text = (ROOT / "scripts" / "creative/match_materials_to_brief.py").read_text(encoding="utf-8")
+        self.assertIn("MATCH_MATERIALS_TO_BRIEF_SYSTEM_PROMPT as SYSTEM_PROMPT", script_text)
+        constants_text = (ROOT / "scripts" / "constants.py").read_text(encoding="utf-8")
         order = "是否建议进入剪辑、推荐镜头组、缺失素材、风险、素材覆盖度、宏观创作判断"
 
-        self.assertIn(order, text)
-        self.assertIn("宏观论证只能放在后面", text)
+        self.assertIn(order, constants_text)
+        self.assertIn("宏观论证只能放在后面", constants_text)
 
     def test_production_analysis_prompt_has_no_sports_specific_prefill(self) -> None:
         text = (ROOT / "scripts" / "creative/generate_ai_prompt.py").read_text(encoding="utf-8")

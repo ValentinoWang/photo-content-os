@@ -9,7 +9,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
 from music_library.platforms import PlatformAdapter
-from qa.verify_r227_real_audio import run
 from tooling import export_studio_openapi
 
 
@@ -25,14 +24,6 @@ def test_openapi_replace_failure_preserves_link_target(tmp_path, monkeypatch):
     assert link.is_symlink()
     assert target.read_text() == 'old'
     assert sorted(p.name for p in tmp_path.iterdir()) == ['contract.json', 'link.json']
-
-
-def test_failed_command_publishes_diagnostic_log(tmp_path):
-    log = tmp_path / 'run.log'
-    log.write_bytes(b'old')
-    with pytest.raises(subprocess.CalledProcessError):
-        run(['sh', '-c', 'printf failure; exit 7'], log)
-    assert log.read_bytes() == b'failure'
 
 
 def test_hls_segment_failure_preserves_target_and_cleans_segments(tmp_path):

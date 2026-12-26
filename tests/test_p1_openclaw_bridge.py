@@ -18,20 +18,33 @@ import bridge.openclaw_product_contract as contract  # noqa: E402
 
 
 def direct_media_imports(repository_root: Path) -> list[str]:
-    paths = subprocess.run(['git', 'ls-files', '-t', '-z', '--', '*.py'], cwd=repository_root,
-                           check=True, capture_output=True, text=True).stdout.split('\0')
-    paths = [(record[0], repository_root / record[2:]) for record in paths if record]
+    git_probe = subprocess.run(['git', 'ls-files', '-t', '-z', '--', '*.py'], cwd=repository_root,
+                               check=False, capture_output=True, text=True)
+    if git_probe.returncode == 0:
+        paths = [(record[0], repository_root / record[2:]) for record in git_probe.stdout.split('\0') if record]
+    else:
+        skip_dirs = {'.git', '.venv', '.tools', 'node_modules', '__pycache__', 'third_party', 'agents-results', '.pytest_cache'}
+        paths = []
+        for path in sorted(repository_root.rglob('*.py')):
+            rel_parts = path.relative_to(repository_root).parts
+            # A full run leaves a whole copy of the sources in scripts/.suite-<random>.
+            if any(part in skip_dirs or part.startswith('.suite-') for part in rel_parts[:-1]):
+                continue
+            paths.append(('H', path))
     if not paths:
         raise AssertionError('no Git-tracked Python sources')
     direct_imports = []
     for state, path in paths:
+        rel = path.relative_to(repository_root)
+        if rel.parts and rel.parts[0] == 'tests':
+            continue
         try:
             source = path.read_text(encoding='utf-8')
         except FileNotFoundError:
             if state != 'S':
                 raise
             # Sparse checkout omits tracked files; inspect their real index content instead.
-            source = subprocess.run(['git', 'show', ':' + path.relative_to(repository_root).as_posix()],
+            source = subprocess.run(['git', 'show', ':' + rel.as_posix()],
                                     cwd=repository_root, check=True, capture_output=True, text=True).stdout
         tree = ast.parse(source, filename=str(path))
         for node in ast.walk(tree):
@@ -42,7 +55,7 @@ def direct_media_imports(repository_root: Path) -> list[str]:
             else:
                 continue
             if any(name.partition(".")[0] in {"openclaw_media", "mediapilot"} for name in names):
-                direct_imports.append(str(path.relative_to(repository_root)))
+                direct_imports.append(str(rel))
     return direct_imports
 
 

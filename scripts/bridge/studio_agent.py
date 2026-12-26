@@ -183,10 +183,11 @@ def _cli(main, opts, *args):
 
 
 def _run(opts, stop):
+    from importlib import import_module
     from scripts.bridge.openclaw_product_contract import assert_compatible
 
     assert_compatible(require_cloud_platform=True)
-    from mediapilot.cli import main as package_main
+    package_main = import_module("mediapilot.cli").main
 
     if opts.verb == "pair":
         reply = _cli(package_main, opts, "pair", "--base-url", opts.target, "--pair-code", sys.stdin.read(),

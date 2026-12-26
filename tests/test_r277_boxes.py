@@ -10,6 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'scripts')]
 from direct_video.media import LocalMedia
+from video_tools.video_subtitles import _caption_font
 
 pytestmark = pytest.mark.skipif(not os.getenv('VIDEO_RENDER_PLAYWRIGHT_MODULE'), reason='Pinned Playwright/browser required for DOM measurement')
 
@@ -27,8 +28,9 @@ def test_r276_shot02_boxes_at_poster_frame_and_chinese_names(tmp_path):
 <div id="empty-shape" style="position:absolute;top:1750px;width:100px;height:100px"></div>'''
     html = tmp_path / '02.html'
     html.write_text(shot['html'].replace('</body>', extra + '</body>'))
+    font_path = os.environ.get('DIRECT_VIDEO_FONT') or os.environ.get('VIDEO_RENDER_TEST_FONT') or str(_caption_font())
     request = {'width': 1080, 'height': 1920, 'fps': 30, 'frames': 2, 'timeout_seconds': 30,
-               'assets_dir': str(tmp_path), 'html': str(html), 'fonts': [{'path': '/System/Library/Fonts/STHeiti Medium.ttc'}],
+               'assets_dir': str(tmp_path), 'html': str(html), 'fonts': [{'path': font_path}],
                'frame_clock_scale': shot['D'] * .8 * 30,
                'browser_executable': os.environ.get('VIDEO_RENDER_BROWSER')}
     path = tmp_path / 'request.json'

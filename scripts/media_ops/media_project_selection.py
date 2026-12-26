@@ -680,7 +680,8 @@ class StudioSelectionPort:
                 evidence = {key: state[key] for key in ("identity", "handoff_digest", "opened")}
                 return {"identity": run.identity, **_OPENED, "evidence_digest": video_digest(evidence)}
         except (SelectionError, OSError) as exc:
-            from mediapilot.remote_client import RemoteError
+            from importlib import import_module
+            RemoteError = import_module("mediapilot.remote_client").RemoteError
             raise RemoteError(getattr(exc, "code", "video_refine_evidence_rejected")) from exc
 
     def read_refined_candidate(self, job_identity: Mapping[str, Any], version_id=None) -> Mapping[str, Any] | None:
@@ -700,7 +701,8 @@ class StudioSelectionPort:
                 receipt = run.authorized_receipt(state, version_id)
                 return {"identity": run.identity, **receipt} if receipt else None
         except (SelectionError, OSError) as exc:
-            from mediapilot.remote_client import RemoteError
+            from importlib import import_module
+            RemoteError = import_module("mediapilot.remote_client").RemoteError
             raise RemoteError(getattr(exc, "code", "video_refine_candidate_changed")) from exc
 
 

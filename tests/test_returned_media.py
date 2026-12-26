@@ -259,21 +259,25 @@ def test_disconnect_leaves_nothing_and_retry_is_idempotent(tmp_path: Path, monke
             f"Content-Length: {len(payload)}\r\n"
             f"Content-Type: application/octet-stream\r\n\r\n"
         ).encode("utf-8")
+        repaired = media_root / "修好的"
+
+        def files() -> list[Path]:
+            return [p for p in repaired.rglob("*") if p.is_file()] if repaired.exists() else []
+
         sock.sendall(head + payload[:25000])
+        # Hang up only once the server is writing: before that there is nothing to clean up yet.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not files():
+            time.sleep(0.02)
+        assert files(), "the server never started writing"
         sock.close()
 
-        # Wait briefly for server handler to notice EOF and clean temp files.
-        deadline = time.monotonic() + 5
-        repaired = media_root / "修好的"
-        while time.monotonic() < deadline:
-            leftovers = [p for p in repaired.rglob("*") if p.is_file()] if repaired.exists() else []
-            if not leftovers:
-                break
+        # The half-received file has to go away on its own.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and files():
             time.sleep(0.05)
+        assert files() == []
         assert not (state_dir / "returned" / f"{return_id}.json").exists()
-        assert not (list(repaired.rglob("*")) if repaired.exists() else []) or all(
-            p.is_dir() for p in repaired.rglob("*")
-        )
 
         # Second attempt with same X-Return-Id succeeds.
         status2, body2 = _upload_bytes(port, headers, filename="clip.jpg", return_id=return_id, data=payload)
