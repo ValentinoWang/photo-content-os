@@ -1114,6 +1114,22 @@ async function setupPage(vp, dpr, mode) {
     });
     const cmpBai = document.querySelector('.md-bai');
     const cmpRect = cmpBai ? cmpBai.getBoundingClientRect() : null;
+    const cmpHandle = cmpEl?.querySelector('.md-bai > b');
+    let cmpHandleShadow = null;
+    let expectedTightShadow = null;
+    let floatShadow = null;
+    if (cmpHandle) {
+      cmpHandleShadow = getComputedStyle(cmpHandle, '::after').boxShadow;
+      const pTight = document.createElement('span');
+      pTight.style.boxShadow = '0 2px 8px color-mix(in srgb,var(--media-bg) 35%,transparent)';
+      const pFloat = document.createElement('span');
+      pFloat.style.boxShadow = 'var(--shadow-float)';
+      document.body.append(pTight, pFloat);
+      expectedTightShadow = getComputedStyle(pTight).boxShadow;
+      floatShadow = getComputedStyle(pFloat).boxShadow;
+      pTight.remove();
+      pFloat.remove();
+    }
     const toolsMetrics = {
       open: Boolean(toolsEl?.open),
       summaryH: toolsSummary ? Math.round(toolsSummary.getBoundingClientRect().height) : 0,
@@ -1182,6 +1198,9 @@ async function setupPage(vp, dpr, mode) {
         cmpHasOld: Boolean(cmpEl?.querySelector('.md-old')),
         cmpHasNew: Boolean(cmpEl?.querySelector('.md-new')),
         cmpHasDivider: Boolean(cmpEl?.querySelector('.md-bai > b')),
+        cmpHandleShadow,
+        expectedTightShadow,
+        floatShadow,
         cmpHasSlider: Boolean(cmpEl?.querySelector('[data-md-split]')),
         cmpHasBeforeAfterText: /修前|修后/.test(cmpEl?.innerText || ''),
         cmpImgCount: cmpEl ? cmpEl.querySelectorAll('img').length : 0,
@@ -1316,6 +1335,9 @@ def test_mend_captures_and_states(tmp_path: Path) -> None:
         assert u_m["hisSmallMt"] == "0px", u_m
         assert u_m["chkSize"] == "18x18", u_m
         assert u_m["dropBg"] == "rgba(0, 0, 0, 0)", u_m
+        assert u_m["cmpHandleShadow"] == u_m["expectedTightShadow"], u_m
+        assert u_m["cmpHandleShadow"] != u_m["floatShadow"], u_m
+        assert "0px 2px 8px" in u_m["cmpHandleShadow"], u_m
         assert m_m["rowBtnH"] == 32, m_m
         assert m_m["outBtnHs"] and all(h == 40 for h in m_m["outBtnHs"]), m_m
         assert u_m["noneBtnH"] == 32.0, u_m

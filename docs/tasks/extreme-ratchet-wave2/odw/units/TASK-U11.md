@@ -8,7 +8,7 @@
 
 步骤（脚本已写好，只做 git bundle、远端克隆和拷贝，本机不跑测试或探针）：
 
-1. `bash /Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/seal.sh <子工作区> photo-content-os f0209ef init`：输出须为 `keys 19 totalDebt 0`，生成的 `quality/extreme-debt-baseline.json` 拷回子工作区。键数不是 19 或 totalDebt 不是 0 就停下交回，附输出。
+1. `bash ~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/seal.sh <子工作区> photo-content-os f0209ef init`：输出须为 `keys 19 totalDebt 0`，生成的 `quality/extreme-debt-baseline.json` 拷回子工作区。键数不是 19 或 totalDebt 不是 0 就停下交回，附输出。
 2. 只提交这一个文件（一笔提交，提交钩子照常）。
 3. `bash .../seal.sh <子工作区> photo-content-os f0209ef check`：`ratchet-check rc=0`，`check-diff blocking_count 0`，`check-diff rc=0`，脚本退出 0。
 4. 汇报两次脚本的完整输出尾部、提交 SHA、基线文件的 `debtCounts` 键名列表。
@@ -19,7 +19,7 @@
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| U11 | `quality/extreme-debt-baseline.json` | 整份 | 由远端冻结副本上的 ratchet-init 生成后拷回并提交 | `/usr/bin/env python3 -c 'import json, shlex, subprocess, sys; units=json.load(open(sys.argv[1]))["units"]; command=next(unit["verify"] for unit in units if unit["id"]==sys.argv[2]); raise SystemExit(subprocess.run(shlex.split(command)).returncode)' /Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/units.json U11` | 基线 19 键、totalDebt 0；ratchet-check 退出 0；check-diff blocking_count 0；一笔提交 |
+| U11 | `quality/extreme-debt-baseline.json` | 整份 | 由远端冻结副本上的 ratchet-init 生成后拷回并提交 | `/usr/bin/env python3 -c 'import json, shlex, subprocess, sys; units=json.load(open(sys.argv[1]))["units"]; command=next(unit["verify"] for unit in units if unit["id"]==sys.argv[2]); raise SystemExit(subprocess.run(shlex.split(command)).returncode)' ~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/units.json U11` | 基线 19 键、totalDebt 0；ratchet-check 退出 0；check-diff blocking_count 0；一笔提交 |
 
 - 目标层：small
 

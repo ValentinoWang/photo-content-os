@@ -603,6 +603,535 @@ def test_board_page_real_server_e2e(tmp_path: Path, monkeypatch):
         server.server_close()
 
 
+def test_board_page_thumb_clipview_real_server(tmp_path: Path, monkeypatch):
+    """L45: Real-server + real-browser E2E for clickable storyboard thumbnails and openClipView."""
+    import io
+    from PIL import Image
+
+    media_root = tmp_path / "media"
+    state_dir = tmp_path / "state"
+    media_root.mkdir(parents=True, exist_ok=True)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("LOCAL_MEDIA_ROOT", str(media_root))
+    monkeypatch.setenv("MUSIC_LIBRARY_ROOT", str(tmp_path / "music"))
+
+    store = ProjectStore(state_dir)
+    app = StudioApplication(store)
+
+    project = store.create_project(title="分镜照片看大图端到端", platform="抖音")
+    pid = project["id"]
+    segs = [
+        {"id": "sg_1", "title": "开头", "body": "第一句旁白。", "locked": False},
+        {"id": "sg_2", "title": "空镜", "body": "第二句缺画面。", "locked": False},
+        {"id": "sg_3", "title": "推进", "body": "第三句灯光画面。", "locked": False},
+        {"id": "sg_4", "title": "收尾", "body": "第四句草地视频。", "locked": False},
+    ]
+    project = store.save_blocks(
+        pid, "script", segs,
+        base_version=project["documents"]["script"]["version"],
+        actor="user", reason="seed_script",
+    )
+    script_ver = int(project["documents"]["script"]["version"])
+
+    # Seed real JPEG originals + real PNG thumbnails using project atomic writers.
+    thumbs_dir = app.asset_index_path.parent / "thumbs"
+    clips_dir = media_root / "clips"
+    thumbs_dir.mkdir(parents=True, exist_ok=True)
+    clips_dir.mkdir(parents=True, exist_ok=True)
+
+    asset_specs = [
+        ("ext-1", "窗边 02", "photo", "photo", (42, 68, 76), "坐在窗边没动，屏幕慢慢暗下去", ["窗边", "室内"], None, []),
+        ("ext-2", "满场灯光 02", "photo", "photo", (38, 56, 98), "满场灯光，前排有人举手", ["灯光", "夜景"], None, []),
+        (
+            "ext-3", "草地歇脚 01", "video", "video", (58, 92, 60), "坐在草地上伸直腿", ["草地"], 15000,
+            [{"startMs": 0, "endMs": 15000, "visual": "整段草地"}],
+        ),
+        (
+            "ext-4", "灯串夜景", "photo", "photo", (120, 68, 42), "老街上方挂满灯串夜景", ["灯串", "夜景"], None,
+            [{"startMs": 0, "endMs": 12000, "visual": "老街上方挂满灯串夜景"}],
+        ),
+    ]
+    index = asset_library_index.empty_index()
+    for aid, title, kind, category, color, facts, tags, dur_ms, asset_segs in asset_specs:
+        jpg_buf = io.BytesIO()
+        Image.new("RGB", (320, 200), color).save(jpg_buf, format="JPEG", quality=90)
+        jpg_bytes = jpg_buf.getvalue()
+        atomic_write_bytes(clips_dir / f"{aid}.jpg", jpg_bytes)
+
+        png_buf = io.BytesIO()
+        Image.new("RGB", (160, 100), color).save(png_buf, format="PNG")
+        atomic_write_bytes(thumbs_dir / f"{aid}.png", png_buf.getvalue())
+
+        digest = hashlib.sha256(jpg_bytes).hexdigest()
+        record = {
+            "asset_id": aid,
+            "version": 1,
+            "source": "demo",
+            "source_project": "other-project-999",
+            "source_relative_path": f"clips/{aid}.jpg",
+            "source_sha256": digest,
+            "source_size": len(jpg_bytes),
+            "title": title,
+            "kind": kind,
+            "category": category,
+            "public_status": "internal",
+            "card_path": f"cards/{aid}.asset.md",
+            "icloud_copy": None,
+            "notes": facts,
+            "facts": facts,
+            "tags": tags,
+            "thumbnails": [f"thumbs/{aid}.png"],
+            "segments": asset_segs,
+            "uses": [],
+            "cuts": [],
+        }
+        if dur_ms is not None:
+            record["durationMs"] = dur_ms
+        index, _ = asset_library_index.upsert_asset(index, record)
+    write_json_atomic(app.asset_index_path, index, fsync=True, cleanup="always")
+
+    blocks = [
+        {
+            "id": "sh_1",
+            "title": "第一镜",
+            "body": "时长：4.2\n画面：坐在窗边没动\n旁白：第一句旁白。\n屏幕字：\n声音：原声",
+            "locked": False,
+            "link": {
+                "segments": [{"id": "sg_1", "digest": _sha("第一句旁白。")}],
+                "asset": {"assetId": "ext-1", "version": 1, "label": "窗边 02", "startMs": 3000, "endMs": 7200},
+                "reshoot": False,
+                "scriptVersion": script_ver,
+            },
+        },
+        {
+            "id": "sh_2",
+            "title": "第二镜没素材",
+            "body": "时长：5.0\n画面：还没有拍\n旁白：第二句缺画面。\n屏幕字：\n声音：原声",
+            "locked": False,
+            "link": {
+                "segments": [{"id": "sg_2", "digest": _sha("第二句缺画面。")}],
+                "asset": None,
+                "reshoot": False,
+                "scriptVersion": script_ver,
+            },
+        },
+        {
+            "id": "sh_3",
+            "title": "第三镜",
+            "body": "时长：3.8\n画面：满场灯光\n旁白：第三句灯光画面。\n屏幕字：\n声音：原声",
+            "locked": False,
+            "link": {
+                "segments": [{"id": "sg_3", "digest": _sha("第三句灯光画面。")}],
+                "asset": {"assetId": "ext-2", "version": 1, "label": "满场灯光 02", "startMs": 4000, "endMs": 7800},
+                "reshoot": False,
+                "scriptVersion": script_ver,
+            },
+        },
+        {
+            "id": "sh_4",
+            "title": "第四镜视频",
+            "body": "时长：6.0\n画面：草地歇脚\n旁白：第四句草地视频。\n屏幕字：\n声音：原声",
+            "locked": False,
+            "link": {
+                "segments": [{"id": "sg_4", "digest": _sha("第四句草地视频。")}],
+                "asset": {"assetId": "ext-3", "version": 1, "label": "草地歇脚 01", "startMs": 4000, "endMs": 10000},
+                "reshoot": False,
+                "scriptVersion": script_ver,
+            },
+        },
+    ]
+    store.save_blocks(
+        pid, "storyboard", blocks,
+        base_version=project["documents"]["storyboard"]["version"],
+        actor="user", reason="seed_board",
+    )
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), app.handler())
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    app.video_workflow.origin = base_url
+    app.server = server
+    server.desk_sessions = issue_session(state_dir, base_url + "/")
+    cookie_pair = server.desk_sessions.exchange(server.desk_sessions.link.split("#")[1]).split(";")[0]
+    cookie_name, cookie_value = cookie_pair.split("=", 1)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    from scripts.qa.capture_nfd_gallery import _resolve_browser_executable, _resolve_node_and_playwright
+    node, module = _resolve_node_and_playwright()
+
+    ctrl_lock = threading.Lock()
+    from http.server import BaseHTTPRequestHandler
+
+    class _Ctrl(BaseHTTPRequestHandler):
+        def log_message(self, _fmt, *_args):
+            return
+
+        def _send(self, obj):
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(ln) or b"{}")
+            with ctrl_lock:
+                cur_proj = store.get_project(pid)
+                doc = cur_proj["documents"]["storyboard"]
+                if self.path == "/read_board":
+                    return self._send({"board": sb.read_shots(app, pid, project=cur_proj)})
+                if self.path == "/other_edit":
+                    target_id = body["shotId"]
+                    new_visual = body["visual"]
+                    updated_blocks = [dict(b) for b in doc["blocks"]]
+                    for b in updated_blocks:
+                        if b["id"] == target_id:
+                            b["body"] = sb._replace_body_fields(b["body"], {"visual": new_visual})
+                    store.save_blocks(
+                        pid, "storyboard", updated_blocks,
+                        base_version=int(doc["version"]), actor="user", reason="other_tab",
+                    )
+                    return self._send({"ok": True})
+            return self._send({"ok": False})
+
+    ctrl_server = ThreadingHTTPServer(("127.0.0.1", 0), _Ctrl)
+    ctrl_url = f"http://127.0.0.1:{ctrl_server.server_address[1]}"
+    ctrl_thread = threading.Thread(target=ctrl_server.serve_forever, daemon=True)
+    ctrl_thread.start()
+
+    try:
+        cfg = json.dumps({
+            "cookieName": cookie_name,
+            "cookieValue": cookie_value,
+            "baseUrl": base_url,
+            "projectId": pid,
+            "ctrlUrl": ctrl_url,
+        })
+        result = subprocess.run(
+            [node, "--input-type=module", "-", module, _resolve_browser_executable() or ""],
+            input=THUMB_CLIPVIEW_E2E_JS.replace("__CFG_JSON__", json.dumps(cfg)),
+            text=True,
+            capture_output=True,
+            cwd=ROOT,
+            timeout=120,
+        )
+        assert result.returncode == 0, f"STDOUT:\n{result.stdout[-2500:]}\nSTDERR:\n{result.stderr[-3000:]}"
+        assert "THUMB_CLIPVIEW_OK" in result.stdout
+
+        final_board = sb.read_shots(app, pid)
+        s3 = next(s for s in final_board["shots"] if s["id"] == "sh_3")
+        assert s3["asset"] is not None and s3["asset"]["assetId"] == "ext-4", f"sh_3 disk mismatch: {s3}"
+    finally:
+        ctrl_server.shutdown()
+        ctrl_server.server_close()
+        server.shutdown()
+        server.server_close()
+
+
+THUMB_CLIPVIEW_E2E_JS = r"""
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+
+const require = createRequire(import.meta.url);
+const {chromium} = require(process.argv[2]);
+const execPath = process.argv[3] || undefined;
+const CFG = JSON.parse(__CFG_JSON__);
+
+async function ctrl(endpoint, body = {}) {
+  const res = await fetch(`${CFG.ctrlUrl}${endpoint}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+  });
+  return res.json();
+}
+
+let browser;
+try {
+  browser = await chromium.launch({headless: true, executablePath: execPath});
+  const ctx = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: 'reduce'});
+  const page = await ctx.newPage();
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+
+  await ctx.addCookies([{
+    name: CFG.cookieName,
+    value: CFG.cookieValue,
+    url: CFG.baseUrl + '/',
+    httpOnly: true,
+    sameSite: 'Strict',
+  }]);
+  await page.goto(`${CFG.baseUrl}/#view=board&projectId=${encodeURIComponent(CFG.projectId)}`, {waitUntil: 'networkidle'});
+  await page.waitForSelector('[data-shot-id="sh_1"] [data-bd-look]', {timeout: 15000});
+
+  // 1. Desktop thumbnail box & button geometry + accessibility.
+  const pcGeo = await page.evaluate(() => {
+    const pic = document.querySelector('[data-shot-id="sh_1"] .bd-pic');
+    const btn = document.querySelector('[data-shot-id="sh_1"] [data-bd-look]');
+    const img = btn?.querySelector('img');
+    const s2Look = document.querySelector('[data-shot-id="sh_2"] [data-bd-look]');
+    const cs = btn ? getComputedStyle(btn) : null;
+    const pr = pic.getBoundingClientRect();
+    const br = btn.getBoundingClientRect();
+    return {
+      picW: Math.round(pr.width),
+      picH: Math.round(pr.height),
+      btnW: Math.round(br.width),
+      btnH: Math.round(br.height),
+      tag: btn.tagName,
+      type: btn.getAttribute('type'),
+      label: btn.getAttribute('aria-label'),
+      cursor: cs.cursor,
+      borderTop: cs.borderTopWidth,
+      padTop: cs.paddingTop,
+      imgW: img ? img.naturalWidth : 0,
+      s2HasBtn: Boolean(s2Look),
+    };
+  });
+  assert.equal(pcGeo.picW, 104, `desktop .bd-pic width must be 104: ${JSON.stringify(pcGeo)}`);
+  assert.equal(pcGeo.picH, 65, `desktop .bd-pic height must be 65: ${JSON.stringify(pcGeo)}`);
+  assert.equal(pcGeo.btnW, 104, `desktop .bd-look width must fill 104: ${JSON.stringify(pcGeo)}`);
+  assert.equal(pcGeo.btnH, 65, `desktop .bd-look height must fill 65: ${JSON.stringify(pcGeo)}`);
+  assert.equal(pcGeo.tag, 'BUTTON');
+  assert.equal(pcGeo.type, 'button');
+  assert.equal(pcGeo.label, '放大看第 1 镜');
+  assert.equal(pcGeo.cursor, 'zoom-in');
+  assert.equal(pcGeo.borderTop, '0px');
+  assert.equal(pcGeo.padTop, '0px');
+  assert.ok(pcGeo.imgW > 0, 'board thumbnail image must load');
+  assert.equal(pcGeo.s2HasBtn, false, 'empty shot 2 must NOT have a thumbnail button');
+
+  // 2. Click shot 1 thumbnail -> openClipView opens with image, title, shot note, and no star/tags/project select.
+  await page.locator('[data-shot-id="sh_1"] [data-bd-look]').click();
+  await page.waitForSelector('dialog.clipd[open]', {timeout: 10000});
+  await page.waitForFunction(() => {
+    const img = document.querySelector('dialog.clipd .stage .pic img');
+    const line = document.querySelector('dialog.clipd [data-as="line"]')?.textContent || '';
+    return img && img.complete && img.naturalWidth > 0 && line.includes('坐在窗边没动');
+  }, {timeout: 10000});
+
+  const view1 = await page.evaluate(() => {
+    const dlg = document.querySelector('dialog.clipd');
+    const img = dlg.querySelector('.stage .pic img');
+    return {
+      visible: dlg.open && dlg.getBoundingClientRect().width > 0,
+      imgW: img ? img.naturalWidth : 0,
+      name: dlg.querySelector('[data-as="name"]')?.textContent?.trim(),
+      note: dlg.querySelector('[data-addpart]')?.textContent?.trim(),
+      primary: dlg.querySelector('[data-added]')?.textContent?.trim(),
+      starHidden: dlg.querySelector('[data-star]')?.hidden,
+      tagsHidden: dlg.querySelector('[data-tags-section]')?.hidden,
+      selectHidden: dlg.querySelector('[data-addto]')?.hidden,
+      playHidden: dlg.querySelector('[data-play]')?.hidden,
+    };
+  });
+  assert.equal(view1.visible, true);
+  assert.ok(view1.imgW > 0, `clipview image naturalWidth must be > 0: ${JSON.stringify(view1)}`);
+  assert.equal(view1.name, '窗边 02');
+  assert.equal(view1.note, '第 1 镜，4.2 秒');
+  assert.equal(view1.primary, '换一段');
+  assert.equal(view1.starHidden, true, 'star button must stay hidden');
+  assert.equal(view1.tagsHidden, true, 'tags section must stay hidden');
+  assert.equal(view1.selectHidden, true, 'work select must stay hidden');
+  assert.equal(view1.playHidden, true, 'photo asset without video must not show play button');
+
+  // 3. Click 「下一个」 -> skips shot 2 (no asset) and goes directly to shot 3, then shot 4 (video segment startMs+seconds).
+  await page.locator('dialog.clipd [data-next]').click();
+  await page.waitForFunction(() => {
+    const name = document.querySelector('dialog.clipd [data-as="name"]')?.textContent?.trim();
+    const img = document.querySelector('dialog.clipd .stage .pic img');
+    return name === '满场灯光 02' && img && img.complete && img.naturalWidth > 0;
+  }, {timeout: 10000});
+  assert.equal((await page.locator('dialog.clipd [data-addpart]').innerText()).trim(), '第 3 镜，3.8 秒');
+
+  await page.locator('dialog.clipd [data-next]').click();
+  await page.waitForFunction(() => {
+    const name = document.querySelector('dialog.clipd [data-as="name"]')?.textContent?.trim();
+    const play = document.querySelector('dialog.clipd [data-play]');
+    return name === '草地歇脚 01' && play && !play.hidden;
+  }, {timeout: 10000});
+  const view4 = await page.evaluate(() => ({
+    note: document.querySelector('dialog.clipd [data-addpart]')?.textContent?.trim(),
+    playHidden: document.querySelector('dialog.clipd [data-play]')?.hidden,
+    selectedSeg: document.querySelector('dialog.clipd [data-seg][aria-pressed="true"] .tc')?.textContent?.trim() || '',
+  }));
+  assert.equal(view4.note, '第 4 镜，6.0 秒');
+  assert.equal(view4.playHidden, false, 'video asset with clipUrl must show play button');
+  assert.equal(view4.selectedSeg, '0:04 到 0:10', `shot 4 segment must match startMs=4000, seconds=6.0: ${JSON.stringify(view4)}`);
+  assert.equal(
+    (await page.locator('dialog.clipd .shz > header .ty-note').innerText()).trim(),
+    '点哪段放哪段',
+    'board clipview segment hint must omit library add-to-work copy',
+  );
+
+  // Navigate back to shot 1 and press Esc -> focus returns to shot 1 thumbnail button.
+  await page.locator('dialog.clipd [data-prev]').click();
+  await page.locator('dialog.clipd [data-prev]').click();
+  await page.waitForFunction(() => document.querySelector('dialog.clipd [data-as="name"]')?.textContent?.trim() === '窗边 02', {timeout: 10000});
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelectorAll('dialog.clipd').length === 0, {timeout: 5000});
+  const focusedAfterEsc = await page.evaluate(() => {
+    const btn = document.querySelector('[data-shot-id="sh_1"] [data-bd-look]');
+    return document.activeElement === btn;
+  });
+  assert.equal(focusedAfterEsc, true, 'pressing Esc must return focus to shot 1 thumbnail button');
+
+  // 4. Refresh redraws row 1 while clipview is open -> Esc returns focus to the NEW shot 1 thumbnail button.
+  await page.locator('[data-shot-id="sh_1"] [data-bd-look]').click();
+  await page.waitForSelector('dialog.clipd[open]', {timeout: 10000});
+  await page.evaluate(() => {
+    window.__oldShot1Look = document.querySelector('[data-shot-id="sh_1"] [data-bd-look]');
+  });
+  await ctrl('/other_edit', {shotId: 'sh_1', visual: '刷新后重画的镜头'});
+  await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  await page.waitForFunction(() => {
+    const fresh = document.querySelector('[data-shot-id="sh_1"] [data-bd-look]');
+    return window.__oldShot1Look && !window.__oldShot1Look.isConnected && Boolean(fresh) && fresh !== window.__oldShot1Look;
+  }, {timeout: 10000});
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelectorAll('dialog.clipd').length === 0, {timeout: 5000});
+  const focusedAfterRedraw = await page.evaluate(() => {
+    const fresh = document.querySelector('[data-shot-id="sh_1"] [data-bd-look]');
+    return Boolean(fresh && fresh !== window.__oldShot1Look && document.activeElement === fresh);
+  });
+  assert.equal(focusedAfterRedraw, true, 'after row redraw, closing clipview must focus the new shot 1 thumbnail button');
+
+  // 5. Click 「换一段」 inside clipview -> clipview closes, swap dialog opens, picking candidate updates board & disk.
+  await page.locator('[data-shot-id="sh_3"] [data-bd-look]').click();
+  await page.waitForSelector('dialog.clipd[open]', {timeout: 10000});
+  assert.equal((await page.locator('dialog.clipd [data-addpart]').innerText()).trim(), '第 3 镜，3.8 秒');
+  await page.locator('dialog.clipd [data-added]').click();
+  await page.waitForSelector('dialog.desk-sheet[open]', {timeout: 10000});
+  assert.equal(await page.locator('dialog.clipd').count(), 0, 'clipview must close before swap dialog opens');
+  const swapTitle = (await page.locator('dialog.desk-sheet header h2').innerText()).trim();
+  assert.equal(swapTitle, '换第 3 镜的画面');
+  const searchInput = page.locator('dialog.desk-sheet .bd-swap-search input');
+  await searchInput.fill('灯串夜景');
+  await searchInput.press('Enter');
+  await page.waitForSelector('dialog.desk-sheet .bd-cand', {timeout: 10000});
+  await page.locator('dialog.desk-sheet .bd-cand', {hasText: '灯串夜景'}).click();
+  await page.waitForFunction(() => {
+    const row = document.querySelector('[data-shot-id="sh_3"]');
+    return row && row.innerText.includes('灯串夜景');
+  }, {timeout: 10000});
+  await page.waitForTimeout(300);
+  const snapAfterSwap = await ctrl('/read_board');
+  assert.equal(snapAfterSwap.board.shots.find(s => s.id === 'sh_3').asset.assetId, 'ext-4', 'swap from clipview must persist on disk');
+
+  // 6. assets.show error -> dialog stays open, thumbnail image stays visible, line shows clear error, no play button.
+  const failShowRoute = async route => {
+    await route.fulfill({
+      status: 503,
+      contentType: 'application/json',
+      body: JSON.stringify({ok: false, error: {code: 'index_unreadable', message: 'boom'}}),
+    });
+  };
+  await page.route('**/api/desk/run/assets.show', failShowRoute);
+  await page.locator('[data-shot-id="sh_1"] [data-bd-look]').click();
+  await page.waitForSelector('dialog.clipd[open]', {timeout: 10000});
+  await page.waitForFunction(() => {
+    const line = document.querySelector('dialog.clipd [data-as="line"]')?.textContent || '';
+    return line.includes('这个素材的详情没读到，关掉再点一次');
+  }, {timeout: 10000});
+  const errState = await page.evaluate(() => {
+    const dlg = document.querySelector('dialog.clipd');
+    const img = dlg?.querySelector('.stage .pic img');
+    return {
+      open: Boolean(dlg?.open),
+      imgW: img ? img.naturalWidth : 0,
+      line: dlg?.querySelector('[data-as="line"]')?.textContent?.trim() || '',
+      playHidden: dlg?.querySelector('[data-play]')?.hidden,
+    };
+  });
+  assert.equal(errState.open, true, 'clipview must remain open when assets.show fails');
+  assert.ok(errState.imgW > 0, `thumbnail image must remain visible on assets.show error: ${JSON.stringify(errState)}`);
+  assert.equal(errState.line, '这个素材的详情没读到，关掉再点一次');
+  assert.equal(errState.playHidden, true, 'must not show play button on assets.show error');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelectorAll('dialog.clipd').length === 0, {timeout: 5000});
+  await page.unroute('**/api/desk/run/assets.show', failShowRoute);
+
+  // 7. Late/stale assets.show response from shot 1 must NOT overwrite shot 4 after rapid 「下一个」 clicks.
+  let releaseSlowExt1;
+  const slowExt1Ready = new Promise(resolve => { releaseSlowExt1 = resolve; });
+  let slowRouteHit = false;
+  const raceShowRoute = async route => {
+    const body = route.request().postDataJSON() || {};
+    if (body.assetId === 'ext-1') {
+      slowRouteHit = true;
+      await slowExt1Ready;
+    }
+    try { await route.continue(); } catch {}
+  };
+  await page.route('**/api/desk/run/assets.show', raceShowRoute);
+  await page.locator('[data-shot-id="sh_1"] [data-bd-look]').click();
+  await page.waitForSelector('dialog.clipd[open]', {timeout: 10000});
+  await page.locator('dialog.clipd [data-next]').click();
+  await page.locator('dialog.clipd [data-next]').click();
+  await page.waitForFunction(() => {
+    const name = document.querySelector('dialog.clipd [data-as="name"]')?.textContent?.trim();
+    const line = document.querySelector('dialog.clipd [data-as="line"]')?.textContent || '';
+    return name === '草地歇脚 01' && line.includes('坐在草地上伸直腿');
+  }, {timeout: 10000});
+  assert.equal(slowRouteHit, true, 'race test must have intercepted ext-1 assets.show');
+  releaseSlowExt1();
+  await page.waitForTimeout(300);
+  const afterLate = await page.evaluate(() => ({
+    name: document.querySelector('dialog.clipd [data-as="name"]')?.textContent?.trim(),
+    line: document.querySelector('dialog.clipd [data-as="line"]')?.textContent?.trim(),
+    note: document.querySelector('dialog.clipd [data-addpart]')?.textContent?.trim(),
+  }));
+  assert.equal(afterLate.name, '草地歇脚 01', `late ext-1 response must not overwrite shot 4: ${JSON.stringify(afterLate)}`);
+  assert.equal(afterLate.note, '第 4 镜，6.0 秒');
+  await page.unroute('**/api/desk/run/assets.show', raceShowRoute);
+
+  // 8. Navigating away (page unmount) closes the open clipview.
+  await page.evaluate(pid => {
+    location.hash = `view=script&projectId=${encodeURIComponent(pid)}`;
+  }, CFG.projectId);
+  await page.waitForFunction(() => document.querySelectorAll('dialog.clipd').length === 0, {timeout: 10000});
+
+  // 9. Return to board on mobile 390px viewport: 86x58 box, tap target >= 40, clickable to open clipview.
+  await page.setViewportSize({width: 390, height: 844});
+  await page.evaluate(pid => {
+    location.hash = `view=board&projectId=${encodeURIComponent(pid)}`;
+  }, CFG.projectId);
+  await page.waitForSelector('[data-shot-id="sh_1"] [data-bd-look]', {timeout: 15000});
+  const mobGeo = await page.evaluate(() => {
+    const pic = document.querySelector('[data-shot-id="sh_1"] .bd-pic');
+    const btn = document.querySelector('[data-shot-id="sh_1"] [data-bd-look]');
+    const pr = pic.getBoundingClientRect();
+    const br = btn.getBoundingClientRect();
+    return {
+      picW: Math.round(pr.width),
+      picH: Math.round(pr.height),
+      btnW: Math.round(br.width),
+      btnH: Math.round(br.height),
+    };
+  });
+  assert.equal(mobGeo.picW, 86, `mobile .bd-pic width must be 86: ${JSON.stringify(mobGeo)}`);
+  assert.equal(mobGeo.picH, 58, `mobile .bd-pic height must be 58: ${JSON.stringify(mobGeo)}`);
+  assert.ok(mobGeo.btnW >= 40 && mobGeo.btnH >= 40, `mobile .bd-look tap target must be >= 40: ${JSON.stringify(mobGeo)}`);
+  await page.locator('[data-shot-id="sh_1"] [data-bd-look]').click();
+  await page.waitForSelector('dialog.clipd[open]', {timeout: 10000});
+  await page.waitForFunction(() => {
+    const img = document.querySelector('dialog.clipd .stage .pic img');
+    return img && img.complete && img.naturalWidth > 0;
+  }, {timeout: 10000});
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelectorAll('dialog.clipd').length === 0, {timeout: 5000});
+
+  assert.equal(pageErrors.length, 0, `page errors: ${pageErrors.join('; ')}`);
+  console.log('THUMB_CLIPVIEW_OK');
+} finally {
+  if (browser) await browser.close();
+}
+"""
+
+
 REAL_E2E_JS = r"""
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';

@@ -2,14 +2,14 @@
 
 ## 背景
 
-需求卡 `/Users/vsiyo/.local/share/task-worktrees/production-desk-shotcraft-line/acceptance/requests/2026-W47/2026-11-22-Pho_R05-shotcraft-line/`（只读），计划 `/Users/vsiyo/.local/share/task-worktrees/production-desk-shotcraft-line/docs/tasks/Pho_R05-shotcraft-line/PLAN.md`（看「宣传片产线」一节），先读这两份。
+需求卡 `~/.local/share/task-worktrees/production-desk-shotcraft-line/acceptance/requests/2026-W47/2026-11-22-Pho_R05-shotcraft-line/`（只读），计划 `~/.local/share/task-worktrees/production-desk-shotcraft-line/docs/tasks/Pho_R05-shotcraft-line/PLAN.md`（看「宣传片产线」一节），先读这两份。
 
 你做 P4：宣传片产线的后端，**只做排期和音轨，不做渲染**。宣传片和口播直出共用 `scripts/video_render/multi_shot.py` 渲染和 `scripts/video_render/compose.py` 合成；差别是口播按配音句子定每镜时长，宣传片按音乐小节定。你写一个脚本：读宣传片清单 + 曲目节拍图，算出每镜帧数（对齐重拍），把音乐片段（可叠音效）预混成**一条** PCM WAV，输出 multi_shot 用的渲染清单和 compose 用的合成清单。
 
 现成接口（只读，不改）：
 - 节拍图：`studio/music_analysis.py` 的 `load_beat_map(track_id, media_root=Path)`，返回 `bpm`、`meter`、`beats`、`downbeats`（秒，3 位小数）、`sections`、`duration_seconds`；失败抛 `BeatMapUnavailable`（`code` 为 unknown_track / queued / analyzing / beat_failed / result_unreadable）。曲目音频在 `<media_root>/library/music/<track_id>/` 下 `track.json` 的 `audio_file`。
 - 合成：`compose.py` 的 `audio_inputs(manifest)` 校验全局 `narration_wav`：非空 PCM WAV，时长等于全部镜头帧数之和 / fps，误差不超过一帧。
-- 本机真曲：媒体根 `/Users/vsiyo/Desktop/照片筛选`，曲目 `891759d6a9fc…`（Fever Pitch，125 BPM，4/4，71 个重拍，135.484 秒）。
+- 本机真曲：媒体根 `~/Desktop/照片筛选`，曲目 `891759d6a9fc…`（Fever Pitch，125 BPM，4/4，71 个重拍，135.484 秒）。
 
 ## 不要动
 
@@ -22,7 +22,7 @@
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| P4-1 | 新建 `/Users/vsiyo/.local/share/task-worktrees/production-desk-shotcraft-line/scripts/direct_video/promo_plan.py`、新建 `/Users/vsiyo/.local/share/task-worktrees/production-desk-shotcraft-line/tests/test_pho_r05_promo_plan.py` | 新文件 | 1) 命令行 `promo_plan.py --spec <清单.json> --media-root <目录> --out <目录>`；清单字段：`track_id`、`fps`、`width`、`height`、`start_bar`（从 1 数，第几个重拍开始）、`shots`（每项 `id`、`html`、`bars` 正整数）、可选 `sfx`（每项 `shot`、`file`、`offset_frames` 整数、`gain_db`）、可选 `fade_out_seconds`。2) 每镜起止取对应重拍时间，帧边界按「累计秒数 × fps 四舍五入」算，不逐镜四舍五入后累加（避免漂移）；最后一镜结束若超出曲长或重拍不够，报 `track_too_short`。3) 用 ffmpeg 从音频截 `[起点, 起点+总帧数/fps)`，开头 30ms 淡入、末尾按 `fade_out_seconds` 淡出，叠加音效（按所在镜头起始帧加偏移），输出 48kHz 立体声 pcm_s16le，样本数精确等于 总帧数/fps×48000 取整（用 apad+atrim 补齐）。4) 输出 `render-manifest.json`（multi_shot 格式：width、height、fps、shots 的 id/html/frames/start_frame）、`compose-manifest.json`（同上 + 全局 `narration_wav` 指向 `premix.wav`）、`plan.json`（每镜起止秒、对应重拍号）。5) 错误统一成 `{"code","message"}` 写标准错误、非零退出；`BeatMapUnavailable` 的 code 原样透出。6) 测试：节拍图和音频由测试自己造（假 beat map 字典经可注入参数传入 + 正弦波 WAV），覆盖：帧边界对齐重拍（误差 ≤1 帧）、多镜累计不漂移、WAV 时长过 `compose.audio_inputs`、音效落点、重拍不够报错、节拍图不可用 code 透出。 | `bash /Users/vsiyo/.local/share/task-worktrees/production-desk-shotcraft-line/docs/tasks/Pho_R05-shotcraft-line/verify-P4.sh` | 退出码 0，末行打印每镜帧数和 WAV 秒数；汇报写到 `/Users/vsiyo/.local/share/task-worktrees/production-desk-shotcraft-line/docs/tasks/Pho_R05-shotcraft-line/REPORT-P4.md` |
+| P4-1 | 新建 `~/.local/share/task-worktrees/production-desk-shotcraft-line/scripts/direct_video/promo_plan.py`、新建 `~/.local/share/task-worktrees/production-desk-shotcraft-line/tests/test_pho_r05_promo_plan.py` | 新文件 | 1) 命令行 `promo_plan.py --spec <清单.json> --media-root <目录> --out <目录>`；清单字段：`track_id`、`fps`、`width`、`height`、`start_bar`（从 1 数，第几个重拍开始）、`shots`（每项 `id`、`html`、`bars` 正整数）、可选 `sfx`（每项 `shot`、`file`、`offset_frames` 整数、`gain_db`）、可选 `fade_out_seconds`。2) 每镜起止取对应重拍时间，帧边界按「累计秒数 × fps 四舍五入」算，不逐镜四舍五入后累加（避免漂移）；最后一镜结束若超出曲长或重拍不够，报 `track_too_short`。3) 用 ffmpeg 从音频截 `[起点, 起点+总帧数/fps)`，开头 30ms 淡入、末尾按 `fade_out_seconds` 淡出，叠加音效（按所在镜头起始帧加偏移），输出 48kHz 立体声 pcm_s16le，样本数精确等于 总帧数/fps×48000 取整（用 apad+atrim 补齐）。4) 输出 `render-manifest.json`（multi_shot 格式：width、height、fps、shots 的 id/html/frames/start_frame）、`compose-manifest.json`（同上 + 全局 `narration_wav` 指向 `premix.wav`）、`plan.json`（每镜起止秒、对应重拍号）。5) 错误统一成 `{"code","message"}` 写标准错误、非零退出；`BeatMapUnavailable` 的 code 原样透出。6) 测试：节拍图和音频由测试自己造（假 beat map 字典经可注入参数传入 + 正弦波 WAV），覆盖：帧边界对齐重拍（误差 ≤1 帧）、多镜累计不漂移、WAV 时长过 `compose.audio_inputs`、音效落点、重拍不够报错、节拍图不可用 code 透出。 | `bash ~/.local/share/task-worktrees/production-desk-shotcraft-line/docs/tasks/Pho_R05-shotcraft-line/verify-P4.sh` | 退出码 0，末行打印每镜帧数和 WAV 秒数；汇报写到 `~/.local/share/task-worktrees/production-desk-shotcraft-line/docs/tasks/Pho_R05-shotcraft-line/REPORT-P4.md` |
 
 ## 规则卡短表
 
@@ -42,7 +42,7 @@
 
 ## 派前核对（总控 2026-11-22 实跑）
 
-- `bash /Users/vsiyo/.local/share/task-worktrees/production-desk-shotcraft-line/docs/tasks/Pho_R05-shotcraft-line/verify-P4.sh`：退出非零，失败在「测试文件不存在」（产物未生成），入口正确。
+- `bash ~/.local/share/task-worktrees/production-desk-shotcraft-line/docs/tasks/Pho_R05-shotcraft-line/verify-P4.sh`：退出非零，失败在「测试文件不存在」（产物未生成），入口正确。
 - `compose.audio_inputs` 可从 `scripts/video_render` 导入；`load_beat_map` 对真曲读回 125 BPM、4/4、71 个重拍。
 
 ## 固定规则

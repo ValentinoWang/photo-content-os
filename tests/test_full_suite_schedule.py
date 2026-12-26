@@ -121,7 +121,8 @@ def test_prepare_uses_only_committed_inputs(tmp_path, monkeypatch):
 
     git("init", "-q", "--template=")
     blocked = ["private/x", "dir/private/y", ".env", "dir/.env.local", "secret.key",
-               "dir/id.p12", "token.pem", "camera.mov", "dir/secret.KEY", "auth.json"]
+               "dir/id.p12", "token.pem", "camera.mov", "dir/secret.KEY", "auth.json",
+               "docs/unregistered.png", "agents-results/2026-12-26/card/shot.png"]
     checker = [suite.CHECKER, "tools/console/atomic_io.py",
                "Core/skills/ui-copy-quality/assets/ui-copy-lexicon.default.json",
                "Core/skills/ui-copy-quality/references/placeholder-entities.json"]
@@ -150,6 +151,12 @@ print("worker", *sys.argv[1:])
     with tarfile.open(stage / "source.tar.gz") as source:
         assert not set(source.getnames()).intersection(blocked + ["untracked"])
         assert source.extractfile("scripts/tooling/full_suite.py").read() == worker.encode()
+    unregistered_lines = (stage / "unregistered-media.txt").read_text(encoding="utf-8").splitlines()
+    assert unregistered_lines == [
+        "agents-results/2026-12-26/card/shot.png",
+        "camera.mov",
+        "docs/unregistered.png",
+    ]
     with tarfile.open(stage / "checker.tar.gz") as tools:
         assert {p.name for p in tools if p.isfile()} == set(checker)
     assert git("-C", str(stage), "rev-parse", "--show-toplevel") == str(stage.resolve())
@@ -181,7 +188,7 @@ def _exercise_worker(stage, staged, wheel, sha):
 
 
 def _receipt(folder, xml=GREEN, **codes):
-    steps = [dict(name=name, exit_code=codes.get(name, 0), tail="log") for name in suite.CHECKS]
+    steps = [dict(name=name, exit_code=codes.get(name, 0), tail="log") for name in (*suite.CHECKS, "media")]
     (folder / "steps.json").write_text(json.dumps(dict(commit=SHA, steps=steps)))
     (folder / "finished_at").write_text("2026-12-24T06:10:00+08:00")
     if xml is not None:
@@ -195,22 +202,58 @@ def test_steps_continue_after_failure_report_real_exit_and_nodeids(tmp_path, mon
         <failure message="failed assertion">trace</failure></testcase>
       <testcase classname="tests.test_jobs" name="test_two">
         <error message="failed on setup with fixture"/></testcase></testsuite>"""
-    (tmp_path / "junit.xml").write_text(xml)
+    out = tmp_path / "output"
+    out.mkdir()
+    (out / "junit.xml").write_text(xml)
+    (tmp_path / "unregistered-media.txt").write_text("", encoding="utf-8")
     assert set(suite.CHECKS) >= {"compile", "pytest", "outline", "review", "safety", "demo", "runtime", "music"}
     assert "--skip-obsidian-sync" in suite.CHECKS["outline"]
     assert "tests" in suite.CHECKS["pytest"]
     commands = {name: [sys.executable, "-c", f"print('end {name}'); exit({rc})"]
                 for name, rc in (("compile", 7), ("pytest", 1), ("music", 0))}
     monkeypatch.setattr(suite, "CHECKS", commands)
-    suite._run_checks(tmp_path, SHA)
-    result = suite.result(tmp_path, SHA)
+    suite._run_checks(out, SHA)
+    result = suite.result(out, SHA)
     assert result["state"] == "completed"
-    assert [row["exit_code"] for row in result["steps"]] == [7, 1, 0]
-    assert result["steps"][-1]["tail"] == "end music"
-    assert (result["passed"], result["failed"], result["skipped"]) == (2, 3, 1)
+    assert [row["exit_code"] for row in result["steps"]] == [7, 1, 0, 0]
+    assert result["steps"][2]["tail"] == "end music"
+    assert result["steps"][-1]["name"] == "media"
+    assert (result["passed"], result["failed"], result["skipped"]) == (3, 3, 1)
     assert [row["nodeid"] for row in result["failures"]] == [
         "tests/test_api.py::Case::test_one[1]", "tests/test_jobs.py::test_two", "qa::compile"]
     assert result["failures"][1]["phase"] == "setup"
+
+    green_out = tmp_path / "with_media" / "output"
+    green_out.mkdir(parents=True)
+    (green_out / "junit.xml").write_text(GREEN, encoding="utf-8")
+    unregistered = [f"docs/shot-{idx:02d}.png" for idx in range(12)]
+    (green_out.parent / "unregistered-media.txt").write_text(
+        "".join(f"{item}\n" for item in unregistered), encoding="utf-8"
+    )
+    ok_commands = {name: [sys.executable, "-c", "exit(0)"] for name in ("compile", "pytest", "music")}
+    monkeypatch.setattr(suite, "CHECKS", ok_commands)
+    suite._run_checks(green_out, SHA)
+    media_failed = suite.result(green_out, SHA)
+    assert media_failed["state"] == "completed"
+    media_step = media_failed["steps"][-1]
+    assert media_step["name"] == "media" and media_step["exit_code"] == 1
+    assert all(item in media_step["tail"] for item in unregistered[:10])
+    assert unregistered[10] not in media_step["tail"]
+    assert "12" in media_step["tail"]
+    assert media_failed["failed"] == 1
+    assert [row["nodeid"] for row in media_failed["failures"]] == ["qa::media"]
+
+    missing_out = tmp_path / "missing_media" / "output"
+    missing_out.mkdir(parents=True)
+    (missing_out / "junit.xml").write_text(GREEN, encoding="utf-8")
+    suite._run_checks(missing_out, SHA)
+    media_missing = suite.result(missing_out, SHA)
+    assert media_missing["state"] == "completed"
+    missing_step = media_missing["steps"][-1]
+    assert missing_step["name"] == "media" and missing_step["exit_code"] == 1
+    assert "读不到" in missing_step["tail"]
+    assert media_missing["failed"] == 1
+    assert [row["nodeid"] for row in media_missing["failures"]] == ["qa::media"]
 
 
 @pytest.mark.parametrize("xml,rc", [(None, 0), ("<broken", 1), ("<testsuite/>", 0), (GREEN, 1),

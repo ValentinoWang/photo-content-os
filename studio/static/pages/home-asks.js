@@ -4,7 +4,7 @@ import {esc} from '/review-view.js';
 import {confirmSelection, decideAsk, describeOp, ensureSignoffSheet, hasMissingMedia, isOutsideDialog, labelActor, normalizeBinding} from '/ui/approval.js';
 
 const styles = `
-.home-asks{background:var(--panel);border-radius:var(--r-lg);padding:15px 20px 18px;box-shadow:var(--shadow-card);color:var(--ink)}
+.home-asks{background:var(--panel);border-radius:16px;padding:15px 20px 18px;box-shadow:var(--shadow-card);color:var(--ink)}
 .home-asks>header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:12px}
 .home-asks>header h2{margin:0}
 .home-asks>header .hd-meta{display:flex;align-items:center;gap:10px;white-space:nowrap}

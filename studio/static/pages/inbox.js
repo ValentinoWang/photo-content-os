@@ -42,7 +42,7 @@ const CSS = `
 .inbox-hub button{font-family:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
 .inbox-hub button:disabled{cursor:not-allowed;opacity:.55}
 .inbox-hub :focus-visible{outline:2px solid var(--ac);outline-offset:2px}
-.inbox-hub .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.inbox-hub .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 .inbox-hub .nb{white-space:nowrap}
 .inbox-hub img{display:block;width:100%;height:100%;object-fit:cover}
 .inbox-hub .ty-note{color:var(--ink-3)}
@@ -63,9 +63,9 @@ const CSS = `
 .inbox-hub .hd{display:flex;align-items:flex-end;justify-content:space-between;gap:12px 16px;margin-bottom:20px}
 .inbox-hub .hd h1{color:var(--ink)}
 .inbox-hub .menu{position:relative;flex:none}
-.inbox-hub .menu>summary{display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:7px 14px;border:1px solid var(--rule-2);border-radius:var(--r-md);background:var(--panel);color:var(--ink-2);box-shadow:var(--shadow-btn);cursor:pointer;list-style:none}
+.inbox-hub .menu>summary{display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:7px 14px;border:1px solid var(--rule-2);border-radius:var(--r-md);background:var(--panel);color:var(--ink-2);cursor:pointer;list-style:none}
 .inbox-hub .menu>summary::-webkit-details-marker{display:none}
-.inbox-hub .menu>summary .ic{width:15px;height:15px;margin-right:-3px;color:var(--ink-3);transition:transform .15s}
+.inbox-hub .menu>summary .ic{width:15px;height:15px;margin-right:-3px;transition:transform .15s}
 .inbox-hub .menu[open]>summary .ic{transform:rotate(180deg)}
 @media (hover:hover){.inbox-hub .menu>summary:hover{background:var(--panel-2);border-color:var(--ac-2)}}
 .inbox-hub .mn{position:absolute;right:0;top:calc(100% + 6px);z-index:20;display:grid;gap:2px;width:min(280px,calc(100vw - 32px));padding:6px;border:1px solid var(--rule);border-radius:var(--r-lg);background:var(--panel);box-shadow:var(--shadow-modal)}

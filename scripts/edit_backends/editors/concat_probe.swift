@@ -491,6 +491,557 @@ func shouldStopForMidRunPlacement(
     ) == .visible
 }
 
+struct AXChildSnapshot: Equatable {
+    let role: String
+    let frame: CGRect
+}
+
+struct EditorBoundsVerdict: Equatable {
+    let ok: Bool
+    let clipped: Bool
+    let underfilled: Bool
+    let missingRoot: Bool
+    let overflowRightPt: Double?
+    let overflowBottomPt: Double?
+    let detail: String
+}
+
+struct StartupShrinkVerdict: Equatable {
+    let ok: Bool
+    let shrank: Bool
+    let initialWidth: Double
+    let initialHeight: Double
+    let afterWidth: Double
+    let afterHeight: Double
+    let deltaWidthPt: Double
+    let deltaHeightPt: Double
+    let detail: String
+}
+
+func formatPtNumber(_ value: Double) -> String {
+    let rounded = round(value * 10.0) / 10.0
+    if abs(rounded - round(rounded)) < 1e-6 {
+        return String(Int(round(rounded)))
+    }
+    return String(format: "%.1f", rounded)
+}
+
+/// Pure function: find the editor root AXGroup among a window's direct first-level children
+/// whose top-left sits near (window.minX + 60, window.minY + 56).
+func selectEditorRootFrame(
+    windowFrame: CGRect,
+    directChildren: [AXChildSnapshot],
+    expectedLeftPt: CGFloat = 60.0,
+    expectedTopPt: CGFloat = 56.0,
+    originTolerancePt: CGFloat = 12.0
+) -> CGRect? {
+    var best: CGRect? = nil
+    var bestDist: CGFloat = .greatestFiniteMagnitude
+    for child in directChildren {
+        guard child.role == "AXGroup",
+              child.frame.width > 0,
+              child.frame.height > 0 else {
+            continue
+        }
+        let dx = abs((child.frame.minX - windowFrame.minX) - expectedLeftPt)
+        let dy = abs((child.frame.minY - windowFrame.minY) - expectedTopPt)
+        if dx <= originTolerancePt && dy <= originTolerancePt {
+            let dist = dx + dy
+            if best == nil || dist < bestDist {
+                best = child.frame
+                bestDist = dist
+            }
+        }
+    }
+    return best
+}
+
+/// Pure function: verify the editor root AXGroup's right and bottom edges stay within
+/// ±tolerancePt (default 1.0 pt) of the window's right and bottom edges.
+func judgeEditorBoundsInWindow(
+    windowFrame: CGRect,
+    editorRootFrame: CGRect?,
+    tolerancePt: Double = 1.0
+) -> EditorBoundsVerdict {
+    guard let root = editorRootFrame,
+          windowFrame.width > 0, windowFrame.height > 0,
+          root.width > 0, root.height > 0 else {
+        return EditorBoundsVerdict(
+            ok: false,
+            clipped: false,
+            underfilled: false,
+            missingRoot: true,
+            overflowRightPt: nil,
+            overflowBottomPt: nil,
+            detail: "找不到剪辑区根节点 AXGroup"
+        )
+    }
+    let overflowRight = round(Double(root.maxX - windowFrame.maxX) * 10.0) / 10.0
+    let overflowBottom = round(Double(root.maxY - windowFrame.maxY) * 10.0) / 10.0
+    let clipped = overflowRight > tolerancePt || overflowBottom > tolerancePt
+    let underfilled = overflowRight < -tolerancePt || overflowBottom < -tolerancePt
+    if clipped {
+        let rightClip = max(0.0, overflowRight)
+        let bottomClip = max(0.0, overflowBottom)
+        return EditorBoundsVerdict(
+            ok: false,
+            clipped: true,
+            underfilled: underfilled,
+            missingRoot: false,
+            overflowRightPt: overflowRight,
+            overflowBottomPt: overflowBottom,
+            detail: "右边切掉 \(formatPtNumber(rightClip)) 点、底下切掉 \(formatPtNumber(bottomClip)) 点"
+        )
+    }
+    if underfilled {
+        let rightShort = max(0.0, -overflowRight)
+        let bottomShort = max(0.0, -overflowBottom)
+        return EditorBoundsVerdict(
+            ok: false,
+            clipped: false,
+            underfilled: true,
+            missingRoot: false,
+            overflowRightPt: overflowRight,
+            overflowBottomPt: overflowBottom,
+            detail: "右边空出 \(formatPtNumber(rightShort)) 点、底下空出 \(formatPtNumber(bottomShort)) 点"
+        )
+    }
+    return EditorBoundsVerdict(
+        ok: true,
+        clipped: false,
+        underfilled: false,
+        missingRoot: false,
+        overflowRightPt: overflowRight,
+        overflowBottomPt: overflowBottom,
+        detail: "剪辑区贴合窗口（右边偏差 \(formatPtNumber(overflowRight)) 点、底下偏差 \(formatPtNumber(overflowBottom)) 点）"
+    )
+}
+
+struct ScreenGeometry: Equatable {
+    let frame: CGRect
+    let visibleFrame: CGRect
+}
+
+/// Pure function: pick the containing screen's Quartz visibleFrame for a window.
+func screenVisibleFrameForWindow(_ windowFrame: CGRect, screens: [ScreenGeometry]) -> CGRect? {
+    guard !screens.isEmpty else { return nil }
+    let center = CGPoint(x: windowFrame.midX, y: windowFrame.midY)
+    if let match = screens.first(where: { $0.frame.contains(center) }) {
+        return match.visibleFrame
+    }
+    var bestArea: CGFloat = 0.0
+    var bestVisible: CGRect? = nil
+    for scr in screens {
+        let inter = windowFrame.intersection(scr.frame)
+        if !inter.isNull && !inter.isEmpty {
+            let area = inter.width * inter.height
+            if area > bestArea {
+                bestArea = area
+                bestVisible = scr.visibleFrame
+            }
+        }
+    }
+    return bestVisible ?? screens.first?.visibleFrame
+}
+
+/// Pure function: choose window origin before quietResize.
+/// When `!isOtherSpace` (offscreen mode), NEVER moves onto any visible screen and keeps `offOrigin`.
+/// When `isOtherSpace`, picks an origin inside `visibleFrame` that fits `maxTargetSize` (1600x1000)
+/// first, or falls back to the top-left of `visibleFrame` when the screen is smaller.
+func chooseQuietResizeOrigin(
+    windowFrame: CGRect,
+    isOtherSpace: Bool,
+    offOrigin: CGPoint,
+    visibleFrame: CGRect?,
+    maxTargetSize: CGSize = CGSize(width: 1600.0, height: 1000.0)
+) -> CGPoint {
+    guard isOtherSpace else { return offOrigin }
+    guard let vf = visibleFrame, vf.width > 0, vf.height > 0 else { return windowFrame.origin }
+    let currentFitsWidth = vf.width >= maxTargetSize.width
+        && windowFrame.minX >= vf.minX
+        && windowFrame.minX + maxTargetSize.width <= vf.maxX
+    let currentFitsHeight = vf.height >= maxTargetSize.height
+        && windowFrame.minY >= vf.minY
+        && windowFrame.minY + maxTargetSize.height <= vf.maxY
+    if currentFitsWidth && currentFitsHeight {
+        return windowFrame.origin
+    }
+    return CGPoint(x: vf.minX, y: vf.minY)
+}
+
+struct EditorRootWaitResult: Equatable {
+    let found: Bool
+    let stable: Bool
+    let aborted: Bool
+    let frame: CGRect?
+    let waitedMs: Int
+    let attempts: Int
+    let lastSeenSummary: String
+}
+
+func rectsNearlyEqual(_ a: CGRect, _ b: CGRect, tolerancePt: CGFloat = 0.5) -> Bool {
+    return abs(a.minX - b.minX) <= tolerancePt
+        && abs(a.minY - b.minY) <= tolerancePt
+        && abs(a.width - b.width) <= tolerancePt
+        && abs(a.height - b.height) <= tolerancePt
+}
+
+/// Pure polling helper: polls the editor root AXGroup every `pollIntervalMs` (default 100ms)
+/// up to `maxWaitMs` (default 3000ms), exiting early once `requiredStableReads` (default 2)
+/// consecutive identical non-nil frames are seen.
+func waitForEditorRootFrame(
+    maxWaitMs: Int = 3000,
+    pollIntervalMs: Int = 100,
+    requiredStableReads: Int = 2,
+    poll: () -> CGRect?,
+    shouldAbort: () -> Bool = { false },
+    sleepMs: (Int) -> Void = { ms in
+        if ms > 0 { usleep(useconds_t(ms) * 1000) }
+    },
+    nowMs: () -> Int = {
+        Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+    }
+) -> EditorRootWaitResult {
+    let startMs = nowMs()
+    let needStable = max(1, requiredStableReads)
+    let interval = max(1, pollIntervalMs)
+    let budget = max(0, maxWaitMs)
+    var attempts = 0
+    var consecutive = 0
+    var lastFrame: CGRect? = nil
+    var lastNonNilFrame: CGRect? = nil
+    var aborted = false
+
+    while true {
+        if shouldAbort() {
+            aborted = true
+            break
+        }
+        let elapsedBeforeSleep = max(0, nowMs() - startMs)
+        if attempts > 0 && elapsedBeforeSleep >= budget {
+            break
+        }
+        let step = min(interval, max(0, budget - elapsedBeforeSleep))
+        if step > 0 {
+            sleepMs(step)
+        }
+        if shouldAbort() {
+            aborted = true
+            break
+        }
+        attempts += 1
+        let current = poll()
+        if let cur = current, cur.width > 0, cur.height > 0 {
+            if let prev = lastFrame, rectsNearlyEqual(prev, cur) {
+                consecutive += 1
+            } else {
+                consecutive = 1
+            }
+            lastFrame = cur
+            lastNonNilFrame = cur
+            if consecutive >= needStable {
+                let waited = max(0, nowMs() - startMs)
+                return EditorRootWaitResult(
+                    found: true,
+                    stable: true,
+                    aborted: false,
+                    frame: cur,
+                    waitedMs: waited,
+                    attempts: attempts,
+                    lastSeenSummary: "读到稳定剪辑区 \(formatPtNumber(Double(cur.width)))×\(formatPtNumber(Double(cur.height)))（等了 \(waited) ms，共读 \(attempts) 次）"
+                )
+            }
+        } else {
+            consecutive = 0
+            lastFrame = nil
+        }
+        let elapsedAfterPoll = max(0, nowMs() - startMs)
+        if elapsedAfterPoll >= budget {
+            break
+        }
+    }
+
+    let waited = max(0, nowMs() - startMs)
+    if aborted {
+        return EditorRootWaitResult(
+            found: false,
+            stable: false,
+            aborted: true,
+            frame: nil,
+            waitedMs: waited,
+            attempts: attempts,
+            lastSeenSummary: "等待剪辑区时触发安全中止（等了 \(waited) ms，共读 \(attempts) 次）"
+        )
+    }
+    if let finalFrame = lastFrame {
+        return EditorRootWaitResult(
+            found: true,
+            stable: false,
+            aborted: false,
+            frame: finalFrame,
+            waitedMs: waited,
+            attempts: attempts,
+            lastSeenSummary: "到时前最后一次读到剪辑区 \(formatPtNumber(Double(finalFrame.width)))×\(formatPtNumber(Double(finalFrame.height)))（等了 \(waited) ms，共读 \(attempts) 次）"
+        )
+    }
+    let lastSeenDesc: String
+    if let prev = lastNonNilFrame {
+        lastSeenDesc = "中间曾读到 \(formatPtNumber(Double(prev.width)))×\(formatPtNumber(Double(prev.height)))，最后一次读到：无"
+    } else {
+        lastSeenDesc = "最后一次读到：无"
+    }
+    return EditorRootWaitResult(
+        found: false,
+        stable: false,
+        aborted: false,
+        frame: nil,
+        waitedMs: waited,
+        attempts: attempts,
+        lastSeenSummary: "超时未找到剪辑区根节点 AXGroup（等了 \(waited) ms，共读 \(attempts) 次，\(lastSeenDesc)）"
+    )
+}
+
+enum ResizeSizeStatus: String, Equatable {
+    case passed = "过"
+    case failed = "没过"
+    case untested = "没测到"
+}
+
+struct ResizeSizeVerdict: Equatable {
+    let requestedWidth: Double
+    let requestedHeight: Double
+    let actualWidth: Double?
+    let actualHeight: Double?
+    let status: ResizeSizeStatus
+    let tested: Bool
+    let screenTooSmall: Bool
+    let sizeMatched: Bool
+    let boundsVerdict: EditorBoundsVerdict?
+    let detail: String
+}
+
+/// Pure function: verify actual window size matches requested size within ±tolerancePt (1pt)
+/// before judging editor root bounds. Mismatched or screen-too-small sizes are marked "没测到".
+func judgeResizeSizeResult(
+    requestedSize: CGSize,
+    actualWindowFrame: CGRect?,
+    editorRootFrame: CGRect?,
+    screenVisibleSize: CGSize? = nil,
+    tolerancePt: Double = 1.0,
+    waitSummary: String? = nil,
+    boundsJudge: (CGRect, CGRect?, Double) -> EditorBoundsVerdict = judgeEditorBoundsInWindow
+) -> ResizeSizeVerdict {
+    let reqW = round(Double(requestedSize.width) * 10.0) / 10.0
+    let reqH = round(Double(requestedSize.height) * 10.0) / 10.0
+    let reqLabel = "\(formatPtNumber(reqW))×\(formatPtNumber(reqH))"
+    let actW = actualWindowFrame.map { round(Double($0.width) * 10.0) / 10.0 }
+    let actH = actualWindowFrame.map { round(Double($0.height) * 10.0) / 10.0 }
+    let matched: Bool
+    if let aw = actW, let ah = actH {
+        matched = abs(aw - reqW) <= tolerancePt && abs(ah - reqH) <= tolerancePt
+    } else {
+        matched = false
+    }
+    if let avail = screenVisibleSize {
+        let availW = round(Double(avail.width) * 10.0) / 10.0
+        let availH = round(Double(avail.height) * 10.0) / 10.0
+        if (availW + tolerancePt < reqW || availH + tolerancePt < reqH) && !matched {
+            let availLabel = "\(formatPtNumber(availW))×\(formatPtNumber(availH))"
+            return ResizeSizeVerdict(
+                requestedWidth: reqW,
+                requestedHeight: reqH,
+                actualWidth: actW,
+                actualHeight: actH,
+                status: .untested,
+                tested: false,
+                screenTooSmall: true,
+                sizeMatched: false,
+                boundsVerdict: nil,
+                detail: "这块屏幕放不下（要求 \(reqLabel)，屏幕可用 \(availLabel)）"
+            )
+        }
+    }
+    guard let actual = actualWindowFrame, let aw = actW, let ah = actH else {
+        return ResizeSizeVerdict(
+            requestedWidth: reqW,
+            requestedHeight: reqH,
+            actualWidth: nil,
+            actualHeight: nil,
+            status: .untested,
+            tested: false,
+            screenTooSmall: false,
+            sizeMatched: false,
+            boundsVerdict: nil,
+            detail: "没测到（要求 \(reqLabel)，读不到实际窗口大小）"
+        )
+    }
+    if !matched {
+        let actLabel = "\(formatPtNumber(aw))×\(formatPtNumber(ah))"
+        return ResizeSizeVerdict(
+            requestedWidth: reqW,
+            requestedHeight: reqH,
+            actualWidth: aw,
+            actualHeight: ah,
+            status: .untested,
+            tested: false,
+            screenTooSmall: false,
+            sizeMatched: false,
+            boundsVerdict: nil,
+            detail: "没测到（要求 \(reqLabel)，实际 \(actLabel)）"
+        )
+    }
+    let bv = boundsJudge(actual, editorRootFrame, tolerancePt)
+    var detail = bv.detail
+    if bv.missingRoot, let ws = waitSummary, !ws.isEmpty {
+        detail = "\(bv.detail)（\(ws)）"
+    }
+    return ResizeSizeVerdict(
+        requestedWidth: reqW,
+        requestedHeight: reqH,
+        actualWidth: aw,
+        actualHeight: ah,
+        status: bv.ok ? .passed : .failed,
+        tested: true,
+        screenTooSmall: false,
+        sizeMatched: true,
+        boundsVerdict: bv,
+        detail: detail
+    )
+}
+
+struct QuietResizeOverallVerdict: Equatable {
+    let verdict: QuietCheckVerdict
+    let testedSizes: [String]
+    let untestedSizes: [String]
+    let failedSizes: [String]
+    let editorBoundsOk: Bool?
+    let detail: String
+}
+
+/// Pure function: aggregate per-size resize verdicts and auxiliary resize checks into one verdict.
+/// - Any tested size failing bounds => `.failed` ("没过")
+/// - Zero tested sizes => `.untested` ("没测")
+/// - At least one tested size and all tested pass => `.passed` ("过"), listing tested & untested sizes.
+func judgeQuietResizeOverall(
+    sizeVerdicts: [ResizeSizeVerdict],
+    gapFound: Bool = false,
+    restoreDiff: Double? = nil,
+    maxDeltaPt: Double? = nil,
+    clickUntestedInOtherSpace: Bool = true,
+    otherSpaceNoClickReason: String = "窗口在另一个桌面，点击送不到",
+    captureUnavailable: Bool = false
+) -> QuietResizeOverallVerdict {
+    func sizeLabel(_ v: ResizeSizeVerdict) -> String {
+        return "\(formatPtNumber(v.requestedWidth))×\(formatPtNumber(v.requestedHeight))"
+    }
+    let testedEntries = sizeVerdicts.filter { $0.tested }
+    let untestedEntries = sizeVerdicts.filter { !$0.tested }
+    let failedEntries = testedEntries.filter { $0.status == .failed }
+    let testedSizes = testedEntries.map(sizeLabel)
+    let untestedSizes = untestedEntries.map(sizeLabel)
+    let failedSizes = failedEntries.map(sizeLabel)
+    let untestedNote: String
+    if untestedEntries.isEmpty {
+        untestedNote = ""
+    } else {
+        untestedNote = "；未测 \(untestedEntries.map { "\(sizeLabel($0))：\($0.detail)" }.joined(separator: "、"))"
+    }
+    if !failedEntries.isEmpty {
+        let failText = failedEntries.map { "\(sizeLabel($0))：\($0.detail)" }.joined(separator: "；")
+        let restoreText = restoreDiff.map { "，还原差异 \(String(format: "%.4f", $0))" } ?? ""
+        return QuietResizeOverallVerdict(
+            verdict: .failed,
+            testedSizes: testedSizes,
+            untestedSizes: untestedSizes,
+            failedSizes: failedSizes,
+            editorBoundsOk: false,
+            detail: "放大缩小未通过（\(failText)，缝隙=\(gapFound)\(restoreText)\(untestedNote)）"
+        )
+    }
+    if testedEntries.isEmpty {
+        let reasons = untestedEntries.map { "\(sizeLabel($0))：\($0.detail)" }.joined(separator: "；")
+        return QuietResizeOverallVerdict(
+            verdict: .untested,
+            testedSizes: [],
+            untestedSizes: untestedSizes,
+            failedSizes: [],
+            editorBoundsOk: nil,
+            detail: reasons.isEmpty ? "三种大小都没测到" : "三种大小都没测到（\(reasons)）"
+        )
+    }
+    if captureUnavailable {
+        return QuietResizeOverallVerdict(
+            verdict: .untested,
+            testedSizes: testedSizes,
+            untestedSizes: untestedSizes,
+            failedSizes: [],
+            editorBoundsOk: true,
+            detail: "缩放截图为空或全黑，没测出放大缩小结果（已测 \(testedSizes.joined(separator: "、"))\(untestedNote)）"
+        )
+    }
+    let restoreOk = restoreDiff.map { $0 <= 0.02 } ?? true
+    let clickOk = clickUntestedInOtherSpace ? true : ((maxDeltaPt ?? 999.0) <= 2.0)
+    let ok = clickOk && !gapFound && restoreOk
+    let testedDesc = testedSizes.joined(separator: "、")
+    let restoreText = restoreDiff.map { "，还原差异 \(String(format: "%.4f", $0))" } ?? ""
+    let detail: String
+    if clickUntestedInOtherSpace {
+        detail = ok
+            ? "放大缩小通过（已测 \(testedDesc)，无缝隙，剪辑区贴合窗口\(restoreText)\(untestedNote)；\(otherSpaceNoClickReason)）"
+            : "放大缩小未通过（已测 \(testedDesc)，缝隙=\(gapFound)\(restoreText)\(untestedNote)；\(otherSpaceNoClickReason)）"
+    } else {
+        let deltaText = String(format: "%.2f", maxDeltaPt ?? 0.0)
+        detail = ok
+            ? "放大缩小通过（已测 \(testedDesc)，最大偏差 \(deltaText) 点，无缝隙，剪辑区贴合窗口\(restoreText)\(untestedNote)）"
+            : "放大缩小未通过（已测 \(testedDesc)，最大偏差 \(deltaText) 点，缝隙=\(gapFound)\(restoreText)\(untestedNote)）"
+    }
+    return QuietResizeOverallVerdict(
+        verdict: ok ? .passed : .failed,
+        testedSizes: testedSizes,
+        untestedSizes: untestedSizes,
+        failedSizes: failedSizes,
+        editorBoundsOk: true,
+        detail: detail
+    )
+}
+
+/// Pure function: compare the main window's size at first recognition against 3 seconds later.
+/// Fails if width or height changed by more than `tolerancePt` (default 1.0 pt).
+func judgeStartupWindowShrink(
+    initialSize: CGSize,
+    afterSize: CGSize,
+    tolerancePt: Double = 1.0
+) -> StartupShrinkVerdict {
+    let initW = round(Double(initialSize.width) * 10.0) / 10.0
+    let initH = round(Double(initialSize.height) * 10.0) / 10.0
+    let afterW = round(Double(afterSize.width) * 10.0) / 10.0
+    let afterH = round(Double(afterSize.height) * 10.0) / 10.0
+    let deltaW = round((afterW - initW) * 10.0) / 10.0
+    let deltaH = round((afterH - initH) * 10.0) / 10.0
+    let shrank = deltaW < -tolerancePt || deltaH < -tolerancePt
+    let drifted = abs(deltaW) > tolerancePt || abs(deltaH) > tolerancePt
+    let ok = !drifted
+    let detail: String
+    if shrank {
+        detail = "启动后窗口自己变小了（\(formatPtNumber(initW))×\(formatPtNumber(initH)) → \(formatPtNumber(afterW))×\(formatPtNumber(afterH))，宽差 \(formatPtNumber(deltaW)) 点、高差 \(formatPtNumber(deltaH)) 点）"
+    } else if drifted {
+        detail = "启动后窗口大小自己变了（\(formatPtNumber(initW))×\(formatPtNumber(initH)) → \(formatPtNumber(afterW))×\(formatPtNumber(afterH))，宽差 \(formatPtNumber(deltaW)) 点、高差 \(formatPtNumber(deltaH)) 点）"
+    } else {
+        detail = "启动后 3 秒窗口大小稳定（\(formatPtNumber(initW))×\(formatPtNumber(initH)) → \(formatPtNumber(afterW))×\(formatPtNumber(afterH))）"
+    }
+    return StartupShrinkVerdict(
+        ok: ok,
+        shrank: shrank,
+        initialWidth: initW,
+        initialHeight: initH,
+        afterWidth: afterW,
+        afterHeight: afterH,
+        deltaWidthPt: deltaW,
+        deltaHeightPt: deltaH,
+        detail: detail
+    )
+}
+
 func sanitizeDialogText(_ text: String, maxChars: Int = 400) -> String {
     let stripped = stripLocalPaths(from: text).trimmingCharacters(in: .whitespacesAndNewlines)
     return String(stripped.prefix(maxChars))
@@ -1585,6 +2136,291 @@ func runSelfTest() -> (Int32, [String: Any]) {
         "ok": dialogSanitizeOk,
     ])
 
+    // Selftest E12 (1-4): real-machine clipped measurements (all four must fail as clipped 60pt / 56pt).
+    let realClippedCases: [(String, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+        ("editor_bounds_real_1220x664_clipped", 1220, 664, 1280, 720),
+        ("editor_bounds_real_1280x720_clipped", 1280, 720, 1340, 776),
+        ("editor_bounds_real_1440x900_clipped", 1440, 900, 1500, 956),
+        ("editor_bounds_real_1600x1000_clipped", 1600, 1000, 1660, 1056),
+    ]
+    for (caseName, winW, winH, rootMaxX, rootMaxY) in realClippedCases {
+        let winRect = CGRect(x: 100, y: 80, width: winW, height: winH)
+        let rootRect = CGRect(x: winRect.minX + 60, y: winRect.minY + 56, width: rootMaxX - 60, height: rootMaxY - 56)
+        let verdict = judgeEditorBoundsInWindow(windowFrame: winRect, editorRootFrame: rootRect)
+        let caseOk = !verdict.ok
+            && verdict.clipped
+            && verdict.overflowRightPt == 60.0
+            && verdict.overflowBottomPt == 56.0
+            && verdict.detail == "右边切掉 60 点、底下切掉 56 点"
+        if !caseOk { allPassed = false }
+        results.append([
+            "name": caseName,
+            "expected": "clipped_60_56",
+            "actual": "ok=\(verdict.ok),r=\(String(describing: verdict.overflowRightPt)),b=\(String(describing: verdict.overflowBottomPt)),detail=\(verdict.detail)",
+            "ok": caseOk,
+        ])
+    }
+
+    // Selftest E12 (5): fixed layout (1280x720 window, editor root 60,56, 1220x664) must pass.
+    let fixedWinRect = CGRect(x: 100, y: 80, width: 1280, height: 720)
+    let fixedRootRect = CGRect(x: 160, y: 136, width: 1220, height: 664)
+    let fixedVerdict = judgeEditorBoundsInWindow(windowFrame: fixedWinRect, editorRootFrame: fixedRootRect)
+    let fixedBoundsOk = fixedVerdict.ok
+        && !fixedVerdict.clipped
+        && !fixedVerdict.underfilled
+        && fixedVerdict.overflowRightPt == 0.0
+        && fixedVerdict.overflowBottomPt == 0.0
+    if !fixedBoundsOk { allPassed = false }
+    results.append([
+        "name": "editor_bounds_fixed_1280x720_passes",
+        "expected": "pass_0_0",
+        "actual": "ok=\(fixedVerdict.ok),r=\(String(describing: fixedVerdict.overflowRightPt)),b=\(String(describing: fixedVerdict.overflowBottomPt))",
+        "ok": fixedBoundsOk,
+    ])
+
+    // Selftest E12 (6): underfilled editor root (>1pt short of window) must fail.
+    let underRootRect = CGRect(x: 160, y: 136, width: 1210, height: 654)
+    let underVerdict = judgeEditorBoundsInWindow(windowFrame: fixedWinRect, editorRootFrame: underRootRect)
+    let underOk = !underVerdict.ok
+        && !underVerdict.clipped
+        && underVerdict.underfilled
+        && underVerdict.overflowRightPt == -10.0
+        && underVerdict.overflowBottomPt == -10.0
+    if !underOk { allPassed = false }
+    results.append([
+        "name": "editor_bounds_underfilled_fails",
+        "expected": "underfilled_-10_-10",
+        "actual": "ok=\(underVerdict.ok),r=\(String(describing: underVerdict.overflowRightPt)),b=\(String(describing: underVerdict.overflowBottomPt))",
+        "ok": underOk,
+    ])
+
+    // Selftest E12 (7): selectEditorRootFrame picks direct AXGroup near (60, 56), ignoring (0, 0) groups.
+    let pickedRoot = selectEditorRootFrame(
+        windowFrame: fixedWinRect,
+        directChildren: [
+            AXChildSnapshot(role: "AXGroup", frame: fixedWinRect),
+            AXChildSnapshot(role: "AXButton", frame: CGRect(x: 160, y: 136, width: 1220, height: 664)),
+            AXChildSnapshot(role: "AXGroup", frame: fixedRootRect),
+        ]
+    )
+    let selectRootOk = pickedRoot == fixedRootRect
+    if !selectRootOk { allPassed = false }
+    results.append([
+        "name": "editor_root_selection_picks_inset_axgroup",
+        "expected": "1220x664_at_60_56",
+        "actual": String(describing: pickedRoot),
+        "ok": selectRootOk,
+    ])
+
+    // Selftest E12 (8): startup window self-shrink (1280x720 -> 1220x664) fails; stable within 1pt passes.
+    let shrinkBad = judgeStartupWindowShrink(
+        initialSize: CGSize(width: 1280, height: 720),
+        afterSize: CGSize(width: 1220, height: 664)
+    )
+    let shrinkGood = judgeStartupWindowShrink(
+        initialSize: CGSize(width: 1460, height: 956),
+        afterSize: CGSize(width: 1460, height: 955.5)
+    )
+    let startupShrinkSelftestOk = !shrinkBad.ok
+        && shrinkBad.shrank
+        && shrinkBad.deltaWidthPt == -60.0
+        && shrinkBad.deltaHeightPt == -56.0
+        && shrinkGood.ok
+        && !shrinkGood.shrank
+    if !startupShrinkSelftestOk { allPassed = false }
+    results.append([
+        "name": "startup_window_shrink_detection",
+        "expected": "shrink_fails_stable_passes",
+        "actual": "badOk=\(shrinkBad.ok),goodOk=\(shrinkGood.ok)",
+        "ok": startupShrinkSelftestOk,
+    ])
+
+    // Selftest E13 (1): real-machine mismatch (requested 1440x900, actual 1280x900) must be "没测到" and never "贴合窗口".
+    let mismatchActual = CGRect(x: 640, y: 80, width: 1280, height: 900)
+    let mismatchRoot = CGRect(x: 700, y: 136, width: 1220, height: 844)
+    let mismatchVerdict = judgeResizeSizeResult(
+        requestedSize: CGSize(width: 1440, height: 900),
+        actualWindowFrame: mismatchActual,
+        editorRootFrame: mismatchRoot
+    )
+    let mismatchOk = mismatchVerdict.status == .untested
+        && !mismatchVerdict.tested
+        && !mismatchVerdict.sizeMatched
+        && mismatchVerdict.detail.contains("1440×900")
+        && mismatchVerdict.detail.contains("1280×900")
+        && !mismatchVerdict.detail.contains("贴合窗口")
+    if !mismatchOk { allPassed = false }
+    results.append([
+        "name": "resize_size_mismatch_real_1440x900_actual_1280x900_untested",
+        "expected": "untested_without_fit_claim",
+        "actual": "status=\(mismatchVerdict.status.rawValue),detail=\(mismatchVerdict.detail)",
+        "ok": mismatchOk,
+    ])
+
+    // Selftest E13 (2): waitForEditorRootFrame reads 3 times (nil, nil, rect) => found; and stabilizes on 4th read.
+    let expectedWaitRect = CGRect(x: 60, y: 81, width: 1220, height: 664)
+    var fakeClock3 = 0
+    var idx3 = 0
+    let samples3: [CGRect?] = [nil, nil, expectedWaitRect]
+    let wait3 = waitForEditorRootFrame(
+        maxWaitMs: 300,
+        pollIntervalMs: 100,
+        requiredStableReads: 2,
+        poll: {
+            let v = idx3 < samples3.count ? samples3[idx3] : nil
+            idx3 += 1
+            return v
+        },
+        sleepMs: { fakeClock3 += $0 },
+        nowMs: { fakeClock3 }
+    )
+    var fakeClock4 = 0
+    var idx4 = 0
+    let samples4: [CGRect?] = [nil, nil, expectedWaitRect, expectedWaitRect]
+    let wait4 = waitForEditorRootFrame(
+        maxWaitMs: 3000,
+        pollIntervalMs: 100,
+        requiredStableReads: 2,
+        poll: {
+            let v = idx4 < samples4.count ? samples4[idx4] : expectedWaitRect
+            idx4 += 1
+            return v
+        },
+        sleepMs: { fakeClock4 += $0 },
+        nowMs: { fakeClock4 }
+    )
+    let waitFoundThirdOk = wait3.found
+        && wait3.frame == expectedWaitRect
+        && wait3.attempts == 3
+        && wait3.waitedMs == 300
+        && wait4.found
+        && wait4.stable
+        && wait4.frame == expectedWaitRect
+        && wait4.attempts == 4
+        && wait4.waitedMs == 400
+    if !waitFoundThirdOk { allPassed = false }
+    results.append([
+        "name": "resize_editor_root_wait_found_on_third_read",
+        "expected": "found_on_3rd_and_stable_on_4th",
+        "actual": "w3=(found=\(wait3.found),att=\(wait3.attempts),ms=\(wait3.waitedMs)),w4=(found=\(wait4.found),stable=\(wait4.stable),att=\(wait4.attempts),ms=\(wait4.waitedMs))",
+        "ok": waitFoundThirdOk,
+    ])
+
+    // Selftest E13 (3): waitForEditorRootFrame always nil up to 3000ms => not found with timeout summary.
+    var fakeClockTimeout = 0
+    let waitTimeout = waitForEditorRootFrame(
+        maxWaitMs: 3000,
+        pollIntervalMs: 100,
+        requiredStableReads: 2,
+        poll: { nil },
+        sleepMs: { fakeClockTimeout += $0 },
+        nowMs: { fakeClockTimeout }
+    )
+    let waitTimeoutOk = !waitTimeout.found
+        && !waitTimeout.stable
+        && waitTimeout.frame == nil
+        && waitTimeout.waitedMs == 3000
+        && waitTimeout.attempts == 30
+        && waitTimeout.lastSeenSummary.contains("3000 ms")
+        && waitTimeout.lastSeenSummary.contains("最后一次读到：无")
+    if !waitTimeoutOk { allPassed = false }
+    results.append([
+        "name": "resize_editor_root_wait_always_missing_timeout",
+        "expected": "not_found_after_3000ms",
+        "actual": "found=\(waitTimeout.found),ms=\(waitTimeout.waitedMs),att=\(waitTimeout.attempts),summary=\(waitTimeout.lastSeenSummary)",
+        "ok": waitTimeoutOk,
+    ])
+
+    // Selftest E13 (4): all three sizes tested & fit => overall passed ("过").
+    let allThreeVerdicts: [ResizeSizeVerdict] = [
+        (1280.0, 720.0),
+        (1440.0, 900.0),
+        (1600.0, 1000.0),
+    ].map { (w, h) in
+        let wr = CGRect(x: 0, y: 25, width: w, height: h)
+        let rr = CGRect(x: 60, y: 81, width: w - 60, height: h - 56)
+        return judgeResizeSizeResult(requestedSize: CGSize(width: w, height: h), actualWindowFrame: wr, editorRootFrame: rr)
+    }
+    let allThreeOverall = judgeQuietResizeOverall(sizeVerdicts: allThreeVerdicts, restoreDiff: 0.0)
+    let allThreeOk = allThreeOverall.verdict == .passed
+        && allThreeOverall.testedSizes == ["1280×720", "1440×900", "1600×1000"]
+        && allThreeOverall.untestedSizes.isEmpty
+        && allThreeOverall.editorBoundsOk == true
+    if !allThreeOk { allPassed = false }
+    results.append([
+        "name": "resize_all_three_sizes_tested_and_fit_passes",
+        "expected": "overall_passed_all_3",
+        "actual": "verdict=\(allThreeOverall.verdict.rawValue),tested=\(allThreeOverall.testedSizes.joined(separator: ","))",
+        "ok": allThreeOk,
+    ])
+
+    // Selftest E13 (5): screen too small for 1600x1000 => marked "这块屏幕放不下" (untested), not failed; partial pass & none-tested => untested.
+    let smallScreenAvail = CGSize(width: 1512, height: 906)
+    let tooSmallVerdict = judgeResizeSizeResult(
+        requestedSize: CGSize(width: 1600, height: 1000),
+        actualWindowFrame: nil,
+        editorRootFrame: nil,
+        screenVisibleSize: smallScreenAvail
+    )
+    let partialOverall = judgeQuietResizeOverall(
+        sizeVerdicts: [allThreeVerdicts[0], allThreeVerdicts[1], tooSmallVerdict],
+        restoreDiff: 0.0
+    )
+    let noneOverall = judgeQuietResizeOverall(
+        sizeVerdicts: [mismatchVerdict, tooSmallVerdict],
+        restoreDiff: nil
+    )
+    let screenTooSmallOk = tooSmallVerdict.status == .untested
+        && tooSmallVerdict.screenTooSmall
+        && tooSmallVerdict.detail.contains("这块屏幕放不下")
+        && partialOverall.verdict == .passed
+        && partialOverall.testedSizes == ["1280×720", "1440×900"]
+        && partialOverall.untestedSizes == ["1600×1000"]
+        && noneOverall.verdict == .untested
+        && noneOverall.testedSizes.isEmpty
+    if !screenTooSmallOk { allPassed = false }
+    results.append([
+        "name": "resize_screen_too_small_and_none_tested_verdicts",
+        "expected": "too_small_untested_partial_pass_none_untested",
+        "actual": "tooSmall=\(tooSmallVerdict.detail),partial=\(partialOverall.verdict.rawValue),none=\(noneOverall.verdict.rawValue)",
+        "ok": screenTooSmallOk,
+    ])
+
+    // Selftest E13 (6): chooseQuietResizeOrigin moves other_space window so 1600x1000 fits (or top-left if smaller), never moves offscreen window onto screen.
+    let screen1920 = CGRect(x: 0, y: 25, width: 1920, height: 1055)
+    let screen1440 = CGRect(x: 0, y: 25, width: 1440, height: 875)
+    let offPt = CGPoint(x: 3920, y: 80)
+    let movedOn1920 = chooseQuietResizeOrigin(
+        windowFrame: CGRect(x: 640, y: 80, width: 1280, height: 720),
+        isOtherSpace: true,
+        offOrigin: offPt,
+        visibleFrame: screen1920
+    )
+    let movedOn1440 = chooseQuietResizeOrigin(
+        windowFrame: CGRect(x: 200, y: 100, width: 1280, height: 720),
+        isOtherSpace: true,
+        offOrigin: offPt,
+        visibleFrame: screen1440
+    )
+    let keptOffscreen = chooseQuietResizeOrigin(
+        windowFrame: CGRect(x: 3920, y: 80, width: 1280, height: 720),
+        isOtherSpace: false,
+        offOrigin: offPt,
+        visibleFrame: screen1920
+    )
+    let originOk = movedOn1920 == CGPoint(x: 0, y: 25)
+        && movedOn1920.x + 1600 <= screen1920.maxX
+        && movedOn1920.y + 1000 <= screen1920.maxY
+        && movedOn1440 == CGPoint(x: 0, y: 25)
+        && keptOffscreen == offPt
+    if !originOk { allPassed = false }
+    results.append([
+        "name": "resize_origin_repositioned_other_space_and_keeps_offscreen",
+        "expected": "1920->(0,25),1440->(0,25),offscreen->offOrigin",
+        "actual": "1920=\(movedOn1920),1440=\(movedOn1440),off=\(keptOffscreen)",
+        "ok": originOk,
+    ])
+
     return (allPassed ? 0 : 1, [
         "selftest": true,
         "ok": allPassed,
@@ -1656,17 +2492,30 @@ func snapshotAllProcesses(from rows: [(pid: pid_t, args: String)]? = nil) -> [pi
 }
 
 func allScreenRectsQuartz() -> [CGRect] {
+    return allScreenGeometriesQuartz().map { $0.frame }
+}
+
+func allScreenGeometriesQuartz() -> [ScreenGeometry] {
     return onMain {
         let primaryHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
             ?? NSScreen.main?.frame.height
             ?? 900.0
         return NSScreen.screens.map { screen in
             let f = screen.frame
-            return CGRect(
-                x: f.minX,
-                y: primaryHeight - f.maxY,
-                width: f.width,
-                height: f.height
+            let vf = screen.visibleFrame
+            return ScreenGeometry(
+                frame: CGRect(
+                    x: f.minX,
+                    y: primaryHeight - f.maxY,
+                    width: f.width,
+                    height: f.height
+                ),
+                visibleFrame: CGRect(
+                    x: vf.minX,
+                    y: primaryHeight - vf.maxY,
+                    width: vf.width,
+                    height: vf.height
+                )
             )
         }
     }
@@ -2194,6 +3043,18 @@ func axFrame(_ element: AXUIElement) -> CGRect? {
     AXValueGetValue(posVal as! AXValue, .cgPoint, &pos)
     AXValueGetValue(sizeVal as! AXValue, .cgSize, &size)
     return CGRect(origin: pos, size: size)
+}
+
+func findEditorRootFrame(for pid: pid_t, windowFrame: CGRect) -> CGRect? {
+    guard let win = windowElement(for: pid) else { return nil }
+    let children = axChildren(win).compactMap { child -> AXChildSnapshot? in
+        guard let role = axStringAttr(child, kAXRoleAttribute as CFString),
+              let rect = axFrame(child) else {
+            return nil
+        }
+        return AXChildSnapshot(role: role, frame: rect)
+    }
+    return selectEditorRootFrame(windowFrame: windowFrame, directChildren: children)
 }
 
 func findEditableInput(in root: AXUIElement, editorMinX: CGFloat, editorMinY: CGFloat, maxDepth: Int = 10) -> AXUIElement? {
@@ -3566,6 +4427,7 @@ func runQuietProbe(args: ProbeArgs, permissions: [String: Bool]) -> (Int32, [Str
         }
     }
 
+    var startupSizeCheck: [String: Any]? = nil
     let mainWait = waitForMainWindow(
         pid: pid,
         timeoutSec: 10.0,
@@ -3575,9 +4437,65 @@ func runQuietProbe(args: ProbeArgs, permissions: [String: Bool]) -> (Int32, [Str
     )
     switch mainWait {
     case .found(_, let mainFrame, let elapsedMs, let dismissedReopen):
-        var mainStep = makeWindowStep(stage: "main_window", label: "等到主窗口", pid: pid, screens: screens, fallbackFrame: mainFrame)
+        let startupInitialFrame = windowFrame(for: pid) ?? mainFrame
+        var mainStep = makeWindowStep(stage: "main_window", label: "等到主窗口", pid: pid, screens: screens, fallbackFrame: startupInitialFrame)
         mainStep["elapsedMs"] = round(elapsedMs * 10.0) / 10.0
         mainStep["dismissedReopenPrompt"] = dismissedReopen
+
+        // Check whether the window shrinks on its own within 3 seconds after startup.
+        let shrinkCheckDeadline = Date().addingTimeInterval(3.0)
+        while Date() < shrinkCheckDeadline {
+            if getFatalReason() != nil || ownedProcessExited(pid) {
+                break
+            }
+            usleep(100_000)
+        }
+        if let fatal = getFatalReason() {
+            windowSteps.append(mainStep)
+            saveWindowLookupWithSteps(collectFullLookup: true)
+            let cleaned = performCleanup()
+            return (4, makeQuietPayload(missing: [fatal], checks: [:], cleanedUp: cleaned))
+        }
+        if ownedProcessExited(pid) {
+            windowSteps.append(mainStep)
+            saveWindowLookupWithSteps()
+            usleep(100_000)
+            crashLine = readFatalCrashLine(logDir: logDir, portableDir: portableDir)
+            topDetail = crashLine ?? "Concat 在启动稳定性观察期间已退出"
+            let cleaned = performCleanup()
+            return (4, makeQuietPayload(missing: ["quiet:app_crashed"], checks: [:], cleanedUp: cleaned))
+        }
+        if let afterStartupFrame = windowFrame(for: pid) {
+            let sv = judgeStartupWindowShrink(
+                initialSize: startupInitialFrame.size,
+                afterSize: afterStartupFrame.size
+            )
+            mainStep["after3sWidth"] = sv.afterWidth
+            mainStep["after3sHeight"] = sv.afterHeight
+            mainStep["deltaWidthPt"] = sv.deltaWidthPt
+            mainStep["deltaHeightPt"] = sv.deltaHeightPt
+            mainStep["startupShrank"] = sv.shrank
+            mainStep["startupSizeOk"] = sv.ok
+            startupSizeCheck = makeQuietCheckEntry(
+                verdict: sv.ok ? .passed : .failed,
+                reason: sv.detail,
+                extra: [
+                    "initialWidth": sv.initialWidth,
+                    "initialHeight": sv.initialHeight,
+                    "afterWidth": sv.afterWidth,
+                    "afterHeight": sv.afterHeight,
+                    "deltaWidthPt": sv.deltaWidthPt,
+                    "deltaHeightPt": sv.deltaHeightPt,
+                    "shrank": sv.shrank,
+                ]
+            )
+        } else {
+            mainStep["startupSizeOk"] = NSNull()
+            startupSizeCheck = makeQuietCheckEntry(
+                verdict: .untested,
+                reason: "启动 3 秒后读不到主窗口尺寸，没测出是否自己变小"
+            )
+        }
         windowSteps.append(mainStep)
         saveWindowLookupWithSteps()
     case .dialogBlocking(let dialogs, let elapsedMs, let dismissedReopen):
@@ -3895,6 +4813,9 @@ func runQuietProbe(args: ProbeArgs, permissions: [String: Bool]) -> (Int32, [Str
 
     let scale = scaleForFrame(frame)
     var checks: [String: Any] = [:]
+    if let sc = startupSizeCheck {
+        checks["quietStartupSize"] = sc
+    }
     var missing: [String] = []
     var windowOnScreenFatal = false
 
@@ -4117,18 +5038,16 @@ func runQuietProbe(args: ProbeArgs, permissions: [String: Bool]) -> (Int32, [Str
                 let resizeBeforeURL = logDir.appendingPathComponent("quiet-resize-before.png")
                 let resizeAfterURL = logDir.appendingPathComponent("quiet-resize-after.png")
                 let resizeSizes: [(CGFloat, CGFloat)] = [(1280, 720), (1440, 900), (1600, 1000)]
-                let resizeOrigin = isOtherSpace ? frame.origin : offOrigin
-                var maxDelta = 0.0
-                var clickHits = 0
-                var gapFound = false
-                var captureBad = false
-                var firstImg: CGImage? = nil
-                for (idx, (w, h)) in resizeSizes.enumerated() {
-                    if !setWindowFrame(pid: pid, origin: resizeOrigin, size: CGSize(width: w, height: h)) {
-                        captureBad = true
-                        continue
-                    }
-                    usleep(350_000)
+                let screenGeometries = allScreenGeometriesQuartz()
+                let resizeScreenVisible = isOtherSpace ? screenVisibleFrameForWindow(frame, screens: screenGeometries) : nil
+                let resizeOrigin = chooseQuietResizeOrigin(
+                    windowFrame: frame,
+                    isOtherSpace: isOtherSpace,
+                    offOrigin: offOrigin,
+                    visibleFrame: resizeScreenVisible
+                )
+                if isOtherSpace && (abs(resizeOrigin.x - frame.minX) > 1.0 || abs(resizeOrigin.y - frame.minY) > 1.0) {
+                    _ = setWindowFrame(pid: pid, origin: resizeOrigin, size: frame.size, settleUs: 100_000)
                     if checkMidRunVisible() {
                         return makeQuietCheckEntry(
                             verdict: .failed,
@@ -4139,25 +5058,200 @@ func runQuietProbe(args: ProbeArgs, permissions: [String: Bool]) -> (Int32, [Str
                             ]
                         )
                     }
-                    guard let actual = windowFrame(for: pid) else {
-                        captureBad = true
+                    if let movedFrame = windowFrame(for: pid) {
+                        frame = movedFrame
+                    }
+                }
+                var maxDelta = 0.0
+                var clickHits = 0
+                var gapFound = false
+                var captureBad = false
+                var sizeVerdicts: [ResizeSizeVerdict] = []
+                var overflowRightPts: [Any] = []
+                var overflowBottomPts: [Any] = []
+                var waitMsBySize: [Int] = []
+                var sizeBounds: [[String: Any]] = []
+                var firstImg: CGImage? = nil
+                var firstTestedSize: CGSize? = nil
+                for (w, h) in resizeSizes {
+                    let targetSize = CGSize(width: w, height: h)
+                    if let vf = resizeScreenVisible,
+                       (Double(vf.width) + 1.0 < Double(w) || Double(vf.height) + 1.0 < Double(h)) {
+                        let sv = judgeResizeSizeResult(
+                            requestedSize: targetSize,
+                            actualWindowFrame: nil,
+                            editorRootFrame: nil,
+                            screenVisibleSize: vf.size,
+                            boundsJudge: { judgeEditorBoundsInWindow(windowFrame: $0, editorRootFrame: $1, tolerancePt: $2) }
+                        )
+                        sizeVerdicts.append(sv)
+                        overflowRightPts.append(NSNull())
+                        overflowBottomPts.append(NSNull())
+                        waitMsBySize.append(0)
+                        sizeBounds.append([
+                            "size": [Int(w), Int(h)],
+                            "windowWidth": NSNull(),
+                            "windowHeight": NSNull(),
+                            "tested": false,
+                            "screenTooSmall": true,
+                            "sizeMatched": false,
+                            "ok": NSNull(),
+                            "result": sv.status.rawValue,
+                            "clipped": false,
+                            "underfilled": false,
+                            "overflowRightPt": NSNull(),
+                            "overflowBottomPt": NSNull(),
+                            "waitedMs": 0,
+                            "waitAttempts": 0,
+                            "waitStable": false,
+                            "waitSummary": "屏幕可用范围不足，未调整尺寸（等了 0 ms）",
+                            "detail": sv.detail,
+                        ])
+                        fputs("quietResize \(Int(w))x\(Int(h)): 等了 0 ms（\(sv.detail)）\n", stderr)
                         continue
                     }
-                    frame = actual
+                    let setOk = setWindowFrame(pid: pid, origin: resizeOrigin, size: targetSize, settleUs: 0)
+                    if checkMidRunVisible() {
+                        return makeQuietCheckEntry(
+                            verdict: .failed,
+                            reason: "普通桌面上藏不干净，等你开着全屏应用、停手 90 秒时再试",
+                            extra: [
+                                "beforePng": resizeBeforeURL.path,
+                                "afterPng": resizeAfterURL.path,
+                            ]
+                        )
+                    }
+                    if !setOk {
+                        let reqLabel = "\(Int(w))×\(Int(h))"
+                        let sv = ResizeSizeVerdict(
+                            requestedWidth: Double(w),
+                            requestedHeight: Double(h),
+                            actualWidth: nil,
+                            actualHeight: nil,
+                            status: .untested,
+                            tested: false,
+                            screenTooSmall: false,
+                            sizeMatched: false,
+                            boundsVerdict: nil,
+                            detail: "没测到（要求 \(reqLabel)，设置窗口尺寸失败）"
+                        )
+                        sizeVerdicts.append(sv)
+                        overflowRightPts.append(NSNull())
+                        overflowBottomPts.append(NSNull())
+                        waitMsBySize.append(0)
+                        sizeBounds.append([
+                            "size": [Int(w), Int(h)],
+                            "windowWidth": NSNull(),
+                            "windowHeight": NSNull(),
+                            "tested": false,
+                            "screenTooSmall": false,
+                            "sizeMatched": false,
+                            "ok": NSNull(),
+                            "result": sv.status.rawValue,
+                            "clipped": false,
+                            "underfilled": false,
+                            "overflowRightPt": NSNull(),
+                            "overflowBottomPt": NSNull(),
+                            "waitedMs": 0,
+                            "waitAttempts": 0,
+                            "waitStable": false,
+                            "waitSummary": "设置窗口尺寸失败（等了 0 ms）",
+                            "detail": sv.detail,
+                        ])
+                        fputs("quietResize \(Int(w))x\(Int(h)): 等了 0 ms（设置窗口尺寸失败）\n", stderr)
+                        continue
+                    }
+                    var latestWinFrame: CGRect? = nil
+                    let waitRes = waitForEditorRootFrame(
+                        maxWaitMs: 3000,
+                        pollIntervalMs: 100,
+                        requiredStableReads: 2,
+                        poll: {
+                            guard let curWin = windowFrame(for: pid) else { return nil }
+                            latestWinFrame = curWin
+                            return findEditorRootFrame(for: pid, windowFrame: curWin)
+                        },
+                        shouldAbort: {
+                            checkMidRunVisible()
+                        }
+                    )
+                    fputs("quietResize \(Int(w))x\(Int(h)): 等了 \(waitRes.waitedMs) ms（读 \(waitRes.attempts) 次，\(waitRes.found ? (waitRes.stable ? "稳定找到" : "找到") : "找不到")）\n", stderr)
+                    if waitRes.aborted || windowOnScreenFatal || checkMidRunVisible() {
+                        return makeQuietCheckEntry(
+                            verdict: .failed,
+                            reason: "普通桌面上藏不干净，等你开着全屏应用、停手 90 秒时再试",
+                            extra: [
+                                "beforePng": resizeBeforeURL.path,
+                                "afterPng": resizeAfterURL.path,
+                            ]
+                        )
+                    }
+                    let actual = latestWinFrame ?? windowFrame(for: pid)
+                    if let actualRect = actual {
+                        frame = actualRect
+                    }
+                    let editorRoot = waitRes.frame
+                    let sv = judgeResizeSizeResult(
+                        requestedSize: targetSize,
+                        actualWindowFrame: actual,
+                        editorRootFrame: editorRoot,
+                        screenVisibleSize: resizeScreenVisible?.size,
+                        waitSummary: waitRes.lastSeenSummary,
+                        boundsJudge: { judgeEditorBoundsInWindow(windowFrame: $0, editorRootFrame: $1, tolerancePt: $2) }
+                    )
+                    sizeVerdicts.append(sv)
+                    overflowRightPts.append(sv.boundsVerdict?.overflowRightPt ?? NSNull())
+                    overflowBottomPts.append(sv.boundsVerdict?.overflowBottomPt ?? NSNull())
+                    waitMsBySize.append(waitRes.waitedMs)
+                    var boundRow: [String: Any] = [
+                        "size": [Int(w), Int(h)],
+                        "windowWidth": sv.actualWidth ?? NSNull(),
+                        "windowHeight": sv.actualHeight ?? NSNull(),
+                        "tested": sv.tested,
+                        "screenTooSmall": sv.screenTooSmall,
+                        "sizeMatched": sv.sizeMatched,
+                        "ok": sv.tested ? (sv.status == .passed) : NSNull(),
+                        "result": sv.status.rawValue,
+                        "clipped": sv.boundsVerdict?.clipped ?? false,
+                        "underfilled": sv.boundsVerdict?.underfilled ?? false,
+                        "overflowRightPt": sv.boundsVerdict?.overflowRightPt ?? NSNull(),
+                        "overflowBottomPt": sv.boundsVerdict?.overflowBottomPt ?? NSNull(),
+                        "waitedMs": waitRes.waitedMs,
+                        "waitAttempts": waitRes.attempts,
+                        "waitStable": waitRes.stable,
+                        "waitSummary": waitRes.lastSeenSummary,
+                        "detail": sv.detail,
+                    ]
+                    if let actualRect = actual, let rf = editorRoot {
+                        boundRow["editorRoot"] = [
+                            "relX": round(Double(rf.minX - actualRect.minX) * 10.0) / 10.0,
+                            "relY": round(Double(rf.minY - actualRect.minY) * 10.0) / 10.0,
+                            "width": round(Double(rf.width) * 10.0) / 10.0,
+                            "height": round(Double(rf.height) * 10.0) / 10.0,
+                        ]
+                    }
+                    sizeBounds.append(boundRow)
+                    if !sv.tested {
+                        continue
+                    }
+                    guard let actualRect = actual else {
+                        continue
+                    }
                     let img = captureFull()
                     if img == nil || isImageAllBlack(cropToEditor(img, scale: scale)) {
                         captureBad = true
                         continue
                     }
-                    if idx == 0 {
+                    if firstImg == nil {
                         firstImg = img
+                        firstTestedSize = targetSize
                         _ = saveImagePNG(img, to: resizeBeforeURL)
                     }
                     if hasSeamGap(img, scale: scale) {
                         gapFound = true
                     }
                     clearEvents(at: args.reportURL)
-                    postClickToPID(pid: pid, x: actual.minX + 100.0, y: actual.minY + 28.0, windowID: primaryWindowID(for: pid))
+                    postClickToPID(pid: pid, x: actualRect.minX + 100.0, y: actualRect.minY + 28.0, windowID: primaryWindowID(for: pid))
                     usleep(200_000)
                     let evs = fetchEvents(from: args.reportURL)
                     if let hit = evs.first(where: { ($0["type"] as? String) == "click" }),
@@ -4169,7 +5263,8 @@ func runQuietProbe(args: ProbeArgs, permissions: [String: Bool]) -> (Int32, [Str
                         maxDelta = max(maxDelta, 999.0)
                     }
                 }
-                _ = setWindowFrame(pid: pid, origin: resizeOrigin, size: CGSize(width: 1280, height: 720))
+                let restoreSize = firstTestedSize ?? CGSize(width: 1280, height: 720)
+                _ = setWindowFrame(pid: pid, origin: resizeOrigin, size: restoreSize)
                 usleep(400_000)
                 if checkMidRunVisible() {
                     return makeQuietCheckEntry(
@@ -4186,42 +5281,51 @@ func runQuietProbe(args: ProbeArgs, permissions: [String: Bool]) -> (Int32, [Str
                 }
                 let restoredImg = captureFull()
                 _ = saveImagePNG(restoredImg, to: resizeAfterURL)
-                if captureBad || firstImg == nil || restoredImg == nil || isImageAllBlack(cropToEditor(restoredImg, scale: scale)) {
-                    missing.append("quiet:capture_unavailable:resize")
-                    return makeQuietCheckEntry(
-                        verdict: .untested,
-                        reason: "缩放截图为空或全黑，没测出放大缩小结果",
-                        extra: [
-                            "beforePng": resizeBeforeURL.path,
-                            "afterPng": resizeAfterURL.path,
-                        ]
-                    )
-                }
-                let restoreDiff = imageDiffRatio(firstImg, restoredImg) ?? 1.0
+                let anyTested = sizeVerdicts.contains { $0.tested }
+                let restoreCaptureBad = anyTested && (captureBad || firstImg == nil || restoredImg == nil || isImageAllBlack(cropToEditor(restoredImg, scale: scale)))
+                let restoreDiff: Double? = (anyTested && !restoreCaptureBad) ? (imageDiffRatio(firstImg, restoredImg) ?? 1.0) : nil
                 let clickUntestedInOtherSpace = isOtherSpace && clickHits == 0
-                let ok = (clickUntestedInOtherSpace ? true : (maxDelta <= 2.0)) && !gapFound && restoreDiff <= 0.02
-                let reason: String
-                if clickUntestedInOtherSpace {
-                    reason = ok
-                        ? "三种尺寸放大缩小正常（无缝隙，还原差异 \(String(format: "%.4f", restoreDiff))；\(otherSpaceNoClickReason)）"
-                        : "放大缩小未通过（缝隙=\(gapFound)，还原差异 \(String(format: "%.4f", restoreDiff))；\(otherSpaceNoClickReason)）"
-                } else {
-                    reason = ok
-                        ? "三种尺寸放大缩小正常（最大偏差 \(String(format: "%.2f", maxDelta)) 点，无缝隙，还原差异 \(String(format: "%.4f", restoreDiff))）"
-                        : "放大缩小未通过（最大偏差 \(String(format: "%.2f", maxDelta)) 点，缝隙=\(gapFound)，还原差异 \(String(format: "%.4f", restoreDiff))）"
+                let overall = judgeQuietResizeOverall(
+                    sizeVerdicts: sizeVerdicts,
+                    gapFound: gapFound,
+                    restoreDiff: restoreDiff,
+                    maxDeltaPt: clickUntestedInOtherSpace ? nil : maxDelta,
+                    clickUntestedInOtherSpace: clickUntestedInOtherSpace,
+                    otherSpaceNoClickReason: otherSpaceNoClickReason,
+                    captureUnavailable: restoreCaptureBad
+                )
+                if overall.verdict == .untested {
+                    if overall.testedSizes.isEmpty {
+                        missing.append("quiet:resize:no_size_tested")
+                    } else {
+                        missing.append("quiet:capture_unavailable:resize")
+                    }
+                }
+                var resizeExtra: [String: Any] = [
+                    "sizes": resizeSizes.map { [Int($0.0), Int($0.1)] },
+                    "testedSizes": overall.testedSizes,
+                    "untestedSizes": overall.untestedSizes,
+                    "failedSizes": overall.failedSizes,
+                    "resizeOrigin": [round(Double(resizeOrigin.x) * 10.0) / 10.0, round(Double(resizeOrigin.y) * 10.0) / 10.0],
+                    "waitMsBySize": waitMsBySize,
+                    "maxDeltaPt": clickUntestedInOtherSpace ? NSNull() : maxDelta,
+                    "clickUntested": clickUntestedInOtherSpace,
+                    "gapDetected": gapFound,
+                    "restoreDiff": restoreDiff ?? NSNull(),
+                    "overflowRightPt": overflowRightPts,
+                    "overflowBottomPt": overflowBottomPts,
+                    "sizeBounds": sizeBounds,
+                    "editorBoundsOk": overall.editorBoundsOk ?? NSNull(),
+                    "beforePng": resizeBeforeURL.path,
+                    "afterPng": resizeAfterURL.path,
+                ]
+                if let vf = resizeScreenVisible {
+                    resizeExtra["screenVisibleSize"] = [round(Double(vf.width) * 10.0) / 10.0, round(Double(vf.height) * 10.0) / 10.0]
                 }
                 return makeQuietCheckEntry(
-                    verdict: ok ? .passed : .failed,
-                    reason: reason,
-                    extra: [
-                        "sizes": resizeSizes.map { [Int($0.0), Int($0.1)] },
-                        "maxDeltaPt": clickUntestedInOtherSpace ? NSNull() : maxDelta,
-                        "clickUntested": clickUntestedInOtherSpace,
-                        "gapDetected": gapFound,
-                        "restoreDiff": restoreDiff,
-                        "beforePng": resizeBeforeURL.path,
-                        "afterPng": resizeAfterURL.path,
-                    ]
+                    verdict: overall.verdict,
+                    reason: overall.detail,
+                    extra: resizeExtra
                 )
             }),
 
@@ -4535,11 +5639,18 @@ func runQuietProbe(args: ProbeArgs, permissions: [String: Bool]) -> (Int32, [Str
 
     let cleanedUp = performCleanup()
     let payload = makeQuietPayload(missing: missing, checks: checks, cleanedUp: cleanedUp)
-    if !missing.isEmpty || getFatalReason() != nil || windowOnScreenFatal {
+    let anyFailed = checks.values.contains { ($0 as? [String: Any])?["ok"] as? Bool == false }
+    let hardMissing = missing.contains { $0 != "quiet:resize:no_size_tested" }
+    if hardMissing || getFatalReason() != nil || windowOnScreenFatal {
         return (4, payload)
     }
-    let anyFailed = checks.values.contains { ($0 as? [String: Any])?["ok"] as? Bool == false }
-    return (anyFailed ? 3 : 0, payload)
+    if anyFailed {
+        return (3, payload)
+    }
+    if !missing.isEmpty {
+        return (4, payload)
+    }
+    return (0, payload)
 }
 
 func runDualProbe(args: ProbeArgs, permissions: [String: Bool]) -> (Int32, [String: Any]) {

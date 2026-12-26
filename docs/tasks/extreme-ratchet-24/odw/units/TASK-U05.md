@@ -2,13 +2,13 @@
 
 ## 背景
 
-第 1 波。按物理换行解析迁移回滚账本。范围由 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/03-收敛稿.md` 与 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-by-wave.md` 决定，跨单元约定见 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/接口表.md`。收到总控分配的子工作区后，在该子工作区仓根开始。表内绝对路径用于定位父工作区的源码，实际写入其在授权子工作区的对应文件；验证命令从当前子工作区解析绝对路径。
+第 1 波。按物理换行解析迁移回滚账本。范围由 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/03-收敛稿.md` 与 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-by-wave.md` 决定，跨单元约定见 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/接口表.md`。收到总控分配的子工作区后，在该子工作区仓根开始。表内绝对路径用于定位父工作区的源码，实际写入其在授权子工作区的对应文件；验证命令从当前子工作区解析绝对路径。
 
 ## 单元
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| U05 | `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/media_ops/rollback_media_migration.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_media_migration_rollback.py` | REL-22；rollback_media_migration.py 33；只读对照 migrate_media_layout.py 70–71 | 用 open(encoding="utf-8", newline="\n") 逐行 JSON decode。按原规则让空物理行和坏 JSON 报错，保留正常末行、现有从后向前回放以及输入全面校验后才修改。 | `/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd "$unit_root" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '"'"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'"'"' -m pytest "$unit_root/tests/test_media_migration_rollback.py" -q'` | 合成路径含 U+2028、U+0085 和普通 Unicode，经真实迁移/回滚恢复原字节。对损坏行及尾行验证，错误先于任何文件删除、写回或移动。 |
+| U05 | `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/media_ops/rollback_media_migration.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_media_migration_rollback.py` | REL-22；rollback_media_migration.py 33；只读对照 migrate_media_layout.py 70–71 | 用 open(encoding="utf-8", newline="\n") 逐行 JSON decode。按原规则让空物理行和坏 JSON 报错，保留正常末行、现有从后向前回放以及输入全面校验后才修改。 | `/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd "$unit_root" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '"'"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'"'"' -m pytest "$unit_root/tests/test_media_migration_rollback.py" -q'` | 合成路径含 U+2028、U+0085 和普通 Unicode，经真实迁移/回滚恢复原字节。对损坏行及尾行验证，错误先于任何文件删除、写回或移动。 |
 
 - 目标层：small / medium
 

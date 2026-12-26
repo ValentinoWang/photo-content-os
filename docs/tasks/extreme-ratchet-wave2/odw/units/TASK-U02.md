@@ -2,19 +2,19 @@
 
 ## 背景
 
-按 [03-收敛稿](/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/03-收敛稿.md) 和探针行号执行，起点 `f0209ef`。
+按 [03-收敛稿](~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/03-收敛稿.md) 和探针行号执行，起点 `f0209ef`。
 
 ## 单元
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| U02 | `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/atomic_write.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_atomic_write_leaf.py` | 只追加共享入口 | 在共享叶子追加文本、字节和流式入口并补故障回归 | `/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh "$unit_root" photo "$unit_root/tests/"{test_atomic_write_leaf.py,test_atomic_report_writers.py,test_media_common_io.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh "$unit_root" /tmp/photo-extreme-ratchet-wave2-U02.json scripts/atomic_write.py tests/test_atomic_write_leaf.py) && printf "%s\n" "$probe" && /usr/bin/grep -Fxq "范围内命中 0" <<< "$probe"'` | 新入口真实原子发布且与旧默认并存；链接、权限、失败清理和并发回归通过，新叶子零探针命中。 |
+| U02 | `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/atomic_write.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_atomic_write_leaf.py` | 只追加共享入口 | 在共享叶子追加文本、字节和流式入口并补故障回归 | `/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && ~/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh "$unit_root" photo "$unit_root/tests/"{test_atomic_write_leaf.py,test_atomic_report_writers.py,test_media_common_io.py} -q && probe=$(~/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh "$unit_root" /tmp/photo-extreme-ratchet-wave2-U02.json scripts/atomic_write.py tests/test_atomic_write_leaf.py) && printf "%s\n" "$probe" && /usr/bin/grep -Fxq "范围内命中 0" <<< "$probe"'` | 新入口真实原子发布且与旧默认并存；链接、权限、失败清理和并发回归通过，新叶子零探针命中。 |
 
 - 目标层：small / medium
 
 ## 命中清单
 
-- 权威快照中无本单元命中。入口变更位置为 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/atomic_write.py:14` 及同文件末尾。
+- 权威快照中无本单元命中。入口变更位置为 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/atomic_write.py:14` 及同文件末尾。
 
 ## 实施要求
 
@@ -24,7 +24,7 @@
 
 ## 直接相关测试
 
-目录为 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests`。单元表的命令把以下文件展开为子工作区对应的绝对路径。
+目录为 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests`。单元表的命令把以下文件展开为子工作区对应的绝对路径。
 
 - 可写 `test_atomic_write_leaf.py`
 - 只读 `test_atomic_report_writers.py`、`test_media_common_io.py`
@@ -39,7 +39,7 @@
 
 - 新增依赖：无
 - 新增公共函数：atomic_write_text、atomic_write_bytes、atomic_write_stream
-记录：/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md
+记录：~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md
 
 ## 规则卡短表
 

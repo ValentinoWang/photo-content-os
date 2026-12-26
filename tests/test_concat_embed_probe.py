@@ -2455,3 +2455,386 @@ def test_quiet_placement_other_space_forced_quit_and_main_window_step_preserved(
     assert proof_b["quiet"]["placementLabel"] == "当前屏幕可见"
     assert proof_b["quiet"]["forcedQuit"] is True
     assert probe.describe_quiet_placement("offscreen") == "屏幕外"
+
+
+def test_embed_patch_e12_window_rect_overrides_and_no_fake_resized():
+    patch_text = build.EMBED_PATCH.read_text(encoding="utf-8")
+    for token in (
+        "class_addMethod",
+        "class_getSuperclass",
+        "objc_msgSendSuper",
+        "contentRectForFrameRect:",
+        "frameRectForContentRect:",
+        "STUDIO_WINDOW",
+        "studio_content_rect_from_frame",
+        "studio_frame_rect_from_content",
+        "studio_initial_window_size",
+        "EDITOR_MIN_WIDTH_PT",
+        "EDITOR_MIN_HEIGHT_PT",
+        "set_min_inner_size",
+        "request_inner_size",
+        "WindowEvent::Destroyed",
+        "macos_embed::detach()",
+        "winitwindowadapter.rs:1503-1515",
+        "winitwindowadapter.rs:2137-2230",
+        "window_delegate.rs:944-948",
+        "studio_window_rect_roundtrip_and_clamping",
+    ):
+        assert token in patch_text, f"missing E12 token in concat-embed.patch: {token}"
+
+    for forbidden in (
+        "object_setClass",
+        "object_getClass",
+        "editor_slint_logical_size",
+    ):
+        assert forbidden not in patch_text, f"forbidden token in concat-embed.patch: {forbidden}"
+
+    # macos_embed::sync must never dispatch a synthetic WindowEvent::Resized to Slint.
+    sync_start = patch_text.index("+    pub fn sync(_window: &WinitWindow, force: bool)")
+    sync_end = patch_text.index("+    pub fn detach_window(", sync_start)
+    sync_body = patch_text[sync_start:sync_end]
+    assert "WindowEvent::Resized" not in sync_body
+    assert "dispatch_event" not in sync_body
+
+
+def test_quiet_swift_e12_bounds_and_startup_shrink_requirements():
+    swift_path = Path(probe.__file__).with_name("concat_probe.swift")
+    swift_text = swift_path.read_text(encoding="utf-8")
+    bodies = _extract_swift_func_bodies(swift_text)
+
+    for fn in (
+        "selectEditorRootFrame",
+        "judgeEditorBoundsInWindow",
+        "judgeStartupWindowShrink",
+        "findEditorRootFrame",
+        "formatPtNumber",
+    ):
+        assert fn in bodies, f"missing expected E12 Swift helper {fn}"
+
+    quiet_body = bodies["runQuietProbe"]
+    assert "judgeStartupWindowShrink(" in quiet_body
+    assert "addingTimeInterval(3.0)" in quiet_body
+    assert '"quietStartupSize"' in quiet_body
+    assert '"after3sWidth"' in quiet_body
+    assert '"deltaWidthPt"' in quiet_body
+    assert "findEditorRootFrame(" in quiet_body
+    assert "judgeEditorBoundsInWindow(" in quiet_body
+    assert '"overflowRightPt"' in quiet_body
+    assert '"overflowBottomPt"' in quiet_body
+    assert '"sizeBounds"' in quiet_body
+
+    selftest_body = bodies["runSelfTest"]
+    for case in (
+        "editor_bounds_real_1220x664_clipped",
+        "editor_bounds_real_1280x720_clipped",
+        "editor_bounds_real_1440x900_clipped",
+        "editor_bounds_real_1600x1000_clipped",
+        "editor_bounds_fixed_1280x720_passes",
+        "editor_bounds_underfilled_fails",
+        "editor_root_selection_picks_inset_axgroup",
+        "startup_window_shrink_detection",
+    ):
+        assert case in selftest_body, f"missing E12 selftest case {case}"
+
+
+def test_e12_python_bounds_and_startup_shrink_verdicts_and_enforcement(tmp_path, monkeypatch):
+    # Four real-machine clipped measurements must all fail with 60/56 clip message.
+    for win_w, win_h, max_x, max_y in (
+        (1220, 664, 1280, 720),
+        (1280, 720, 1340, 776),
+        (1440, 900, 1500, 956),
+        (1600, 1000, 1660, 1056),
+    ):
+        res = probe.judge_editor_bounds_in_window(win_w, win_h, 60, 56, max_x - 60, max_y - 56)
+        assert res["ok"] is False
+        assert res["clipped"] is True
+        assert res["overflowRightPt"] == 60.0
+        assert res["overflowBottomPt"] == 56.0
+        assert res["detail"] == "右边切掉 60 点、底下切掉 56 点"
+
+    # Fixed 1280x720 window with (60, 56, 1220, 664) editor root passes.
+    fixed = probe.judge_editor_bounds_in_window(1280, 720, 60, 56, 1220, 664)
+    assert fixed["ok"] is True
+    assert fixed["overflowRightPt"] == 0.0
+    assert fixed["overflowBottomPt"] == 0.0
+
+    # Underfilled (>1pt short) fails.
+    under = probe.judge_editor_bounds_in_window(1280, 720, 60, 56, 1210, 654)
+    assert under["ok"] is False
+    assert under["underfilled"] is True
+    assert under["overflowRightPt"] == -10.0
+
+    # Startup self-shrink fails; stable within 1pt passes.
+    shrunk = probe.judge_startup_window_shrink(1280, 720, 1220, 664)
+    assert shrunk["ok"] is False
+    assert shrunk["shrank"] is True
+    assert shrunk["deltaWidthPt"] == -60.0
+    assert shrunk["deltaHeightPt"] == -56.0
+
+    stable = probe.judge_startup_window_shrink(1460, 956, 1460, 955.5)
+    assert stable["ok"] is True
+    assert stable["shrank"] is False
+
+    # run_probe enforces exit 3 and marks quietResize failed if overflow exceeds 1pt even if swift exited 0.
+    fake_home = tmp_path / "home-clipped"
+    fake_home.mkdir()
+
+    def swift_clipped(cmd_list: list[str]):
+        out_path = Path(cmd_list[cmd_list.index("--out") + 1])
+        raw = _base_quiet_raw_pass(extra_quiet={"portableDir": True})
+        raw["checks"]["quietResize"] = {
+            "ok": True,
+            "result": "过",
+            "reason": "ok",
+            "overflowRightPt": [60.0, 60.0, 60.0],
+            "overflowBottomPt": [56.0, 56.0, 56.0],
+        }
+        raw["checks"]["quietStartupSize"] = {
+            "ok": True,
+            "result": "过",
+            "deltaWidthPt": -60.0,
+            "deltaHeightPt": -56.0,
+        }
+        out_path.write_text(json.dumps(raw), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd_list, 0, stdout=b"", stderr=b"")
+
+    embed_root, app, _ = _setup_quiet_mocks(
+        tmp_path / "clipped", monkeypatch, fake_home=fake_home, swift_runner=swift_clipped
+    )
+    (app / "Contents/MacOS/portable").mkdir(parents=True)
+    rc, proof = probe.run_probe(app=app, quiet=True, embed_root=embed_root, yes=True)
+    assert rc == 3
+    assert proof["checks"]["quietResize"]["ok"] is False
+    assert proof["checks"]["quietResize"]["result"] == "没过"
+    assert "右边切掉 60 点、底下切掉 56 点" in proof["checks"]["quietResize"]["reason"]
+    assert proof["checks"]["quietStartupSize"]["ok"] is False
+    assert proof["checks"]["quietStartupSize"]["result"] == "没过"
+
+
+def test_quiet_swift_e13_resize_wait_origin_and_size_match_requirements():
+    swift_path = Path(probe.__file__).with_name("concat_probe.swift")
+    swift_text = swift_path.read_text(encoding="utf-8")
+    bodies = _extract_swift_func_bodies(swift_text)
+
+    for fn in (
+        "screenVisibleFrameForWindow",
+        "chooseQuietResizeOrigin",
+        "rectsNearlyEqual",
+        "waitForEditorRootFrame",
+        "judgeResizeSizeResult",
+        "judgeQuietResizeOverall",
+        "allScreenGeometriesQuartz",
+    ):
+        assert fn in bodies, f"missing expected E13 Swift helper {fn}"
+
+    quiet_body = bodies["runQuietProbe"]
+    for token in (
+        "allScreenGeometriesQuartz()",
+        "screenVisibleFrameForWindow(",
+        "chooseQuietResizeOrigin(",
+        "waitForEditorRootFrame(",
+        "judgeResizeSizeResult(",
+        "judgeQuietResizeOverall(",
+        '"waitedMs"',
+        '"testedSizes"',
+        '"untestedSizes"',
+        '"screenTooSmall"',
+        '"quiet:resize:no_size_tested"',
+        "checkMidRunVisible()",
+    ):
+        assert token in quiet_body, f"missing expected E13 token in runQuietProbe: {token}"
+
+    selftest_body = bodies["runSelfTest"]
+    for case in (
+        "resize_size_mismatch_real_1440x900_actual_1280x900_untested",
+        "resize_editor_root_wait_found_on_third_read",
+        "resize_editor_root_wait_always_missing_timeout",
+        "resize_all_three_sizes_tested_and_fit_passes",
+        "resize_screen_too_small_and_none_tested_verdicts",
+        "resize_origin_repositioned_other_space_and_keeps_offscreen",
+    ):
+        assert case in selftest_body, f"missing E13 selftest case {case}"
+
+
+def test_e13_python_quiet_resize_summary_and_exit_codes(tmp_path, monkeypatch):
+    def _run_case(name: str, quiet_resize_payload: dict, *, swift_rc: int = 0, extra_checks: dict | None = None):
+        fake_home = tmp_path / f"home-{name}"
+        fake_home.mkdir()
+
+        def swift_runner(cmd_list: list[str]):
+            out_path = Path(cmd_list[cmd_list.index("--out") + 1])
+            raw = _base_quiet_raw_pass(extra_quiet={"portableDir": True})
+            raw["checks"]["quietResize"] = quiet_resize_payload
+            if extra_checks:
+                raw["checks"].update(extra_checks)
+            out_path.write_text(json.dumps(raw), encoding="utf-8")
+            return subprocess.CompletedProcess(cmd_list, swift_rc, stdout=b"", stderr=b"")
+
+        embed_root, app, _ = _setup_quiet_mocks(
+            tmp_path / name, monkeypatch, fake_home=fake_home, swift_runner=swift_runner
+        )
+        (app / "Contents/MacOS/portable").mkdir(parents=True)
+        return probe.run_probe(app=app, quiet=True, embed_root=embed_root, yes=True)
+
+    # Case A: real-machine mismatch (1280x720 fits; 1440x900 & 1600x1000 clamped to 1280 width).
+    # Even if Swift falsely wrote ok=True / "贴合窗口" on clamped rows, Python reclassifies them to "没测到".
+    rc_a, proof_a = _run_case(
+        "partial-clamped",
+        {
+            "ok": True,
+            "result": "过",
+            "reason": "三种尺寸放大缩小正常（剪辑区贴合窗口）",
+            "overflowRightPt": [0.0, 0.0, 0.0],
+            "overflowBottomPt": [0.0, 0.0, 0.0],
+            "sizeBounds": [
+                {
+                    "size": [1280, 720],
+                    "windowWidth": 1280.0,
+                    "windowHeight": 720.0,
+                    "ok": True,
+                    "overflowRightPt": 0.0,
+                    "overflowBottomPt": 0.0,
+                    "detail": "剪辑区贴合窗口（右边偏差 0 点、底下偏差 0 点）",
+                },
+                {
+                    "size": [1440, 900],
+                    "windowWidth": 1280.0,
+                    "windowHeight": 900.0,
+                    "ok": True,
+                    "overflowRightPt": 0.0,
+                    "overflowBottomPt": 0.0,
+                    "detail": "剪辑区贴合窗口（右边偏差 0 点、底下偏差 0 点）",
+                },
+                {
+                    "size": [1600, 1000],
+                    "windowWidth": 1280.0,
+                    "windowHeight": 1000.0,
+                    "ok": True,
+                    "overflowRightPt": 0.0,
+                    "overflowBottomPt": 0.0,
+                    "detail": "剪辑区贴合窗口（右边偏差 0 点、底下偏差 0 点）",
+                },
+            ],
+        },
+    )
+    assert rc_a == 0
+    qr_a = proof_a["checks"]["quietResize"]
+    assert qr_a["ok"] is True
+    assert qr_a["result"] == "过"
+    assert qr_a["testedSizes"] == ["1280×720"]
+    assert qr_a["untestedSizes"] == ["1440×900", "1600×1000"]
+    assert "已测 1280×720" in qr_a["reason"]
+    assert "三种尺寸" not in qr_a["reason"]
+    assert qr_a["sizeBounds"][1]["result"] == "没测到"
+    assert qr_a["sizeBounds"][1]["ok"] is None
+    assert qr_a["sizeBounds"][1]["overflowRightPt"] is None
+    assert "1440×900" in qr_a["sizeBounds"][1]["detail"]
+    assert "1280×900" in qr_a["sizeBounds"][1]["detail"]
+    assert "贴合窗口" not in qr_a["sizeBounds"][1]["detail"]
+    assert qr_a["sizeBounds"][2]["result"] == "没测到"
+    assert "贴合窗口" not in qr_a["sizeBounds"][2]["detail"]
+
+    # Case B: none of the three sizes matched or fit on screen => quietResize is "没测", exit code 4 (never 0 or 3).
+    rc_b, proof_b = _run_case(
+        "none-tested",
+        {
+            "ok": True,
+            "result": "过",
+            "reason": "剪辑区贴合窗口",
+            "sizeBounds": [
+                {"size": [1280, 720], "windowWidth": 1000.0, "windowHeight": 720.0, "detail": "剪辑区贴合窗口"},
+                {"size": [1440, 900], "windowWidth": 1280.0, "windowHeight": 900.0, "detail": "剪辑区贴合窗口"},
+                {
+                    "size": [1600, 1000],
+                    "windowWidth": None,
+                    "windowHeight": None,
+                    "screenTooSmall": True,
+                    "detail": "这块屏幕放不下（要求 1600×1000，屏幕可用 1440×875）",
+                },
+            ],
+        },
+        swift_rc=0,
+    )
+    assert rc_b == 4
+    qr_b = proof_b["checks"]["quietResize"]
+    assert qr_b["ok"] is None
+    assert qr_b["status"] == "untested"
+    assert qr_b["result"] == "没测"
+    assert qr_b["testedSizes"] == []
+    assert "quiet:resize:no_size_tested" in proof_b["missing"]
+    assert "这块屏幕放不下" in qr_b["sizeBounds"][2]["detail"]
+
+    # Case C: one tested size fails bounds (clipped) while other two are untested => exit code 3.
+    rc_c, proof_c = _run_case(
+        "one-failed-two-untested",
+        {
+            "ok": True,
+            "result": "过",
+            "sizeBounds": [
+                {
+                    "size": [1280, 720],
+                    "windowWidth": 1280.0,
+                    "windowHeight": 720.0,
+                    "ok": False,
+                    "overflowRightPt": 60.0,
+                    "overflowBottomPt": 56.0,
+                    "detail": "右边切掉 60 点、底下切掉 56 点",
+                },
+                {"size": [1440, 900], "windowWidth": 1280.0, "windowHeight": 900.0, "tested": False, "detail": "没测到"},
+                {"size": [1600, 1000], "screenTooSmall": True, "tested": False, "detail": "这块屏幕放不下"},
+            ],
+        },
+        swift_rc=0,
+    )
+    assert rc_c == 3
+    assert proof_c["checks"]["quietResize"]["ok"] is False
+    assert proof_c["checks"]["quietResize"]["result"] == "没过"
+    assert "右边切掉 60 点、底下切掉 56 点" in proof_c["checks"]["quietResize"]["reason"]
+
+    # Case D: screen too small for 1600x1000, while 1280x720 and 1440x900 fit => pass (exit 0).
+    rc_d, proof_d = _run_case(
+        "screen-too-small-partial-pass",
+        {
+            "ok": True,
+            "result": "过",
+            "reason": "放大缩小通过（已测 1280×720、1440×900，均贴合窗口；未测 1600×1000：这块屏幕放不下）",
+            "sizeBounds": [
+                {"size": [1280, 720], "windowWidth": 1280.0, "windowHeight": 720.0, "ok": True, "overflowRightPt": 0.0, "overflowBottomPt": 0.0, "detail": "剪辑区贴合窗口"},
+                {"size": [1440, 900], "windowWidth": 1440.0, "windowHeight": 900.0, "ok": True, "overflowRightPt": 0.0, "overflowBottomPt": 0.0, "detail": "剪辑区贴合窗口"},
+                {"size": [1600, 1000], "screenTooSmall": True, "tested": False, "ok": None, "result": "没测到", "detail": "这块屏幕放不下（要求 1600×1000，屏幕可用 1512×906）"},
+            ],
+        },
+        swift_rc=0,
+    )
+    assert rc_d == 0
+    qr_d = proof_d["checks"]["quietResize"]
+    assert qr_d["ok"] is True
+    assert qr_d["result"] == "过"
+    assert qr_d["testedSizes"] == ["1280×720", "1440×900"]
+    assert qr_d["untestedSizes"] == ["1600×1000"]
+    assert "这块屏幕放不下" in qr_d["sizeBounds"][2]["detail"]
+
+    # Case E: quietResize untested (0 sizes tested) + quietStartupSize failed => confirmed failure still exits 3.
+    rc_e, proof_e = _run_case(
+        "resize-untested-startup-failed",
+        {
+            "ok": None,
+            "status": "untested",
+            "result": "没测",
+            "sizeBounds": [
+                {"size": [1280, 720], "windowWidth": 1000.0, "windowHeight": 720.0, "tested": False, "detail": "没测到"},
+            ],
+        },
+        swift_rc=4,
+        extra_checks={
+            "quietStartupSize": {
+                "ok": False,
+                "result": "没过",
+                "deltaWidthPt": -60.0,
+                "deltaHeightPt": -56.0,
+            }
+        },
+    )
+    assert rc_e == 3
+    assert proof_e["checks"]["quietResize"]["result"] == "没测"
+    assert proof_e["checks"]["quietStartupSize"]["ok"] is False

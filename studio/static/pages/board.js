@@ -1,6 +1,7 @@
 /* 分镜页面：精简/全部视图、要换的镜、换素材弹窗、直接改与底栏（S19）。 */
 import {run as deskRun, sheet as openSheet} from '/ui/desk.js';
 import {createCellSave} from '/ui/cellsave.js';
+import {openClipView} from '/ui/clipview.js';
 import {mountFrame} from '/ui/scriptframe.js';
 
 const PHOTO_SVG =
@@ -42,6 +43,9 @@ const BOARD_CSS = `
 .sf-root .bd-no b{color:var(--ink)}
 .sf-root .bd-no small{color:var(--ink-3)}
 .sf-root .bd-pic{position:relative;width:104px;height:65px;border-radius:9px;overflow:hidden;background:var(--raise);display:grid;place-items:center;flex:0 0 auto}
+.sf-root .bd-pic .bd-look{display:block;width:100%;height:100%;padding:0;border:0;background:none;border-radius:inherit;cursor:zoom-in;overflow:hidden;min-width:0;min-height:0;box-shadow:none}
+.sf-root .bd-pic .bd-look:focus-visible{outline:2px solid var(--ac);outline-offset:-2px}
+.sf-root .bd-pic:has(.bd-look:focus-visible){box-shadow:var(--ring-ac)}
 .sf-root .bd-pic img{display:block;width:100%;height:100%;object-fit:cover}
 .sf-root .bd-pic-empty{background:var(--warn-bg);border:1.5px dashed var(--warn-line);color:var(--warn-ink)}
 .sf-root .bd-pic-bad{background:var(--raise);color:var(--ink-3);padding:4px;text-align:center}
@@ -333,6 +337,10 @@ export async function mount(ctx) {
   let lastReadState = null; // null | 'error' | 'denied' | 'offline'
   let lastReadErrorCode = '';
   let frame = null;
+  let clipView = null;
+  let clipShotId = null;
+  let clipDetailPending = null;
+  let clipDetailSeq = 0;
 
   const thumbs = new Map();
   const thumbInflight = new Set();
@@ -616,38 +624,273 @@ export async function mount(ctx) {
     }
   });
 
+  function shotThumbUrl(shot) {
+    if (!shot?.asset || shot.assetMissing) return '';
+    const direct = safeImageUrl(shot.image);
+    if (direct) return direct;
+    const info = thumbs.get(thumbKey(shot.asset));
+    if (info?.state === 'ready') return safeImageUrl(info.src) || '';
+    return '';
+  }
+
+  function shotSegment(shot) {
+    const start = shot?.asset?.startMs;
+    if (start == null || !Number.isFinite(Number(start)) || Number(start) < 0) return null;
+    const startMs = Math.round(Number(start));
+    const sec = Number(shot?.seconds ?? 0);
+    const durMs = Number.isFinite(sec) && sec > 0 ? Math.round(sec * 1000) : 0;
+    const endMs = durMs > 0
+      ? startMs + durMs
+      : (shot?.asset?.endMs != null && Number.isFinite(Number(shot.asset.endMs))
+        ? Math.round(Number(shot.asset.endMs))
+        : startMs);
+    return {startMs, endMs};
+  }
+
+  function findShotLookBtn(shotId) {
+    if (!shotId) return null;
+    const entry = rowCache.get(shotId);
+    return entry?.el?.querySelector('[data-bd-look]') || null;
+  }
+
+  function findShotSwapBtn(shotId) {
+    if (!shotId) return null;
+    const entry = rowCache.get(shotId);
+    return entry?.el?.querySelector('[data-bd-swap]') || null;
+  }
+
+  function buildClipStub(shot) {
+    const asset = shot.asset || {};
+    return {
+      assetId: String(asset.assetId || ''),
+      version: Number(asset.version ?? 1),
+      title: asset.label || asset.title || '已选素材',
+      facts: '',
+      line: '正在读详情...',
+      thumbSrc: shotThumbUrl(shot),
+      frame: '',
+      clipUrl: '',
+      tags: [],
+      _shotId: shot.id,
+      _shotNo: shot.no,
+      _seconds: shot.seconds,
+    };
+  }
+
+  function closeActiveClipView() {
+    clipDetailPending?.abort();
+    clipDetailPending = null;
+    clipDetailSeq += 1;
+    if (clipView) {
+      const view = clipView;
+      clipView = null;
+      clipShotId = null;
+      view.dispose();
+    }
+  }
+
+  function openShotClipView(shotId, trigger) {
+    if (disposed || !board) return;
+    const shots = (Array.isArray(board.shots) ? board.shots : [])
+      .filter(s => s?.asset?.assetId && !s.assetMissing);
+    const startIdx = shots.findIndex(s => s.id === shotId);
+    if (startIdx < 0) return;
+
+    closeActiveClipView();
+
+    const viewItems = shots.map(buildClipStub);
+    const originShotId = shotId;
+    const originTrigger = trigger instanceof HTMLElement ? trigger : findShotLookBtn(shotId);
+    let skipCloseFocus = false;
+    let userPickedSeg = false;
+
+    clipShotId = shotId;
+
+    async function loadShotDetail(targetShotId, idx) {
+      const stub = viewItems[idx];
+      if (!stub?.assetId || !clipView) return;
+      clipDetailPending?.abort();
+      const controller = new AbortController();
+      clipDetailPending = controller;
+      const seq = ++clipDetailSeq;
+      const reqSignal = ctx.signal && typeof AbortSignal?.any === 'function'
+        ? AbortSignal.any([ctx.signal, controller.signal])
+        : controller.signal;
+      const assetId = stub.assetId;
+      const version = Number.isInteger(stub.version) ? stub.version : 1;
+
+      try {
+        const res = await ctx.run('assets.show', {assetId, version}, {signal: reqSignal});
+        if (disposed || reqSignal.aborted || seq !== clipDetailSeq || !clipView || clipShotId !== targetShotId) return;
+        const payload = res?.data ?? res;
+        const detail = payload?.asset;
+        if (!detail || (detail.assetId && detail.assetId !== assetId)) {
+          throw new Error('missing_asset_detail');
+        }
+        const latestShot = findShot(targetShotId) || shots[idx];
+        const detailSegs = Array.isArray(detail.segments) && detail.segments.length
+          ? detail.segments
+          : (Array.isArray(payload?.segments) ? payload.segments : []);
+        const shotSeg = shotSegment(latestShot);
+        let segments = detailSegs;
+        if (shotSeg && detailSegs.length > 0) {
+          const hasExact = detailSegs.some(
+            s => s && s.startMs === shotSeg.startMs && s.endMs === shotSeg.endMs
+          );
+          if (!hasExact) {
+            segments = [{...shotSeg, visual: latestShot.visual || latestShot.title || `第 ${latestShot.no} 镜`}, ...detailSegs];
+          }
+        }
+        const merged = {
+          ...stub,
+          ...detail,
+          assetId,
+          version: Number(detail.version ?? version),
+          title: detail.title || stub.title,
+          line: '',
+          thumbSrc: stub.thumbSrc,
+          frame: detail.frame || stub.thumbSrc,
+          clipUrl: detail.clipUrl || '',
+          places: detail.places ?? stub.places,
+          tags: [],
+          segments,
+          _shotId: targetShotId,
+          _shotNo: latestShot?.no ?? stub._shotNo,
+          _seconds: latestShot?.seconds ?? stub._seconds,
+          _detailError: false,
+        };
+        viewItems[idx] = merged;
+        const patch = {item: merged, items: viewItems, index: idx};
+        if (!userPickedSeg) patch.segment = shotSeg;
+        clipView.update(patch);
+      } catch {
+        if (disposed || reqSignal.aborted || seq !== clipDetailSeq || !clipView || clipShotId !== targetShotId) return;
+        const failed = {
+          ...stub,
+          frame: '',
+          clipUrl: '',
+          facts: '',
+          line: '这个素材的详情没读到，关掉再点一次',
+          tags: [],
+          _detailError: true,
+        };
+        viewItems[idx] = failed;
+        clipView.update({item: failed, items: viewItems, index: idx});
+      } finally {
+        if (clipDetailPending === controller) clipDetailPending = null;
+      }
+    }
+
+    clipView = openClipView({
+      item: viewItems[startIdx],
+      items: viewItems,
+      index: startIdx,
+      segment: shotSegment(shots[startIdx]),
+      returnFocusTo: originTrigger,
+      ariaLabel: '看一个素材',
+      hideProject: true,
+      segHint: '点哪段放哪段',
+      isVideo: cur => Boolean(cur?.clipUrl),
+      segments: cur => Array.isArray(cur?.segments) ? cur.segments : [],
+      frameUrl: cur => cur?.frame || cur?.thumbSrc || '',
+      clipUrl: cur => cur?.clipUrl || '',
+      footer: {
+        primaryLabel: '换一段',
+        note: cur => {
+          const latest = findShot(cur?._shotId);
+          const no = latest?.no ?? cur?._shotNo ?? '';
+          const sec = latest?.seconds ?? cur?._seconds ?? 0;
+          return `第 ${no} 镜，${formatSeconds(sec)}`;
+        },
+        onPrimary: (cur, _seg, api) => {
+          const targetId = cur?._shotId;
+          const latestShot = findShot(targetId);
+          const nextTrigger = findShotLookBtn(targetId) || findShotSwapBtn(targetId);
+          skipCloseFocus = true;
+          api.close();
+          if (latestShot) openSwapDialog(latestShot, nextTrigger);
+        },
+      },
+      onSelectSegment: () => {
+        userPickedSeg = true;
+      },
+      onNavigate: (nextItem, nextIdx) => {
+        if (!clipView || !nextItem) return;
+        clipShotId = nextItem._shotId;
+        userPickedSeg = false;
+        const latestShot = findShot(clipShotId) || shots[nextIdx];
+        if (nextItem._detailError) {
+          viewItems[nextIdx] = buildClipStub(latestShot);
+          clipView.update({
+            item: viewItems[nextIdx],
+            items: viewItems,
+            index: nextIdx,
+            segment: shotSegment(latestShot),
+          });
+        } else {
+          const seg = shotSegment(latestShot);
+          if (seg) {
+            clipView.update({item: viewItems[nextIdx], items: viewItems, index: nextIdx, segment: seg});
+          }
+        }
+        void loadShotDetail(clipShotId, nextIdx);
+      },
+      onClose: () => {
+        clipDetailPending?.abort();
+        clipDetailPending = null;
+        clipDetailSeq += 1;
+        clipView = null;
+        clipShotId = null;
+        if (disposed || skipCloseFocus) return;
+        if (!originTrigger?.isConnected) {
+          const freshBtn = findShotLookBtn(originShotId) || findShotSwapBtn(originShotId);
+          if (freshBtn?.isConnected) {
+            try { freshBtn.focus({preventScroll: true}); } catch {}
+          }
+        }
+      },
+    });
+
+    void loadShotDetail(shotId, startIdx);
+  }
+
   function paintThumbBox(box, shot) {
-    box.className = 'bd-pic';
-    box.replaceChildren();
     if (!shot.asset || shot.assetMissing) {
-      box.classList.add('bd-pic-empty');
+      box.className = 'bd-pic bd-pic-empty';
       box.innerHTML = PHOTO_SVG;
       return;
     }
-    const directUrl = safeImageUrl(shot.image);
-    if (directUrl) {
-      const img = new Image();
-      img.alt = '';
-      img.onerror = () => {
+    let src = safeImageUrl(shot.image);
+    if (!src) {
+      const key = thumbKey(shot.asset);
+      const info = thumbs.get(key);
+      if (!info) {
+        box.className = 'bd-pic bd-pic-wait';
+        box.replaceChildren();
+        return;
+      }
+      src = info.state === 'ready' ? safeImageUrl(info.src) : null;
+      if (!src) {
         box.className = 'bd-pic bd-pic-bad ty-label';
         box.textContent = '这张读不出来';
-      };
-      img.src = directUrl;
-      box.append(img);
+        return;
+      }
+    }
+    const label = `放大看第 ${shot.no} 镜`;
+    const existing = box.querySelector('[data-bd-look]');
+    if (existing && existing.dataset.bdThumbSrc === src) {
+      if (existing.getAttribute('aria-label') !== label) {
+        existing.setAttribute('aria-label', label);
+      }
       return;
     }
-    const key = thumbKey(shot.asset);
-    const info = thumbs.get(key);
-    if (!info) {
-      box.classList.add('bd-pic-wait');
-      return;
-    }
-    const src = safeImageUrl(info.src);
-    if (info.state !== 'ready' || !src) {
-      box.classList.add('bd-pic-bad', 'ty-label');
-      box.textContent = '这张读不出来';
-      return;
-    }
+    box.className = 'bd-pic';
+    box.replaceChildren();
+    const btn = el('button', 'bd-look');
+    btn.type = 'button';
+    btn.dataset.bdLook = '';
+    btn.dataset.bdThumbSrc = src;
+    btn.setAttribute('aria-label', label);
     const img = new Image();
     img.alt = '';
     img.onerror = () => {
@@ -655,7 +898,9 @@ export async function mount(ctx) {
       box.textContent = '这张读不出来';
     };
     img.src = src;
-    box.append(img);
+    btn.append(img);
+    btn.addEventListener('click', () => openShotClipView(shot.id, btn));
+    box.append(btn);
   }
 
   async function loadThumbsBatched(refs, onBatch) {
@@ -1314,6 +1559,7 @@ export async function mount(ctx) {
     if (disposed) return;
     flushActiveCell();
     disposed = true;
+    closeActiveClipView();
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('pagehide', onPageHide);
     cells.dispose();

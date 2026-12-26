@@ -90,7 +90,7 @@ const STYLES = `
 .md-bai>span:not(.md-tc) img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
 .md-bai .md-new{clip-path:inset(0 0 0 var(--md-at))}
 .md-bai>b{position:absolute;top:0;bottom:0;left:var(--md-at);width:2px;margin-left:-1px;background:var(--on-ac);pointer-events:none}
-.md-bai>b:after{content:"";position:absolute;left:-15px;top:50%;width:32px;height:32px;margin-top:-16px;border-radius:50%;background:var(--on-ac);box-shadow:var(--shadow-float)}
+.md-bai>b:after{content:"";position:absolute;left:-15px;top:50%;width:32px;height:32px;margin-top:-16px;border-radius:50%;background:var(--on-ac);box-shadow:0 2px 8px color-mix(in srgb,var(--media-bg) 35%,transparent)}
 .md-tc{position:absolute;top:12px;bottom:auto;right:12px;z-index:1;width:max-content;padding:3px 7px;border-radius:6px;background:var(--media-scrim);color:var(--on-ac)}
 .md-tc.md-l{right:auto;left:12px}
 .md-bai.md-single{cursor:default}

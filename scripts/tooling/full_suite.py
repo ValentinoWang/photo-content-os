@@ -40,8 +40,11 @@ CHECKS = {
 }
 
 
+UNREGISTERED_MEDIA_MANIFEST = "unregistered-media.txt"
+
+
 def _archive_source(stage, target):
-    from scripts.atomic_write import write_bytes_atomic
+    from scripts.atomic_write import write_bytes_atomic, write_text_atomic
     from scripts.constants import MEDIA_ALLOWLIST, MEDIA_SUFFIXES, PROHIBITED_NAMES, PROHIBITED_TOP_LEVELS
 
     def git(*args):
@@ -53,15 +56,25 @@ def _archive_source(stage, target):
                "credentials.json", *PROHIBITED_NAMES}
     # A tarball bypasses rbox's per-file filters. Apply them to every path component.
     blocked = set()
+    unregistered = []
     for raw in git("ls-tree", "-rz", "--name-only", target).split(b"\0"):
+        if not raw:
+            continue
         path = os.fsdecode(raw)
         parts = Path(path).parts
+        is_unregistered_media = Path(path).suffix.lower() in MEDIA_SUFFIXES and path not in policy
+        if is_unregistered_media:
+            unregistered.append(path)
         if parts and (parts[0] in PROHIBITED_TOP_LEVELS or parts[0] == "agents-results"):
             blocked.add(parts[0])
         elif any(fnmatchcase(part.lower(), pattern) for part in parts for pattern in exclude):
             blocked.add(path)
-        elif Path(path).suffix.lower() in MEDIA_SUFFIXES and path not in policy:
+        elif is_unregistered_media:
             blocked.add(path)
+    write_text_atomic(
+        stage / UNREGISTERED_MEDIA_MANIFEST,
+        "".join(f"{path}\n" for path in sorted(unregistered)),
+    )
     filters = [":(exclude,literal)" + path for path in sorted(blocked)]
     archive = stage / "source.tar.gz"
     git("archive", "--format=tar.gz", "-o", archive, target, "--", ".", *filters)
@@ -143,6 +156,19 @@ exec .venv/bin/python scripts/tooling/full_suite.py --remote "$1"
 """)
 
 
+def _media_step(folder):
+    manifest = folder.parent / UNREGISTERED_MEDIA_MANIFEST
+    try:
+        content = manifest.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        return dict(name="media", exit_code=1, tail=f"读不到未登记媒体清单 {UNREGISTERED_MEDIA_MANIFEST}：{exc}")
+    paths = [line.strip() for line in content.splitlines() if line.strip()]
+    if paths:
+        lines = [*paths[:10], f"未登记媒体共 {len(paths)} 个"]
+        return dict(name="media", exit_code=1, tail="\n".join(lines))
+    return dict(name="media", exit_code=0, tail="")
+
+
 def _run_checks(folder, target):
     from scripts.atomic_write import write_json_atomic, write_text_atomic
     from scripts.media import utc_now_iso
@@ -163,6 +189,8 @@ def _run_checks(folder, target):
             last = "\n".join(log.read().decode(errors="replace").splitlines()[-10:])
         records.append(dict(name=name, exit_code=code, tail=last))
         write_json_atomic(folder / "steps.json", dict(commit=target, steps=records))
+    records.append(_media_step(folder))
+    write_json_atomic(folder / "steps.json", dict(commit=target, steps=records))
     write_text_atomic(folder / "finished_at", utc_now_iso())
 
 
@@ -224,7 +252,7 @@ def result(folder, target):
         ):
             raise ValueError("步骤记录无效")
         data["steps"] = steps
-        if [row["name"] for row in steps] != list(CHECKS):
+        if [row["name"] for row in steps] != [*CHECKS, "media"]:
             raise ValueError("步骤缺失或顺序错误")
         codes = {row["name"]: row["exit_code"] for row in steps}
         if any(type(code) is not int or code < 0 or code >= 124 for code in codes.values()):
@@ -247,7 +275,12 @@ def result(folder, target):
     for row in steps:
         name = row["name"]
         if name != "pytest" and row["exit_code"]:
-            file = "scripts/tooling/full_suite.py" if name == "compile" else CHECKS[name][1]
+            if name == "compile":
+                file = "scripts/tooling/full_suite.py"
+            elif name == "media":
+                file = "scripts/repository-safety-media-allowlist.json"
+            else:
+                file = CHECKS[name][1]
             failures.append(dict(nodeid="qa::" + name, file=file, kind="qa", phase="call",
                                  message=row["tail"] or f'{name} 退出码 {row["exit_code"]}'))
     bad = len(failures) - backend["failed"]

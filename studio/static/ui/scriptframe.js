@@ -310,7 +310,7 @@ dialog.sf-diffd .btn:disabled{opacity:1;background:var(--panel-2);border-color:v
   .sf-root .utabs{flex-wrap:wrap;border-bottom:0;gap:8px}
   .sf-root .utabs>[role=group]{flex:1 1 100%;gap:0;justify-content:space-between;border-bottom:1px solid var(--rule-2)}
   .sf-root .utabs>[role=group] button{display:grid;gap:1px;text-align:center;padding:7px 2px 8px;min-height:44px}
-  .sf-root .utabs>.twin{flex:1 1 100%;min-width:0;min-height:52px;margin:0;padding:2px 0 0}
+  .sf-root .utabs>.twin{flex:1 1 100%;min-width:0;min-height:52.8px;margin:0;padding:2px 0 0}
   .sf-root .twin>.twr{flex-wrap:wrap;row-gap:0;white-space:normal;align-items:center;min-height:0}
   .sf-root .twn{flex:1 1 100%;padding-left:16px}
   .sf-root .utabs>.btn{display:none}

@@ -1599,7 +1599,9 @@ try {
       r.selectNodeContents(el);
       return r.getBoundingClientRect().right;
     };
+    const h3Rect = rect('[data-design-id="shots-info"] h3');
     const meta = rect('.sh-meta');
+    const metaMt = getComputedStyle(document.querySelector('.sh-meta')).marginTop;
     const why = rect('.sh-why');
     const pickWrap = rect('.sh-pick-wrap');
     const sub = rect('[data-design-id="shots-sub"]');
@@ -1608,6 +1610,10 @@ try {
     const infoRect = infoEl.getBoundingClientRect();
     const pressedBtn = document.querySelector('.sh-pick button[aria-pressed="true"]');
     const kbd = pressedBtn.querySelector('kbd');
+    const kbdRect = kbd.getBoundingClientRect();
+    const kbdTextRange = document.createRange();
+    kbdTextRange.selectNodeContents(kbd);
+    const kbdTextRect = kbdTextRange.getBoundingClientRect();
     const labelRange = document.createRange();
     labelRange.selectNode(pressedBtn.firstChild);
     const playIc = document.querySelector('.sh-big-play .sh-ic');
@@ -1639,11 +1645,15 @@ try {
     const pillRect = document.querySelector('[data-sh-tab="selected"]').getBoundingClientRect();
     const restartRect = document.querySelector('[data-sh-restart]').getBoundingClientRect();
     return {
+      metaMt,
+      h3ToMeta: meta.top - h3Rect.bottom,
       metaToWhy: why.top - meta.bottom,
       whyToPick: pickWrap.top - why.bottom,
       subToPlayer: player.top - sub.bottom,
       pressedWeight: getComputedStyle(pressedBtn).fontWeight,
-      kbdGap: kbd.getBoundingClientRect().left - labelRange.getBoundingClientRect().right,
+      kbdGap: kbdRect.left - labelRange.getBoundingClientRect().right,
+      kbdH: kbdRect.height,
+      kbdCenterDiffY: Math.abs((kbdTextRect.top + kbdTextRect.height / 2) - (kbdRect.top + kbdRect.height / 2)),
       playIcW: playIcRect.width,
       playIcH: playIcRect.height,
       playIcML: playIcStyle.marginLeft,
@@ -1684,11 +1694,15 @@ try {
     };
   });
   const near = (a, b, tol = 1.5, label = '') => assert.ok(Math.abs(a - b) <= tol, `${label}: expected ~${b}, got ${a}`);
+  assert.equal(spacing.metaMt, '3px', `.sh-meta margin-top must be 3px, got ${spacing.metaMt}`);
+  near(spacing.h3ToMeta, 3, 1.0, 'h3->meta gap');
   near(spacing.metaToWhy, 10, 1.5, 'meta->why gap');
   near(spacing.whyToPick, 14, 1.5, 'why->pick gap');
   near(spacing.subToPlayer, 20, 1.5, 'sub->player gap');
   assert.equal(spacing.pressedWeight, '400', `pressed pick button must not be bold, got ${spacing.pressedWeight}`);
   near(spacing.kbdGap, 6, 1.5, 'label->kbd gap');
+  assert.ok(Math.abs(spacing.kbdH - 15.6) <= 0.3, `.sh-pick kbd height must be 15.6+-0.3px, got ${spacing.kbdH}`);
+  assert.ok(spacing.kbdCenterDiffY <= 1.0, `.sh-pick kbd digit must stay vertically centered, diff=${spacing.kbdCenterDiffY}`);
   assert.equal(spacing.playIcW, 24, `play triangle width must be 24, got ${spacing.playIcW}`);
   assert.equal(spacing.playIcH, 24, `play triangle height must be 24, got ${spacing.playIcH}`);
   assert.equal(spacing.playIcML, '4px', `play triangle margin-left must be 4px, got ${spacing.playIcML}`);

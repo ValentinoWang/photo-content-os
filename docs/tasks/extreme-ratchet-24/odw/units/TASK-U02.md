@@ -2,13 +2,13 @@
 
 ## 背景
 
-第 1 波。记录镜头规则草案的模型故障。范围由 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/03-收敛稿.md` 与 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-by-wave.md` 决定，跨单元约定见 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/接口表.md`。收到总控分配的子工作区后，在该子工作区仓根开始。表内绝对路径用于定位父工作区的源码，实际写入其在授权子工作区的对应文件；验证命令从当前子工作区解析绝对路径。
+第 1 波。记录镜头规则草案的模型故障。范围由 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/03-收敛稿.md` 与 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-by-wave.md` 决定，跨单元约定见 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/接口表.md`。收到总控分配的子工作区后，在该子工作区仓根开始。表内绝对路径用于定位父工作区的源码，实际写入其在授权子工作区的对应文件；验证命令从当前子工作区解析绝对路径。
 
 ## 单元
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| U02 | `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/direct_video/revisions.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_revision_draft_errors.py`（新建） | REL-21；revisions.py 165–179；只读对照 generate.py 229–235,429–436 与 revision_library.py 121–126 | 按 DirectVideoError 与 llm.LLMError 等已声明失败收窄当前 handler，复用现有稳定失败码。为每次失败留下私有且脱敏的原因，仍调用 finish_draft(proposal_id, None) 进入已有失败态并继续其他草案。对响应字段无效也保留既有失败态。 | `/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd "$unit_root" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '"'"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'"'"' -m pytest "$unit_root/tests/test_revision_draft_errors.py" "$unit_root/tests/test_r277_revisions.py" -q'` | 以模型替身覆盖网关错误、解析错误、正常草案和失败后的后一项。日志含安全原因而无请求/原始响应，公开状态与 failureCode 既有契约逐字一致，不修改 R277 受保护测试。 |
+| U02 | `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/direct_video/revisions.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_revision_draft_errors.py`（新建） | REL-21；revisions.py 165–179；只读对照 generate.py 229–235,429–436 与 revision_library.py 121–126 | 按 DirectVideoError 与 llm.LLMError 等已声明失败收窄当前 handler，复用现有稳定失败码。为每次失败留下私有且脱敏的原因，仍调用 finish_draft(proposal_id, None) 进入已有失败态并继续其他草案。对响应字段无效也保留既有失败态。 | `/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd "$unit_root" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '"'"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'"'"' -m pytest "$unit_root/tests/test_revision_draft_errors.py" "$unit_root/tests/test_r277_revisions.py" -q'` | 以模型替身覆盖网关错误、解析错误、正常草案和失败后的后一项。日志含安全原因而无请求/原始响应，公开状态与 failureCode 既有契约逐字一致，不修改 R277 受保护测试。 |
 
 - 目标层：small / medium
 

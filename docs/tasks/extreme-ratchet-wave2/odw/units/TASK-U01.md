@@ -2,13 +2,13 @@
 
 ## 背景
 
-按 [03-收敛稿](/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/03-收敛稿.md) 和探针行号执行，起点 `f0209ef`。
+按 [03-收敛稿](~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/03-收敛稿.md) 和探针行号执行，起点 `f0209ef`。
 
 ## 单元
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| U01 | `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/studio/api_contract.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/studio/direct/job_schema.py`（新建）、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/studio/direct/style_contract.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_direct_job_schema_imports.py`（新建） | 环的两个方向与 Job schema | 新增叶子并在 API 原名导出，风格列表改用顶层叶子导入 | `/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh "$unit_root" photo "$unit_root/tests/"{test_direct_job_schema_imports.py,test_desktop_openapi_route_sync.py,test_full_checklist_acceptance.py,test_r276_direct_api.py,test_r278_style_base.py,test_r282_handoff.py,test_r283_style_library.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh "$unit_root" /tmp/photo-extreme-ratchet-wave2-U01.json studio/api_contract.py studio/direct/job_schema.py studio/direct/style_contract.py tests/test_direct_job_schema_imports.py) && printf "%s\n" "$probe" && /usr/bin/grep -Fxq "范围内命中 0" <<< "$probe"'` | 三种导入路径都能构建相同的 OpenAPI，旧调用仍能按原名获取 _direct_job_schema，ARCH-12 在负责文件归零。 |
+| U01 | `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/studio/api_contract.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/studio/direct/job_schema.py`（新建）、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/studio/direct/style_contract.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_direct_job_schema_imports.py`（新建） | 环的两个方向与 Job schema | 新增叶子并在 API 原名导出，风格列表改用顶层叶子导入 | `/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && ~/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh "$unit_root" photo "$unit_root/tests/"{test_direct_job_schema_imports.py,test_desktop_openapi_route_sync.py,test_full_checklist_acceptance.py,test_r276_direct_api.py,test_r278_style_base.py,test_r282_handoff.py,test_r283_style_library.py} -q && probe=$(~/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh "$unit_root" /tmp/photo-extreme-ratchet-wave2-U01.json studio/api_contract.py studio/direct/job_schema.py studio/direct/style_contract.py tests/test_direct_job_schema_imports.py) && printf "%s\n" "$probe" && /usr/bin/grep -Fxq "范围内命中 0" <<< "$probe"'` | 三种导入路径都能构建相同的 OpenAPI，旧调用仍能按原名获取 _direct_job_schema，ARCH-12 在负责文件归零。 |
 
 - 目标层：small / medium
 
@@ -26,7 +26,7 @@
 
 ## 直接相关测试
 
-目录为 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests`。单元表的命令把以下文件展开为子工作区对应的绝对路径。
+目录为 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests`。单元表的命令把以下文件展开为子工作区对应的绝对路径。
 
 - 可写 `test_direct_job_schema_imports.py`
 - 只读 `test_desktop_openapi_route_sync.py`、`test_full_checklist_acceptance.py`、`test_r276_direct_api.py`、`test_r278_style_base.py`、`test_r282_handoff.py`、`test_r283_style_library.py`
@@ -41,7 +41,7 @@
 
 - 新增依赖：无
 - 新增公共函数：无（迁移既有 _direct_job_schema）
-记录：/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md
+记录：~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md
 
 ## 规则卡短表
 

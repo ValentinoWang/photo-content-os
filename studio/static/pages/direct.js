@@ -82,7 +82,7 @@ const STYLES = `
 .dr-pad{padding:18px 20px 20px}
 .dr-box-head{margin-bottom:14px}
 .dr-box-head h3{margin:0;color:var(--ink)}
-.dr-box-head .ty-note{margin-top:3px;color:var(--ink-3)}
+.dr-box-head .ty-note{margin-top:4px;color:var(--ink-3)}
 .dr-mini{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px}
 .dr-mini--wide{grid-template-columns:repeat(4,minmax(0,1fr))}
 .dr-mini button{display:block;min-width:0;padding:0;border:0;background:none;text-align:left;color:var(--ink);cursor:pointer;align-self:start}

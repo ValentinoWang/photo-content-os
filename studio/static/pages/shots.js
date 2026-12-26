@@ -91,7 +91,7 @@ const STYLES = `
 .sh-scrub button.sh-done i{width:100%}
 .sh-info{display:flex;flex-direction:column;gap:0;padding:18px 20px 12px;border-radius:16px;background:var(--panel);box-shadow:var(--shadow-card);min-width:0}
 .sh-info h3{color:var(--ink)}
-.sh-meta{display:block;margin-top:4px;color:var(--ink-3);font-family:var(--f-tx)}
+.sh-meta{display:block;margin-top:3px;color:var(--ink-3);font-family:var(--f-tx)}
 .sh-page p.sh-why{margin:10px 0 0;color:var(--ink);font-family:var(--f-tx)}
 .sh-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .sh-tag{display:inline-flex;align-items:center;padding:2px 8px;border-radius:var(--r-pill);background:var(--raise);color:var(--ink-2);border:1px solid var(--rule);white-space:nowrap}
@@ -102,7 +102,7 @@ const STYLES = `
 .sh-pick button{min-height:44px;padding:6px 8px;border:0;border-radius:9px;background:none;color:var(--ink-3);cursor:pointer;font-family:inherit;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:0}
 .sh-pick button[aria-pressed=true]{background:var(--panel);color:var(--ink);box-shadow:var(--shadow-btn)}
 .sh-pick button:disabled{opacity:.5;cursor:not-allowed}
-.sh-pick kbd{margin-left:6px;padding:0 5px;border-radius:4px;border:1px solid var(--rule-2);background:var(--panel);color:var(--ink-3);font-family:var(--f-ui)}
+.sh-pick kbd{margin-left:6px;padding:0 5px;border-radius:4px;border:1px solid var(--rule-2);background:var(--panel);color:var(--ink-3);font-family:var(--f-ui);line-height:calc(var(--ty-label-lh) - 2px)}
 .sh-save-err{margin-top:8px;padding:8px 10px;border-radius:var(--r-md);background:var(--warn-bg);border:1px solid var(--warn-line);color:var(--warn)}
 .sh-save-note{margin-top:8px;color:var(--ink-3)}
 .sh-metrics{display:grid;gap:10px;width:100%;padding:0;border:0;background:none;color:inherit;font-family:inherit;text-align:left;cursor:pointer;border-radius:var(--r-sm)}

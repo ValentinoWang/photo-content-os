@@ -2,13 +2,13 @@
 
 ## 背景
 
-第 1 波。记录 Inbox 提升的三次回滚 journal 写入故障。范围由 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/03-收敛稿.md` 与 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-by-wave.md` 决定，跨单元约定见 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/接口表.md`。收到总控分配的子工作区后，在该子工作区仓根开始。表内绝对路径用于定位父工作区的源码，实际写入其在授权子工作区的对应文件；验证命令从当前子工作区解析绝对路径。
+第 1 波。记录 Inbox 提升的三次回滚 journal 写入故障。范围由 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/03-收敛稿.md` 与 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-by-wave.md` 决定，跨单元约定见 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/接口表.md`。收到总控分配的子工作区后，在该子工作区仓根开始。表内绝对路径用于定位父工作区的源码，实际写入其在授权子工作区的对应文件；验证命令从当前子工作区解析绝对路径。
 
 ## 单元
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| U03 | `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/promote_inbox_batch_to_project.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_promote_inbox_batch_to_project.py` | REL-21×3；promote_inbox_batch_to_project.py 391–470；write_json_cleanly/persist_journal/rollback_transaction | 按 write_json_cleanly 的实际异常封装收窄捕获。用既有错误聚合或私有日志区分 rolling_back、rollback_failed、rolled_back 三次 journal 更新失败。保留错误顺序、文件回搬、并发冲突保护和可重试的成功/失败边界。终态写失败时核对剩余 journal 能否供原恢复入口识别，且不会让同一回滚在下一次误报失败。 | `/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd "$unit_root" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '"'"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'"'"' -m pytest "$unit_root/tests/test_promote_inbox_batch_to_project.py" -q'` | 分别注入三处的写入故障，核对已完成回滚与未完成回滚的原调用语义、日志、磁盘内容与后续重试。诊断可定位阶段，异常不再静默。验证使用临时媒体目录。 |
+| U03 | `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/promote_inbox_batch_to_project.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_promote_inbox_batch_to_project.py` | REL-21×3；promote_inbox_batch_to_project.py 391–470；write_json_cleanly/persist_journal/rollback_transaction | 按 write_json_cleanly 的实际异常封装收窄捕获。用既有错误聚合或私有日志区分 rolling_back、rollback_failed、rolled_back 三次 journal 更新失败。保留错误顺序、文件回搬、并发冲突保护和可重试的成功/失败边界。终态写失败时核对剩余 journal 能否供原恢复入口识别，且不会让同一回滚在下一次误报失败。 | `/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd "$unit_root" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '"'"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'"'"' -m pytest "$unit_root/tests/test_promote_inbox_batch_to_project.py" -q'` | 分别注入三处的写入故障，核对已完成回滚与未完成回滚的原调用语义、日志、磁盘内容与后续重试。诊断可定位阶段，异常不再静默。验证使用临时媒体目录。 |
 
 - 目标层：small / medium
 

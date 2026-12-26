@@ -2,11 +2,11 @@
   "schema": 1,
   "source": "split",
   "session": "c3e71002-1207-4e55-9a02-7f4b2d8e0202",
-  "odw": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw",
+  "odw": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw",
   "units": [
     {
       "id": "U01",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U01.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U01.md",
       "mode": "write",
       "files": [
         "studio/project_store.py",
@@ -16,7 +16,7 @@
         "tests/test_project_import_order.py"
       ],
       "depends_on": [],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_project_import_order.py\" \"$unit_root/tests/test_p2_project_store.py\" \"$unit_root/tests/test_r275_work_delete.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_project_import_order.py\" \"$unit_root/tests/test_p2_project_store.py\" \"$unit_root/tests/test_r275_work_delete.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -32,14 +32,14 @@
     },
     {
       "id": "U02",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U02.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U02.md",
       "mode": "write",
       "files": [
         "scripts/direct_video/revisions.py",
         "tests/test_revision_draft_errors.py"
       ],
       "depends_on": [],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_revision_draft_errors.py\" \"$unit_root/tests/test_r277_revisions.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_revision_draft_errors.py\" \"$unit_root/tests/test_r277_revisions.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -55,14 +55,14 @@
     },
     {
       "id": "U03",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U03.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U03.md",
       "mode": "write",
       "files": [
         "scripts/intake/promote_inbox_batch_to_project.py",
         "tests/test_promote_inbox_batch_to_project.py"
       ],
       "depends_on": [],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_promote_inbox_batch_to_project.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_promote_inbox_batch_to_project.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -78,7 +78,7 @@
     },
     {
       "id": "U04",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U04.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U04.md",
       "mode": "write",
       "files": [
         "scripts/media.py",
@@ -87,7 +87,7 @@
         "tests/test_demo_trial.py"
       ],
       "depends_on": [],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_media_common_io.py\" \"$unit_root/tests/test_demo_trial.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_media_common_io.py\" \"$unit_root/tests/test_demo_trial.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -103,14 +103,14 @@
     },
     {
       "id": "U05",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U05.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U05.md",
       "mode": "write",
       "files": [
         "scripts/media_ops/rollback_media_migration.py",
         "tests/test_media_migration_rollback.py"
       ],
       "depends_on": [],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_media_migration_rollback.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_media_migration_rollback.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -126,7 +126,7 @@
     },
     {
       "id": "U06",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U06.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U06.md",
       "mode": "write",
       "files": [
         "scripts/bridge/migrate_content_os.py",
@@ -157,7 +157,7 @@
           "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（按物理换行解析迁移回滚账本）"
         }
       ],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_migrate_content_os_v2.py\" \"$unit_root/tests/test_chatcut_mcp.py\" \"$unit_root/tests/test_archive_project.py\" \"$unit_root/tests/test_p2_photo_remaining.py\" \"$unit_root/tests/test_media_common_io.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_migrate_content_os_v2.py\" \"$unit_root/tests/test_chatcut_mcp.py\" \"$unit_root/tests/test_archive_project.py\" \"$unit_root/tests/test_p2_photo_remaining.py\" \"$unit_root/tests/test_media_common_io.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -173,7 +173,7 @@
     },
     {
       "id": "U07",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U07.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U07.md",
       "mode": "write",
       "files": [
         "scripts/direct_video/recipe_library.py"
@@ -200,7 +200,7 @@
           "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（按物理换行解析迁移回滚账本）"
         }
       ],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_pho_r05_recipe_library.py\" \"$unit_root/tests/test_media_common_io.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_pho_r05_recipe_library.py\" \"$unit_root/tests/test_media_common_io.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -216,7 +216,7 @@
     },
     {
       "id": "U08",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U08.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U08.md",
       "mode": "write",
       "files": [
         "scripts/media_ops/migrate_media_layout.py",
@@ -244,7 +244,7 @@
           "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（按物理换行解析迁移回滚账本）"
         }
       ],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_media_layout_migration.py\" \"$unit_root/tests/test_media_migration_rollback.py\" \"$unit_root/tests/test_media_common_io.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_media_layout_migration.py\" \"$unit_root/tests/test_media_migration_rollback.py\" \"$unit_root/tests/test_media_common_io.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -260,7 +260,7 @@
     },
     {
       "id": "U09",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U09.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U09.md",
       "mode": "write",
       "files": [
         "scripts/music_analysis/verify_runtime.py",
@@ -294,7 +294,7 @@
           "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（按物理换行解析迁移回滚账本）"
         }
       ],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_atomic_report_writers.py\" \"$unit_root/tests/test_capture_nfd_gallery.py\" \"$unit_root/tests/test_r223_music_analysis_runtime.py\" \"$unit_root/tests/test_obsidian_doc_sync.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_atomic_report_writers.py\" \"$unit_root/tests/test_capture_nfd_gallery.py\" \"$unit_root/tests/test_r223_music_analysis_runtime.py\" \"$unit_root/tests/test_obsidian_doc_sync.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -310,7 +310,7 @@
     },
     {
       "id": "U10",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U10.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U10.md",
       "mode": "write",
       "files": [
         "scripts/video_tools/video_candidate.py",
@@ -340,7 +340,7 @@
           "needs": "第一波故障处理与解环的源码已合入，冻结公共写入契约（按物理换行解析迁移回滚账本）"
         }
       ],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_video_workflow_atomic_receipts.py\" \"$unit_root/tests/test_ps3_video_workflow.py\" \"$unit_root/tests/test_candidate_download_path.py\" \"$unit_root/tests/test_video_subtitle_wrapping.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_video_workflow_atomic_receipts.py\" \"$unit_root/tests/test_ps3_video_workflow.py\" \"$unit_root/tests/test_candidate_download_path.py\" \"$unit_root/tests/test_video_subtitle_wrapping.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -356,7 +356,7 @@
     },
     {
       "id": "U11",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U11.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U11.md",
       "mode": "write",
       "files": [
         "scripts/creative/schemas.py",
@@ -384,7 +384,7 @@
           "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将视频流程状态、候选和字幕旁车改为原子写）"
         }
       ],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_creative_state_literals.py\" \"$unit_root/tests/test_r227_audio.py\" \"$unit_root/tests/test_r227_preview.py\" \"$unit_root/tests/test_word_timing_and_spoken_edit.py\" \"$unit_root/tests/test_output_video_review.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_creative_state_literals.py\" \"$unit_root/tests/test_r227_audio.py\" \"$unit_root/tests/test_r227_preview.py\" \"$unit_root/tests/test_word_timing_and_spoken_edit.py\" \"$unit_root/tests/test_output_video_review.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -400,7 +400,7 @@
     },
     {
       "id": "U12",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U12.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U12.md",
       "mode": "write",
       "files": [
         "scripts/constants.py",
@@ -429,7 +429,7 @@
           "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将视频流程状态、候选和字幕旁车改为原子写）"
         }
       ],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_page_and_link_kinds.py\" \"$unit_root/tests/test_capture_nfd_gallery.py\" \"$unit_root/tests/test_music_library.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_page_and_link_kinds.py\" \"$unit_root/tests/test_capture_nfd_gallery.py\" \"$unit_root/tests/test_music_library.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -445,7 +445,7 @@
     },
     {
       "id": "U13",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U13.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U13.md",
       "mode": "write",
       "files": [
         "studio/settings/archive_location_config.py",
@@ -475,7 +475,7 @@
           "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将视频流程状态、候选和字幕旁车改为原子写）"
         }
       ],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_archive_location_config.py\" \"$unit_root/tests/test_model_provider_config.py\" \"$unit_root/tests/test_desktop_upstream_identity.py\" \"$unit_root/tests/test_logging_setup.py\" \"$unit_root/tests/test_desktop_openapi_route_sync.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_archive_location_config.py\" \"$unit_root/tests/test_model_provider_config.py\" \"$unit_root/tests/test_desktop_upstream_identity.py\" \"$unit_root/tests/test_logging_setup.py\" \"$unit_root/tests/test_desktop_openapi_route_sync.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -491,7 +491,7 @@
     },
     {
       "id": "U14",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U14.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U14.md",
       "mode": "write",
       "files": [
         "scripts/media.py",
@@ -524,7 +524,7 @@
           "needs": "U14 改 scripts/media.py，须在原子写叶子模块抽出并合回后开始"
         }
       ],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_media_common_io.py\" \"$unit_root/tests/test_promote_inbox_batch_to_project.py\" \"$unit_root/tests/test_media_trash_flow.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_media_common_io.py\" \"$unit_root/tests/test_promote_inbox_batch_to_project.py\" \"$unit_root/tests/test_media_trash_flow.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -540,7 +540,7 @@
     },
     {
       "id": "U15",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U15.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U15.md",
       "mode": "write",
       "files": [
         "scripts/creative/match_materials_to_brief.py",
@@ -569,7 +569,7 @@
           "needs": "第二波原子写迁移已合入，以迁移后源码核对调用闭包和状态（将视频流程状态、候选和字幕旁车改为原子写）"
         }
       ],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_material_match_report_contract.py\" \"$unit_root/tests/test_edit_handoff_pack.py\" \"$unit_root/tests/test_jianying_native_import_package.py\" \"$unit_root/tests/test_jianying_draft_plan.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_material_match_report_contract.py\" \"$unit_root/tests/test_edit_handoff_pack.py\" \"$unit_root/tests/test_jianying_native_import_package.py\" \"$unit_root/tests/test_jianying_draft_plan.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -585,7 +585,7 @@
     },
     {
       "id": "U16",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U16.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U16.md",
       "mode": "write",
       "files": [
         "quality/extreme-debt-baseline.json",
@@ -618,7 +618,7 @@
           "needs": "收尾复测须含 U17"
         }
       ],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -B -c '\"'\"'import hashlib, json, re, subprocess, sys, tempfile; from pathlib import Path; import yaml; root=Path.cwd(); probe, script, base=map(str,sys.argv[1:4]); scratch=tempfile.TemporaryDirectory(prefix=\"photo-extreme-\",dir=\"/tmp\"); report=Path(scratch.name)/\"findings.json\"; subprocess.run([sys.executable,\"-I\",script,probe,str(root),str(report)],cwd=probe,check=True); live=json.loads(report.read_text()); counts=live[\"debtCounts\"]; assert not live[\"cycles\"] and all(counts.get(r,0)==0 for r in (\"ARCH-12\",\"REL-21\",\"REL-22\")), counts; rel23=[x for x in live[\"online\"] if x[\"rule\"].startswith(\"REL-23-\")]; assert len(rel23)==5 and all(x[\"path\"].startswith(\"evidence/\") for x in rel23), rel23; old=json.loads(Path(sys.argv[4]).read_text()); key=lambda x:(x[\"rule\"],x[\"path\"],x[\"message\"]); from collections import Counter; assert not Counter(map(key,live[\"online\"]))-Counter(map(key,old[\"online\"])), live[\"byRule\"]; baseline=json.loads((root/\"quality/extreme-debt-baseline.json\").read_text()); digest=baseline.pop(\"sha256\"); assert all(re.fullmatch(r\"[A-Z]+-[0-9]+\",r) and type(n) is int and n>0 for r,n in counts.items()), counts; assert baseline==dict(schema=\"extreme-debt-baseline/v1\",project=\"photo-content-os\",debtCounts=counts,totalDebt=sum(counts.values())); assert digest==hashlib.sha256(json.dumps(baseline,ensure_ascii=False,sort_keys=True,separators=(\",\", \":\")).encode(\"utf-8\")).hexdigest(); adapter=yaml.safe_load((root/\".harness/overlays/project-harness-adapter.yaml\").read_text()); assert adapter[\"acceptance\"][\"machine_only_paths\"].count(\"quality/extreme-debt-baseline.json\")==1; residual=(root/\"docs/tasks/extreme-ratchet-24/残余清单.md\").read_text(); assert all(\"{}:{}\".format(x[\"path\"],x[\"line\"]) in residual for x in live[\"online\"]), \"残余清单缺当前点位\"; from studio.api_contract import route_inventory; before=json.loads(subprocess.check_output([\"git\",\"show\",base+\":schemas/studio-openapi.json\"],cwd=root)); methods={\"get\",\"post\",\"put\",\"patch\",\"delete\",\"head\",\"options\",\"trace\"}; assert {(m.upper(),p) for p,v in before[\"paths\"].items() for m in v if m.lower() in methods}=={(r[\"method\"],r[\"path\"]) for r in route_inventory()}; scratch.cleanup()'\"'\"' /Users/vsiyo/Desktop/Opensource_Tool/Harness_Engineering/agents-results/tmp/2026-12-07-extreme-ratchet-odw/probe /Users/vsiyo/Desktop/Opensource_Tool/Harness_Engineering/agents-results/tmp/2026-12-07-extreme-ratchet-odw/bin/full_findings.py e44101ed6fa957e00f01b95dcd5fa6e9ff8677bd /Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-before.json && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_desktop_openapi_route_sync.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -B -c '\"'\"'import hashlib, json, re, subprocess, sys, tempfile; from pathlib import Path; import yaml; root=Path.cwd(); probe, script, base=map(str,sys.argv[1:4]); scratch=tempfile.TemporaryDirectory(prefix=\"photo-extreme-\",dir=\"/tmp\"); report=Path(scratch.name)/\"findings.json\"; subprocess.run([sys.executable,\"-I\",script,probe,str(root),str(report)],cwd=probe,check=True); live=json.loads(report.read_text()); counts=live[\"debtCounts\"]; assert not live[\"cycles\"] and all(counts.get(r,0)==0 for r in (\"ARCH-12\",\"REL-21\",\"REL-22\")), counts; rel23=[x for x in live[\"online\"] if x[\"rule\"].startswith(\"REL-23-\")]; assert len(rel23)==5 and all(x[\"path\"].startswith(\"evidence/\") for x in rel23), rel23; old=json.loads(Path(sys.argv[4]).read_text()); key=lambda x:(x[\"rule\"],x[\"path\"],x[\"message\"]); from collections import Counter; assert not Counter(map(key,live[\"online\"]))-Counter(map(key,old[\"online\"])), live[\"byRule\"]; baseline=json.loads((root/\"quality/extreme-debt-baseline.json\").read_text()); digest=baseline.pop(\"sha256\"); assert all(re.fullmatch(r\"[A-Z]+-[0-9]+\",r) and type(n) is int and n>0 for r,n in counts.items()), counts; assert baseline==dict(schema=\"extreme-debt-baseline/v1\",project=\"photo-content-os\",debtCounts=counts,totalDebt=sum(counts.values())); assert digest==hashlib.sha256(json.dumps(baseline,ensure_ascii=False,sort_keys=True,separators=(\",\", \":\")).encode(\"utf-8\")).hexdigest(); adapter=yaml.safe_load((root/\".harness/overlays/project-harness-adapter.yaml\").read_text()); assert adapter[\"acceptance\"][\"machine_only_paths\"].count(\"quality/extreme-debt-baseline.json\")==1; residual=(root/\"docs/tasks/extreme-ratchet-24/残余清单.md\").read_text(); assert all(\"{}:{}\".format(x[\"path\"],x[\"line\"]) in residual for x in live[\"online\"]), \"残余清单缺当前点位\"; from studio.api_contract import route_inventory; before=json.loads(subprocess.check_output([\"git\",\"show\",base+\":schemas/studio-openapi.json\"],cwd=root)); methods={\"get\",\"post\",\"put\",\"patch\",\"delete\",\"head\",\"options\",\"trace\"}; assert {(m.upper(),p) for p,v in before[\"paths\"].items() for m in v if m.lower() in methods}=={(r[\"method\"],r[\"path\"]) for r in route_inventory()}; scratch.cleanup()'\"'\"' ~/Desktop/Opensource_Tool/Harness_Engineering/agents-results/tmp/2026-12-07-extreme-ratchet-odw/probe ~/Desktop/Opensource_Tool/Harness_Engineering/agents-results/tmp/2026-12-07-extreme-ratchet-odw/bin/full_findings.py e44101ed6fa957e00f01b95dcd5fa6e9ff8677bd ~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-before.json && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest \"$unit_root/tests/test_desktop_openapi_route_sync.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",
@@ -634,7 +634,7 @@
     },
     {
       "id": "U17",
-      "task": "/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U17.md",
+      "task": "~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/TASK-U17.md",
       "mode": "write",
       "files": [
         "scripts/atomic_write.py",
@@ -663,7 +663,7 @@
           "needs": "第二波调用方已合回任务分支"
         }
       ],
-      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest -p no:cacheprovider \"$unit_root/tests/test_atomic_write_leaf.py\" \"$unit_root/tests/test_atomic_report_writers.py\" \"$unit_root/tests/test_video_workflow_atomic_receipts.py\" -q'",
+      "verify": "/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd \"$unit_root\" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '\"'\"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'\"'\"' -m pytest -p no:cacheprovider \"$unit_root/tests/test_atomic_write_leaf.py\" \"$unit_root/tests/test_atomic_report_writers.py\" \"$unit_root/tests/test_video_workflow_atomic_receipts.py\" -q'",
       "intent": "diagnostic",
       "worker": "codex",
       "model": "gpt-6.1-terra",

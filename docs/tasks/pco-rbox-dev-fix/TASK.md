@@ -8,33 +8,33 @@
 
 根因：`.agents/skills/photo-remote-dev-box/scripts/rbox` 第 128 行执行 `git -C "$p" push -q --no-thin "$HOST:$BARE" "+$commit:refs/rbox/$(basename "$p")"` 同步代码到开发机裸仓库时漏传 `--no-verify`（寸木 `adapter.sh` 第 257 行已带 `--no-verify`），导致每次 `rbox sync/run` 在本机触发全量交付检查（实测 51.6 秒、退出 3）。
 
-同时 `.harness/overlays/project-harness-adapter.yaml` 第 4–6 行注释已注明「以后开了 dev，再把 integration 改成 dev」。本单在独立稀疏工作区 `/Users/vsiyo/.local/share/task-worktrees/production-desk-rbox-dev-fix`（已建好，基于 `origin/dev`）完成两处小改并推到 `origin/dev`（绝不推 `main`，绝不碰脏主检出）。
+同时 `.harness/overlays/project-harness-adapter.yaml` 第 4–6 行注释已注明「以后开了 dev，再把 integration 改成 dev」。本单在独立稀疏工作区 `~/.local/share/task-worktrees/production-desk-rbox-dev-fix`（已建好，基于 `origin/dev`）完成两处小改并推到 `origin/dev`（绝不推 `main`，绝不碰脏主检出）。
 
 ## 单元
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| PCO-RBOX-DEV 补 `rbox --no-verify` 并声明 `integration: dev` | `/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox`、`/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.harness/overlays/project-harness-adapter.yaml` | `rbox` `git_align()` 第 128 行与 `project-harness-adapter.yaml` `branches.integration` | `git push "$HOST:$BARE" "+$commit:refs/rbox/..."` 增加 `--no-verify`；`branches.integration` 由 `main` 改为 `dev` 并更新注释 | `/bin/bash -n '/Users/vsiyo/.local/share/task-worktrees/production-desk-rbox-dev-fix/.agents/skills/photo-remote-dev-box/scripts/rbox'` | `bash -n` 退出 0；`rbox` 推裸库命令包含 `--no-verify` 且不改动 `origin` 推送逻辑；`branches.integration: dev` 与 `branches.release: main` 合法；通过正常钩子推 `origin/dev` 并 `finish` 工作区。 |
+| PCO-RBOX-DEV 补 `rbox --no-verify` 并声明 `integration: dev` | `~/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox`、`~/Desktop/创业项目/内容创作/production-desk/.harness/overlays/project-harness-adapter.yaml` | `rbox` `git_align()` 第 128 行与 `project-harness-adapter.yaml` `branches.integration` | `git push "$HOST:$BARE" "+$commit:refs/rbox/..."` 增加 `--no-verify`；`branches.integration` 由 `main` 改为 `dev` 并更新注释 | `/bin/bash -n '~/.local/share/task-worktrees/production-desk-rbox-dev-fix/.agents/skills/photo-remote-dev-box/scripts/rbox'` | `bash -n` 退出 0；`rbox` 推裸库命令包含 `--no-verify` 且不改动 `origin` 推送逻辑；`branches.integration: dev` 与 `branches.release: main` 合法；通过正常钩子推 `origin/dev` 并 `finish` 工作区。 |
 
 ## 查重记录
 
 - 新增依赖：无
 - 新增公共函数：无
 
-记录：`/Users/vsiyo/Desktop/Opensource_Tool/Harness_Engineering/docs/tasks/he-gate-tiering-antirebound/reuse-check.md`
+记录：`~/Desktop/Opensource_Tool/Harness_Engineering/docs/tasks/he-gate-tiering-antirebound/reuse-check.md`
 
 ## 实施和验收
 
-1. 在工作区 `/Users/vsiyo/.local/share/task-worktrees/production-desk-rbox-dev-fix`（已创建，勿重复 `create`）修改 `.agents/skills/photo-remote-dev-box/scripts/rbox` 第 128 行，把 `git -C "$p" push -q --no-thin "$HOST:$BARE"` 改为 `git -C "$p" push --no-verify -q --no-thin "$HOST:$BARE"`，并简写一行注释说明「推开发机裸库镜像同步，非远端交付，避免在本机触发 pre-push」。
-2. 先提交第 1 笔（只改 `.agents/skills/photo-remote-dev-box/scripts/rbox`，命中 `machine_only_paths` 二级）：尾注连续写 `Acceptance: machine — rbox 同步脚本属 machine_only_paths，经语法与行为验证` 与 `Lesson-Skip: 其他: 同步工具补齐 --no-verify 对齐寸木，不涉及业务代码`。再用 `task_worktree.py evidence --task pco-rbox-dev-fix --run-id rbox-dev-1 --date 2026-11-28 --cmd "/bin/bash -n '/Users/vsiyo/.local/share/task-worktrees/production-desk-rbox-dev-fix/.agents/skills/photo-remote-dev-box/scripts/rbox'" --cmd "/opt/homebrew/opt/python@3.12/libexec/bin/python3 -c \"from pathlib import Path; s=Path('/Users/vsiyo/.local/share/task-worktrees/production-desk-rbox-dev-fix/.agents/skills/photo-remote-dev-box/scripts/rbox').read_text(); assert 'push --no-verify -q --no-thin' in s\""` 记录机器 PASS 证据（如未自动折叠则以独立证据提交带上 `Lesson-Skip: 其他: 记录机器验证证据`）。
-3. 再修改 `.harness/overlays/project-harness-adapter.yaml`：将第 4–6 行 `branches.integration` 改为 `dev`（保留 `branches.release: main`）并更新第 4 行注释说明已建立 `dev` 集成支、发布仍在 `main`。用 `/opt/homebrew/opt/python@3.12/libexec/bin/python3 -c "import yaml; d=yaml.safe_load(open('/Users/vsiyo/.local/share/task-worktrees/production-desk-rbox-dev-fix/.harness/overlays/project-harness-adapter.yaml')); assert d['branches']=={'integration':'dev','release':'main'}"` 校验 YAML 合法。提交第 2 笔，尾注连续写 `Acceptance: none — 用户授权建 dev 集成支，仅更新分支声明，无产品代码改动` 与 `Lesson-Skip: 其他: 仅更新集成支声明，无业务改动`。
-4. 切勿对真实 `origin` 使用 `--no-verify`！通过正常钩子执行 `git push origin HEAD:dev`（如远端有新提交则先 rebase 再推）。确认 `origin/dev` 更新后，回到主检出目录运行 `task_worktree.py finish /Users/vsiyo/.local/share/task-worktrees/production-desk-rbox-dev-fix --merged-into origin/dev`，汇报最终提交 SHA、各命令退出码与实际输出末尾。
+1. 在工作区 `~/.local/share/task-worktrees/production-desk-rbox-dev-fix`（已创建，勿重复 `create`）修改 `.agents/skills/photo-remote-dev-box/scripts/rbox` 第 128 行，把 `git -C "$p" push -q --no-thin "$HOST:$BARE"` 改为 `git -C "$p" push --no-verify -q --no-thin "$HOST:$BARE"`，并简写一行注释说明「推开发机裸库镜像同步，非远端交付，避免在本机触发 pre-push」。
+2. 先提交第 1 笔（只改 `.agents/skills/photo-remote-dev-box/scripts/rbox`，命中 `machine_only_paths` 二级）：尾注连续写 `Acceptance: machine — rbox 同步脚本属 machine_only_paths，经语法与行为验证` 与 `Lesson-Skip: 其他: 同步工具补齐 --no-verify 对齐寸木，不涉及业务代码`。再用 `task_worktree.py evidence --task pco-rbox-dev-fix --run-id rbox-dev-1 --date 2026-11-28 --cmd "/bin/bash -n '~/.local/share/task-worktrees/production-desk-rbox-dev-fix/.agents/skills/photo-remote-dev-box/scripts/rbox'" --cmd "/opt/homebrew/opt/python@3.12/libexec/bin/python3 -c \"from pathlib import Path; s=Path('~/.local/share/task-worktrees/production-desk-rbox-dev-fix/.agents/skills/photo-remote-dev-box/scripts/rbox').read_text(); assert 'push --no-verify -q --no-thin' in s\""` 记录机器 PASS 证据（如未自动折叠则以独立证据提交带上 `Lesson-Skip: 其他: 记录机器验证证据`）。
+3. 再修改 `.harness/overlays/project-harness-adapter.yaml`：将第 4–6 行 `branches.integration` 改为 `dev`（保留 `branches.release: main`）并更新第 4 行注释说明已建立 `dev` 集成支、发布仍在 `main`。用 `/opt/homebrew/opt/python@3.12/libexec/bin/python3 -c "import yaml; d=yaml.safe_load(open('~/.local/share/task-worktrees/production-desk-rbox-dev-fix/.harness/overlays/project-harness-adapter.yaml')); assert d['branches']=={'integration':'dev','release':'main'}"` 校验 YAML 合法。提交第 2 笔，尾注连续写 `Acceptance: none — 用户授权建 dev 集成支，仅更新分支声明，无产品代码改动` 与 `Lesson-Skip: 其他: 仅更新集成支声明，无业务改动`。
+4. 切勿对真实 `origin` 使用 `--no-verify`！通过正常钩子执行 `git push origin HEAD:dev`（如远端有新提交则先 rebase 再推）。确认 `origin/dev` 更新后，回到主检出目录运行 `task_worktree.py finish ~/.local/share/task-worktrees/production-desk-rbox-dev-fix --merged-into origin/dev`，汇报最终提交 SHA、各命令退出码与实际输出末尾。
 
 ## 规则卡短表
 
 | 触发场景 | 必须做到 | 会失败的反例 | 检查命令 |
 | --- | --- | --- | --- |
-| OPS-05 | 改动 shell 脚本后运行 `bash -n` 校验语法且保持 `set -euo pipefail` | 语法错误导致 `rbox` 无法启动 | `/bin/bash -n '/Users/vsiyo/.local/share/task-worktrees/production-desk-rbox-dev-fix/.agents/skills/photo-remote-dev-box/scripts/rbox'` |
+| OPS-05 | 改动 shell 脚本后运行 `bash -n` 校验语法且保持 `set -euo pipefail` | 语法错误导致 `rbox` 无法启动 | `/bin/bash -n '~/.local/share/task-worktrees/production-desk-rbox-dev-fix/.agents/skills/photo-remote-dev-box/scripts/rbox'` |
 | DEL-02 | 只推 `origin/dev`、走正常 `pre-push` 钩子、绝不推 `main`、绝不碰主检出脏文件 | 误推 `main` 或用 `--no-verify` 推 `origin` | `git push origin HEAD:dev`（无 `--no-verify`） |
 
 ## 固定规则

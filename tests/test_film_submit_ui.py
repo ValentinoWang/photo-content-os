@@ -1483,6 +1483,13 @@ try {
   const layout = await page.evaluate(() => {
     const steps = getComputedStyle(document.querySelector('[data-design-id="film-steps"]'));
     const ver = getComputedStyle(document.querySelector('.desk-film .ver'));
+    const verCv = document.querySelector('.desk-film .ver .cv');
+    const verCvCs = getComputedStyle(verCv);
+    const verCvAfterCs = getComputedStyle(verCv, '::after');
+    const verTitle = document.querySelector('.desk-film .ver .meta b');
+    const verNote = document.querySelector('.desk-film .ver .meta .ty-note');
+    const verNoteMt = getComputedStyle(verNote).marginTop;
+    const verMetaGap = verNote.getBoundingClientRect().top - verTitle.getBoundingClientRect().bottom;
     const badge = document.querySelector('#home-count');
     const prevHidden = badge.hidden;
     const prevText = badge.textContent;
@@ -1501,6 +1508,11 @@ try {
     return {
       stepsPadL: steps.paddingLeft,
       verPad: `${ver.paddingTop} ${ver.paddingRight} ${ver.paddingBottom} ${ver.paddingLeft}`,
+      verCvRadius: verCvCs.borderTopLeftRadius,
+      verCvAfterContent: verCvAfterCs.content,
+      verCvAfterShadow: verCvAfterCs.boxShadow,
+      verNoteMt,
+      verMetaGap,
       badge1: {w: b1.width, h: b1.height, border: bs1.borderTopWidth},
       badge2: {w: b2.width, h: b2.height},
       segCount: segs.length,
@@ -1513,6 +1525,11 @@ try {
   });
   assert.equal(layout.stepsPadL, '6px', `wf-steps paddingLeft mismatch: ${layout.stepsPadL}`);
   assert.equal(layout.verPad, '10px 14px 10px 10px', `.ver padding mismatch: ${layout.verPad}`);
+  assert.equal(layout.verCvRadius, '5px', `.ver .cv border-radius mismatch: ${layout.verCvRadius}`);
+  assert.ok(layout.verCvAfterContent && layout.verCvAfterContent !== 'none', `.ver .cv::after must exist: ${layout.verCvAfterContent}`);
+  assert.ok(layout.verCvAfterShadow.includes('inset') && layout.verCvAfterShadow.includes('0px 0px 0px 1px'), `.ver .cv::after must draw 1px inset ring: ${layout.verCvAfterShadow}`);
+  assert.equal(layout.verNoteMt, '0px', `.ver .meta .ty-note margin-top mismatch: ${layout.verNoteMt}`);
+  assert.ok(Math.abs(layout.verMetaGap) <= 0.5, `.ver .meta title->date gap expected 0px, got ${layout.verMetaGap}`);
   assert.ok(layout.badge1.w >= 20 && layout.badge1.w <= 25 && layout.badge1.h >= 19 && layout.badge1.h <= 25, `badge 1-digit not circle: ${JSON.stringify(layout.badge1)}`);
   assert.ok(layout.badge2.w > layout.badge1.w + 3, `badge 2-digit did not expand: ${JSON.stringify(layout)}`);
   assert.equal(layout.badge1.border, '0px', `badge must have no border: ${layout.badge1.border}`);

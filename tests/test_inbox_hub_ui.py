@@ -643,6 +643,11 @@ try {
       deskAllHeight: deskAllRect.height,
       menuTopDiff: Math.abs(sumRect.top - hdRect.top),
       menuHeight: sumRect.height,
+      menuShadow: getComputedStyle(menuSum).boxShadow,
+      menuColor: getComputedStyle(menuSum).color,
+      menuIcColor: getComputedStyle(menuIc).color,
+      menuIcStrokeWidth: getComputedStyle(menuIc).strokeWidth,
+      hubIcStrokeWidth: getComputedStyle(document.querySelector('.inbox-hub .ic')).strokeWidth,
       menuIcMarginRight: getComputedStyle(menuIc).marginRight,
       askSub,
       askRows,
@@ -665,6 +670,10 @@ try {
   assert(Math.abs(pcStyles.deskAllHeight - 46) <= 1, `都按建议来 height expected 46, got ${pcStyles.deskAllHeight}`);
   assert(pcStyles.menuTopDiff <= 1, `更多 summary should align to header top, diff=${pcStyles.menuTopDiff}`);
   assert(Math.abs(pcStyles.menuHeight - 38) <= 1, `更多 summary height expected 38, got ${pcStyles.menuHeight}`);
+  assert.equal(pcStyles.menuShadow, 'none', `更多 summary must have no box-shadow, got ${pcStyles.menuShadow}`);
+  assert.equal(pcStyles.menuIcColor, pcStyles.menuColor, `更多 chevron color must match summary text color: ic=${pcStyles.menuIcColor}, summary=${pcStyles.menuColor}`);
+  assert.equal(pcStyles.menuIcStrokeWidth, '1.75px', `更多 chevron stroke-width expected 1.75px, got ${pcStyles.menuIcStrokeWidth}`);
+  assert.equal(pcStyles.hubIcStrokeWidth, '1.75px', `inbox-hub .ic stroke-width expected 1.75px, got ${pcStyles.hubIcStrokeWidth}`);
   assert.equal(pcStyles.menuIcMarginRight, '-3px', `更多 chevron margin-right expected -3px, got ${pcStyles.menuIcMarginRight}`);
   assert(pcStyles.askSub.includes('一共 10 个问题'), `ask lane must show 一共 10 个问题, got ${pcStyles.askSub}`);
   assert.deepEqual(pcStyles.askRows, [
@@ -1030,6 +1039,8 @@ try {
   await page.setViewportSize({width: 1440, height: 900});
   await mountHub(mockDesk);
   await page.locator('.inbox-done-page').waitFor();
+  const dokStrokeW = await page.evaluate(() => getComputedStyle(document.querySelector('.dok .ic')).strokeWidth);
+  assert.equal(dokStrokeW, '3px', `done checkmark .dok .ic stroke-width must stay 3px, got ${dokStrokeW}`);
   assert(!(await page.locator('.inbox-done-page').innerText()).includes('这一批还没全部做完'));
   await shot('inbox-all-done-pc');
   await page.setViewportSize({width: 390, height: 844});

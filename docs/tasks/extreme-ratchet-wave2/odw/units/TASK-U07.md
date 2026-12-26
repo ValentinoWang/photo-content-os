@@ -2,13 +2,13 @@
 
 ## 背景
 
-按 [03-收敛稿](/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/03-收敛稿.md) 和探针行号执行，起点 `f0209ef`。
+按 [03-收敛稿](~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/03-收敛稿.md) 和探针行号执行，起点 `f0209ef`。
 
 ## 单元
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| U07 | `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/otio_kdenlive.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/chatcut_handoff.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/concat_adapter.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/kdenlive_readback.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/kdenlive_render.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/openchatcut_adapter.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/openfilm_adapter.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/handoff_pack.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_wave2_editor_atomic_logs.py`（新建） | 本单元命中清单 | 迁移短产物和子进程流日志，保留交接与退出回收协议 | `/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh "$unit_root" photo "$unit_root/tests/"{test_wave2_editor_atomic_logs.py,test_edit_handoff_pack.py,test_otio_kdenlive_backend.py,test_r227_kdenlive.py,test_ps4_kdenlive_readback.py,test_concat_backend.py,test_pipeline_backends.py,test_openfilm_adapter.py,test_edit_tools_runtime.py,test_edit_backend_interface.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh "$unit_root" /tmp/photo-extreme-ratchet-wave2-U07.json scripts/edit_backends/editors/otio_kdenlive.py scripts/edit_backends/editors/chatcut_handoff.py scripts/edit_backends/editors/concat_adapter.py scripts/edit_backends/editors/kdenlive_readback.py scripts/edit_backends/editors/kdenlive_render.py scripts/edit_backends/editors/openchatcut_adapter.py scripts/edit_backends/editors/openfilm_adapter.py scripts/edit_backends/handoff_pack.py tests/test_wave2_editor_atomic_logs.py) && printf "%s\n" "$probe" && /usr/bin/grep -Fxq "范围内命中 0" <<< "$probe"'` | 短产物可重放，正常与失败的子进程诊断可取，长驻日志遵循 D1 和原退出回收流程，23 处命中归零。 |
+| U07 | `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/otio_kdenlive.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/chatcut_handoff.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/concat_adapter.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/kdenlive_readback.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/kdenlive_render.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/openchatcut_adapter.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/editors/openfilm_adapter.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/edit_backends/handoff_pack.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_wave2_editor_atomic_logs.py`（新建） | 本单元命中清单 | 迁移短产物和子进程流日志，保留交接与退出回收协议 | `/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && ~/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh "$unit_root" photo "$unit_root/tests/"{test_wave2_editor_atomic_logs.py,test_edit_handoff_pack.py,test_otio_kdenlive_backend.py,test_r227_kdenlive.py,test_ps4_kdenlive_readback.py,test_concat_backend.py,test_pipeline_backends.py,test_openfilm_adapter.py,test_edit_tools_runtime.py,test_edit_backend_interface.py} -q && probe=$(~/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh "$unit_root" /tmp/photo-extreme-ratchet-wave2-U07.json scripts/edit_backends/editors/otio_kdenlive.py scripts/edit_backends/editors/chatcut_handoff.py scripts/edit_backends/editors/concat_adapter.py scripts/edit_backends/editors/kdenlive_readback.py scripts/edit_backends/editors/kdenlive_render.py scripts/edit_backends/editors/openchatcut_adapter.py scripts/edit_backends/editors/openfilm_adapter.py scripts/edit_backends/handoff_pack.py tests/test_wave2_editor_atomic_logs.py) && printf "%s\n" "$probe" && /usr/bin/grep -Fxq "范围内命中 0" <<< "$probe"'` | 短产物可重放，正常与失败的子进程诊断可取，长驻日志遵循 D1 和原退出回收流程，23 处命中归零。 |
 
 - 目标层：small / medium
 
@@ -33,7 +33,7 @@
 
 ## 直接相关测试
 
-目录为 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests`。单元表的命令把以下文件展开为子工作区对应的绝对路径。
+目录为 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests`。单元表的命令把以下文件展开为子工作区对应的绝对路径。
 
 - 可写 `test_wave2_editor_atomic_logs.py`
 - 只读 `test_edit_handoff_pack.py`、`test_otio_kdenlive_backend.py`、`test_r227_kdenlive.py`、`test_ps4_kdenlive_readback.py`、`test_concat_backend.py`、`test_pipeline_backends.py`、`test_openfilm_adapter.py`、`test_edit_tools_runtime.py`、`test_edit_backend_interface.py`
@@ -46,17 +46,17 @@
 
 ## 依赖
 
-U02 的共享入口提交已合入本子工作区起点。按 [接口表](/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md) 选用入口，禁止复制原子写实现。
+U02 的共享入口提交已合入本子工作区起点。按 [接口表](~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md) 选用入口，禁止复制原子写实现。
 
 ## 把关约定
 
-派发以 [要总控定](/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/要总控定.md) 的 D1 决议为准。
+派发以 [要总控定](~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/要总控定.md) 的 D1 决议为准。
 
 ## 查重记录
 
 - 新增依赖：无
 - 新增公共函数：无
-记录：/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md
+记录：~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md
 
 ## 规则卡短表
 

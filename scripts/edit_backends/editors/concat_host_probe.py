@@ -51,6 +51,7 @@ QUIET_MISSING_DETAILS: dict[str, str] = {
     "quiet:process_list_unreadable": "读不到系统进程表，不敢启动",
     "quiet:owned_pid_not_found": "没找到本次启动的 Concat 进程号",
     "quiet:user_active": "用户刚动过键盘鼠标，未启动",
+    "quiet:resize:no_size_tested": "三种窗口尺寸都没测到，放大缩小未完成",
 }
 QUIET_PLACEMENT_LABELS: dict[str, str] = {
     "other_space": "另一个桌面空间",
@@ -691,6 +692,7 @@ def describe_quiet_missing(missing: list[str] | object) -> str | None:
         "quiet:process_list_unreadable",
         "quiet:owned_pid_not_found",
         "quiet:user_active",
+        "quiet:resize:no_size_tested",
     ):
         if code in missing:
             return QUIET_MISSING_DETAILS[code]
@@ -702,6 +704,334 @@ def describe_quiet_placement(placement: object) -> str | None:
     if isinstance(placement, str):
         return QUIET_PLACEMENT_LABELS.get(placement)
     return None
+
+
+def _format_pt_number(value: float) -> str:
+    rounded = round(float(value), 1)
+    if abs(rounded - round(rounded)) < 1e-6:
+        return str(int(round(rounded)))
+    return f"{rounded:.1f}"
+
+
+def judge_editor_bounds_in_window(
+    window_width: float,
+    window_height: float,
+    root_rel_x: float,
+    root_rel_y: float,
+    root_width: float,
+    root_height: float,
+    *,
+    tolerance_pt: float = 1.0,
+) -> dict:
+    """Pure Python mirror of Swift judgeEditorBoundsInWindow (±1pt right/bottom)."""
+    overflow_right = round((root_rel_x + root_width) - window_width, 1)
+    overflow_bottom = round((root_rel_y + root_height) - window_height, 1)
+    clipped = overflow_right > tolerance_pt or overflow_bottom > tolerance_pt
+    underfilled = overflow_right < -tolerance_pt or overflow_bottom < -tolerance_pt
+    if clipped:
+        detail = (
+            f"右边切掉 {_format_pt_number(max(0.0, overflow_right))} 点、"
+            f"底下切掉 {_format_pt_number(max(0.0, overflow_bottom))} 点"
+        )
+        ok = False
+    elif underfilled:
+        detail = (
+            f"右边空出 {_format_pt_number(max(0.0, -overflow_right))} 点、"
+            f"底下空出 {_format_pt_number(max(0.0, -overflow_bottom))} 点"
+        )
+        ok = False
+    else:
+        detail = (
+            f"剪辑区贴合窗口（右边偏差 {_format_pt_number(overflow_right)} 点、"
+            f"底下偏差 {_format_pt_number(overflow_bottom)} 点）"
+        )
+        ok = True
+    return {
+        "ok": ok,
+        "clipped": clipped,
+        "underfilled": underfilled,
+        "overflowRightPt": overflow_right,
+        "overflowBottomPt": overflow_bottom,
+        "detail": detail,
+    }
+
+
+def judge_startup_window_shrink(
+    initial_width: float,
+    initial_height: float,
+    after_width: float,
+    after_height: float,
+    *,
+    tolerance_pt: float = 1.0,
+) -> dict:
+    """Pure Python mirror of Swift judgeStartupWindowShrink (±1pt over 3s)."""
+    delta_w = round(after_width - initial_width, 1)
+    delta_h = round(after_height - initial_height, 1)
+    shrank = delta_w < -tolerance_pt or delta_h < -tolerance_pt
+    drifted = abs(delta_w) > tolerance_pt or abs(delta_h) > tolerance_pt
+    ok = not drifted
+    if shrank:
+        detail = (
+            f"启动后窗口自己变小了（{_format_pt_number(initial_width)}×{_format_pt_number(initial_height)} → "
+            f"{_format_pt_number(after_width)}×{_format_pt_number(after_height)}，"
+            f"宽差 {_format_pt_number(delta_w)} 点、高差 {_format_pt_number(delta_h)} 点）"
+        )
+    elif drifted:
+        detail = (
+            f"启动后窗口大小自己变了（{_format_pt_number(initial_width)}×{_format_pt_number(initial_height)} → "
+            f"{_format_pt_number(after_width)}×{_format_pt_number(after_height)}，"
+            f"宽差 {_format_pt_number(delta_w)} 点、高差 {_format_pt_number(delta_h)} 点）"
+        )
+    else:
+        detail = (
+            f"启动后 3 秒窗口大小稳定（{_format_pt_number(initial_width)}×{_format_pt_number(initial_height)} → "
+            f"{_format_pt_number(after_width)}×{_format_pt_number(after_height)}）"
+        )
+    return {
+        "ok": ok,
+        "shrank": shrank,
+        "deltaWidthPt": delta_w,
+        "deltaHeightPt": delta_h,
+        "detail": detail,
+    }
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _normalize_quiet_resize_check(resize: dict, *, tolerance_pt: float = 1.0) -> None:
+    """Enforce per-size actual-vs-requested matching and bounds verdicts on `quietResize`."""
+    was_failed = resize.get("ok") is False or resize.get("result") == "没过"
+    raw_bounds = resize.get("sizeBounds")
+    if isinstance(raw_bounds, list) and raw_bounds and all(isinstance(row, dict) for row in raw_bounds):
+        tested_rows: list[dict] = []
+        untested_rows: list[dict] = []
+        failed_rows: list[dict] = []
+        tested_labels: list[str] = []
+        untested_labels: list[str] = []
+        failed_labels: list[str] = []
+        overflow_r_list: list[object] = []
+        overflow_b_list: list[object] = []
+
+        for row in raw_bounds:
+            raw_size = row.get("size")
+            req_w = float(raw_size[0]) if isinstance(raw_size, list) and len(raw_size) == 2 and _is_number(raw_size[0]) else None
+            req_h = float(raw_size[1]) if isinstance(raw_size, list) and len(raw_size) == 2 and _is_number(raw_size[1]) else None
+            req_label = (
+                f"{_format_pt_number(req_w)}×{_format_pt_number(req_h)}"
+                if req_w is not None and req_h is not None
+                else "未知尺寸"
+            )
+            act_w = float(row["windowWidth"]) if _is_number(row.get("windowWidth")) else None
+            act_h = float(row["windowHeight"]) if _is_number(row.get("windowHeight")) else None
+            screen_too_small = row.get("screenTooSmall") is True
+            size_mismatched = (
+                req_w is not None
+                and req_h is not None
+                and (
+                    act_w is None
+                    or act_h is None
+                    or abs(act_w - req_w) > tolerance_pt
+                    or abs(act_h - req_h) > tolerance_pt
+                )
+            )
+            explicit_untested = (
+                row.get("tested") is False
+                or row.get("result") == "没测到"
+                or (row.get("ok") is None and row.get("result") in ("没测到", "没测"))
+            )
+            if screen_too_small or size_mismatched or explicit_untested:
+                row["tested"] = False
+                row["sizeMatched"] = False
+                row["ok"] = None
+                row["result"] = "没测到"
+                row["overflowRightPt"] = None
+                row["overflowBottomPt"] = None
+                detail_str = str(row.get("detail") or "")
+                if screen_too_small:
+                    if "这块屏幕放不下" not in detail_str or "贴合窗口" in detail_str:
+                        row["detail"] = f"这块屏幕放不下（要求 {req_label}）"
+                elif size_mismatched:
+                    if act_w is not None and act_h is not None:
+                        act_label = f"{_format_pt_number(act_w)}×{_format_pt_number(act_h)}"
+                        expected_detail = f"没测到（要求 {req_label}，实际 {act_label}）"
+                    else:
+                        expected_detail = f"没测到（要求 {req_label}，读不到实际窗口大小）"
+                    if "贴合窗口" in detail_str or "没测到" not in detail_str:
+                        row["detail"] = expected_detail
+                else:
+                    if not detail_str or "贴合窗口" in detail_str:
+                        row["detail"] = f"没测到（要求 {req_label}）"
+                untested_rows.append(row)
+                untested_labels.append(req_label)
+                overflow_r_list.append(None)
+                overflow_b_list.append(None)
+                continue
+
+            row["tested"] = True
+            row["sizeMatched"] = True
+            r_val = row.get("overflowRightPt")
+            b_val = row.get("overflowBottomPt")
+            bounds_failed = False
+            if _is_number(r_val) and _is_number(b_val):
+                rf = float(r_val)
+                bf = float(b_val)
+                if rf > tolerance_pt or bf > tolerance_pt or rf < -tolerance_pt or bf < -tolerance_pt:
+                    bounds_failed = True
+                    row["ok"] = False
+                    row["result"] = "没过"
+                    if rf > tolerance_pt or bf > tolerance_pt:
+                        clip_msg = (
+                            f"右边切掉 {_format_pt_number(max(0.0, rf))} 点、"
+                            f"底下切掉 {_format_pt_number(max(0.0, bf))} 点"
+                        )
+                        if clip_msg not in str(row.get("detail") or ""):
+                            row["detail"] = clip_msg
+                elif row.get("ok") is False or row.get("result") == "没过":
+                    bounds_failed = True
+                    row["ok"] = False
+                    row["result"] = "没过"
+                else:
+                    row["ok"] = True
+                    row["result"] = "过"
+            elif row.get("ok") is False or row.get("result") == "没过":
+                bounds_failed = True
+                row["ok"] = False
+                row["result"] = "没过"
+            elif row.get("ok") is True:
+                row["ok"] = True
+                row["result"] = "过"
+            else:
+                row["tested"] = False
+                row["ok"] = None
+                row["result"] = "没测到"
+                untested_rows.append(row)
+                untested_labels.append(req_label)
+                overflow_r_list.append(None)
+                overflow_b_list.append(None)
+                continue
+
+            tested_rows.append(row)
+            tested_labels.append(req_label)
+            overflow_r_list.append(r_val if _is_number(r_val) else None)
+            overflow_b_list.append(b_val if _is_number(b_val) else None)
+            if bounds_failed:
+                failed_rows.append(row)
+                failed_labels.append(req_label)
+
+        resize["overflowRightPt"] = overflow_r_list
+        resize["overflowBottomPt"] = overflow_b_list
+        resize["testedSizes"] = tested_labels
+        resize["untestedSizes"] = untested_labels
+        resize["failedSizes"] = failed_labels
+
+        if failed_rows:
+            resize["ok"] = False
+            resize["result"] = "没过"
+            resize["editorBoundsOk"] = False
+            first_detail = str(failed_rows[0].get("detail") or "剪辑区未贴合窗口")
+            if first_detail not in str(resize.get("reason") or "") or "贴合窗口" in str(resize.get("reason") or ""):
+                resize["reason"] = f"放大缩小未通过（{failed_labels[0]}：{first_detail}）"
+                resize["detail"] = resize["reason"]
+            return
+
+        if not tested_rows:
+            resize["ok"] = None
+            resize["status"] = "untested"
+            resize["result"] = "没测"
+            resize["editorBoundsOk"] = None
+            reason_str = str(resize.get("reason") or "")
+            if not reason_str or "贴合窗口" in reason_str or was_failed or "没测到" not in reason_str:
+                parts = [
+                    f"{lbl}：{row.get('detail') or '没测到'}"
+                    for lbl, row in zip(untested_labels, untested_rows)
+                ]
+                msg = f"三种大小都没测到（{'；'.join(parts)}）" if parts else "三种大小都没测到"
+                resize["reason"] = msg
+                resize["detail"] = msg
+            return
+
+        resize["editorBoundsOk"] = True
+        non_bounds_failure = (
+            resize.get("gapDetected") is True
+            or (_is_number(resize.get("restoreDiff")) and float(resize["restoreDiff"]) > 0.02)
+            or (
+                resize.get("clickUntested") is not True
+                and _is_number(resize.get("maxDeltaPt"))
+                and float(resize["maxDeltaPt"]) > 2.0
+            )
+        )
+        if non_bounds_failure:
+            resize["ok"] = False
+            resize["result"] = "没过"
+            return
+
+        if resize.get("ok") is None and resize.get("status") == "untested":
+            return
+
+        reclassified = was_failed
+        resize["ok"] = True
+        resize["result"] = "过"
+        if resize.get("status") == "untested":
+            resize.pop("status", None)
+        reason_str = str(resize.get("reason") or "")
+        if untested_rows and (
+            reclassified
+            or "三种尺寸" in reason_str
+            or "已测" not in reason_str
+            or not reason_str
+        ):
+            untested_parts = [
+                f"{lbl}：{row.get('detail') or '没测到'}"
+                for lbl, row in zip(untested_labels, untested_rows)
+            ]
+            msg = f"放大缩小通过（已测 {'、'.join(tested_labels)}，均贴合窗口；未测 {'、'.join(untested_parts)}）"
+            resize["reason"] = msg
+            resize["detail"] = msg
+        return
+
+    raw_r = resize.get("overflowRightPt")
+    raw_b = resize.get("overflowBottomPt")
+    r_vals = raw_r if isinstance(raw_r, list) else ([raw_r] if _is_number(raw_r) else [])
+    b_vals = raw_b if isinstance(raw_b, list) else ([raw_b] if _is_number(raw_b) else [])
+    for r_val, b_val in zip(r_vals, b_vals):
+        if not (_is_number(r_val) and _is_number(b_val)):
+            continue
+        if float(r_val) > tolerance_pt or float(b_val) > tolerance_pt or float(r_val) < -tolerance_pt or float(b_val) < -tolerance_pt:
+            resize["ok"] = False
+            resize["result"] = "没过"
+            if float(r_val) > tolerance_pt or float(b_val) > tolerance_pt:
+                clip_msg = (
+                    f"右边切掉 {_format_pt_number(max(0.0, float(r_val)))} 点、"
+                    f"底下切掉 {_format_pt_number(max(0.0, float(b_val)))} 点"
+                )
+                if clip_msg not in str(resize.get("reason") or ""):
+                    resize["reason"] = clip_msg
+                    resize["detail"] = clip_msg
+            return
+
+
+def _enforce_quiet_geometry_checks(checks: dict) -> bool:
+    """Verify quietResize per-size matching/bounds and quietStartupSize in quiet checks.
+
+    Returns True if any check in `checks` is failed (`ok is False`).
+    """
+    if not isinstance(checks, dict):
+        return False
+    resize = checks.get("quietResize")
+    if isinstance(resize, dict):
+        _normalize_quiet_resize_check(resize)
+
+    startup = checks.get("quietStartupSize")
+    if isinstance(startup, dict):
+        dw = startup.get("deltaWidthPt")
+        dh = startup.get("deltaHeightPt")
+        if _is_number(dw) and _is_number(dh) and (abs(float(dw)) > 1.0 or abs(float(dh)) > 1.0):
+            startup["ok"] = False
+            startup["result"] = "没过"
+
+    return any(isinstance(v, dict) and v.get("ok") is False for v in checks.values())
 
 
 def _strip_local_paths(text: str, *, extra_prefixes: tuple[str, ...] = ()) -> str:
@@ -1350,10 +1680,45 @@ def run_probe(
                         force_untested = True
 
                 base_proof["quiet"] = quiet_info
+                resize_before_norm = base_proof["checks"].get("quietResize")
+                resize_was_failed = (
+                    isinstance(resize_before_norm, dict)
+                    and (resize_before_norm.get("ok") is False or resize_before_norm.get("result") == "没过")
+                )
+                quiet_any_failed = _enforce_quiet_geometry_checks(base_proof["checks"])
+                resize_after_norm = base_proof["checks"].get("quietResize")
+                quiet_resize_untested = (
+                    isinstance(resize_after_norm, dict)
+                    and resize_after_norm.get("ok") is None
+                    and (
+                        resize_after_norm.get("status") == "untested"
+                        or resize_after_norm.get("result") == "没测"
+                    )
+                )
+                quiet_resize_reclassified_pass = (
+                    resize_was_failed
+                    and isinstance(resize_after_norm, dict)
+                    and resize_after_norm.get("ok") is True
+                )
+                if quiet_resize_untested and not any(
+                    isinstance(item, str) and item.startswith("quiet:capture_unavailable:resize")
+                    for item in base_proof["missing"]
+                ):
+                    base_proof["missing"] = _dedupe([*base_proof["missing"], "quiet:resize:no_size_tested"])
+            else:
+                quiet_any_failed = False
+                quiet_resize_untested = False
+                quiet_resize_reclassified_pass = False
 
             _write_proof(embed_root, base_proof, proof_dir=proof_dir, filename=proof_filename)
             if force_untested:
                 return EXIT_CODES["untested"], base_proof
+            if quiet and quiet_any_failed:
+                return EXIT_CODES["dual"], base_proof
+            if quiet and quiet_resize_untested:
+                return EXIT_CODES["untested"], base_proof
+            if quiet and quiet_resize_reclassified_pass and proc.returncode == EXIT_CODES["dual"] and not base_proof["missing"]:
+                return EXIT_CODES["embedded"], base_proof
             if proc.returncode in (0, 3, 4):
                 return proc.returncode, base_proof
             return EXIT_CODES["untested"], base_proof

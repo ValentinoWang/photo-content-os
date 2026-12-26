@@ -1194,6 +1194,17 @@ try {
         const hasEl = document.querySelector('.pl-has');
         const findBtn = document.querySelector('.pl-asset > .btn');
         const segBtn = document.querySelector('button.pl-seg');
+        const numEl = document.querySelector('.pl-num');
+        let plNumBg = '';
+        let expectedMediaScrim = '';
+        if (numEl) {
+          plNumBg = getComputedStyle(numEl).backgroundColor;
+          const scrimProbe = document.createElement('span');
+          scrimProbe.style.backgroundColor = 'var(--media-scrim)';
+          document.body.append(scrimProbe);
+          expectedMediaScrim = getComputedStyle(scrimProbe).backgroundColor;
+          scrimProbe.remove();
+        }
         const touchH = (el) => {
           if (!el) return 0;
           const r = el.getBoundingClientRect();
@@ -1212,6 +1223,8 @@ try {
           findH: findBtn ? Math.round(findBtn.getBoundingClientRect().height) : 0,
           findTouchH: Math.round(touchH(findBtn)),
           segBg: segBtn ? getComputedStyle(segBtn).backgroundColor : '',
+          plNumBg,
+          expectedMediaScrim,
           twinOn: document.querySelector('.twin')?.dataset.on || '',
         };
       });
@@ -1219,6 +1232,7 @@ try {
       assert.equal(pm.colColor, 'rgb(95, 110, 111)', `${name} plan table header must be --ink-3: ${JSON.stringify(pm)}`);
       assert.equal(pm.hasMt, '2px', `${name} 有了 marginTop must be 2px: ${JSON.stringify(pm)}`);
       assert.equal(pm.findMt, '2px', `${name} 去找素材 marginTop must be 2px: ${JSON.stringify(pm)}`);
+      assert.equal(pm.plNumBg, pm.expectedMediaScrim, `${name} .pl-num bg must match --media-scrim: ${JSON.stringify(pm)}`);
       if (name === 'plan-u-full') {
         assert.ok(Math.abs(pm.scrollH - 1177) <= 2, `plan-u height must match draft 1177+-2: ${JSON.stringify(pm)}`);
       } else if (name === 'plan-m-full') {

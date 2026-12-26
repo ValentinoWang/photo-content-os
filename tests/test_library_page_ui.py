@@ -1049,6 +1049,7 @@ try {
       favW: fav.width, favH: fav.height, svgW: sr.width, svgH: sr.height, svgSw: scs.strokeWidth, svgStroke: scs.stroke, talls,
       linkFw: linkEl ? getComputedStyle(linkEl).fontWeight : null,
       bestColor: bestEl ? getComputedStyle(bestEl).color : null,
+      bestStarSw: bestEl?.querySelector('svg') ? getComputedStyle(bestEl.querySelector('svg')).strokeWidth : null,
       expectedOkInk,
       card0H: card0 ? Number(card0.getBoundingClientRect().height.toFixed(1)) : null,
       titleGap: (pic0 && title0) ? Number((title0.top - pic0.bottom).toFixed(1)) : null,
@@ -1061,6 +1062,7 @@ try {
   assert.ok(Math.abs(pcGeo.svgW - 13) <= 1 && Math.abs(pcGeo.svgH - 13) <= 1 && pcGeo.svgStroke !== 'none' && parseFloat(pcGeo.svgSw) >= 1.7, `PC fav star 13x13 stroked: ${JSON.stringify(pcGeo)}`);
   assert.equal(pcGeo.linkFw, '400', `PC 详情 fontWeight must be 400: ${JSON.stringify(pcGeo)}`);
   assert.equal(pcGeo.bestColor, pcGeo.expectedOkInk, `PC 特别好 color must be --ok-ink: ${JSON.stringify(pcGeo)}`);
+  assert.equal(pcGeo.bestStarSw, '1.75px', `PC 特别好 outline star stroke-width must be 1.75px: ${JSON.stringify(pcGeo)}`);
   assert.ok(Math.abs(pcGeo.titleGap - 10) <= 1 && Math.abs(pcGeo.noteGap - 2) <= 1, `PC card gaps must be 10/2px: ${JSON.stringify(pcGeo)}`);
   for (const t of pcGeo.talls) {
     assert.ok(t.hasTall && t.nh > t.nw && Math.abs(t.ih - t.fh) <= 1 && t.iw < t.fw * 0.65 && Math.abs(t.padL - t.padR) <= 2, `PC portrait card ${t.i} must fill vertically with side bars: ${JSON.stringify(t)}`);

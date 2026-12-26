@@ -2,7 +2,7 @@
 
 ## 背景
 
-制作台接入前端设计工具（NFD）还缺截图包，巡检 72 小时内要补齐。上一轮（同一线程，在 NFD 工作区 `/Users/vsiyo/.local/share/task-worktrees/New_Fronted_Design-photo-nfd-gallery`）已查明：NFD 自带的 `capture plan|script|pack` 只支持有路由的框架，Studio 是零构建原生单页应用，计划产出 0 页（你的报告缺陷 1）。总控裁定：**不改 NFD**，按分工「采集归项目」，在制作台写项目自己的拍图脚本，直接产出符合 `/Users/vsiyo/.local/share/task-worktrees/New_Fronted_Design-photo-nfd-gallery/docs/impl/screenshot-package.md` 的截图包（manifest.json、steps.json、图片）。
+制作台接入前端设计工具（NFD）还缺截图包，巡检 72 小时内要补齐。上一轮（同一线程，在 NFD 工作区 `~/.local/share/task-worktrees/New_Fronted_Design-photo-nfd-gallery`）已查明：NFD 自带的 `capture plan|script|pack` 只支持有路由的框架，Studio 是零构建原生单页应用，计划产出 0 页（你的报告缺陷 1）。总控裁定：**不改 NFD**，按分工「采集归项目」，在制作台写项目自己的拍图脚本，直接产出符合 `~/.local/share/task-worktrees/New_Fronted_Design-photo-nfd-gallery/docs/impl/screenshot-package.md` 的截图包（manifest.json、steps.json、图片）。
 
 Studio：`studio/static/index.html`，左侧导航 `[data-nav="home|inbox|projects|library|music|settings"]` 切六个视图，切换时先清空容器再异步 fetch 渲染（你报告里的附带发现），项目详情由点击进入。目标端桌面，视口 1440×900。
 
@@ -12,7 +12,7 @@ Studio：`studio/static/index.html`，左侧导航 `[data-nav="home|inbox|projec
 
 ## 不要动
 
-- 只在本工作区 `/Users/vsiyo/.local/share/task-worktrees/production-desk-pho-nfd-gallery` 新建 `scripts/capture_nfd_gallery.py`、`tests/test_capture_nfd_gallery.py` 和本任务单；不改 `studio/` 下任何文件，不改 NFD 仓库（`/Users/vsiyo/.local/share/task-worktrees/New_Fronted_Design-photo-nfd-gallery` 那边上一轮没有改动，保持原样）。
+- 只在本工作区 `~/.local/share/task-worktrees/production-desk-pho-nfd-gallery` 新建 `scripts/capture_nfd_gallery.py`、`tests/test_capture_nfd_gallery.py` 和本任务单；不改 `studio/` 下任何文件，不改 NFD 仓库（`~/.local/share/task-worktrees/New_Fronted_Design-photo-nfd-gallery` 那边上一轮没有改动，保持原样）。
 - 演示数据只用虚构的：`scripts/create_demo_project.py` 造到临时目录，Studio 用临时 `--state-dir`；不碰 `~/.photo-content-os/studio`、`~/Desktop/照片筛选` 等真实目录。
 - 拍图走真实 Studio 服务和真实接口（不用夹具拦接口），所以图片封面这类接口能正常出图；只发 GET，不点会触发模型、渲染、写盘的按钮。
 - 不调任何付费接口。截图文件不进 git。
@@ -21,12 +21,12 @@ Studio：`studio/static/index.html`，左侧导航 `[data-nav="home|inbox|projec
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| U1 项目拍图脚本和单元测试 | `/Users/vsiyo/.local/share/task-worktrees/production-desk-pho-nfd-gallery/scripts/capture_nfd_gallery.py`（新建）、`/Users/vsiyo/.local/share/task-worktrees/production-desk-pho-nfd-gallery/tests/test_capture_nfd_gallery.py`（新建） | 新文件 | 用 `/Users/vsiyo/.local/share/task-worktrees/production-desk-pho-nfd-gallery/.venv/bin/python` 能跑的 Python + Playwright（同步接口）。参数 `--out <截图包目录>`（必填）、`--port`（默认向系统要空闲端口）。流程：建临时工作区和 state 目录 → 用 `create_demo_project.py` 造演示项目 → 起 `scripts/launch_studio.py --state-dir … --port … --no-browser`，读回实际地址 → 无头 Chromium 1440×900 打开 `/`，依次点六个 `[data-nav]`，每次点完等该视图容器有内容、网络空闲再拍；再进演示项目详情拍一张 → 每张整页按 FE-12 分段滚动拼回整页 → 按 screenshot-package.md 写 manifest.json（每页稳定 id、uuid、标题、角色、路由用 `/#<nav>` 这类能复现的写法、视口、整页高度、拍图时间、分组、一级入口；分组按导航，首页排第一）和 steps.json（导航点击的跳转，证据一栏按 screenshot-package.md 填点击得来的那一档）→ 无论成败都停服务、关浏览器、删临时目录。纯函数（manifest 行生成、分组排序、steps 生成）写单元测试，不在测试里起浏览器 | `/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox run /Users/vsiyo/.local/share/task-worktrees/production-desk-pho-nfd-gallery -- /Users/vsiyo/.local/share/task-worktrees/production-desk-pho-nfd-gallery/.venv/bin/python -m pytest -q /Users/vsiyo/.local/share/task-worktrees/production-desk-pho-nfd-gallery/tests/test_capture_nfd_gallery.py` | 开发机退出码 0 |
-| U2 在开发机拍图并取回截图包（依赖 U1：用 U1 的脚本） | `/Users/vsiyo/.photo-content-os/evidence/nfd-gallery/manifest.json`（新建） | 整个截图包目录（脚本不改；发现问题回 U1 改并补提交） | 在开发机上运行 U1 的脚本，输出到开发机 /root/.prbox/tmp/nfd-gallery；跑完用 `scp -r photo-dev:/root/.prbox/tmp/nfd-gallery ~/.photo-content-os/evidence/` 取回本机，再删开发机那份。浏览器、服务都只在开发机起，本机不起浏览器 | `/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox run /Users/vsiyo/.local/share/task-worktrees/production-desk-pho-nfd-gallery -- /Users/vsiyo/.local/share/task-worktrees/production-desk-pho-nfd-gallery/.venv/bin/python /Users/vsiyo/.local/share/task-worktrees/production-desk-pho-nfd-gallery/scripts/capture_nfd_gallery.py --out /root/.prbox/tmp/nfd-gallery` | 开发机退出码 0；取回后本机 ~/.photo-content-os/evidence/nfd-gallery 有 manifest.json、steps.json 和 7 张以上整页图；你用看图工具逐张看过，没有空白页、报错页、半渲染态；开发机上你起的浏览器和端口都已关 |
+| U1 项目拍图脚本和单元测试 | `~/.local/share/task-worktrees/production-desk-pho-nfd-gallery/scripts/capture_nfd_gallery.py`（新建）、`~/.local/share/task-worktrees/production-desk-pho-nfd-gallery/tests/test_capture_nfd_gallery.py`（新建） | 新文件 | 用 `~/.local/share/task-worktrees/production-desk-pho-nfd-gallery/.venv/bin/python` 能跑的 Python + Playwright（同步接口）。参数 `--out <截图包目录>`（必填）、`--port`（默认向系统要空闲端口）。流程：建临时工作区和 state 目录 → 用 `create_demo_project.py` 造演示项目 → 起 `scripts/launch_studio.py --state-dir … --port … --no-browser`，读回实际地址 → 无头 Chromium 1440×900 打开 `/`，依次点六个 `[data-nav]`，每次点完等该视图容器有内容、网络空闲再拍；再进演示项目详情拍一张 → 每张整页按 FE-12 分段滚动拼回整页 → 按 screenshot-package.md 写 manifest.json（每页稳定 id、uuid、标题、角色、路由用 `/#<nav>` 这类能复现的写法、视口、整页高度、拍图时间、分组、一级入口；分组按导航，首页排第一）和 steps.json（导航点击的跳转，证据一栏按 screenshot-package.md 填点击得来的那一档）→ 无论成败都停服务、关浏览器、删临时目录。纯函数（manifest 行生成、分组排序、steps 生成）写单元测试，不在测试里起浏览器 | `~/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox run ~/.local/share/task-worktrees/production-desk-pho-nfd-gallery -- ~/.local/share/task-worktrees/production-desk-pho-nfd-gallery/.venv/bin/python -m pytest -q ~/.local/share/task-worktrees/production-desk-pho-nfd-gallery/tests/test_capture_nfd_gallery.py` | 开发机退出码 0 |
+| U2 在开发机拍图并取回截图包（依赖 U1：用 U1 的脚本） | `~/.photo-content-os/evidence/nfd-gallery/manifest.json`（新建） | 整个截图包目录（脚本不改；发现问题回 U1 改并补提交） | 在开发机上运行 U1 的脚本，输出到开发机 /root/.prbox/tmp/nfd-gallery；跑完用 `scp -r photo-dev:/root/.prbox/tmp/nfd-gallery ~/.photo-content-os/evidence/` 取回本机，再删开发机那份。浏览器、服务都只在开发机起，本机不起浏览器 | `~/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox run ~/.local/share/task-worktrees/production-desk-pho-nfd-gallery -- ~/.local/share/task-worktrees/production-desk-pho-nfd-gallery/.venv/bin/python ~/.local/share/task-worktrees/production-desk-pho-nfd-gallery/scripts/capture_nfd_gallery.py --out /root/.prbox/tmp/nfd-gallery` | 开发机退出码 0；取回后本机 ~/.photo-content-os/evidence/nfd-gallery 有 manifest.json、steps.json 和 7 张以上整页图；你用看图工具逐张看过，没有空白页、报错页、半渲染态；开发机上你起的浏览器和端口都已关 |
 
 ## 规则卡短表
 
-- 测试、浏览器、拍图一律在开发机跑（用户 2026-11-28「你只要别在本机上跑这种测试就行」）：用 `/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox run`，本机不跑 pytest、不起无头浏览器。
+- 测试、浏览器、拍图一律在开发机跑（用户 2026-11-28「你只要别在本机上跑这种测试就行」）：用 `~/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox run`，本机不跑 pytest、不起无头浏览器。
 
 
 | 触发场景 | 必须做到 | 会失败的反例 | 检查命令 |

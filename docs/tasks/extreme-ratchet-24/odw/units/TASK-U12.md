@@ -2,13 +2,13 @@
 
 ## 背景
 
-第 3 波。为页面索引和音乐链接限定已有类型值。范围由 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/03-收敛稿.md` 与 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-by-wave.md` 决定，跨单元约定见 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/接口表.md`。收到总控分配的子工作区后，在该子工作区仓根开始。表内绝对路径用于定位父工作区的源码，实际写入其在授权子工作区的对应文件；验证命令从当前子工作区解析绝对路径。
+第 3 波。为页面索引和音乐链接限定已有类型值。范围由 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/03-收敛稿.md` 与 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-by-wave.md` 决定，跨单元约定见 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/接口表.md`。收到总控分配的子工作区后，在该子工作区仓根开始。表内绝对路径用于定位父工作区的源码，实际写入其在授权子工作区的对应文件；验证命令从当前子工作区解析绝对路径。
 
 ## 单元
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| U12 | `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/constants.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/music_library/links.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_page_and_link_kinds.py`（新建） | ARCH-13×2；constants.py 1503；links.py 12 和 parse_link 37–58 | 定向检查 PageSpec.kind 的 页面、子页面，Link.kind 的 song、share、music、video、note 的构造与消费者。闭合集用 Literal。不改正则支持范围、链接归一、去重 key、页面数据和序列化。 | `/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd "$unit_root" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '"'"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'"'"' -m pytest "$unit_root/tests/test_page_and_link_kinds.py" "$unit_root/tests/test_capture_nfd_gallery.py" "$unit_root/tests/test_music_library.py" -q'` | 页面索引两类与音乐链接五类逐项参数化。既有 gallery 和音乐解析结果不变，保留 R210 受保护测试文件，外部链接测试只解析字符串。 |
+| U12 | `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/constants.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/music_library/links.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_page_and_link_kinds.py`（新建） | ARCH-13×2；constants.py 1503；links.py 12 和 parse_link 37–58 | 定向检查 PageSpec.kind 的 页面、子页面，Link.kind 的 song、share、music、video、note 的构造与消费者。闭合集用 Literal。不改正则支持范围、链接归一、去重 key、页面数据和序列化。 | `/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd "$unit_root" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '"'"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'"'"' -m pytest "$unit_root/tests/test_page_and_link_kinds.py" "$unit_root/tests/test_capture_nfd_gallery.py" "$unit_root/tests/test_music_library.py" -q'` | 页面索引两类与音乐链接五类逐项参数化。既有 gallery 和音乐解析结果不变，保留 R210 受保护测试文件，外部链接测试只解析字符串。 |
 
 - 目标层：small / medium
 

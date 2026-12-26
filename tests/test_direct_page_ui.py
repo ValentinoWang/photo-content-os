@@ -804,13 +804,19 @@ try {
   const uGeom = await page.evaluate(() => {
     const segBtn = document.querySelector('.dr-seg3 button');
     const steps = document.querySelector('.dr-steps');
+    const boxHeadH3 = document.querySelector('.dr-box-head h3');
+    const boxHeadNote = document.querySelector('.dr-box-head .ty-note');
     return {
       segBtnH: segBtn ? Number(segBtn.getBoundingClientRect().height.toFixed(1)) : null,
       stepsMb: steps ? parseFloat(getComputedStyle(steps).marginBottom) : null,
+      boxHeadNoteMt: boxHeadNote ? getComputedStyle(boxHeadNote).marginTop : null,
+      boxHeadNoteGap: (boxHeadH3 && boxHeadNote) ? Number((boxHeadNote.getBoundingClientRect().top - boxHeadH3.getBoundingClientRect().bottom).toFixed(2)) : null,
     };
   });
   assert.equal(uGeom.segBtnH, 32, `desktop seg3 button height must be 32px: ${JSON.stringify(uGeom)}`);
   assert.equal(uGeom.stepsMb, 22, `desktop steps margin-bottom must be 22px: ${JSON.stringify(uGeom)}`);
+  assert.equal(uGeom.boxHeadNoteMt, '4px', `direct .dr-box-head .ty-note margin-top must be 4px: ${JSON.stringify(uGeom)}`);
+  assert.ok(uGeom.boxHeadNoteGap !== null && Math.abs(uGeom.boxHeadNoteGap - 4) <= 0.5, `direct .dr-box-head h3->note gap must be ~4px: ${JSON.stringify(uGeom)}`);
   await captureFullPage(page, 'direct-u-full.png', 1594, 884);
 
   const dCtx = await browser.newContext({viewport: {width: 1920, height: 1080}, deviceScaleFactor: 1});

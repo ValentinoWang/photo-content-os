@@ -2,13 +2,13 @@
 
 ## 背景
 
-按 [03-收敛稿](/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/03-收敛稿.md) 和探针行号执行，起点 `f0209ef`。
+按 [03-收敛稿](~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/03-收敛稿.md) 和探针行号执行，起点 `f0209ef`。
 
 ## 单元
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| U05 | `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/bridge/mac_openclaw_runner.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/bridge/migrate_content_os.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/bridge/openclaw_video_execution.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/bridge/process_openclaw_queue.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/apply_additions_merge.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/archive_project.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/ensure_project_structure.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/link_batch_to_content_project.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/plan_additions_merge.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/plan_inbox_batches.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/project_bootstrap.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/select_repeat_photo_groups.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_wave2_bridge_intake_atomic.py`（新建） | 本单元命中清单 | 迁移队列结果、项目归档、批次入库与素材结构记录 | `/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh "$unit_root" photo "$unit_root/tests/"{test_wave2_bridge_intake_atomic.py,test_mac_openclaw_runner.py,test_migrate_content_os_v2.py,test_openclaw_video_execution.py,test_openclaw_queue.py,test_queue_identity.py,test_archive_project.py,test_project_structure_v2.py,test_batch_content_link.py,test_plan_inbox_batches.py,test_media_common_io.py,test_asset_library_foundation.py,test_p2_photo_remaining.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh "$unit_root" /tmp/photo-extreme-ratchet-wave2-U05.json scripts/bridge/mac_openclaw_runner.py scripts/bridge/migrate_content_os.py scripts/bridge/openclaw_video_execution.py scripts/bridge/process_openclaw_queue.py scripts/intake/apply_additions_merge.py scripts/intake/archive_project.py scripts/intake/ensure_project_structure.py scripts/intake/link_batch_to_content_project.py scripts/intake/plan_additions_merge.py scripts/intake/plan_inbox_batches.py scripts/intake/project_bootstrap.py scripts/intake/select_repeat_photo_groups.py tests/test_wave2_bridge_intake_atomic.py) && printf "%s\n" "$probe" && /usr/bin/grep -Fxq "范围内命中 0" <<< "$probe"'` | 队列、批次和归档记录在失效时保留先前完整文件，取消半份候选，记录名与协议不变，25 处命中归零。 |
+| U05 | `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/bridge/mac_openclaw_runner.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/bridge/migrate_content_os.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/bridge/openclaw_video_execution.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/bridge/process_openclaw_queue.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/apply_additions_merge.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/archive_project.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/ensure_project_structure.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/link_batch_to_content_project.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/plan_additions_merge.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/plan_inbox_batches.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/project_bootstrap.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/intake/select_repeat_photo_groups.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_wave2_bridge_intake_atomic.py`（新建） | 本单元命中清单 | 迁移队列结果、项目归档、批次入库与素材结构记录 | `/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && ~/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh "$unit_root" photo "$unit_root/tests/"{test_wave2_bridge_intake_atomic.py,test_mac_openclaw_runner.py,test_migrate_content_os_v2.py,test_openclaw_video_execution.py,test_openclaw_queue.py,test_queue_identity.py,test_archive_project.py,test_project_structure_v2.py,test_batch_content_link.py,test_plan_inbox_batches.py,test_media_common_io.py,test_asset_library_foundation.py,test_p2_photo_remaining.py} -q && probe=$(~/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh "$unit_root" /tmp/photo-extreme-ratchet-wave2-U05.json scripts/bridge/mac_openclaw_runner.py scripts/bridge/migrate_content_os.py scripts/bridge/openclaw_video_execution.py scripts/bridge/process_openclaw_queue.py scripts/intake/apply_additions_merge.py scripts/intake/archive_project.py scripts/intake/ensure_project_structure.py scripts/intake/link_batch_to_content_project.py scripts/intake/plan_additions_merge.py scripts/intake/plan_inbox_batches.py scripts/intake/project_bootstrap.py scripts/intake/select_repeat_photo_groups.py tests/test_wave2_bridge_intake_atomic.py) && printf "%s\n" "$probe" && /usr/bin/grep -Fxq "范围内命中 0" <<< "$probe"'` | 队列、批次和归档记录在失效时保留先前完整文件，取消半份候选，记录名与协议不变，25 处命中归零。 |
 
 - 目标层：small / medium
 
@@ -37,7 +37,7 @@
 
 ## 直接相关测试
 
-目录为 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests`。单元表的命令把以下文件展开为子工作区对应的绝对路径。
+目录为 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests`。单元表的命令把以下文件展开为子工作区对应的绝对路径。
 
 - 可写 `test_wave2_bridge_intake_atomic.py`
 - 只读 `test_mac_openclaw_runner.py`、`test_migrate_content_os_v2.py`、`test_openclaw_video_execution.py`、`test_openclaw_queue.py`、`test_queue_identity.py`、`test_archive_project.py`、`test_project_structure_v2.py`、`test_batch_content_link.py`、`test_plan_inbox_batches.py`、`test_media_common_io.py`、`test_asset_library_foundation.py`、`test_p2_photo_remaining.py`
@@ -50,13 +50,13 @@
 
 ## 依赖
 
-U02 的共享入口提交已合入本子工作区起点。按 [接口表](/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md) 选用入口，禁止复制原子写实现。
+U02 的共享入口提交已合入本子工作区起点。按 [接口表](~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md) 选用入口，禁止复制原子写实现。
 
 ## 查重记录
 
 - 新增依赖：无
 - 新增公共函数：无
-记录：/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md
+记录：~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md
 
 ## 规则卡短表
 

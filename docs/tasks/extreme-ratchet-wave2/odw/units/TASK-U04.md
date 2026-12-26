@@ -2,13 +2,13 @@
 
 ## 背景
 
-按 [03-收敛稿](/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/03-收敛稿.md) 和探针行号执行，起点 `f0209ef`。
+按 [03-收敛稿](~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/03-收敛稿.md) 和探针行号执行，起点 `f0209ef`。
 
 ## 单元
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| U04 | `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/creative/review_output_video.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/pipeline/analysis_tiering.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/pipeline/select_shots.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/pipeline/write_content_summary.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/run_analyze_project.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_wave2_analysis_atomic_writes.py`（新建） | 本单元命中清单 | 迁移评审报告、批处理分析计划及摘要，完整发布 CSV 和文本 | `/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && /Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh "$unit_root" photo "$unit_root/tests/"{test_wave2_analysis_atomic_writes.py,test_output_video_review.py,test_pipeline_manifest_roundoff.py,test_p5c2_local_review_runner.py,test_p5_local_prompts.py,test_p0_llm_and_evidence.py,test_p3_tiering_preview.py,test_select_shots_r208.py,test_shot_selection_a2.py,test_p2_photo_remaining.py} -q && probe=$(/Users/vsiyo/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh "$unit_root" /tmp/photo-extreme-ratchet-wave2-U04.json scripts/creative/review_output_video.py scripts/pipeline/analysis_tiering.py scripts/pipeline/select_shots.py scripts/pipeline/write_content_summary.py scripts/run_analyze_project.py tests/test_wave2_analysis_atomic_writes.py) && printf "%s\n" "$probe" && /usr/bin/grep -Fxq "范围内命中 0" <<< "$probe"'` | 评审 CSV 的方言和换行、分析与摘要的产物字节一致；失败不覆盖原文件，15 处命中归零。 |
+| U04 | `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/creative/review_output_video.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/pipeline/analysis_tiering.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/pipeline/select_shots.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/pipeline/write_content_summary.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/run_analyze_project.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests/test_wave2_analysis_atomic_writes.py`（新建） | 本单元命中清单 | 迁移评审报告、批处理分析计划及摘要，完整发布 CSV 和文本 | `/bin/bash -c 'unit_root=$(/usr/bin/git rev-parse --show-toplevel) && ~/.local/share/task-scratch/xr24-wave2/w2t2/bin/rtest.sh "$unit_root" photo "$unit_root/tests/"{test_wave2_analysis_atomic_writes.py,test_output_video_review.py,test_pipeline_manifest_roundoff.py,test_p5c2_local_review_runner.py,test_p5_local_prompts.py,test_p0_llm_and_evidence.py,test_p3_tiering_preview.py,test_select_shots_r208.py,test_shot_selection_a2.py,test_p2_photo_remaining.py} -q && probe=$(~/.local/share/task-scratch/xr24-wave2/w2t2/bin/rprobe.sh "$unit_root" /tmp/photo-extreme-ratchet-wave2-U04.json scripts/creative/review_output_video.py scripts/pipeline/analysis_tiering.py scripts/pipeline/select_shots.py scripts/pipeline/write_content_summary.py scripts/run_analyze_project.py tests/test_wave2_analysis_atomic_writes.py) && printf "%s\n" "$probe" && /usr/bin/grep -Fxq "范围内命中 0" <<< "$probe"'` | 评审 CSV 的方言和换行、分析与摘要的产物字节一致；失败不覆盖原文件，15 处命中归零。 |
 
 - 目标层：small / medium
 
@@ -30,7 +30,7 @@
 
 ## 直接相关测试
 
-目录为 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests`。单元表的命令把以下文件展开为子工作区对应的绝对路径。
+目录为 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/tests`。单元表的命令把以下文件展开为子工作区对应的绝对路径。
 
 - 可写 `test_wave2_analysis_atomic_writes.py`
 - 只读 `test_output_video_review.py`、`test_pipeline_manifest_roundoff.py`、`test_p5c2_local_review_runner.py`、`test_p5_local_prompts.py`、`test_p0_llm_and_evidence.py`、`test_p3_tiering_preview.py`、`test_select_shots_r208.py`、`test_shot_selection_a2.py`、`test_p2_photo_remaining.py`
@@ -43,13 +43,13 @@
 
 ## 依赖
 
-U02 的共享入口提交已合入本子工作区起点。按 [接口表](/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md) 选用入口，禁止复制原子写实现。
+U02 的共享入口提交已合入本子工作区起点。按 [接口表](~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md) 选用入口，禁止复制原子写实现。
 
 ## 查重记录
 
 - 新增依赖：无
 - 新增公共函数：无
-记录：/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md
+记录：~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-wave2/odw/units/接口表.md
 
 ## 规则卡短表
 

@@ -768,9 +768,9 @@ export function openClipView(options = {}) {
         <span class="ty-note">${esc(meta)}</span>
       </button></li>`;
     }).join('');
-    const segHint = hasFooterAction() ? '点哪段放哪段，加进作品也用这一段' : '点哪段放哪段';
+    const segHint = options.segHint ?? (hasFooterAction() ? '点哪段放哪段，加进作品也用这一段' : '点哪段放哪段');
     shz.innerHTML = `<header><h3 class="ty-card-title">${currentSegs.length} 段镜头</h3>
-      <p class="ty-note">${segHint}</p></header>
+      <p class="ty-note">${esc(segHint)}</p></header>
       <div class="tlr"><span class="ty-note">0:00</span><div class="tlb" aria-hidden="true">${timeline}</div>
       <span class="ty-note">${esc(clock(totalMs))}</span></div>
       <ul class="shc">${cards}</ul>`;

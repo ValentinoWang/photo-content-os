@@ -1033,6 +1033,8 @@ try {
 
     // 等你点头 at 1594px: 3 rows spread out, 72x72 rounded(12) thumbs, no vertical dividers,
     // buttons sit right next to text with body ink color.
+    const asksRadius = await page.locator('[data-design-id="home-asks"]').evaluate(el => getComputedStyle(el).borderTopLeftRadius);
+    assert.equal(asksRadius, '16px', `home-asks card radius expected 16px got ${asksRadius}`);
     const items = page.locator('[data-design-id="home-asks"] .nods > li');
     assert.equal(await items.count(), 3);
     assert.equal(await page.locator('[data-design-id="home-asks"] > header small').textContent(), '3 件');

@@ -40,7 +40,7 @@ const PLAN_CSS = `
 .sf-root button.pl-seg img.pl-thumb{width:100%;height:100%;object-fit:cover;display:block}
 .sf-root button.pl-seg:not([aria-pressed=true]) img.pl-thumb{opacity:.62}
 .sf-root button.pl-seg[aria-pressed=true]{outline:2px solid var(--hi);outline-offset:1px;z-index:1}
-.sf-root .pl-num{position:absolute;left:6px;top:6px;display:grid;place-items:center;width:20px;height:20px;border-radius:6px;background:color-mix(in srgb,var(--media-bg) 72%,transparent);color:var(--on-ac);z-index:1}
+.sf-root .pl-num{position:absolute;left:6px;top:6px;display:grid;place-items:center;width:20px;height:20px;border-radius:6px;background:var(--media-scrim);color:var(--on-ac);z-index:1}
 .sf-root button.pl-seg.pl-lack{display:grid;place-items:center;color:var(--warn-line);background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--warn-line) 26%,transparent) 0 6px,transparent 6px 13px)}
 .sf-root button.pl-seg.pl-lack .pl-ic{width:18px;height:18px;color:var(--warn-line)}
 .sf-root .pl-thumb-bad{display:grid;place-items:center;width:100%;height:100%;padding:0 4px 0 28px;background:color-mix(in srgb,var(--media-bg) 76%,var(--media-ink));color:var(--media-muted);text-align:center;line-height:1.2}

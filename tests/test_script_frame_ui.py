@@ -852,13 +852,15 @@ try {
       .map(b => ({text: b.textContent.trim(), h: Math.round(b.getBoundingClientRect().height), touchH: Math.round(touchHeight(b))}));
     const segBtn = host.querySelector('.hd .seg3 button');
     const tryBtn = host.querySelector('.tries .btn.sm');
-    const twinMobH = Math.round(host.querySelector('.utabs > .twin').getBoundingClientRect().height);
+    const twinMobExactH = host.querySelector('.utabs > .twin').getBoundingClientRect().height;
+    const twinMobH = Math.round(twinMobExactH);
     const mobBtnGeometry = {
       segVisualH: Math.round(segBtn.getBoundingClientRect().height),
       segTouchH: Math.round(touchHeight(segBtn)),
       tryVisualH: Math.round(tryBtn.getBoundingClientRect().height),
       tryTouchH: Math.round(touchHeight(tryBtn)),
       twinMobH,
+      twinMobExactH,
     };
     // Verify stepbar todo/cur/done circle number colors, visibility, and non-occlusion
     s = structuredClone(fx.scriptPage);
@@ -906,6 +908,7 @@ try {
   assert.equal(mobCheck.mobBtnGeometry.tryVisualH, 32, `mobile sm btn visual height must be 32px: ${JSON.stringify(mobCheck.mobBtnGeometry)}`);
   assert.ok(mobCheck.mobBtnGeometry.tryTouchH >= 40, `mobile sm btn touch height must be >= 40px: ${JSON.stringify(mobCheck.mobBtnGeometry)}`);
   assert.ok(mobCheck.mobBtnGeometry.twinMobH >= 50, `mobile twin height must match draft ~52px: ${JSON.stringify(mobCheck.mobBtnGeometry)}`);
+  assert.ok(Math.abs(mobCheck.mobBtnGeometry.twinMobExactH - 52.8) <= 0.2, `mobile .utabs>.twin height must be 52.8+-0.2px: ${JSON.stringify(mobCheck.mobBtnGeometry)}`);
   assert.ok(mobCheck.stepProbe.todo && mobCheck.stepProbe.todo.w > 0 && mobCheck.stepProbe.todo.h > 0 && mobCheck.stepProbe.todo.uncovered, `todo step num must be visible: ${JSON.stringify(mobCheck.stepProbe)}`);
   assert.equal(mobCheck.stepProbe.todo.color, 'rgb(95, 110, 111)', `todo step num must be --ink-3: ${JSON.stringify(mobCheck.stepProbe)}`);
   assert.ok(mobCheck.stepProbe.cur && mobCheck.stepProbe.cur.w > 0 && mobCheck.stepProbe.cur.h > 0 && mobCheck.stepProbe.cur.uncovered, `cur step num must be visible: ${JSON.stringify(mobCheck.stepProbe)}`);

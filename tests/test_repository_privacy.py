@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/check_repository_safety.py'
+REGISTER_SCRIPT = ROOT / 'scripts/tooling/register_public_media.py'
 MEDIA_POLICY = 'scripts/repository-safety-media-allowlist.json'
 PATH_BASELINE = 'scripts/repository-safety-path-baseline.json'
 
@@ -52,6 +53,10 @@ class RepositoryPrivacyTest(unittest.TestCase):
 
     def check(self, *args):
         return subprocess.run([sys.executable, str(SCRIPT), '--root', str(self.root), *args],
+                              text=True, capture_output=True)
+
+    def register(self, *args):
+        return subprocess.run([sys.executable, str(REGISTER_SCRIPT), '--root', str(self.root), *args],
                               text=True, capture_output=True)
 
     def assert_rejected(self, path, *args):
@@ -176,6 +181,40 @@ class RepositoryPrivacyTest(unittest.TestCase):
         self.git('add', '--all')
         result = self.check()
         self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_register_command_allows_image_and_replacement_fails(self):
+        path = 'tests/fixtures/registered.png'
+        self.write(path, b'synthetic registered image')
+        self.git('add', path)
+        reg = self.register('--reason', '测试合成小图，无人像、无私人素材', path)
+        self.assertEqual(0, reg.returncode, reg.stderr)
+        self.git('add', MEDIA_POLICY)
+        result = self.check()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.write(path, b'replaced image content')
+        self.assert_rejected(path)
+
+    def test_register_command_rejects_bad_arguments_without_modifying_allowlist(self):
+        path = 'tests/fixtures/ok.png'
+        self.write(path, b'synthetic png')
+        self.write('docs/note.txt', 'not media\n')
+        self.git('add', path, 'docs/note.txt')
+        before = (self.root / MEDIA_POLICY).read_bytes()
+        cases = [
+            ('空理由', ['--reason', '   ', path], None),
+            ('含..', ['--reason', '测试理由', '../escape.png'], '../escape.png'),
+            ('含通配符', ['--reason', '测试理由', 'tests/fixtures/*.png'], 'tests/fixtures/*.png'),
+            ('不是媒体', ['--reason', '测试理由', 'docs/note.txt'], 'docs/note.txt'),
+            ('文件不存在', ['--reason', '测试理由', 'tests/fixtures/missing.png'], 'tests/fixtures/missing.png'),
+            ('批量中有一个坏路径', ['--reason', '测试理由', path, 'tests/fixtures/missing.png'], 'tests/fixtures/missing.png'),
+        ]
+        for label, args, expected in cases:
+            with self.subTest(case=label):
+                proc = self.register(*args)
+                self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+                if expected is not None:
+                    self.assertIn(expected, proc.stderr)
+                self.assertEqual(before, (self.root / MEDIA_POLICY).read_bytes())
 
 
 if __name__ == '__main__':

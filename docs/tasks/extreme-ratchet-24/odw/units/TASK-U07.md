@@ -2,13 +2,13 @@
 
 ## 背景
 
-第 2 波。将直出镜头食谱的临时清单和索引改为原子写。范围由 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/03-收敛稿.md` 与 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-by-wave.md` 决定，跨单元约定见 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/接口表.md`。收到总控分配的子工作区后，在该子工作区仓根开始。表内绝对路径用于定位父工作区的源码，实际写入其在授权子工作区的对应文件；验证命令从当前子工作区解析绝对路径。
+第 2 波。将直出镜头食谱的临时清单和索引改为原子写。范围由 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/03-收敛稿.md` 与 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-by-wave.md` 决定，跨单元约定见 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/接口表.md`。收到总控分配的子工作区后，在该子工作区仓根开始。表内绝对路径用于定位父工作区的源码，实际写入其在授权子工作区的对应文件；验证命令从当前子工作区解析绝对路径。
 
 ## 单元
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| U07 | `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/direct_video/recipe_library.py` | REL-23×4；recipe_library.py 197,283,285,538 | 替换局部临时 manifest、CLIPS_MANIFEST 和两处 index.json，按既有 CLI 直跑及 scripts 包导入方式使用公共写入入口。保留输出编码/换行和生成顺序。 | `/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd "$unit_root" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '"'"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'"'"' -m pytest "$unit_root/tests/test_pho_r05_recipe_library.py" "$unit_root/tests/test_media_common_io.py" -q'` | 4 个写点全部启用原子落盘且与原 JSON 字节一致。选定现有合成食谱测试，避免全量预览渲染；核对临时目录和正式索引的调用参数。 |
+| U07 | `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/direct_video/recipe_library.py` | REL-23×4；recipe_library.py 197,283,285,538 | 替换局部临时 manifest、CLIPS_MANIFEST 和两处 index.json，按既有 CLI 直跑及 scripts 包导入方式使用公共写入入口。保留输出编码/换行和生成顺序。 | `/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd "$unit_root" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '"'"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'"'"' -m pytest "$unit_root/tests/test_pho_r05_recipe_library.py" "$unit_root/tests/test_media_common_io.py" -q'` | 4 个写点全部启用原子落盘且与原 JSON 字节一致。选定现有合成食谱测试，避免全量预览渲染；核对临时目录和正式索引的调用参数。 |
 
 - 目标层：small / medium
 

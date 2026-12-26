@@ -2,13 +2,13 @@
 
 ## 背景
 
-第 2 波。将素材迁移与剪映历史迁移的六处收据改为原子写。范围由 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/03-收敛稿.md` 与 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-by-wave.md` 决定，跨单元约定见 `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/接口表.md`。收到总控分配的子工作区后，在该子工作区仓根开始。表内绝对路径用于定位父工作区的源码，实际写入其在授权子工作区的对应文件；验证命令从当前子工作区解析绝对路径。
+第 2 波。将素材迁移与剪映历史迁移的六处收据改为原子写。范围由 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/03-收敛稿.md` 与 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/probe-findings-by-wave.md` 决定，跨单元约定见 `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/docs/tasks/extreme-ratchet-24/odw/units/接口表.md`。收到总控分配的子工作区后，在该子工作区仓根开始。表内绝对路径用于定位父工作区的源码，实际写入其在授权子工作区的对应文件；验证命令从当前子工作区解析绝对路径。
 
 ## 单元
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| U08 | `/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/media_ops/migrate_media_layout.py`、`/Users/vsiyo/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/legacy_jianying/rewrite_media_references.py` | REL-23×6；migrate_media_layout.py 54,79–80；rewrite_media_references.py 166,184,191 | 复用现有公共原子写入，仅换原始报告和备份清单的写点。保留 completed-moves.jsonl 追加、原 manifest 字节格式、原有写前备份/校验顺序、旧脚本入口和错误行为。 | `/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd "$unit_root" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '"'"'/Users/vsiyo/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'"'"' -m pytest "$unit_root/tests/test_media_layout_migration.py" "$unit_root/tests/test_media_migration_rollback.py" "$unit_root/tests/test_media_common_io.py" -q'` | 6 个写点全部迁移，合成目录的 dry-run、迁移与回滚对照通过。真实剪映草稿、真实源素材与已存证据从头到尾不进入验证。 |
+| U08 | `~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/media_ops/migrate_media_layout.py`、`~/.local/share/task-worktrees/production-desk-photo-extreme-ratchet-24/scripts/legacy_jianying/rewrite_media_references.py` | REL-23×6；migrate_media_layout.py 54,79–80；rewrite_media_references.py 166,184,191 | 复用现有公共原子写入，仅换原始报告和备份清单的写点。保留 completed-moves.jsonl 追加、原 manifest 字节格式、原有写前备份/校验顺序、旧脚本入口和错误行为。 | `/bin/bash -c 'unit_root=$(git rev-parse --show-toplevel) && cd "$unit_root" && PYTHONDONTWRITEBYTECODE=1 HARNESS_TEST_LOCAL_REASON=photo-extreme-ratchet-24 /usr/bin/nice -n 10 '"'"'~/Desktop/创业项目/内容创作/production-desk/.venv/bin/python3'"'"' -m pytest "$unit_root/tests/test_media_layout_migration.py" "$unit_root/tests/test_media_migration_rollback.py" "$unit_root/tests/test_media_common_io.py" -q'` | 6 个写点全部迁移，合成目录的 dry-run、迁移与回滚对照通过。真实剪映草稿、真实源素材与已存证据从头到尾不进入验证。 |
 
 - 目标层：small / medium
 

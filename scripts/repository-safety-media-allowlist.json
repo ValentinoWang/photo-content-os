@@ -96,6 +96,1242 @@
     "agents-results/2026-11-26/Pho_R22-installed-concat-return/acceptance/shots/H-01-1.png": {
       "reason": "验收卡的合成试跑文字截图，只有测试结论与统计数字，无私人素材和真实界面数据",
       "sha256": "5215a7a8207551e8ffb858a1feb048be2d85b6b00f1137a0d2f1703e9d9bc8d0"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-0053d84c-c358-4a52-9baa-8d3381e2ca1e-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "cc7acbce0635b306fd0905ac5b00de16b5576944f5247a021825da04460d046c"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-0dbe4710-8f5a-4cd2-9f05-530371fa899d-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "101b26cbb5fe3ab08e2169f7466f46385da7a30be6ca1ed3bec5d40546349ec6"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-12cf27b7-0c82-4ccc-8a9a-7eaed902ca19-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "88b30324eddddbdacf48b7dbbd8827de40d0fe6f819392f57fa482ee06ee76ec"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-13ba3942-fd15-40ee-9638-03d1376514db-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "3c70926beaa366b877aaba0ac0886569f1727f49d225b6e37ac501c8b8256340"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-1e48dea5-903d-48f6-b10e-99a70f1c183d-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "e24c33cdadaceb9bb1c26122af60998ac72803766bc2e76a7e5d0fdf62207d4d"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-1f1a40cc-f473-46f7-badb-953b2fb140c2-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "d26468db62d5b19238a228b4e705961bcaa7b1f44ebe5b93494ec1de7fe3eee3"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-23671bf9-0ae8-49d4-be77-62949eaef616-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "82605932604d49f6055cb0bf819e8e199521e35e9fcfb95c0c89adb61920ea77"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-2d4e10c0-c178-4f7c-a365-e51b5e30b455-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "cea4382cf34fc229a1db662f5af22a87db113f6188739c52de5bdf9e5b320bdc"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-2fd3fc6b-eec2-4bfb-9a49-6eb04acc5fae-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "f3bb2fa79173bf29ddc1767bc9f14774fc16a3e6c62aa8404046515721b8d18c"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-36220499-8ac9-4a39-afb9-35bfba462abb-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "b2d7defa15e1c91fbdf5186a6bdea6751a62ec30465e611496bd7fc7d5fa6f41"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-3ac3bd45-8732-4ce3-8331-ca6e96e2aed2-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "7d87abd4eab9e36bb224ef27582ec41d76f7c6898727efb415b930171f3e7c3d"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-3ac3bd45-8732-4ce3-8331-ca6e96e2aed2-clip-3.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "a79e881d2d2a437f0fca34a26f7883cf6994c0abd82644f1eb30d1982bf989d7"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-4a137574-5ea8-4e6f-82bd-11ef77c03c55-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "125a8651356269c41b384c8e638c4d387d91e898c7497baef94e10e1f80e6947"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-4fdfd64a-8fb2-43ee-96f6-7755f8b7b11e-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "090d61cf4aea4a07f2a7454462158b4cf43f2eccf401b0eeee4cc84ab59d4e3b"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-5d05235e-aa1b-4c06-ad97-3ea6c41962a2-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "3c1b84802069e7931edc4bd7fba5a8d1aa4ef2a89c0237d54335ca4ff7deeb18"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-5ec91ccc-4243-445b-8bf3-d7d85e65a309-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "cf9a1b65672b7c2a590598c5218db41aedb535a7f206c072ea80bb7265551b52"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-6100365a-945f-43b4-b476-7e8d30e2db32-clip-3.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "7f7739d0af1508d2050ce19f092e476d5d66506f6e7794d46a99bfb71dcac25c"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-68d80741-c336-41ca-848e-7e6103e021e6-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "b27afce39b2b35eed435d3bd13508821c4db9d886e67cbac9c9839a995d7fc3f"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-6b037a5c-ee23-47ce-b312-ba285d5e7ef4-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "e22eefb712930649a6a4d6a1d1befce9db92c291677aa41351ff06f5cbe61598"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-734ef479-a7b7-458a-b488-ad0f6a0498b4-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "178584a393d323d35051fc76df4c44b68aab9e0cdfbed3da275f98392466a03d"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-7f4c8c30-d91d-4e75-b930-057ff030376b-clip-3.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "9aaa94d1d6d47a94a352a774e6509c8d3d99c3053ce90cbbc22499a51dd33ef3"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-82aab926-a9a1-4f08-835f-4e9089877ef9-clip-3.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "874ac663ffd782772a14efe3a2fbdb54ede1c8366275b294451bd6f4240374a6"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-887d2d40-3cf1-4a2c-8e38-c5162a0d1598-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "8903f94c3b8af8f7d17aa4ce9c92de53638aaf19f3dd36b6b5d8846935c045c1"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-9b6b2260-e3cc-4db4-9e0d-cc9a35057ac5-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "96caf1fa00a3f99e9a10553d0a5dede7012831115150eb6c3b733586cc538e0b"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-9b6b2260-e3cc-4db4-9e0d-cc9a35057ac5-clip-3.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "77493e044353982ef7d29178300f30efcc0c651ed08706de73900e2e596fbe8c"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-9e426bb2-2a58-41bb-9619-5f700d5228ed-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "f223b2f9bd016a153c95246f78e31364f0e78415dc4c1ae3c32629337c00ca28"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-9e5e7ea7-05f9-4ad0-9007-692af38ccc55-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "a08d985f15b37b7f51f480582b64d7ca81533e2b657abff9cc67100f948128e1"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-9fc27ae8-90f1-4745-af4f-00f390c206a2-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "1c17f4fcb4f7eb46b9b682959e97ada77a17d02660bdf9460661dddf6248917b"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-a36b6646-29bc-4602-8e0b-2139b21f3bf5-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "16b735f93f47fb161ef8e842195c30d8392d41b4bc0ad2db8913efacff571f2a"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-a4339fcf-8c17-4b3b-9d19-4735444bc160-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "098e21ced58881f5211eb39ec9a3483a21d907ad008de5ba0f96e2005ada6727"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-a6f31f7b-f6af-44be-8bf4-881e70057f63-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "b6fc29a9e7a96d53a5ccf11b3b2c9c248d97a2175284536c15600edb2440dde4"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-b31d078a-4e5e-461e-8b43-3101ee0a2f93-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "07d6f11893f19b6c37cb29fc142de82e5e4ab7180acf0a93394807c7e442d173"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-b9484abe-d87d-4dec-b823-98e9a748c9d4-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "2d3bc9cdf66ba0988a4758c7c275dfadb1b6beb6123cdbd2d25fa790aacb4765"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-be0354b4-c4d9-4c81-bb67-ac16dc065184-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "6c9a3d170b33cefd28efd75a5e0c4ea4222f71d9b94974e81c419d7f48d7f747"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-c3a91b2d-1618-4d3c-9446-4f316797dcd9-clip-3.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "4cc67b33c8b04aa8269b692acb851dd3cc49f418c825993f6fc430af37971818"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-c8db7c7c-819c-486f-b807-a56864837620-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "68c4a0fdca4484176db2c90981c7ca928d55d6d8cd9518f32f61df3ef3632eab"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-cbe77bbc-94d8-4035-9507-103deaa025bc-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "7c74d246369345443f326e223f2bb77aa5f1e3a7fb0c4416b70a7c9e245f0692"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-ce3d2f77-5000-4546-bf66-cc6dd6be573a-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "d7f554e0f94bfc0414299b1d64ddc4264f906f0fa331c2cd9142c5ae3cc70203"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-d75c22e1-3c2c-4df8-aece-d4f7a37d8ff0-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "25e42d95c9cce0b286c3e83dc1360ba70e3452041e7da82b3a650bfad6c19fe9"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-d887324f-64c4-4394-a9f7-1504dbfed419-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "bb4e6d429c47d6a4848104b5cacc315d7b08b91bade15cdf0622c1389a467a19"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-de5c331a-48e6-4bdb-98da-597d76fa3d77-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "a737bdb362aaddaae2a8a733785711042486f4c9a6e11713e68df42c84b1fec2"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-de5c331a-48e6-4bdb-98da-597d76fa3d77-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "3af18650fa0ce116a460b354feecb10302dac72dc550a666959bfbdc97711c2a"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-e3ad4095-8f2e-4c03-b834-d2525b73e257-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "0d9dd7449478df28613698af0d49737d4867712c8e846db80e122fc8db872f98"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-e3fe6179-acf0-4e3f-a8fe-27efd50a6d1d-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "d73060c1c67e0f2d2ec365312afce20eef4c7dae520b80fede2d85a8988ea4ac"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-e8b823ee-4201-4eda-a07b-e615407eb80e-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "1f576fbb116da44b5eb6a333639a87f08242faa863840f42a66bc2dad8f5cc86"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-f1c07057-890b-4fdf-af1c-52d7cb621b65-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "2860a108acc9b5a3f9fd5fcd5310086649ca5be9da36076c69723c5bf8204d03"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-f6f244d1-c549-4081-8a5d-f0e1e3660044-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "6b17489a8e6f6cd3c4398a912e3a2afd35dd0d0bbf480064a848ab5e0d857b33"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-fe6852d3-cd2e-43f1-924e-c130b1935937-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "59307af1104e749f823f5507126881acf2620df1d75c6a7e6e54f5ac31ed43cd"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-fe6852d3-cd2e-43f1-924e-c130b1935937-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "4e8f8ddea0356b70e22652ec4b71e67375c60d495e7a48b52c7177f2144d4671"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-feeeda96-c525-4c1c-889b-98774759ecfc-clip-1.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "018ecebef1afc864ebf435170b2961b33f5ef9974d4463825f3847bfc4b7f7d9"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/om-feeeda96-c525-4c1c-889b-98774759ecfc-clip-2.render.jpg": {
+      "reason": "OpenMotion 镜头配方的样张封面：来自开源仓库 https://github.com/nexu-io/openmotion（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION-openmotion.md），仅公开动效示例，无人像、无私人素材",
+      "sha256": "853317f2663e0425d26c29d1e091c625452b69e8c511bfdf0dea74893b956b3e"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/assemble-then-type-flyin.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "cdbede42c1e7080500790437995a06817c649e9ccd032837e55ab53dc437c25a"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/aurora-bloom-bg-flip.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "cbb4f910469d6232c2ddbc1a9d63ed9f4f472158eab99d0bf5f6a28c8d2e5829"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/autolayout-gap-dial.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "8e375cd369ba12ec8204002bf37348f5009bfc09ed0c59df5ac07aa97d76b2c9"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/avatar-bracket-carousel.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "558ffba544bbc657a49b62b83badf37d26fb492fe43a319e16d8b2974122c226"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/basic-3d-scene.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "37803d7cab0a1f346ffc670903fa7b8d94bbd7458189376162898b83c6147bca"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/beat-cut-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "b5f1effd395696a8548cff1d016f785faf930ae2f214736a74cbba982e51a48b"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/beat-step-list-theme-cycle.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "6f829b8c08f1480f08876dc82abe0e0367a7eef8b525970a1562dc3c533a440f"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/before-after-slider-scrub.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "b8ccd680e77b51734485116882f05b7e871ed76a862d065bca94eb663255701e"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/bezier-source-converge-merge.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "9bee351c9adf98b0e3b9bfb9176e2fc38f645ef771bbced11aea0fef21ef79e9"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/blur-slide.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "680a2446f2a2d10e9027049504e7ad259bbff8f2699869f672d600c9245ac7fd"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/bottom-push-stack-wipe.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "91014a63af2e392a9ba9d6f78f646eaf4f166b6303265912cb580088da2b7799"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/brace-expand.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "7d18ef36a7dcd6363ad507d0919c8c035e3cd2202204358efe50c85c01afb1b3"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/brand-frame-snap.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "23ad466f2f866d01f25b865ef3f79a8cc2903256c813a790bca9dee2327166fe"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/canvas-materialize-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "79da33cdc2f42d6d75887803707712a6f7d32b4779d240bc166669607efc3fd5"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/card-flip-reveal.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "08cd4c46f1c57073c37e3ed68bbe73adcae27f766a968ae6936eb265cff2cfe3"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/card-flock-tumble.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "a1675af03d0fa797bcfc15faf066ca52836b29e1a3183559b72ce907dd0dec84"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/card-stack.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "902c151f544eff1ebe5887bb6c361731754743e75e164ceb1439845e8bf065e7"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/carousel-3d.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "bd4f4cdcd4593755e5dbf910af6eded63be3351ad6481d0439e9a58cd1ab8e76"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/chart-live-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "36bede5742f278aabfd416cf5833789c9c99475b86ed9effbf8417971195672a"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/chip-grid-single-select-blackout.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "1ee8d2879aebfa6b8c5d9978d8cff5ddf76a1cf61d0d8a85d4a12363479592f2"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/circle-match-iris.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "28317fc3fae00f75d5a59d6b7c03fd970b92d9b453371900a896a962252506f7"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/cloner-depth-echo.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "4fa0ba4680a4fa94e149f32219bb003ef60aaee19bd31cd66218d2aef19e4cf0"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/collab-cursor-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "3ae5a2531e8ec4d0d4083f71f4b4addbc1f839cb03ce4d651a414ea30290c80c"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/countdown-arc-scatter.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "c85732091436eafdc771e398cf522d35d241398d1a48f45db8acd4b984a1553f"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/crane-rise-reveal.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "23d6b0b851c8604d25e7600227ab8fb74904ccbf4d56ccc53ec2afd29d9281eb"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/crash-zoom-punch.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "579b307d579c8280b879a64750717070fcf580308fab268fe8de68b8abdd8d4d"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/cursor-flyover.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "762a21ac6842aaf1e998e44e0092041efd3dc13432a1b10ca271b578978e541b"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/dataviz-landscape-open.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "a882fcb502255ed686f196ebf5e0357580b90537dd7cc5c9b73a0a2f5ed1b170"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/deck-deal-flyin.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "12dd49c0f9a07988db2c1cf9bee59716948e9dd4a9f2483a27304b73bb8abd90"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/depth-layer-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "7b3f1c73d2f73c058e4914c122528a624c759e99a3c16242c7f5d39fb2d7d60b"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/doc-park-left-pill-deal.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "327fcb98f030a96c9badf24633177e48c5677c3b807c2b8fdfb48bb8f55bbc69"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/draw-svg-trace.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "1569fcd6715a857cb5f4abf204f094b861d73900c51485071e5c8c2ff55e45be"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/element-body-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "5b7353270bc39eb30f3d8e10d7b4e504dec016facf0762533e5dfbff59726d69"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/flying-words.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "f6bd6c5531aa1ceee30c018042cd2f566d4b51f687fdce832b5cb70cb7da520f"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/fracture.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "159c45f7006c70358e7b4fda1fff6a355dad9ee485c529bb3bb065f27e7a56df"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/fui-hud-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "b247d418369b1617cd446c78d33fb3e7ee72f526744075c1b881c87d29d74b0f"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/gauge-readout-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "b895f883eae80024d2080e62bed6e64c62c998eab3e379fb191cae14fcb79060"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/glass-pill-dictation-typing.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "0b37ea7ae2dd370ee8ab77dc18999f69f1cafe1f406d9a2cfac2b72830a64283"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/glitch-cycle.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "0540ca350647c96653f1aa8a84464460d9745148a8b670abf3a3147f74380f81"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/glow-flyline-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "5f725705009a8b407faaeae509a5ad0511e732b3548025b712d8a8e2ff841685"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/gradient-transition.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "00fef43fe6c1a67d3cd809e6bfa9e245acc88838e24c43a6501c9ea8f1d96dda"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/gradient-word-sweep.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "bdf6c9fe34216b8c24297feb2de0d8d654d0c080a456d0a1e77d7d1ad4a591b1"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/grain-dissolve.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "ed2a64229931063b491f91e081028dc2ac31a874e8294bd5c98757be0cead534"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/graze-face-tour.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "612d9d570b00ca50419d2c50f26d1fdc87d8eebd21d819f061bedc71aed792f7"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/hashtag-to-pill-materialize.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "86cedce9ebae29e1823fce75c917ef2830a7d3f119f813fb72db09df23ca0a1f"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/icon-field-colorize.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "8d9e4520c20ff21dc37c5fb4960c4e680e9007784d6689846d2b84cf2387c011"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/icon-performance-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "4d8d448e93863cd4d7d52650f1b38191d901f65c4aec72b1936b9e685428fddc"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/impact-feedback.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "7d681b7ba9a13cb9fb36d8eccefbb4883f8bdbdca1d059fa217761de57f9412c"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/integration-hub-map.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "d5e63d2fd5d6391bfac403e9b415efcede8808c9fd578818f940ea5268418cc2"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/lead-word-zoom-assemble.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "fc97acb8ce24544646e31e1b604ba5c018ee6ab266f0546127061a8902a9224b"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/letterspace-materialize.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "4eef713f97aa3b7b24b3b947ba01ca247e00a568b0b90cf41477e1cfbeda76b8"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/light-play-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "abea7478ed3e02971717e1c959a930d44bf78b2db08c1355589d70c1173e5edf"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/line-carry-transition.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "355f83f2f74b6bb9a9d79404744691b650c72c420b83fbe7b77143c4b813db9a"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/list-reveal.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "c4e3dcbfe884404aaa1ed0d21e4655124aebf76d291c9d316505f0629c39ea55"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/list-stack-press.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "04ea029c4393dde95bdd46ad1d5b740c97250a5e69977ba6813a616e06932ea1"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/logo-shrink-wordmark-lockup.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "be9c54403f835d154cb44e873df41d20a21908019e85629cb390608c6e7e5ffd"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/magician-card-flourish.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "65505fb4c28b19d23f75dad78b9284a8f00e345f5299224c767630e6c1fcf8d1"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/marker-underline-title.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "7773e677a490dae03c3ad6f1d6989f41cf4ec910117aa3049fc80c5fb1a4c227"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/mosaic-reframe.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "42c9100f8af831e5eca2c8880119710593305f4f873645a9c780f85c0fca9b38"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/neon-frame-forerun.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "e1d5d47312488b71a1b5fe0f3bb9918faf07b45eda3648f106b2b1e98cb702a6"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/neon-frame-orbit-drop.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "d2755f0b34e4f6c618345208683f3f4aae78d427aa9bcf3633a64e7d6d1b3efa"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/neon-triple-marquee.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "f3a6a4976e3b07b23479f7bcaa7a1aa8b701c6a80af8d285ad0717ed565dacf0"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/orbit-ring-title-open.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "e070438eddfbdcbbc0d4ed93e8c9a6e6982fe82c06724ce6cab437cc614ab66a"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/outline-word-fill.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "ae02b302b24f56ee1ce401ab6a191a20b443bea551d9631060c68e73e0871a4a"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/outro-group-photo-launch.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "f4accf0c8067e3bc777527513a9c50aa90bf0816db1db07e17d93602958c0b56"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/overhead-camera-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "4cea59661af02bd96923fd6114873019a8007d21eb1603ab2ce96a6c9c8c3db8"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/page-turn-transitions.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "290ba34e9e9a35fa3424e7f9f0543cfa3b0168f0056f7817877d5c70e7f1b577"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/page-waterfall-wall.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "d02cb76b4df9020d28a5d4137350f76d1b029d51bf5636b3beb517bc33c17cae"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/panel-grid-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "012a31c8c84f08fc7e12a0388128b4a93bc6e61f35b072f1359351b58b76ba2e"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/paper-title-card.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "bfef5c64a1d23b1f5e8b077272aac120b5ad3b898a7f727d22a31393b2044768"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/picker-carousel-feature-cycle.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "39e2d916633615e19f64b6512b20ecdbf16c52a44a95c35f53bebaf5e791967b"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/pill-chip-slot-cycle-handled.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "69f62cbe954a620f98737c4709326a143667b61f99c86031989bdb45e76c67b6"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/pill-slot-cycle.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "e3bc7a51b91ea35b9fa7869026e8427a7b9dfe7f7fd7f341a4f1192acf1b947f"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/print-texture-transitions.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "1f965640c4e074fbf508872d6064314a94863dc872a63b3add3c466b41621fa2"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/product-card-progressive-assemble.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "b526d2de84f30f3dcdb1865ef05fe9a69f09bbedb667ebf87df5ef90ad00f04f"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/quad-split-parallel-scenes.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "9866f2d533f6da15f272e098f828367f2a3acfb637c53b2e2bd70e260075967f"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/radial-ripple-phone-chips.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "453ded9842cdd4a565563c56751c30620319ca668edca3dad425d32d593109df"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/radial-wave.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "a1fd324b8cab50a3b154ffb9ab4cbadb8b22786f30b3d95c067823825c3c3cdc"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/research-card-stack-scroll.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "c41f6790a84427a4d2ddee6468d506d2e89077bf8a7b544446ddf855214534cc"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/rhythm-interrupt-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "97765653a8bc93d2e4ba160d5b3733c2a817e600432a3de1dedc2c9ae8373928"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/riso-print-hits.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "c17224774fb4912e71bd1dd3b9a5568dda4a42a613458fe898ec5e5505e6ea1c"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/row-embed.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "a9774cc2a99af484e8de50ec568d1b150dd79749d534fa7cdd0443240da929ac"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/sakuga-timing-shift.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "e75031cbcd96cba8915edb697fd73683c849d8f45f40ad5cd8ed6920a59c8fe5"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/scan-bracket-sweep.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "018edd2f443f9db25f154d41dc186628b54f8e2bc404173ad548bd7c7177f9df"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/scanline-annotate-focus.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "9fcd445e2faa49527344f4e1946dee833058bfec8dcb873d89f80e75ef55c66b"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/scanline-assemble-flyin.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "a2ffde1c6769c75b4a215217b136ced70339876a6d51f8a9a3ea6c4cf9281659"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/scroll-brake-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "a0ea290f76ebd2c647a8d27066c1119fb5df8cef226a243d65956cabc1ceaac7"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/segmented-thumb-hero.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "33ef2a61d8cc36b5a27efe44fc725a17bb7168725358e14584d241d9ddfc64bf"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/shot-transitions.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "9174ac6dcae82209e92e7350797a934e008f4f3b54f0960af2033c1b72fbe9b1"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/slam-entrance-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "3d32d069b99fa9bb93cd92fafbb09877893225541fe06466997c2555a907a4d4"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/space-camera-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "c6ecdb61e36cac3d98a334df838073506fbff3b57a248c9ab47a8232dc3977bd"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/speed-ramp-freeze.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "dd421360566cc99c12ea5c49c1814c9935a96dcd32d6fefb5f5bc98dae2e2d2c"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/spotlight-hero-card.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "638961037ae0ca1ca090b0179b546209c29b0049f0eaefd63cb52468dee2ad0b"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/spotlight-sweep-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "c4fd898430f7dc86b80470058c68695e21b9a0911eafb4fad898ff3911b02cca"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/steep-tilt-glide.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "9d217d44fbc0190ec45e5e955bf33f5e7ffcdf59da94f07c11f992a91e7b5ef9"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/stroke-segment-build.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "7d2bfc71baec4a1003f86485768ba045be172eb990b8beb5d61a022f74412e5a"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/tear-streak-transitions.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "db6fe6ebec2aa905eb0d0e548cb181e4831ea78775f379e4050e2541232db23c"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/tension-camera-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "54c0500f80a5ab74d3da997ab217e5d48c0aeeb0a55a2b9b0e27927f63c1ec0f"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/terminal-3d.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "c1ccc44a21cb8ab0a1e01ec46c73a3560ee35909cb3e7e2ea8fa57ca72bede22"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/text-as-mask.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "07638e7cb0aa51f7bb4e32aad93bb0ff0e0826d6c3462321a464372c395d6bf7"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/text-column-converge.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "d4ac2b31f862e82c9ad43f138224356a414b7ed50ef7c8589e9356ae0bf7fe7c"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/theme-switch-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "a425ba83446e7addd76607fe51202e15372b45f3fe6340fbd4510cbb4c9d5776"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/timeline-travel.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "35b98463c66110392194d7cce30132395ac10b54dfa2858d015ca0403f2b28aa"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/title-demote-to-label.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "ffb39c31015b49e90ddcf21240e400a91c36a9d7605b63607f15a5e4156c6e8c"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/trailer-grammar-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "a50cc98a8c568f115da11f521c40b22581fd0f13673d6e2beaa35659d0eea61a"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/transition-hidden-cut.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "89605e2b55d92a75389350ad826161b7d7eb22b54f8b945d861cfa0f797e218a"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/transition-travel.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "a2312c49f2afbfb3b1a4a2a1da42dc150610fc3ece9106c71348fa42f36bbe00"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/type-and-filter.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "92b07b3f87db2a3ecfc21688a712791d75c1baf606a43909f5a58a12230ad8cc"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/type-assembly-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "0cbfbd91e0e1a3f5b2d0ec0d4343701d2ac7dc6d6358a8c286111b56c2c156b9"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/type-entrance-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "42c3635de9fbe2db9fa3866b4024a0298c5073dea56a39512a45f4c49e2e6e8f"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/type-rhythm-sync.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "04310d830753f1dceaf70d503387fa5ac50b28f01bf1a727784ec3ae7e547ee2"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/typewriter-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "d3e9043754093711276cf3c2839ce02118d68b7bd6bc083537f13449256a7c33"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/ui-strip-away-outro.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "10ac4fd29ce0d6dbae4082545f76ed1acf1845da6de4d2614f9a423c529da0e0"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/ui-to-brand-morph.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "d19100ec44727ab98294b84340ea6a24f06921128f8a7b9ea743b9eecfb2caee"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/value-stagger-gradient.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "c740d03c4fc52af3374cb2ca9500e391d02ea8af6e84f398a0389c92e14ff7f4"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/vertical-word-roll-blur-cycle.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "c199bcf59068bc0fe15c02e798150d879de413b354447d26e3aebec0e4886f7a"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/voice-waveform-live.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "12235b0848b4247e32b3a28b752b4ab7b510f59f45d701b6e520344e8b9a26ef"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/wall-reveal-moves.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "6a25ea3d3378d32d8453a933cd9f23818f2f00b0b9c22b8061d87720ea4fc789"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/white-flash-logo-simplify-cut.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "cc3a5f6cd3c6eb7c754daafcf367b5e1f24766e52e4b9dfa4a74657febf3ce2d"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/wipe-transitions.render.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "4ab6259e4a44191e32c7646c96fbb67ae4d45d58e97d5ed946bd5a3f07b6e7a4"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/word-relay-filmstrip.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "73ae84830c7a945f6b46c50c5bc103d04c27aa1b607c6f0ac847ed1e1f3606c2"
+    },
+    "scripts/direct_video/shot_recipes/media/posters/word-relay-geometry.jpg": {
+      "reason": "video-shotcraft 镜头配方的示例封面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "b1d5cdcbfc6e21b8018aa8b48bd712149e66c44f69c12a83db9e725a299655c7"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/agent-stream.jpg": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "8a6683ac0348347f941aaf5f396d48e70086e61ef0667626cb77e74b48d076f2"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/card1.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "91e5ff3d3a786eea1ac42f2cb3c6083fae6c3ddf214b80dfa9a7e70d250948f9"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/card10.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "615736608714f4d4162fa2bd1abd557252c933bec5d32ca0975079bdac593f63"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/card2.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "ea6f1bc6b774bbd81be54ea63d8c15a0025f47adfeeedd8529b002832ff70e49"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/card3.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "e8e7331f7b7aaf592f4db54eb28d248ba17cd12fbfa237cd3a959b13b0da92fd"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/card4-hires.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "2d31a711702e7c4a4aea939717338141dbc81c490facea9691705f003e904b26"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/card4.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "26dff0fc4e4efe529c4002ef9703b827ba9d9a00d05cbcc9136bc88d385134ad"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/card5.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "7e548f79350cbc9a8a4f53db550401bacd85b2221112d175378bf46c5090feb1"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/card6.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "c7718be0c1238cd6b66d704e76cf403d92e11182faa6a56901b221066ed4c081"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/card7.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "a0820ad18551c1503a9c4bfb75c74b65381ba428e085b288856cd418f605a233"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/card8.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "fcec883f6fb03ff2313d91f7b647af20fa59451580af387a34d0a1f5088d1b45"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/card9.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "bb508ce0058265fa7175cffe512c10e371121b4548eebdb69ba6ab2b83d6c613"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/detail-full.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "44168775d500ad1b833b56d892812784012dcd1a7393a65bb9905a867ccfc347"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/float-search.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "53839d02801f6bc2b2b6e7c801cd73ea0edb20b748d248f3ba845dfba835f222"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/float-stats.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "8a100bd4419c3711dcd2e590a0e122d6c91930670d5bfef1e8c48b979a798cdd"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/nav.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "e30335c4fd5e425503b73086546ec14ff90915f01e780a0f23e2e7d5d09cba8c"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/paper1.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "50e288d82440174bae60d8ed1c4fbc5c87d24025e06b5c4061d6bb523eb1a906"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/paper2.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "059a8b6b012ff449f935a50034171cd5298971eb90f6258156f602dcc51ed804"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/paper3.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "2f410e9871033a16caeee984a1bacc250727a86c96fde39e9fcc0981e87a2a16"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/paper4.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "5595f9d544467d220a6c9db5c1a28e430df4401976a1c261bc7633216fa326fb"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/paper5.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "50f8797cc13871808c1105b46c9cbc81e7c08c6564d22cbde5255d9589593167"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/papers-full.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "82b26e7b397806e630303c7b98d5b411c842b70b3aef6b1b318f8aa23bd761f0"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/projects-empty.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "7015d06c81c76560cb77e31e54ed730ed2882c222e933aa5a343a81dc0423e47"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/projects-full.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "65ef35b439b0d00bc35d8b2cfce837a6431288ca67575bc80df37162e3dcdd3a"
+    },
+    "scripts/direct_video/shot_recipes/demos/_legacy/_textures/wbr-full.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "81dff5de3e90ffd8759d77716c189b90d0b88290070a5e0e137ffa3b47ef4189"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/card1.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "91e5ff3d3a786eea1ac42f2cb3c6083fae6c3ddf214b80dfa9a7e70d250948f9"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/card10.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "615736608714f4d4162fa2bd1abd557252c933bec5d32ca0975079bdac593f63"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/card2.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "ea6f1bc6b774bbd81be54ea63d8c15a0025f47adfeeedd8529b002832ff70e49"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/card3.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "e8e7331f7b7aaf592f4db54eb28d248ba17cd12fbfa237cd3a959b13b0da92fd"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/card4-hires.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "2d31a711702e7c4a4aea939717338141dbc81c490facea9691705f003e904b26"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/card4.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "26dff0fc4e4efe529c4002ef9703b827ba9d9a00d05cbcc9136bc88d385134ad"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/card5.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "7e548f79350cbc9a8a4f53db550401bacd85b2221112d175378bf46c5090feb1"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/card6.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "c7718be0c1238cd6b66d704e76cf403d92e11182faa6a56901b221066ed4c081"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/card7.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "a0820ad18551c1503a9c4bfb75c74b65381ba428e085b288856cd418f605a233"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/card8.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "fcec883f6fb03ff2313d91f7b647af20fa59451580af387a34d0a1f5088d1b45"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/card9.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "bb508ce0058265fa7175cffe512c10e371121b4548eebdb69ba6ab2b83d6c613"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/detail-full.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "e724db69c405d68a57c8649c102e297969c9fecad233b0896c9c18a13eadd0a5"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/float-search.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "53839d02801f6bc2b2b6e7c801cd73ea0edb20b748d248f3ba845dfba835f222"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/float-stats.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "8a100bd4419c3711dcd2e590a0e122d6c91930670d5bfef1e8c48b979a798cdd"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/nav.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "889d860e17886d18d7dfeccebabad14da01395e84e8a0bd3447c61249a0d511f"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/paper1.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "50e288d82440174bae60d8ed1c4fbc5c87d24025e06b5c4061d6bb523eb1a906"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/paper2.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "059a8b6b012ff449f935a50034171cd5298971eb90f6258156f602dcc51ed804"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/paper3.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "2f410e9871033a16caeee984a1bacc250727a86c96fde39e9fcc0981e87a2a16"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/paper4.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "5595f9d544467d220a6c9db5c1a28e430df4401976a1c261bc7633216fa326fb"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/paper5.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "50f8797cc13871808c1105b46c9cbc81e7c08c6564d22cbde5255d9589593167"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/papers-full.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "2cc5e7d30d0644859b3f52cb385bb61582eef802a17394ede2687a4b37ed0662"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/projects-empty.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "41fcbff82eb394879a3f2483808b619d9530f05e33dbbb2bedc5d9e3ff3fe4c6"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/projects-full.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "685466cebc1f2c08076e975c72003abda096c0bd0cd7b8880baba22e227f7d3d"
+    },
+    "scripts/direct_video/shot_recipes/demos/_textures/wbr-full.png": {
+      "reason": "video-shotcraft 动画演示的示例画面与贴图：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "2c54aab8ce760e04ecf1ce5b759cf8ee70759b8f9f9e06865bd6413e66a7a8f4"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/card1.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "91e5ff3d3a786eea1ac42f2cb3c6083fae6c3ddf214b80dfa9a7e70d250948f9"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/card10.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "615736608714f4d4162fa2bd1abd557252c933bec5d32ca0975079bdac593f63"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/card2.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "ea6f1bc6b774bbd81be54ea63d8c15a0025f47adfeeedd8529b002832ff70e49"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/card3.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "f470890a3aef61bb1ae361c881380458edb33782f374aac161256d5d49c7a837"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/card4-hires.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "2d31a711702e7c4a4aea939717338141dbc81c490facea9691705f003e904b26"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/card4.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "26dff0fc4e4efe529c4002ef9703b827ba9d9a00d05cbcc9136bc88d385134ad"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/card5.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "7e548f79350cbc9a8a4f53db550401bacd85b2221112d175378bf46c5090feb1"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/card6.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "8564331618c779e4d459ecff26aad00c50cc6b2b33973eda6874493ad40b016c"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/card7.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "e4ad44f3356db77b671386eb29581bd1ad78c277ef8852fa814b6c7e9f7cdcd7"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/card8.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "fcec883f6fb03ff2313d91f7b647af20fa59451580af387a34d0a1f5088d1b45"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/card9.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "72151c3f2a580398cea7c809a967fa6c9b7aaa0c878f4cd531915cf5785a00ba"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/detail-experiments.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "f631503179c90de018c77d1fef7ef0b2c5fce2d27f51349928bd0ac38179d910"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/detail-full.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "44168775d500ad1b833b56d892812784012dcd1a7393a65bb9905a867ccfc347"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/float-filter.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "592dc0e030129698cd3eefd2ae7ba722d6116af853aa05c4e4660ad118886226"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/float-search.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "53839d02801f6bc2b2b6e7c801cd73ea0edb20b748d248f3ba845dfba835f222"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/float-section.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "7036a66956a0014545e88a39d19747b225f97cda4dd43c4c13ecefcecd433a62"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/float-stats.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "8a100bd4419c3711dcd2e590a0e122d6c91930670d5bfef1e8c48b979a798cdd"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/nav.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "1023b7ac913e4b74ffc913e57bca88c086c7722d7efc9dac36ed8dd6de5cab59"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/paper1.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "50e288d82440174bae60d8ed1c4fbc5c87d24025e06b5c4061d6bb523eb1a906"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/paper2.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "059a8b6b012ff449f935a50034171cd5298971eb90f6258156f602dcc51ed804"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/paper3.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "2f410e9871033a16caeee984a1bacc250727a86c96fde39e9fcc0981e87a2a16"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/paper4.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "5595f9d544467d220a6c9db5c1a28e430df4401976a1c261bc7633216fa326fb"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/paper5.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "50f8797cc13871808c1105b46c9cbc81e7c08c6564d22cbde5255d9589593167"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/papers-full.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "82b26e7b397806e630303c7b98d5b411c842b70b3aef6b1b318f8aa23bd761f0"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/projects-empty.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "40541655ee1b44d56e75185bb68826e237d22f37534f1489ed6579f6f09e3f33"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/projects-full.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "b62878daa071387c4fdb478103fbd7f39efb872890dbfdd9d3cbe6f0012afa93"
+    },
+    "scripts/direct_video/shot_recipes/upstream/template/public/textures/live/wbr-full.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "81dff5de3e90ffd8759d77716c189b90d0b88290070a5e0e137ffa3b47ef4189"
+    },
+    "scripts/direct_video/shot_recipes/upstream/workbench/docs/card-preview.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "303061c102921440b9575bc7a18a49993260281e36ac9aa78fbdcfa6a863d66b"
+    },
+    "scripts/direct_video/shot_recipes/upstream/workbench/docs/inspector.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "5cbf3267d827cde0f8ee057de04325dfd885ae76e16cb566010d256caca95b26"
+    },
+    "scripts/direct_video/shot_recipes/upstream/workbench/docs/library-cards.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "e3d18e27a1df3e09675d40466cc979607b1b4309b800dd4ca1374ba7c1d8fed1"
+    },
+    "scripts/direct_video/shot_recipes/upstream/workbench/docs/library-media.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "8fc65b7d7c615b19108d6d71c4680d85a93ed93ca48d5d12f47b0c794e3cab68"
+    },
+    "scripts/direct_video/shot_recipes/upstream/workbench/docs/library-sfx.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "6aa037b4f6a7bdeacff8300ad8fac4484e5c18ef17381bdfff2d292a79f4295e"
+    },
+    "scripts/direct_video/shot_recipes/upstream/workbench/docs/overview.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "7a9225c95f28dbeec436f2c454c49028954b3a2c2d13064d1d2d7bf2e72cf4aa"
+    },
+    "scripts/direct_video/shot_recipes/upstream/workbench/docs/preview.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "a57c54aa626a17f87ee3671b9d7c1461969cc851427bd0303363e55e8c110e61"
+    },
+    "scripts/direct_video/shot_recipes/upstream/workbench/docs/timeline.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "3bde5335e91bd2db6b9507cff307d20d31c4b98c90354c51d68496944b70516e"
+    },
+    "scripts/direct_video/shot_recipes/upstream/workbench/docs/topbar.png": {
+      "reason": "video-shotcraft 上游模板与工作台的示例画面：来自开源项目 Vincentwei1021/video-shotcraft（Apache-2.0，来源见 scripts/direct_video/shot_recipes/ATTRIBUTION.md 和 LICENSE-video-shotcraft.txt），画面里的人名与数字均为上游示例数据，无人像、无私人素材",
+      "sha256": "601e3427e9c23015a6a2bb94854e6231e8ef05982fffc0863f5b0efc4558c8bb"
+    },
+    "scripts/direct_video/recipe_samples/beat-cut-moves/landscape.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "ee09953d51eb9bb6476905957f0daaea4ccaa67dfdcadd223010d0696dd21b93"
+    },
+    "scripts/direct_video/recipe_samples/beat-cut-moves/portrait.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "05d896e87fca18b705296af3129d5d5c3961ad2977d7a8a224473695eea0da3f"
+    },
+    "scripts/direct_video/recipe_samples/blur-slide/landscape.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "9c176d571c6523a196f760412e73fed5c4b6877ec7d17f17a2f7b86d40eaab66"
+    },
+    "scripts/direct_video/recipe_samples/blur-slide/portrait.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "54215c48864e808d29214412ac9db022bca261c6a0671c65faf36070c5bb5adc"
+    },
+    "scripts/direct_video/recipe_samples/circle-match-iris/landscape.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "a88d29c9f06f169760d37a81368d169d9ff3c1c0064554a8daf130306bfdbdee"
+    },
+    "scripts/direct_video/recipe_samples/circle-match-iris/portrait.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "0f772d95d383bca0989200139b85e99255c9d0a9df9db625071a5204557e8835"
+    },
+    "scripts/direct_video/recipe_samples/gauge-readout-moves/landscape.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "d188dfca888691d4e85dc10bf760f772dd88b4f2a24b6c537a02451516042674"
+    },
+    "scripts/direct_video/recipe_samples/gauge-readout-moves/portrait.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "0986ede02aa2ca9e6ce6d9d74d0b6c1c09149783c1b2f63e23ea56bc258adf3b"
+    },
+    "scripts/direct_video/recipe_samples/list-reveal/landscape.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "3fefce9655cb8af495118220871d6fa2499736c5d40240c650cf7f371b08f24b"
+    },
+    "scripts/direct_video/recipe_samples/list-reveal/portrait.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "513ec3be4a1c55edd9547e6cfd3bcfe1aadc3b93eed5311301616866139964c8"
+    },
+    "scripts/direct_video/recipe_samples/marker-underline-title/landscape.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "1f7f7187695cb34b780e749adfcc7181157f3a793edc214b75c478f6f24842a4"
+    },
+    "scripts/direct_video/recipe_samples/marker-underline-title/portrait.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "8fd2db44ee50115a0623f759075ed7f7d61789daa2231a50f0f23a8c76db4929"
+    },
+    "scripts/direct_video/recipe_samples/product-card-progressive-assemble/landscape.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "5ff909426d9fb0f147b35ca8b8ae7e766b6952c64423ddeba416eafeb47de11d"
+    },
+    "scripts/direct_video/recipe_samples/product-card-progressive-assemble/portrait.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "270aac061dcab8069389543256ebc8907bb749b6d7707a87f071a31fbc9a9983"
+    },
+    "scripts/direct_video/recipe_samples/spotlight-hero-card/landscape.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "1fe038c711732691fb58a7815427ed3e0da12b6c4519d8ba29f13827ef38cb2b"
+    },
+    "scripts/direct_video/recipe_samples/spotlight-hero-card/portrait.jpg": {
+      "reason": "镜头配方样张封面帧：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "8386afb158741fb8e42fdfbef261a38dd12a25625d6cc86e5f4c3f52b5bb13a2"
+    },
+    "scripts/direct_video/recipe_samples/beat-cut-moves/landscape.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "8bebbcfc877dc3cb5a0ecb54edd920d5071ee89b99f0e922bdacb1f8cb6a9a7c"
+    },
+    "scripts/direct_video/recipe_samples/beat-cut-moves/portrait.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "0d3bb0a2e5162c7e4b4283fb710bb574e704a59837b47f20312ecc7955e39919"
+    },
+    "scripts/direct_video/recipe_samples/blur-slide/landscape.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "85e822ea0be2af3971854ae493c31538ebbc5b27635371304e9a7fa97e41c154"
+    },
+    "scripts/direct_video/recipe_samples/blur-slide/portrait.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "1b24711cf8c3dd0d6478b43601e4910a4cda16af206e1b17a061478b4b922420"
+    },
+    "scripts/direct_video/recipe_samples/circle-match-iris/landscape.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "f0cc9a1930df1f04f9328f74a36917c903d9167bf87fb32be2cd12b8cf5fcc6c"
+    },
+    "scripts/direct_video/recipe_samples/circle-match-iris/portrait.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "36cd869a059f3f2ed3adb2d8bf4c25d64da772c8f67d5efd808d46eebb0157c7"
+    },
+    "scripts/direct_video/recipe_samples/gauge-readout-moves/landscape.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "3afc34c1a91a76ad9e3e86ae54306107dfe41d66420fc9f0e01d1385993985a7"
+    },
+    "scripts/direct_video/recipe_samples/gauge-readout-moves/portrait.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "91bdd393f4ab4b47bbf19565e00520b60d4d5635044b5eed15f16e240d0147d3"
+    },
+    "scripts/direct_video/recipe_samples/list-reveal/landscape.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "ec31650baea8490b3c9f2254518170836fc53cec7f325635428ea3e7fbd53e7f"
+    },
+    "scripts/direct_video/recipe_samples/list-reveal/portrait.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "0353530bdaf5089cbd55254bd330a7baa17e803fc238c81c9636e212bdc63f4c"
+    },
+    "scripts/direct_video/recipe_samples/marker-underline-title/landscape.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "812dddaf8a5275ac74e89373a29083b0629de69162df32774f3513d2564edf64"
+    },
+    "scripts/direct_video/recipe_samples/marker-underline-title/portrait.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "75cb59ec78aa98db66e7c602895c55e2f13a6afc25d909138051329a8eb8c53d"
+    },
+    "scripts/direct_video/recipe_samples/product-card-progressive-assemble/landscape.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "6acc647006b05b242574a6c5a07f13658c37515a0745a5503de64a0fee6b2ed4"
+    },
+    "scripts/direct_video/recipe_samples/product-card-progressive-assemble/portrait.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "51ffc42f7b48359dd0e7a72dd3fb6eb37fe66053c6ded794ef7f2ce89026b056"
+    },
+    "scripts/direct_video/recipe_samples/spotlight-hero-card/landscape.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "34ce442bdea28953d478393c3b68d98d6a92a5c75d1e08c9089d4e833d8c89c7"
+    },
+    "scripts/direct_video/recipe_samples/spotlight-hero-card/portrait.mp4": {
+      "reason": "镜头配方样张无声小片段：本仓库 recipe_samples 样张代码用渲染器合成，内容是公开示例台词与动效图解，无人像、无私人素材",
+      "sha256": "931669a0a9aba3cbe5a2f1986f72f5dc000389359a5dd3ac78ed888cd739a04a"
+    },
+    "scripts/direct_video/style_library/ui.jpg": {
+      "reason": "风格库「UI 演示」样张最后一帧：本仓库样张代码 ui.html 用渲染器合成，内容是公开示例台词与界面图解，无人像、无私人素材",
+      "sha256": "1ecf4c9884072b9cad0d5e3b6b4fc5d90a395e6058530ff5993ebc944869ec80"
+    },
+    "scripts/direct_video/style_library/ui.mp4": {
+      "reason": "风格库「UI 演示」样张无声小片段：本仓库样张代码 ui.html 用渲染器合成，内容是公开示例台词与界面图解，无人像、无私人素材",
+      "sha256": "7a045f7bb36da5fa45df409c2c6b6f121baaa2ad1a8984886a548c0994e62b6b"
+    },
+    "agents-results/2026-11-24/Pho_R06-concat-backend/acceptance/shots/H-01-1.jpg": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "8973304d0d6afa211c2128f344690cdcd09a9e641688496bee9c042fa37f4d90"
+    },
+    "agents-results/2026-11-24/Pho_R06-concat-backend/acceptance/shots/H-02-1.jpg": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "231603ffda0a6e318eb9614d4ffa9150eb4ce9dd3652b889eae47ce07e771268"
+    },
+    "agents-results/2026-11-24/Pho_R08-openmotion-recipes/acceptance/shots/H-01-1.jpg": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "aedd90d6f16fc70ca22dfb6f18f18a61c4965a97eceb3f49c4a2405dd6460038"
+    },
+    "agents-results/2026-11-24/Pho_R10-dreamverse-bridge/acceptance/shots/H-01-1.jpg": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "bc49af1cce63d5915e80c6bd68b855d6b8e7c55c20a3104621078711c7832698"
+    },
+    "agents-results/2026-11-24/Pho_R10-dreamverse-bridge/acceptance/shots/H-02-1.jpg": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "688a6125e9b48371262a02356f16e43be3d6e2bdfce033ddaa7c4aa7a30b0e03"
+    },
+    "agents-results/2026-11-24/Pho_R11-seedance-provider/acceptance/shots/H-01-1.png": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "d8e059257e9f18a1685c4553176503f87211626fa0d8ea4878191767456b64d2"
+    },
+    "agents-results/2026-11-25/Pho_R12-ai-music-generate/acceptance/shots/H-01-1.png": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "b8391eb3847ae9cc6ef1618d5a3fa057f69b11a72a8ad678e17d0dff9fe4d73b"
+    },
+    "agents-results/2026-11-25/Pho_R13-avatar-clip/acceptance/shots/H-01-1.png": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "0e7cf5faeac44ad1d3e317b9280a8ca3c3d13cb9a3780bc9a791e84b62573383"
+    },
+    "agents-results/2026-11-25/Pho_R14-concat-real-selfie/acceptance/shots/H-01-1.png": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "734c4a7924360bb4483c19e9f4851fc8a1d74fa24a1716b5147fff4157518d3c"
+    },
+    "agents-results/2026-11-25/Pho_R15-dreamverse-shot-controls/acceptance/shots/H-01-1.png": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "66d17ce5983b008c249397f927c6241044bd38b41e108c7fbbd92d9ea4837e2f"
+    },
+    "agents-results/2026-11-25/Pho_R16-avatar-http-oss/acceptance/shots/H-01-1.png": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "780fcb05f22432c007e69c20ca9a55db3f71a9959d7107993e1dc8d6ed3f804c"
+    },
+    "agents-results/2026-11-26/Pho_R17-openclaw-contract-api-base/acceptance/shots/H-01-1.png": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "ed991b630f5a05072faf0cb6a8c893331e2bd7d8d9329122fa14e64ca98288a2"
+    },
+    "agents-results/2026-11-26/Pho_R17-openclaw-contract-api-base/acceptance/shots/H-01-2.png": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "ede23345f37455985e48901720fe4421e03c0a98e72fbff4b63b6e92d04dee27"
+    },
+    "agents-results/2026-11-26/Pho_R18-concat-return/acceptance/shots/H-01-1.png": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "9fa33d2c261e6c8c84ef5bf300f6cef63ff98c6636e6fb303cebb7828ca81711"
+    },
+    "agents-results/2026-11-26/Pho_R18-concat-return/acceptance/shots/H-02-1.png": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "34cdefcf79837b3bbf74e461e497e6078f6d7c1d3e187cf231039ef4ba8102dc"
+    },
+    "agents-results/2026-11-26/Pho_R20-first-project-snapshot/acceptance/shots/H-01-1.png": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "def5054fe8ba940a09a59ca538d4e7bccf4155669ed16d8ba048fa1d639436a0"
+    },
+    "agents-results/2026-11-26/Pho_R21-installed-watch-project-handoff/acceptance/shots/H-01-1.png": {
+      "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
+      "sha256": "f614975313b6af131d28d0a36e7f0ddd96b2e80756f71696b22e52eabee6a440"
     }
   }
 }
