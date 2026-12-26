@@ -29,7 +29,8 @@ from PIL import Image, ImageDraw, ImageStat
 
 from scripts.atomic_write import write_bytes_atomic, write_json_atomic
 from scripts.intake import inbox_frame
-from scripts.intake.asset_library_index import empty_index, save_index, upsert_asset
+from scripts.intake.asset_library_index import LEGACY_VERSION, empty_index, save_index, upsert_asset
+from studio._project_paths import ProjectStoreError
 from studio.constants import TRASH_RECEIPT_SCHEMA_VERSION
 from studio.desk.sessions import agent_token, issue_session
 from studio.project_store import ProjectStore
@@ -996,6 +997,325 @@ class InboxFrameTests(unittest.TestCase):
         rendered_preview = inbox_frame.render_frame(self.app, self.scan_id, "nohash_ext", width=320)
         self.assertIsNotNone(rendered_preview)
         self.assertTrue(rendered_preview.is_file())
+
+    def _make_solid_jpeg(
+        self, path: Path, color: tuple[int, int, int], *, numeric_sha_prefix: bool = False
+    ) -> tuple[str, int]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for nonce in range(5000):
+            img = Image.new("RGB", (64, 64), color)
+            if numeric_sha_prefix:
+                img.putpixel((0, 0), (nonce % 256, (nonce // 256) % 256, color[2]))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=90)
+            data = buf.getvalue()
+            digest = _sha256_bytes(data)
+            if not numeric_sha_prefix or digest[:8].isdecimal():
+                write_bytes_atomic(path, data, random_temp=True, cleanup="always")
+                return digest, len(data)
+        self.fail("failed to generate JPEG with all-numeric 8-char sha256 prefix")
+
+    def _mean_rgb(self, jpeg_bytes: bytes) -> tuple[float, float, float]:
+        with Image.open(io.BytesIO(jpeg_bytes)) as img:
+            stat = ImageStat.Stat(img.convert("RGB"))
+            return float(stat.mean[0]), float(stat.mean[1]), float(stat.mean[2])
+
+    def _build_two_version_asset(
+        self, asset_id: str, *, numeric_v1_prefix: bool = False
+    ) -> tuple[str, str, Path, Path]:
+        v1_path = self.project_dir / f"{asset_id}_v1.jpg"
+        v2_path = self.project_dir / f"{asset_id}_v2.jpg"
+        sha1, size1 = self._make_solid_jpeg(v1_path, (230, 20, 20), numeric_sha_prefix=numeric_v1_prefix)
+        sha2, size2 = self._make_solid_jpeg(v2_path, (20, 40, 230))
+        self.assertNotEqual(sha1, sha2)
+
+        idx = empty_index()
+        idx, _ = upsert_asset(idx, {
+            "asset_id": asset_id,
+            "title": f"{asset_id}.jpg",
+            "category": "photo",
+            "card_path": f"cards/{asset_id}.asset.md",
+            "source_project": self.project_id,
+            "source": "library",
+            "source_relative_path": v1_path.name,
+            "source_sha256": sha1,
+            "source_size": size1,
+            "public_status": "internal",
+            "notes": "",
+            "tags": [],
+            "uses": [],
+            "cuts": [],
+            "icloud_copy": None,
+            "locations": [
+                {"path": v1_path.name, "locationId": "local", "kind": "original", "sha256": sha1, "size": size1},
+            ],
+        })
+        idx, _ = upsert_asset(
+            idx,
+            {
+                "asset_id": asset_id,
+                "title": f"{asset_id}.jpg",
+                "category": "photo",
+                "card_path": f"cards/{asset_id}.asset.md",
+                "source_project": self.project_id,
+                "source": "library",
+                "source_relative_path": v2_path.name,
+                "source_sha256": sha2,
+                "source_size": size2,
+                "public_status": "internal",
+                "notes": "",
+                "tags": [],
+                "uses": [],
+                "cuts": [],
+                "icloud_copy": None,
+                "locations": [
+                    {"path": v2_path.name, "locationId": "local", "kind": "original", "sha256": sha2, "size": size2},
+                ],
+            },
+            expectedRevision=idx["revision"],
+        )
+        save_index(self.app.asset_index_path, idx)
+        self._write_manifest([])
+        return sha1, sha2, v1_path, v2_path
+
+    def test_version_lookup_old_latest_missing_and_invalid(self) -> None:
+        aid = "vertest01"
+        sha1, sha2, _, _ = self._build_two_version_asset(aid)
+        frames_dir = self.staging_dir / "frames"
+
+        # 1) Missing version returns 404 version_not_found and creates no cached thumbnail.
+        status, _, raw = self._get(
+            f"/api/footage/frame/{self.scan_id}/{aid}?w=320&v=3",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 404)
+        payload = json.loads(raw.decode("utf-8"))
+        self.assertEqual(payload["error"]["code"], "version_not_found")
+        self.assertEqual(payload["error"]["message"], "这一版找不到了")
+        leftovers = list(frames_dir.iterdir()) if frames_dir.exists() else []
+        self.assertEqual(leftovers, [])
+
+        # 2) Malformed v values also return 404 version_not_found with no thumbnail created.
+        for bad_v in ("bad", "v1", "123456789", "abcdef1", "0"):
+            status, _, raw = self._get(
+                f"/api/footage/frame/{self.scan_id}/{aid}?w=320&v={bad_v}",
+                headers=self._browser_headers(),
+            )
+            self.assertEqual(status, 404, f"bad v={bad_v!r} got {status}")
+            payload = json.loads(raw.decode("utf-8"))
+            self.assertEqual(payload["error"]["code"], "version_not_found", f"bad v={bad_v!r} payload={payload}")
+            self.assertEqual(payload["error"]["message"], "这一版找不到了")
+        leftovers = list(frames_dir.iterdir()) if frames_dir.exists() else []
+        self.assertEqual(leftovers, [])
+
+        # 3) Explicit old version v=1 returns red v1 frame.
+        status, _, body_v1 = self._get(
+            f"/api/footage/frame/{self.scan_id}/{aid}?w=320&v=1",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 200)
+        r1, _, b1 = self._mean_rgb(body_v1)
+        self.assertGreater(r1, 180.0)
+        self.assertLess(b1, 60.0)
+        self.assertTrue((frames_dir / f"{sha1}_320.jpg").is_file())
+
+        # 4) Unspecified v returns latest blue v2 frame.
+        status, _, body_latest = self._get(
+            f"/api/footage/frame/{self.scan_id}/{aid}?w=320",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 200)
+        r2, _, b2 = self._mean_rgb(body_latest)
+        self.assertGreater(b2, 180.0)
+        self.assertLess(r2, 60.0)
+        self.assertTrue((frames_dir / f"{sha2}_320.jpg").is_file())
+
+    def test_version_missing_sha256_returns_version_not_found_without_fallback(self) -> None:
+        aid = "vernosha01"
+        v2_path = self.project_dir / f"{aid}_v2.jpg"
+        sha2, size2 = self._make_solid_jpeg(v2_path, (20, 40, 230))
+        self._write_manifest([])
+        frames_dir = self.staging_dir / "frames"
+
+        fake_index = {
+            "assets": [{
+                "asset_id": aid,
+                "category": "photo",
+                "source_project": self.project_id,
+                "source_relative_path": v2_path.name,
+                "source_sha256": sha2,
+                "source_size": size2,
+                "sha256": sha2,
+                "version": 2,
+                "versions": [
+                    {"version": 1, "sha256": "", "size": 123, "locations": []},
+                    {
+                        "version": 2,
+                        "sha256": sha2,
+                        "size": size2,
+                        "locations": [{"path": v2_path.name, "locationId": "local", "kind": "original", "sha256": sha2}],
+                    },
+                ],
+            }],
+        }
+
+        with mock.patch.object(self.app, "load_asset_index", return_value=fake_index):
+            status, _, raw = self._get(
+                f"/api/footage/frame/{self.scan_id}/{aid}?w=320&v=1",
+                headers=self._browser_headers(),
+            )
+        self.assertEqual(status, 404)
+        payload = json.loads(raw.decode("utf-8"))
+        self.assertEqual(payload["error"]["code"], "version_not_found")
+        self.assertEqual(payload["error"]["message"], "这一版找不到了")
+        leftovers = list(frames_dir.iterdir()) if frames_dir.exists() else []
+        self.assertEqual(leftovers, [])
+
+    def test_legacy_asset_without_version_numbers_allows_matching_version(self) -> None:
+        self._write_manifest([])
+        green_path = self.project_dir / "legacy_green.jpg"
+        sha_g, size_g = self._make_solid_jpeg(green_path, (20, 200, 40))
+
+        # 1) Legacy index without versions array at all -> v=1 works, v=2 returns version_not_found.
+        legacy_no_versions = {
+            "schema_version": LEGACY_VERSION,
+            "revision": 1,
+            "asset_count": 1,
+            "assets": [{
+                "asset_id": "legacy01",
+                "category": "photo",
+                "source_project": self.project_id,
+                "source_relative_path": green_path.name,
+                "source_sha256": sha_g,
+                "source_size": size_g,
+            }],
+        }
+        with mock.patch.object(self.app, "load_asset_index", return_value=legacy_no_versions):
+            status, _, body = self._get(
+                f"/api/footage/frame/{self.scan_id}/legacy01?w=320&v=1",
+                headers=self._browser_headers(),
+            )
+            self.assertEqual(status, 200)
+            r, g, b = self._mean_rgb(body)
+            self.assertGreater(g, 160.0)
+            self.assertLess(r, 60.0)
+            self.assertLess(b, 80.0)
+
+            status_miss, _, raw_miss = self._get(
+                f"/api/footage/frame/{self.scan_id}/legacy01?w=320&v=2",
+                headers=self._browser_headers(),
+            )
+            self.assertEqual(status_miss, 404)
+            self.assertEqual(json.loads(raw_miss.decode("utf-8"))["error"]["code"], "version_not_found")
+
+        # 2) Legacy asset where versions entries omit "version" and top-level version=2 -> v=2 works, v=1 fails.
+        legacy_unnumbered_versions = {
+            "assets": [{
+                "asset_id": "legacy02",
+                "category": "photo",
+                "source_project": self.project_id,
+                "source_relative_path": green_path.name,
+                "source_sha256": sha_g,
+                "source_size": size_g,
+                "version": 2,
+                "versions": [{
+                    "sha256": sha_g,
+                    "size": size_g,
+                    "locations": [{"path": green_path.name, "locationId": "local", "kind": "original"}],
+                }],
+            }],
+        }
+        with mock.patch.object(self.app, "load_asset_index", return_value=legacy_unnumbered_versions):
+            status_v2, _, _ = self._get(
+                f"/api/footage/frame/{self.scan_id}/legacy02?w=320&v=2",
+                headers=self._browser_headers(),
+            )
+            self.assertEqual(status_v2, 200)
+
+            status_v1, _, raw_v1 = self._get(
+                f"/api/footage/frame/{self.scan_id}/legacy02?w=320&v=1",
+                headers=self._browser_headers(),
+            )
+            self.assertEqual(status_v1, 404)
+            self.assertEqual(json.loads(raw_v1.decode("utf-8"))["error"]["code"], "version_not_found")
+
+    def test_sha_prefix_lookup_including_all_numeric_8_digits_and_mismatch(self) -> None:
+        aid = "verprefix01"
+        sha1, sha2, _, _ = self._build_two_version_asset(aid, numeric_v1_prefix=True)
+        self.assertTrue(sha1[:8].isdecimal(), f"expected all-numeric prefix, got {sha1[:8]}")
+        frames_dir = self.staging_dir / "frames"
+
+        # 1) All-numeric 8-char sha prefix resolves to v1 (red), not treated as a version number.
+        status, _, body_v1 = self._get(
+            f"/api/footage/frame/{self.scan_id}/{aid}?w=320&v={sha1[:8]}",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 200)
+        r1, _, b1 = self._mean_rgb(body_v1)
+        self.assertGreater(r1, 180.0)
+        self.assertLess(b1, 60.0)
+
+        # 2) Mismatched 8-char hex prefix returns 404 version_not_found and creates no new thumbnail.
+        before = set(frames_dir.iterdir()) if frames_dir.exists() else set()
+        mismatch = "deadbeef" if not (sha1.startswith("deadbeef") or sha2.startswith("deadbeef")) else "cafebabe"
+        status, _, raw = self._get(
+            f"/api/footage/frame/{self.scan_id}/{aid}?w=320&v={mismatch}",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 404)
+        payload = json.loads(raw.decode("utf-8"))
+        self.assertEqual(payload["error"]["code"], "version_not_found")
+        self.assertEqual(payload["error"]["message"], "这一版找不到了")
+        after = set(frames_dir.iterdir()) if frames_dir.exists() else set()
+        self.assertEqual(after, before)
+
+        # 3) Matching v2 prefix returns v2 (blue).
+        status, _, body_v2 = self._get(
+            f"/api/footage/frame/{self.scan_id}/{aid}?w=320&v={sha2[:8]}",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 200)
+        r2, _, b2 = self._mean_rgb(body_v2)
+        self.assertGreater(b2, 180.0)
+        self.assertLess(r2, 60.0)
+
+    def test_index_unreadable_and_missing_asset_not_reported_as_version_not_found(self) -> None:
+        self._write_manifest([])
+        aid = "veridxerr01"
+
+        # 1) Index unreadable -> media_not_found, NEVER version_not_found.
+        for exc in (RuntimeError("disk offline"), ProjectStoreError("asset_library_unavailable", "素材库索引不可用")):
+            with mock.patch.object(self.app, "load_asset_index", side_effect=exc):
+                status, _, raw = self._get(
+                    f"/api/footage/frame/{self.scan_id}/{aid}?w=320&v=99",
+                    headers=self._browser_headers(),
+                )
+            self.assertEqual(status, 404)
+            payload = json.loads(raw.decode("utf-8"))
+            self.assertEqual(payload["error"]["code"], "media_not_found")
+            self.assertEqual(payload["error"]["message"], "这张读不出来")
+
+        # 2) Asset does not exist in index -> media_not_found, NEVER version_not_found.
+        _, _, v1_path, _ = self._build_two_version_asset("vermissingfile01")
+        status, _, raw = self._get(
+            f"/api/footage/frame/{self.scan_id}/nonexistent01?w=320&v=99",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 404)
+        payload = json.loads(raw.decode("utf-8"))
+        self.assertEqual(payload["error"]["code"], "media_not_found")
+        self.assertEqual(payload["error"]["message"], "这张读不出来")
+
+        # 3) Valid version exists in index, but file on disk is missing -> media_not_found.
+        v1_path.unlink()
+        status, _, raw = self._get(
+            f"/api/footage/frame/{self.scan_id}/vermissingfile01?w=320&v=1",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 404)
+        payload = json.loads(raw.decode("utf-8"))
+        self.assertEqual(payload["error"]["code"], "media_not_found")
+        self.assertEqual(payload["error"]["message"], "这张读不出来")
 
 
 if __name__ == "__main__":

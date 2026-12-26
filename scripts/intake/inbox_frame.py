@@ -33,6 +33,8 @@ FRAME_CACHE_CONTROL = "private, max-age=31536000, immutable"
 
 _SCAN_ID_RE = re.compile(r"^[a-f0-9]{64}$")
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+_SHA_PREFIX_RE = re.compile(r"^[0-9a-fA-F]{8}$")
+_VERSION_NUM_RE = re.compile(r"^[0-9]{1,7}$")
 _ASSET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _JPEG_SOI = b"\xff\xd8"
 _SAMPLE_RATIOS = (0.25, 0.5, 0.75)
@@ -44,6 +46,27 @@ _CURRENT_ASSET_ID: contextvars.ContextVar[str] = contextvars.ContextVar("_curren
 
 class FrameQueueTimeout(RuntimeError):
     """Raised when waiting for a frame render slot or in-flight leader exceeds the queue limit."""
+
+
+class FrameVersionNotFound(LookupError):
+    """Raised when an explicitly requested asset version or sha256 prefix does not match."""
+
+
+def _parse_version_param(version: int | str | None) -> tuple[str, int | str | None]:
+    if version is None or version == "":
+        return ("none", None)
+    if isinstance(version, int) and not isinstance(version, bool):
+        if 1 <= version <= 9_999_999:
+            return ("version", version)
+        return ("invalid", None)
+    if not isinstance(version, str):
+        return ("invalid", None)
+    if _SHA_PREFIX_RE.fullmatch(version):
+        return ("sha_prefix", version.lower())
+    if _VERSION_NUM_RE.fullmatch(version):
+        num = int(version)
+        return ("version", num) if num >= 1 else ("invalid", None)
+    return ("invalid", None)
 
 
 class _InflightFrame:
@@ -469,23 +492,90 @@ def _resolve_in_asset_index_by_id(
         return None
 
     versions = matched.get("versions") if isinstance(matched.get("versions"), list) else []
+    version_kind, version_val = _parse_version_param(version)
     selected_ver: dict[str, Any] | None = None
-    requested_ver: int | None = None
-    if isinstance(version, int) and not isinstance(version, bool):
-        requested_ver = version
-    elif isinstance(version, str) and version.isascii() and version.isdecimal():
-        requested_ver = int(version)
-    if requested_ver is not None:
-        for v in reversed(versions):
-            if isinstance(v, dict) and v.get("version") == requested_ver:
-                selected_ver = v
-                break
-    if selected_ver is None and versions and isinstance(versions[-1], dict):
-        selected_ver = versions[-1]
+    sha256: Any = None
+    top_size = matched.get("source_size")
+    top_size_valid = top_size if type(top_size) is int and top_size >= 0 else None
+    size_hint: int | None = None
+    index_version_hint: int | str | None = version
 
-    sha256 = (selected_ver or {}).get("sha256") or matched.get("source_sha256") or matched.get("sha256")
-    if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256):
-        return None
+    if version_kind == "invalid":
+        raise FrameVersionNotFound("version_not_found")
+    if version_kind == "none":
+        if versions and isinstance(versions[-1], dict):
+            selected_ver = versions[-1]
+        sha256 = (selected_ver or {}).get("sha256") or matched.get("source_sha256") or matched.get("sha256")
+        if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256):
+            return None
+        ver_size = (selected_ver or {}).get("size")
+        size_hint = ver_size if type(ver_size) is int and ver_size >= 0 else top_size_valid
+    elif version_kind == "version":
+        has_version_numbers = any(
+            isinstance(v, dict) and v.get("version") is not None
+            for v in versions
+        )
+        if not has_version_numbers:
+            raw_top_ver = matched.get("version")
+            if isinstance(raw_top_ver, int) and not isinstance(raw_top_ver, bool):
+                top_ver = raw_top_ver
+            elif isinstance(raw_top_ver, str) and _VERSION_NUM_RE.fullmatch(raw_top_ver):
+                top_ver = int(raw_top_ver)
+            else:
+                top_ver = 1
+            if version_val != top_ver:
+                raise FrameVersionNotFound("version_not_found")
+            if versions and isinstance(versions[-1], dict):
+                selected_ver = versions[-1]
+            sha256 = (selected_ver or {}).get("sha256") or matched.get("source_sha256") or matched.get("sha256")
+            if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256):
+                return None
+            ver_size = (selected_ver or {}).get("size")
+            size_hint = ver_size if type(ver_size) is int and ver_size >= 0 else top_size_valid
+        else:
+            for v in reversed(versions):
+                if isinstance(v, dict) and v.get("version") == version_val:
+                    selected_ver = v
+                    break
+            if selected_ver is None:
+                raise FrameVersionNotFound("version_not_found")
+            sha256 = selected_ver.get("sha256")
+            if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256):
+                raise FrameVersionNotFound("version_not_found")
+            ver_size = selected_ver.get("size")
+            size_hint = ver_size if type(ver_size) is int and ver_size >= 0 else None
+            index_version_hint = version_val
+    else:
+        prefix = str(version_val)
+        for v in reversed(versions):
+            if not isinstance(v, dict):
+                continue
+            cand = v.get("sha256")
+            if isinstance(cand, str) and _SHA256_RE.fullmatch(cand) and cand.startswith(prefix):
+                selected_ver = v
+                sha256 = cand
+                break
+        if sha256 is None:
+            for cand in (matched.get("sha256"), matched.get("source_sha256")):
+                if isinstance(cand, str) and _SHA256_RE.fullmatch(cand) and cand.startswith(prefix):
+                    sha256 = cand
+                    break
+        if sha256 is None:
+            raise FrameVersionNotFound("version_not_found")
+        if selected_ver is not None:
+            ver_size = selected_ver.get("size")
+            if type(ver_size) is int and ver_size >= 0:
+                size_hint = ver_size
+            elif sha256 == matched.get("source_sha256"):
+                size_hint = top_size_valid
+            else:
+                size_hint = None
+            ver_num = selected_ver.get("version")
+            index_version_hint = ver_num if isinstance(ver_num, int) and not isinstance(ver_num, bool) else None
+        else:
+            size_hint = top_size_valid
+            index_version_hint = None
+
     category = str(matched.get("category") or "").lower()
     rel_hint = str(matched.get("source_relative_path") or "").lower()
     if category == "video" or rel_hint.endswith((".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".lrf")):
@@ -494,13 +584,7 @@ def _resolve_in_asset_index_by_id(
         media_type = "image"
     else:
         return None
-    ver_size = (selected_ver or {}).get("size")
-    top_size = matched.get("source_size")
-    size_hint = (
-        ver_size if type(ver_size) is int and ver_size >= 0
-        else (top_size if type(top_size) is int and top_size >= 0 else None)
-    )
-    path = _resolve_in_asset_index(app, sha256, version=version, expected_size=size_hint, asset_id=asset_id)
+    path = _resolve_in_asset_index(app, sha256, version=index_version_hint, expected_size=size_hint, asset_id=asset_id)
     if path is None:
         path = _resolve_in_trash_receipts(app, sha256, expected_size=size_hint)
     if path is not None and media_type == "video" and path.suffix.lower() in _IMAGE_EXTS:
