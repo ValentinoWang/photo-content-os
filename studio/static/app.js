@@ -474,6 +474,20 @@ function projectQueryTarget() {
   return new URLSearchParams(location.search).get('project')?.trim() || '';
 }
 
+function clipQueryTarget() {
+  const hashParams = new URLSearchParams(location.hash.slice(1));
+  if (hashParams.get('view')) return null;
+  const search = new URLSearchParams(location.search);
+  const clip = search.get('clip') ?? '';
+  const fromRaw = search.get('from') ?? '';
+  const toRaw = search.get('to') ?? '';
+  if (!/^[0-9a-f]{64}$/.test(clip) || !/^\d+$/.test(fromRaw) || !/^\d+$/.test(toRaw)) return null;
+  const from = Number(fromRaw);
+  const to = Number(toRaw);
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || from >= to) return null;
+  return {clip, from: String(from), to: String(to)};
+}
+
 function routeFromLocation() {
   const hash = location.hash.slice(1);
   const params = Object.fromEntries(new URLSearchParams(hash));
@@ -482,6 +496,15 @@ function routeFromLocation() {
   if (open) {
     history.replaceState(null, '', `/#view=projects&open=${encodeURIComponent(open)}`);
     return {view: 'projects', open};
+  }
+  const clipTarget = clipQueryTarget();
+  if (clipTarget) {
+    history.replaceState(
+      null,
+      '',
+      `/#view=library&clip=${encodeURIComponent(clipTarget.clip)}&from=${encodeURIComponent(clipTarget.from)}&to=${encodeURIComponent(clipTarget.to)}`
+    );
+    return {view: 'library', clip: clipTarget.clip, from: clipTarget.from, to: clipTarget.to};
   }
   if (location.pathname.startsWith('/app/project/')) {
     return {view:'piece',piece:decodeURIComponent(location.pathname.slice(13))};
@@ -606,7 +629,8 @@ function navigate(event) {
   $('#desk-page').replaceWith(root);
   activePage = mountPage(screen, {
     root, status:statusRegion, projectId, project, revision:project?.revision,
-    jobId:route.jobId, draftKey:route.draftKey, tab:route.tab, open:route.open, updateFrame,
+    jobId:route.jobId, draftKey:route.draftKey, tab:route.tab, open:route.open,
+    clip:route.clip, from:route.from, to:route.to, updateFrame,
     fallback:() => legacy(route), onFailure:error => showFailure(error, navigate),
     activate() {
       // Old views own private timers and a global router with no dispose method.
@@ -691,7 +715,7 @@ async function bootstrap() {
       window.addEventListener('hashchange',navigate,true);
     }
     const openPage = activePage;
-    if (!activePage && projectQueryTarget()) {
+    if (!activePage && (projectQueryTarget() || clipQueryTarget())) {
       stopLoading();
       navigate();
     }

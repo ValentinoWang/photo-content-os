@@ -2,6 +2,24 @@
 import {frameUrlFor, openClipView} from '/ui/clipview.js';
 
 const PLUS_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>';
+const CLIP_LOCATE_ERRORS = {
+  clip_not_sent: '这条没从这台电脑传过，或者已经撤回了',
+  version_not_found: '这一版的画面找不到了',
+  drive_offline: '外接盘没插，插上再看',
+  index_unreadable: '素材清单读不出来',
+};
+const ZERO_SCAN_ID = '0'.repeat(64);
+
+function parseClipLinkTarget(ctx) {
+  const clip = typeof ctx?.clip === 'string' ? ctx.clip : '';
+  const fromRaw = typeof ctx?.from === 'string' ? ctx.from : '';
+  const toRaw = typeof ctx?.to === 'string' ? ctx.to : '';
+  if (!/^[0-9a-f]{64}$/.test(clip) || !/^\d+$/.test(fromRaw) || !/^\d+$/.test(toRaw)) return null;
+  const startMs = Number(fromRaw);
+  const endMs = Number(toRaw);
+  if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0 || startMs >= endMs) return null;
+  return {fingerprint: clip, startMs, endMs};
+}
 const SEND_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h12"/><path d="m12 6 6 6-6 6"/><path d="M20 4v16"/></svg>';
 const PLAY_OUTLINE_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>';
 const SPARK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0l1.58 6.14a2 2 0 0 0 1.44 1.44l6.14 1.58a.5.5 0 0 1 0 .96l-6.14 1.58a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/><path d="M20 3v4M22 5h-4M4 17v2M5 18H3"/></svg>';
@@ -330,6 +348,7 @@ export function mount(ctx) {
   };
   const data = {hits: [], segments: [], selected: null, segment: null, facets: null, topicId: draft.topicId ?? null};
   let pending, timer, lastSuccess, cursor, fineActive = false, modal = null;
+  let clipLinkModal = null, clipLocatePending = null, clipLocateSeq = 0;
   let detailPending = null, detailSeq = 0;
   let wherePending = null, whereSeq = 0;
   let worksState = {status: 'idle', items: [], error: ''};
@@ -890,7 +909,128 @@ export function mount(ctx) {
       el.setAttribute('aria-pressed', String(data.segments[i] === data.segment)));
   }
 
+  function closeClipLinkModal() {
+    clipLocatePending?.abort();
+    clipLocatePending = null;
+    clipLocateSeq += 1;
+    clipLinkModal?.dispose();
+    clipLinkModal = null;
+  }
+
+  function stripClipFromUrl() {
+    const params = new URLSearchParams(location.hash.slice(1));
+    if (params.get('view') !== 'library') return;
+    if (!params.has('clip') && !params.has('from') && !params.has('to')) return;
+    params.delete('clip');
+    params.delete('from');
+    params.delete('to');
+    const nextHash = params.toString();
+    history.replaceState(null, '', `${location.pathname}${location.search}${nextHash ? '#' + nextHash : ''}`);
+  }
+
+  async function runClipLocate(target) {
+    if (!clipLinkModal) return;
+    clipLocatePending?.abort();
+    const controller = new AbortController();
+    clipLocatePending = controller;
+    const seq = ++clipLocateSeq;
+    const reqSignal = AbortSignal.any([signal, controller.signal]);
+    clipLinkModal.update({
+      item: {assetId: '', version: 1, title: '正在找那几秒', facts: '正在找那几秒', kind: 'photo'},
+      items: [],
+      index: -1,
+      stageState: {kind: 'loading', message: '正在找那几秒'},
+      parts: [],
+      rangeBadge: '',
+      endMs: null,
+    });
+    try {
+      const {data: res} = await run('trip_text.locate', {
+        fingerprint: target.fingerprint,
+        startMs: target.startMs,
+        endMs: target.endMs,
+      }, {signal: reqSignal});
+      if (reqSignal.aborted || seq !== clipLocateSeq || !clipLinkModal) return;
+      const rawParts = Array.isArray(res?.parts) ? res.parts : [];
+      if (!rawParts.length) throw Object.assign(new Error('missing'), {code: 'version_not_found'});
+      const mappedParts = rawParts.map(p => ({
+        ...p,
+        clipUrl: `/api/footage/clip/${ZERO_SCAN_ID}/${encodeURIComponent(p.assetId)}?v=${encodeURIComponent(p.version)}`,
+      }));
+      const first = mappedParts[0];
+      const badge = (!res.moved && mappedParts.length === 1)
+        ? `${clock(first.startMs)}–${clock(first.endMs)}`
+        : `${clock(target.startMs)}–${clock(target.endMs)}`;
+      clipLinkModal.update({
+        stageState: null,
+        item: {
+          assetId: first.assetId,
+          version: first.version,
+          title: res.title || '未命名素材',
+          facts: res.moved ? `原片已切成小段，连着放 ${badge}` : `停在 ${badge}`,
+          kind: 'video',
+          frame: first.frame || '',
+          clipUrl: first.clipUrl,
+          segments: [],
+        },
+        items: [],
+        index: -1,
+        parts: mappedParts,
+        startMs: first.startMs,
+        endMs: first.endMs,
+        rangeBadge: badge,
+      });
+    } catch (error) {
+      if (reqSignal.aborted || seq !== clipLocateSeq || !clipLinkModal) return;
+      if (error?.state === 'expired' || error?.state === 'offline') {
+        closeClipLinkModal();
+        ctx.onFailure?.(error);
+        return;
+      }
+      const code = error?.code || '';
+      const msg = CLIP_LOCATE_ERRORS[code] || error?.told || '发送记录读不到，先打不开';
+      const canRetry = code === 'drive_offline';
+      clipLinkModal.update({
+        item: {assetId: '', version: 1, title: '打不开这一段', facts: msg, kind: 'photo'},
+        items: [],
+        index: -1,
+        stageState: {
+          kind: 'error',
+          message: msg,
+          ...(canRetry ? {retryLabel: '再试一次', onRetry: () => runClipLocate(target)} : {}),
+        },
+        parts: [],
+        rangeBadge: '',
+        endMs: null,
+      });
+    } finally {
+      if (clipLocatePending === controller) clipLocatePending = null;
+    }
+  }
+
+  function openClipLink(target) {
+    if (modal) modal.close();
+    closeClipLinkModal();
+    clipLinkModal = openClipView({
+      item: {assetId: '', version: 1, title: '正在找那几秒', facts: '正在找那几秒', kind: 'photo'},
+      items: [],
+      index: -1,
+      ariaLabel: '看一个素材',
+      hideProject: true,
+      hideSegments: true,
+      stageState: {kind: 'loading', message: '正在找那几秒'},
+      onClose() {
+        clipLocatePending?.abort();
+        clipLocatePending = null;
+        clipLocateSeq += 1;
+        clipLinkModal = null;
+      },
+    });
+    runClipLocate(target);
+  }
+
   function openModal(item, segment = null) {
+    closeClipLinkModal();
     const enriched = enrichItem(item);
     const enrichedHits = data.hits.map(enrichItem);
     const index = enrichedHits.findIndex(h => same(h, item));
@@ -1315,6 +1455,9 @@ export function mount(ctx) {
   refresh();
   loadSecondCopy();
   loadTextEntry();
+  const initialClipTarget = parseClipLinkTarget(ctx);
+  stripClipFromUrl();
+  if (initialClipTarget) openClipLink(initialClipTarget);
   return {
     data,
     dispose() {
@@ -1326,6 +1469,7 @@ export function mount(ctx) {
       pending?.abort();
       detailPending?.abort();
       wherePending?.abort();
+      closeClipLinkModal();
       modal?.dispose();
       modal = null;
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== styles);

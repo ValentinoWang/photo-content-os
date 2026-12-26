@@ -624,9 +624,15 @@ def _resolve_asset_entry(app: Any, scan_id: str, asset_id: str, *, version: int 
     return path, sha256, media_type
 
 
-def resolve_asset_media(app: Any, scan_id: str, asset_id: str) -> Path | None:
+def resolve_asset_media(
+    app: Any,
+    scan_id: str,
+    asset_id: str,
+    *,
+    version: int | str | None = None,
+) -> Path | None:
     """Resolve an asset's readable local file strictly from scan manifest, index, or trash receipts."""
-    entry = _resolve_asset_entry(app, scan_id, asset_id)
+    entry = _resolve_asset_entry(app, scan_id, asset_id, version=version)
     return entry[0] if entry is not None else None
 
 

@@ -54,6 +54,9 @@ class ClipViewStaticTests(unittest.TestCase):
         self.assertIn("library-orig", js)
         self.assertIn("library-detail", js)
         self.assertIn('h2 class="sec-title', js)
+        self.assertIn("data-range-badge", js)
+        self.assertIn("clipview-stage-state", js)
+        self.assertIn("clipview-retry", js)
         for bad_var in ("--glass", "--ok-ink", "--warn-ink"):
             self.assertNotIn(bad_var, js)
 
@@ -960,6 +963,37 @@ try {
   assert.doesNotMatch(usedText, /proj_secret_/, `raw projectId leaked: ${usedText}`);
   assert.match(usedText, /用过 2 次/, `expected 用过 2 次 fallback, got: ${usedText}`);
   await page.evaluate(() => window.__usedNoId.dispose());
+
+  // U6: stageState renders loading/error with optional retry, and default openClipView hides range badge.
+  await page.evaluate(async () => {
+    const {openClipView} = await import('/ui/clipview.js');
+    window.__u6Retries = 0;
+    window.__u6Stage = openClipView({
+      item: {assetId: '', version: 1, title: '找那几秒', facts: '正在找那几秒', kind: 'photo'},
+      items: [],
+      index: -1,
+      hideSegments: true,
+      stageState: {kind: 'loading', message: '正在找那几秒'},
+    });
+  });
+  await dlg.waitFor();
+  assert.equal((await dlg.locator('[data-stage-message]').innerText()).trim(), '正在找那几秒');
+  assert.equal(await dlg.locator('[data-range-badge]').isHidden(), true);
+  assert.equal(await dlg.locator('[data-play]').isHidden(), true);
+  await page.evaluate(() => {
+    window.__u6Stage.update({
+      stageState: {
+        kind: 'error',
+        message: '外接盘没插，插上再看',
+        retryLabel: '再试一次',
+        onRetry: () => { window.__u6Retries += 1; },
+      },
+    });
+  });
+  assert.equal((await dlg.locator('[data-stage-message]').innerText()).trim(), '外接盘没插，插上再看');
+  await dlg.locator('[data-stage-retry]').click();
+  assert.equal(await page.evaluate(() => window.__u6Retries), 1);
+  await page.evaluate(() => window.__u6Stage.dispose());
 
   assert.deepEqual(errors, []);
   console.log('PASS F29 clipview UI checks');

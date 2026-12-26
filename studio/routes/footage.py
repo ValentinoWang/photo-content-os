@@ -33,7 +33,7 @@ OWNERS = (
     "intake.tag_categories", "intake.segment_actions", "intake.topic_matches",
     "intake.split_long_video", "intake.local_speech", "intake.fetch_asset", "intake.footage_tiers",
     "intake.inbox_desk", "intake.told_sentence", "intake.take_assets", "intake.trip_text",
-    "intake.trip_text_send",
+    "intake.trip_text_send", "intake.trip_text_open",
 )
 
 

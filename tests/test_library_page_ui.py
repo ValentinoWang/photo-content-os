@@ -92,6 +92,12 @@ class LibraryStaticAndQuoteTests(unittest.TestCase):
         self.assertIn("加好了", lib)
         self.assertIn("撤回", lib)
         self.assertIn("draft.topicId", lib)
+        self.assertIn("trip_text.locate", lib)
+        self.assertIn("正在找那几秒", lib)
+        self.assertIn("这条没从这台电脑传过，或者已经撤回了", lib)
+        self.assertIn("这一版的画面找不到了", lib)
+        self.assertIn("外接盘没插，插上再看", lib)
+        self.assertIn("素材清单读不出来", lib)
 
         self.assertIn("lsg-", seg)
         self.assertIn("frameUrlFor", seg)

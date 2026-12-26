@@ -1044,10 +1044,15 @@ class StudioApplication:
                         return
                     if len(segments) == 5 and segments[:3] == ["api", "footage", "clip"]:
                         self._require_browser_session(parsed)
-                        from scripts.intake.inbox_frame import resolve_asset_media
+                        from scripts.intake.inbox_frame import FrameVersionNotFound, resolve_asset_media
 
+                        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                        version = query.get("v", [None])[0]
                         try:
-                            path = resolve_asset_media(app, segments[3], segments[4])
+                            path = resolve_asset_media(app, segments[3], segments[4], version=version)
+                        except FrameVersionNotFound:
+                            self._json(HTTPStatus.NOT_FOUND, _error("version_not_found", "这一版找不到了"))
+                            return
                         except ValueError:
                             self._json(HTTPStatus.BAD_REQUEST, _error("invalid_request", "请求参数无效"))
                             return

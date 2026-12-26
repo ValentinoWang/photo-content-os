@@ -65,6 +65,17 @@ const STYLES = `
   position:absolute;left:14px;right:auto;top:14px;bottom:auto;z-index:3;
   padding:4px 8px;border-radius:6px;background:var(--media-scrim);color:var(--on-ac);
 }
+.clipd .stage .clipview-range{left:14px;right:auto;top:14px;bottom:auto}
+.clipd .stage .tc:not([hidden]) ~ .clipview-range{top:46px}
+.clipd .stage .clipview-stage-state{
+  position:relative;z-index:1;display:grid;justify-items:center;gap:12px;
+  padding:16px 20px;border-radius:12px;background:var(--raise);color:var(--ink-2);
+  text-align:center;max-width:calc(100% - 32px);
+}
+.clipd .stage .clipview-retry{
+  min-height:38px;padding:7px 16px;border-radius:10px;
+  border:1px solid var(--rule-2);background:var(--panel);color:var(--ink);
+}
 .clipd .step2{
   position:absolute;top:50%;z-index:3;display:grid;place-items:center;
   width:44px;height:44px;margin-top:-22px;border-radius:50%;
@@ -76,6 +87,7 @@ const STYLES = `
 @media (hover:hover){
   .clipd .step2:hover{background:var(--media-bg)}
   .clipd .stage .big:hover{background:var(--panel-2)}
+  .clipd .stage .clipview-retry:hover{border-color:var(--ac-2);background:var(--panel-2)}
 }
 .clipd .shz{padding:16px 20px 20px;border-top:1px solid var(--rule);background:var(--panel)}
 .clipd .shz>header{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
@@ -412,6 +424,13 @@ function resolveFrameBase(item, opt) {
   return item?.frame || item?.thumbSrc || '';
 }
 
+function normalizeParts(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(p => p && typeof p === 'object' && Number.isFinite(p.startMs) && Number.isFinite(p.endMs) && p.endMs > p.startMs)
+    .map(p => ({...p}));
+}
+
 function renderStageFallback(stage, pic, errText, playBtn) {
   stage.classList.add('is-broken');
   stage.style.removeProperty('--pic');
@@ -437,6 +456,7 @@ export function openClipView(options = {}) {
       <div class="stage">
         <div class="pic"></div>
         <span class="tc ty-label" data-smallpic hidden>小样</span>
+        <span class="tc clipview-range ty-label" data-range-badge hidden></span>
         <button class="big" type="button" aria-label="播放" data-play hidden>${ICONS.play}</button>
         <span class="stage-note ty-note" data-stage-note hidden></span>
         <button class="step2 pv" type="button" aria-label="上一个" data-prev hidden>${ICONS.left}</button>
@@ -501,6 +521,18 @@ export function openClipView(options = {}) {
   let autoSelectBest = !userTouchedSegment;
   let currentSegs = [];
   let activeVideo = null;
+  let activeParts = normalizeParts(options.parts);
+  let rangeBadgeText = typeof options.rangeBadge === 'string' ? options.rangeBadge : '';
+  let stageState = options.stageState || null;
+  let currentStartMs = Number.isFinite(options.startMs) ? options.startMs : null;
+  let currentEndMs = Number.isFinite(options.endMs) ? options.endMs : null;
+  let partIndex = 0;
+  let stopArmed = false;
+  let rangeStopped = false;
+  let rangeTimer = null;
+  let playToken = 0;
+  let mediaReady = false;
+  let partAbort = null;
   let saidObserver = null;
   let returnFocusTo = options.returnFocusTo || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
 
@@ -578,6 +610,7 @@ export function openClipView(options = {}) {
   const pic = q('.stage .pic');
   const playBtn = q('[data-play]');
   const smallBadge = q('[data-smallpic]');
+  const rangeBadgeEl = q('[data-range-badge]');
   const stageNote = q('[data-stage-note]');
   const prevBtn = q('[data-prev]');
   const nextBtn = q('[data-next]');
@@ -599,7 +632,23 @@ export function openClipView(options = {}) {
   const addSelect = q('[data-addto]');
   const addBtn = q('[data-added]');
 
+  function clearRangeTimer() {
+    if (rangeTimer != null) {
+      clearInterval(rangeTimer);
+      rangeTimer = null;
+    }
+  }
+
   function stopVideo() {
+    playToken += 1;
+    clearRangeTimer();
+    partAbort?.abort();
+    partAbort = null;
+    stopArmed = false;
+    rangeStopped = false;
+    mediaReady = false;
+    partIndex = 0;
+    delete dialog.dataset.partIndex;
     if (activeVideo) {
       activeVideo.pause();
       activeVideo.removeAttribute('src');
@@ -677,14 +726,178 @@ export function openClipView(options = {}) {
     activeVideo.play?.().catch(() => {});
   }
 
+  function playRange() {
+    const list = activeParts.length
+      ? activeParts
+      : (currentEndMs != null
+        ? [{
+            assetId: currentItem?.assetId || '',
+            clipUrl: resolveClipUrl(currentItem, options.clipUrl),
+            startMs: currentStartMs ?? 0,
+            endMs: currentEndMs,
+          }]
+        : []);
+    if (!list.length) {
+      playAt(currentStartMs);
+      return;
+    }
+    const loadPart = idx => {
+      const part = list[idx];
+      if (!part) return;
+      const url = part.clipUrl || resolveClipUrl(currentItem, options.clipUrl);
+      if (!url) {
+        stopVideo();
+        playBtn.hidden = !isVideoItem(currentItem, options.isVideo);
+        stageNote.textContent = '原片暂时放不了，小样照样能看';
+        stageNote.hidden = false;
+        return;
+      }
+      const token = ++playToken;
+      clearRangeTimer();
+      partAbort?.abort();
+      partAbort = new AbortController();
+      const partSignal = AbortSignal.any([abort.signal, partAbort.signal]);
+      partIndex = idx;
+      dialog.dataset.partIndex = String(idx);
+      mediaReady = false;
+      rangeStopped = false;
+      stopArmed = true;
+      stageNote.hidden = true;
+      playBtn.hidden = true;
+
+      let video = activeVideo;
+      if (!video) {
+        video = document.createElement('video');
+        video.className = 'stage-video';
+        video.controls = true;
+        video.playsInline = true;
+        video.preload = 'auto';
+        pic.hidden = true;
+        stage.append(video);
+        activeVideo = video;
+      }
+      video.dataset.partAssetId = part.assetId || '';
+
+      const startSec = Math.max(0, Number(part.startMs) || 0) / 1000;
+      const endSec = Number(part.endMs) / 1000;
+      let advancing = false;
+
+      const checkStop = () => {
+        if (token !== playToken || !mediaReady || !stopArmed || advancing || !activeVideo) return;
+        const dur = Number.isFinite(activeVideo.duration) && activeVideo.duration > 0 ? activeVideo.duration : null;
+        const limit = dur != null ? Math.min(endSec, dur) : endSec;
+        if (activeVideo.currentTime >= limit - 0.015 || activeVideo.ended) {
+          if (idx + 1 < list.length) {
+            advancing = true;
+            clearRangeTimer();
+            loadPart(idx + 1);
+            return;
+          }
+          stopArmed = false;
+          clearRangeTimer();
+          activeVideo.pause();
+          if (Math.abs(activeVideo.currentTime - limit) > 0.005) {
+            try { activeVideo.currentTime = limit; } catch {}
+          }
+          rangeStopped = true;
+          playBtn.hidden = false;
+        }
+      };
+
+      video.addEventListener('error', () => {
+        if (token !== playToken) return;
+        stopVideo();
+        playBtn.hidden = !isVideoItem(currentItem, options.isVideo);
+        stageNote.textContent = '原片暂时放不了，小样照样能看';
+        stageNote.hidden = false;
+      }, {signal: partSignal});
+
+      video.addEventListener('timeupdate', checkStop, {signal: partSignal});
+      video.addEventListener('ended', checkStop, {signal: partSignal});
+      video.addEventListener('play', () => {
+        if (token !== playToken) return;
+        rangeStopped = false;
+        playBtn.hidden = true;
+        if (stopArmed && mediaReady) {
+          clearRangeTimer();
+          rangeTimer = setInterval(checkStop, 20);
+        }
+      }, {signal: partSignal});
+      video.addEventListener('pause', () => {
+        if (token !== playToken) return;
+        clearRangeTimer();
+      }, {signal: partSignal});
+
+      video.addEventListener('loadedmetadata', () => {
+        if (token !== playToken || !activeVideo) return;
+        const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
+        const targetStart = dur != null ? Math.min(startSec, Math.max(0, dur - 0.05)) : startSec;
+        const begin = () => {
+          if (token !== playToken || !activeVideo) return;
+          mediaReady = true;
+          clearRangeTimer();
+          rangeTimer = setInterval(checkStop, 20);
+          video.play?.().catch(() => {});
+        };
+        if (targetStart > 0.01) {
+          video.addEventListener('seeked', begin, {once: true, signal: partSignal});
+          try {
+            video.currentTime = targetStart;
+          } catch {
+            begin();
+          }
+        } else {
+          begin();
+        }
+      }, {once: true, signal: partSignal});
+
+      video.src = url;
+      video.load();
+    };
+    loadPart(0);
+  }
+
   function renderMainMedia(item) {
     stopVideo();
     pic.hidden = false;
+    if (stageState) {
+      stage.classList.add('is-broken');
+      stage.style.removeProperty('--pic');
+      playBtn.hidden = true;
+      smallBadge.hidden = true;
+      rangeBadgeEl.hidden = true;
+      rangeBadgeEl.textContent = '';
+      pic.replaceChildren();
+      const box = document.createElement('div');
+      box.className = 'clipview-stage-state';
+      const msg = document.createElement('span');
+      msg.className = 'stage-err ty-body';
+      msg.dataset.stageMessage = '';
+      msg.textContent = stageState.message || '';
+      box.append(msg);
+      if (typeof stageState.onRetry === 'function') {
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'btn ty-body clipview-retry';
+        retryBtn.dataset.stageRetry = '';
+        retryBtn.textContent = stageState.retryLabel || '再试一次';
+        box.append(retryBtn);
+      }
+      pic.append(box);
+      return;
+    }
     stage.classList.remove('is-broken');
     pic.classList.toggle('tall', isTallItem(item));
     const video = isVideoItem(item, options.isVideo);
     playBtn.hidden = !video;
     smallBadge.hidden = !(item?.smallOnly || item?.places?.pc === false);
+    if (rangeBadgeText) {
+      rangeBadgeEl.textContent = rangeBadgeText;
+      rangeBadgeEl.hidden = false;
+    } else {
+      rangeBadgeEl.hidden = true;
+      rangeBadgeEl.textContent = '';
+    }
     const base = resolveFrameBase(item, options.frameUrl);
     if (!base) {
       renderStageFallback(stage, pic, '这张读不出来', playBtn);
@@ -715,7 +928,7 @@ export function openClipView(options = {}) {
   function renderSegments(item) {
     const video = isVideoItem(item, options.isVideo);
     currentSegs = resolveSegments(item, options.segments);
-    if (!video) {
+    if (!video || stageState || options.hideSegments) {
       shz.hidden = true;
       shz.replaceChildren();
       currentSeg = null;
@@ -957,6 +1170,10 @@ export function openClipView(options = {}) {
     userTouchedSegment = false;
     userPickedSegment = false;
     autoSelectBest = true;
+    activeParts = [];
+    currentEndMs = null;
+    rangeBadgeText = '';
+    stageState = null;
     paint();
     options.onNavigate?.(currentItem, currentIndex);
   }
@@ -981,6 +1198,11 @@ export function openClipView(options = {}) {
       userTouchedSegment = false;
       autoSelectBest = true;
     }
+    if ('stageState' in patch) stageState = patch.stageState || null;
+    if ('parts' in patch) activeParts = normalizeParts(patch.parts);
+    if ('rangeBadge' in patch) rangeBadgeText = typeof patch.rangeBadge === 'string' ? patch.rangeBadge : '';
+    if ('startMs' in patch) currentStartMs = Number.isFinite(patch.startMs) ? patch.startMs : null;
+    if ('endMs' in patch) currentEndMs = Number.isFinite(patch.endMs) ? patch.endMs : null;
     if (patch.slots) mountExternalSlots(patch.slots);
     paint();
   }
@@ -1028,16 +1250,36 @@ export function openClipView(options = {}) {
       navigate(1);
       return;
     }
+    if ('stageRetry' in d && typeof stageState?.onRetry === 'function') {
+      stageState.onRetry();
+      return;
+    }
     if ('play' in d) {
-      const fallbackMs = !userPickedSegment && Number.isFinite(options.startMs) ? options.startMs : null;
+      if (activeVideo && rangeStopped) {
+        rangeStopped = false;
+        playBtn.hidden = true;
+        activeVideo.play?.().catch(() => {});
+        return;
+      }
+      if (!userPickedSegment && (activeParts.length > 0 || currentEndMs != null)) {
+        playRange();
+        return;
+      }
+      const fallbackMs = !userPickedSegment && Number.isFinite(currentStartMs) ? currentStartMs : null;
       playAt(currentSeg?.startMs ?? fallbackMs);
       return;
     }
     if ('saidplay' in d) {
+      stopArmed = false;
+      rangeStopped = false;
+      clearRangeTimer();
       playAt(Number(d.saidplay) || 0);
       return;
     }
     if ('seg' in d) {
+      stopArmed = false;
+      rangeStopped = false;
+      clearRangeTimer();
       userTouchedSegment = true;
       userPickedSegment = true;
       autoSelectBest = false;

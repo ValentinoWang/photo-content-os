@@ -365,7 +365,7 @@ def withdraw_trip(app: Any, trip_id: str) -> dict[str, Any]:
                 trip_text._write_trip_state(app, trip_id, state)
             except (trip_text.TripTextError, OSError) as exc:
                 _log.warning("trip_text_withdraw pre-write sending failed trip=%s", trip_id)
-                raise trip_text.TripTextError(503, "trip_text_unreadable", "勾选记录写不进去，先没有传。") from exc
+                raise trip_text.TripTextError(503, "trip_text_unreadable", "勾选记录写不进去，先没有撤回。") from exc
 
         try:
             port_for(app).footage_withdraw(trip_id)

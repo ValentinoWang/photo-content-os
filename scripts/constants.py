@@ -1681,3 +1681,14 @@ PAGE_SPECS_BY_ID: dict[str, PageSpec] = {spec.id: spec for spec in PAGE_SPECS}
 # --- footage vision / segment fields ---
 ALLOWED_SHOTS = frozenset({"远景", "中景", "近景"})
 MIN_VISION_TIMEOUT_SEC = 90
+
+# --- trip_text_open.py ---
+TRIP_TEXT_OPEN_ZERO_SCAN_ID = "0" * 64
+TRIP_TEXT_OPEN_FRAME_WIDTH = 640
+TRIP_TEXT_OPEN_FINGERPRINT_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+TRIP_TEXT_OPEN_MSG_NOT_SENT = "这条没从这台电脑传过，或者已经撤回了"
+TRIP_TEXT_OPEN_MSG_VERSION_NOT_FOUND = "这一版的画面找不到了"
+TRIP_TEXT_OPEN_MSG_DRIVE_OFFLINE = "外接盘没插，插上再看"
+TRIP_TEXT_OPEN_MSG_INDEX_UNREADABLE = "素材清单读不出来"
+TRIP_TEXT_OPEN_MSG_STATE_UNREADABLE = "发送记录读不到，先打不开。"
+TRIP_TEXT_OPEN_MSG_INVALID_PARAMS = "链接里的素材或时间不对。"
