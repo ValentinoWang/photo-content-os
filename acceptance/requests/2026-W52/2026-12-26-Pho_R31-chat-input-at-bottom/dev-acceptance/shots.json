@@ -1,0 +1,17 @@
+{
+  "schema": "dev-shots/v1",
+  "items": {
+    "H-01": {
+      "fingerprint": "26c853c3fe2695444c158f0b4b54c7435cac3e57b16c1abeaf3408c15c3f0327",
+      "screenshots": [
+        {
+          "path": "evidence/H-01-da52d265baab.jpg",
+          "sha256": "da52d265baabbf92af9454a875b72953095189469dc82f297ff86f9f4028f5af",
+          "caption": "分镜整页：对话和小按钮在上，彩色输入框贴着底下的操作条",
+          "captured_at": "2026-12-26T05:16:01.722983+00:00",
+          "captured_commit": "b7fb8af17554f64bcc4a22b4eb61bc1e02d89bc3"
+        }
+      ]
+    }
+  }
+}
