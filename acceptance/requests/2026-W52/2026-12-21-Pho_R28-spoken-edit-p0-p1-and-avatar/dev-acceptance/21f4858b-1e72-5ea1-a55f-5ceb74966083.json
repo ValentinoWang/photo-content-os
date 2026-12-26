@@ -1,0 +1,27 @@
+{
+  "schema": "request-acceptance/v1",
+  "id": "21f4858b-1e72-5ea1-a55f-5ceb74966083",
+  "request_id": "2026-12-21-Pho_R28-spoken-edit-p0-p1-and-avatar",
+  "project": "photo-content-os",
+  "item": "H-01",
+  "verdict": "pass",
+  "reason": "",
+  "criteria_sha256": "cfbd4c29f5e79050a8a41cf73d8401ec104cbf3f7949eff07291f3fb2510a2a9",
+  "fingerprint": "ba42e957889af7e3b16f4473c4845606f920d60dcdf66b2e4024475da08257ad",
+  "dev_tip": "a8b35afab8cc67428a90a34b1589048682d76c3c",
+  "actor": "phone-passkey",
+  "proof": {
+    "fingerprint": "8281bbd97a19bbfb",
+    "payload": "{\"card\":\"2026-12-21-Pho_R28-spoken-edit-p0-p1-and-avatar\",\"credential\":\"AqpbnM8HRfFAY7ciKUvz1gR9kDk\",\"criteria_sha256\":\"cfbd4c29f5e79050a8a41cf73d8401ec104cbf3f7949eff07291f3fb2510a2a9\",\"dev_tip\":\"a8b35afab8cc67428a90a34b1589048682d76c3c\",\"expires_at\":1798272640677,\"fingerprints\":{\"H-01\":\"ba42e957889af7e3b16f4473c4845606f920d60dcdf66b2e4024475da08257ad\",\"H-02\":\"f9a4b27b7acb9671f77e64f1952e8631809aa561f54cbaeed61de6715f22bdc6\",\"H-03\":\"5542073dc182d7788dfb61c1ec438b401e12792ee59d949b57e9ee51be0f1643\"},\"issued_at\":1798272340677,\"items\":[{\"key\":\"H-01\",\"verdict\":\"pass\"},{\"key\":\"H-02\",\"verdict\":\"pass\"},{\"key\":\"H-03\",\"verdict\":\"pass\"}],\"kind\":\"request\",\"nonce\":\"542a8e8664a95fccfd7a091b67a1389f\",\"project\":\"photo-content-os\",\"rp\":\"mediapilot.cloud\",\"v\":2}",
+    "assertion": {
+      "id": "AqpbnM8HRfFAY7ciKUvz1gR9kDk",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUjBKNGl1Uzh1ZUhTZ29abllKaV96MHJ0Ym5oc0dFb0hmaUlLdGVmYl9vMCIsIm9yaWdpbiI6Imh0dHBzOi8vbWVkaWFwaWxvdC5jbG91ZCIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+      "authenticatorData": "k3CLGqgAm7LO2dc3AetKpcPK5WwiFgvOMjli5vRd2KodAAAAAA",
+      "signature": "MEUCIFu3mafwmtr5CPk7kKEGZcOKJPZqPBM0qKjN5uINr6i9AiEAoKPpi12L9N-FhJdlv8T1A2TDupBm6QZCx4a9zmSIqe4",
+      "userHandle": "rdilDPQLUdUWCb6E3gaTzw"
+    },
+    "verified_at": 1798272348845
+  },
+  "created_at": "2026-12-26T08:05:49.269403+00:00",
+  "created_ns": 1798272349269438000
+}

@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "bd27f47e-5a63-5ff2-8f9a-5cded7690d8f",
+  "identity": {
+    "project": "photo-content-os",
+    "acceptance": "2026-11-25-Pho_R16-avatar-http-oss",
+    "item": "H-01",
+    "checklist_sha256": "87fbdced43b715957f4c7ae4c054d184255070313ecad3a0bb9bdf7dfbe65ef4",
+    "build": "c4234237303bda2cee09486a651f26f1c9092393bb7577bcbdf015b3790440e3",
+    "bundle": null,
+    "binding_sha256": "4cd2497a01c28f390741116c80392211709501954290f8067069a08bfb943152"
+  },
+  "actor": "phone-passkey",
+  "outcome": "passed",
+  "issue": "",
+  "note": "",
+  "created_at": "2026-12-23T12:14:58.062914+00:00",
+  "created_ns": 1798028098062932000,
+  "supersedes": null,
+  "repair_state": "not-requested",
+  "checklist_item": {
+    "fields": [
+      {
+        "label": "验收步骤",
+        "value": "\n  1. 打开本次取回的数字人视频，查看画面和配音。"
+      },
+      {
+        "label": "预期表现",
+        "value": "已生成的视频可以播放，画面与配音可见可听。"
+      }
+    ],
+    "id": "H-01",
+    "needs_separate_acceptance": true,
+    "open_route": "note:在本机打开已取回的数字人视频查看",
+    "open_target": {
+      "kind": "note",
+      "text": "在本机打开已取回的数字人视频查看"
+    },
+    "replacement": null,
+    "replacement_status": null,
+    "text": "- 验收步骤：\n  1. 打开本次取回的数字人视频，查看画面和配音。\n- 预期表现：已生成的视频可以播放，画面与配音可见可听。"
+  },
+  "passkey": {
+    "fingerprint": "8281bbd97a19bbfb",
+    "payload": "{\"card\":\"2026-11-25-Pho_R16-avatar-http-oss\",\"checklist_sha256\":\"87fbdced43b715957f4c7ae4c054d184255070313ecad3a0bb9bdf7dfbe65ef4\",\"credential\":\"AqpbnM8HRfFAY7ciKUvz1gR9kDk\",\"expires_at\":1798028391056,\"issued_at\":1798028091056,\"items\":[{\"key\":\"H-01\",\"verdict\":\"pass\"}],\"nonce\":\"7fdf877f9f6e2fcd0c104b5e11f55099\",\"project\":\"photo-content-os\",\"rp\":\"mediapilot.cloud\",\"v\":1}",
+    "assertion": {
+      "id": "AqpbnM8HRfFAY7ciKUvz1gR9kDk",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoib2ZPVGNjb3pLOFRIZi1RVEhLZlMwc2JvTWRObnNQNUhlVE4xNThyQXhVbyIsIm9yaWdpbiI6Imh0dHBzOi8vbWVkaWFwaWxvdC5jbG91ZCIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+      "authenticatorData": "k3CLGqgAm7LO2dc3AetKpcPK5WwiFgvOMjli5vRd2KodAAAAAA",
+      "signature": "MEYCIQCGGum1PioJyU2fUcJY9Wr6p1zSRAV6gQdrJ6ofuLXYfQIhAJI-Vib460XsOXAGFDooQXgBhOmkZ26vbtULmrMb44kT",
+      "userHandle": "rdilDPQLUdUWCb6E3gaTzw"
+    },
+    "verified_at": 1798028097924
+  },
+  "attachments": []
+}
