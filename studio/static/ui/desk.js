@@ -203,7 +203,7 @@ export function stateBlock(state, options = {}) {
     expired:[action || expiredCopy.idle[2], label || expiredCopy.idle[3]],
     offline:[], upstream:[],
   };
-  const [verb, text] = buttons[state] || ['retry','再试一次'];
+  const [verb, text] = buttons[state] || [action || 'retry', label || '再试一次'];
   const skeleton = loading ? '<div class="desk-skeleton" aria-hidden="true"><i></i><i></i><i></i></div>' : '';
   return `<div class="desk-state" data-design-state="${escape(state)}" role="${icon==='alert'?'alert':'status'}">
     ${skeleton}${glyph(icon)}<strong class="ty-body">${escape(description)}</strong>

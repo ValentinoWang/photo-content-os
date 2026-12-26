@@ -217,6 +217,7 @@
     const wasSent = Boolean(st.sent) && sentLine !== undefined;
     if (st.sent && on && wasSent && sentLine !== nowLine) marks.push('<span class="ftr-pill is-warn ty-label">改过，还没重传</span>');
     else if (st.sent && on && !wasSent) marks.push('<span class="ftr-pill is-warn ty-label">还没传</span>');
+    else if (st.sent && !on && wasSent) marks.push('<span class="ftr-pill is-quiet ty-label">策划台里还有</span>');
     if (edited && !(wasSent && sentLine === nowLine)) {
       if (!wasSent) marks.push('<span class="ftr-pill is-quiet ty-label">你改过</span>');
       marks.push(`<button type="button" class="ftr-undo ty-note" data-undo="${r.id}">撤回</button>`);

@@ -497,6 +497,7 @@ export function openClipView(options = {}) {
   let currentSeg = options.segment ?? null;
   let currentSegIdx = -1;
   let userTouchedSegment = options.segment !== undefined && options.segment !== null;
+  let userPickedSegment = false;
   let autoSelectBest = !userTouchedSegment;
   let currentSegs = [];
   let activeVideo = null;
@@ -954,6 +955,7 @@ export function openClipView(options = {}) {
     currentSeg = null;
     currentSegIdx = -1;
     userTouchedSegment = false;
+    userPickedSegment = false;
     autoSelectBest = true;
     paint();
     options.onNavigate?.(currentItem, currentIndex);
@@ -1027,7 +1029,8 @@ export function openClipView(options = {}) {
       return;
     }
     if ('play' in d) {
-      playAt(currentSeg?.startMs ?? null);
+      const fallbackMs = !userPickedSegment && Number.isFinite(options.startMs) ? options.startMs : null;
+      playAt(currentSeg?.startMs ?? fallbackMs);
       return;
     }
     if ('saidplay' in d) {
@@ -1036,6 +1039,7 @@ export function openClipView(options = {}) {
     }
     if ('seg' in d) {
       userTouchedSegment = true;
+      userPickedSegment = true;
       autoSelectBest = false;
       const idx = Number(d.seg);
       if (idx === currentSegIdx) {

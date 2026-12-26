@@ -2,6 +2,7 @@
 import {frameUrlFor, openClipView} from '/ui/clipview.js';
 
 const PLUS_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>';
+const SEND_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h12"/><path d="m12 6 6 6-6 6"/><path d="M20 4v16"/></svg>';
 const PLAY_OUTLINE_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>';
 const SPARK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0l1.58 6.14a2 2 0 0 0 1.44 1.44l6.14 1.58a.5.5 0 0 1 0 .96l-6.14 1.58a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/><path d="M20 3v4M22 5h-4M4 17v2M5 18H3"/></svg>';
 const STAR_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2.8 2.85 5.77 6.37.93-4.61 4.49 1.09 6.34L12 17.34l-5.7 2.99 1.09-6.34L2.78 9.5l6.37-.93z"/></svg>';
@@ -16,6 +17,7 @@ styles.replaceSync(`
 .lib10 .ty-note{color:var(--ink-3)}
 .lib10 .lib-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px 16px;flex-wrap:wrap;margin-bottom:20px}
 .lib10 .lib-head p{margin-top:4px}
+.lib10 .lib-head-acts{display:flex;gap:10px;flex-wrap:wrap}
 .lib10 .lib-add{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;padding:7px 14px;border-radius:10px;border:1px solid var(--rule-2);background:var(--panel);color:var(--ink-2);white-space:nowrap}
 .lib10 .lib-add svg{width:16px;height:16px;flex:none}
 .lib10 .lib-findbar{display:grid;grid-template-columns:minmax(0,1fr) 184px;gap:2px 10px}
@@ -208,13 +210,76 @@ function card(item, index, query = '') {
   </button>`;
 }
 
+export function waitDeskJob(ctx, jobId, {onDone, onFailed, onStopped} = {}) {
+  let timer = null;
+  let stopped = false;
+  const cancel = () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+  ctx.signal?.addEventListener('abort', cancel, {once: true});
+  const poll = async () => {
+    if (stopped || ctx.signal?.aborted) return;
+    try {
+      const res = await ctx.showJob?.(jobId);
+      if (stopped || ctx.signal?.aborted) return;
+      const info = res?.data ?? res;
+      const state = info?.state || info?.stepReceipt?.state;
+      if (state === 'done') {
+        await onDone?.(info);
+        return;
+      }
+      if (state === 'failed' || state === 'stopped') {
+        if (state === 'stopped') onStopped?.(info);
+        else onFailed?.(info);
+        return;
+      }
+      timer = setTimeout(poll, 800);
+    } catch {
+      if (stopped || ctx.signal?.aborted) return;
+      timer = setTimeout(poll, 1200);
+    }
+  };
+  timer = setTimeout(poll, 500);
+  return cancel;
+}
+
+export async function requestAssetsLook(ctx, refs, {onQueued, onDone, onFailed, onStopped, onError, onCancelled} = {}) {
+  if (!Array.isArray(refs) || !refs.length) return null;
+  const clean = refs
+    .map(item => ({assetId: item?.assetId, version: item?.version}))
+    .filter(item => item.assetId && Number.isInteger(item.version));
+  if (!clean.length) return null;
+  try {
+    const {data: res} = await ctx.run('assets.look', {items: clean, key: crypto.randomUUID()});
+    const jobId = res?.jobId || res?.receipt?.jobId;
+    if (jobId && ctx.showJob) {
+      onQueued?.(jobId, clean);
+      return waitDeskJob(ctx, jobId, {onDone, onFailed, onStopped});
+    }
+    await onDone?.(res);
+    return null;
+  } catch (error) {
+    if (error?.code === 'cancelled') {
+      onCancelled?.();
+      return null;
+    }
+    onError?.(error, clean);
+    return null;
+  }
+}
+
 export function mount(ctx) {
+  if (ctx.tab === 'text') {
+    return import('/pages/library-text.js').then(m => m.mount(ctx));
+  }
   const {root, draft, signal, run, stateBlock} = ctx;
+  const canSendText = Array.isArray(ctx.catalog) && ctx.catalog.some(item => item?.op === 'trip_text.send');
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, styles];
   root.innerHTML = `<div class="lib10 ty-body">
     <header class="lib-head" data-design-id="library-head" data-design-component="screen-head">
       <div><h1 class="ty-page-title">素材库</h1><p class="ty-note" data-count></p></div>
-      <button type="button" class="btn ty-body lib-add" data-add>${PLUS_SVG}<span>添加素材</span></button>
+      <div class="lib-head-acts">${canSendText ? `<button type="button" class="btn ty-body lib-add" data-ftr-entry data-design-id="library-ftr-entry">${SEND_SVG}<span>传文字到策划台</span></button>` : ''}<button type="button" class="btn ty-body lib-add" data-add>${PLUS_SVG}<span>添加素材</span></button></div>
     </header>
     <form class="lib-findbar" data-design-id="library-find" data-design-component="findbar">
       <label data-field><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
@@ -279,7 +344,7 @@ export function mount(ctx) {
   let moreFailed = false;
   let hasScrolled = false;
   let moreObserver = null;
-  let jobTimer = null;
+  let stopLookJob = null;
   const thumbs = new Map();
 
   search.value = draft.query || '';
@@ -729,69 +794,48 @@ export function mount(ctx) {
     }
   }
 
-  async function waitDeskJob(jobId, onDone) {
-    clearTimeout(jobTimer);
-    const poll = async () => {
-      if (signal.aborted) return;
-      try {
-        const res = await ctx.showJob?.(jobId);
-        const info = res?.data ?? res;
-        const state = info?.state || info?.stepReceipt?.state;
-        if (state === 'done') {
-          await onDone?.(info);
-          return;
-        }
-        if (state === 'failed' || state === 'stopped') {
-          if (data.selected) {
-            assetNoteById.set(assetKey(data.selected), {tone: 'error', text: state === 'stopped' ? '已经停下了，看过的留着' : '没看成，先没动原来的'});
-          }
-          syncModalFooter();
-          return;
-        }
-        jobTimer = setTimeout(poll, 800);
-      } catch {
-        jobTimer = setTimeout(poll, 1200);
-      }
-    };
-    jobTimer = setTimeout(poll, 500);
-  }
-
   async function requestLook(refs, onWritten) {
     if (!Array.isArray(refs) || !refs.length) return;
     const clean = refs.map(ref).filter(r => r.assetId && Number.isInteger(r.version));
     if (!clean.length) return;
     const targetKeys = clean.map(assetKey);
-    try {
-      const {data: res} = await run('assets.look', {items: clean, key: crypto.randomUUID()});
-      const jobId = res?.jobId || res?.receipt?.jobId;
-      if (jobId && ctx.showJob) {
+    stopLookJob?.();
+    stopLookJob = await requestAssetsLook(ctx, clean, {
+      onQueued() {
         for (const k of targetKeys) {
           assetNoteById.set(k, {tone: 'ok', text: '正在逐段看一遍，看完自动更新'});
         }
         syncModalFooter();
-        await waitDeskJob(jobId, async () => {
-          detailCache.clear();
-          await onWritten?.();
-          if (modal && data.selected) await loadDetail(data.selected);
-          refresh({silent: true});
-        });
-        return;
-      }
-      detailCache.clear();
-      await onWritten?.();
-      if (modal && data.selected) await loadDetail(data.selected);
-      refresh({silent: true});
-    } catch (error) {
-      if (error?.code === 'cancelled') return;
-      if (modal) {
-        for (const k of targetKeys) {
-          assetNoteById.set(k, {tone: 'error', text: error?.told || '这次没看成，再试一次'});
+      },
+      async onDone() {
+        detailCache.clear();
+        await onWritten?.();
+        if (modal && data.selected) await loadDetail(data.selected);
+        refresh({silent: true});
+      },
+      onFailed() {
+        if (data.selected) {
+          assetNoteById.set(assetKey(data.selected), {tone: 'error', text: '没看成，先没动原来的'});
         }
         syncModalFooter();
-      } else {
-        feedback.innerHTML = stateBlock('error', {title: error?.told || '这次没看成，再试一次'});
-      }
-    }
+      },
+      onStopped() {
+        if (data.selected) {
+          assetNoteById.set(assetKey(data.selected), {tone: 'error', text: '已经停下了，看过的留着'});
+        }
+        syncModalFooter();
+      },
+      onError(error) {
+        if (modal) {
+          for (const k of targetKeys) {
+            assetNoteById.set(k, {tone: 'error', text: error?.told || '这次没看成，再试一次'});
+          }
+          syncModalFooter();
+        } else {
+          feedback.innerHTML = stateBlock('error', {title: error?.told || '这次没看成，再试一次'});
+        }
+      },
+    });
   }
 
   function paintThumb(host, item) {
@@ -1202,6 +1246,7 @@ export function mount(ctx) {
   fine.oninput = () => { draft.fine = fine.value; };
   project.onchange = () => refresh();
   $('[data-add]').onclick = () => ctx.go('inbox');
+  $('[data-ftr-entry]')?.addEventListener('click', () => ctx.go('library', {tab: 'text'}));
   const maybeLoadMore = () => {
     if (!hasScrolled || !cursor || moreLoading || moreFailed || pending || more.hidden) return;
     const rect = more.getBoundingClientRect();
@@ -1253,7 +1298,8 @@ export function mount(ctx) {
     data,
     dispose() {
       clearTimeout(timer);
-      clearTimeout(jobTimer);
+      stopLookJob?.();
+      stopLookJob = null;
       moreObserver?.disconnect();
       moreObserver = null;
       pending?.abort();
