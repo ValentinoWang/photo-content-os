@@ -256,6 +256,7 @@ class ProjectStore:
         self.path = self.state_dir / "creative-projects.json"
         self.lock_path = self.state_dir / "creative-projects.lock"
         self._thread_lock = _thread_lock(self.path)
+        self._snapshot: tuple[bytes, dict[str, Any]] | None = None
         self.boot_error: ProjectStoreError | None = None
         try:
             with self._mutation_lock():
@@ -286,15 +287,25 @@ class ProjectStore:
     @contextmanager
     def _transaction(self) -> Iterator[dict[str, Any]]:
         with self._mutation_lock():
-            data = self._load()
+            raw = self._read_raw()
+            data = self._parse_raw(raw)
             expected_store_revision = int(data["revision"])
             yield data
-            self._save(data, expected_store_revision=expected_store_revision)
+            self._save(data, expected_store_revision=expected_store_revision, expected_raw=raw)
 
-    def _load(self) -> dict[str, Any]:
-        try: data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc: raise ProjectStoreError("store_unavailable", "项目存储无法读取") from exc
-        if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION or not isinstance(data.get("projects"), list): raise ProjectStoreError("store_schema_invalid", "项目存储版本或格式无效")
+    def _read_raw(self) -> bytes:
+        try:
+            return self.path.read_bytes()
+        except OSError as exc:
+            raise ProjectStoreError("store_unavailable", "项目存储无法读取") from exc
+
+    def _parse_raw(self, raw: bytes) -> dict[str, Any]:
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ProjectStoreError("store_unavailable", "项目存储无法读取") from exc
+        if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION or not isinstance(data.get("projects"), list):
+            raise ProjectStoreError("store_schema_invalid", "项目存储版本或格式无效")
         if isinstance(data.get("revision"), bool) or not isinstance(data.get("revision"), int) or int(data["revision"]) < 1:
             raise ProjectStoreError("store_schema_invalid", "项目存储 revision 无效")
         for project in data["projects"]:
@@ -304,10 +315,24 @@ class ProjectStore:
         self.boot_error = None
         return data
 
-    def _save(self, data: dict[str, Any], *, expected_store_revision: int) -> None:
-        current = self._load()
-        if int(current["revision"]) != expected_store_revision:
-            raise ProjectStoreError("revision_conflict", "项目存储已被更新，请重试")
+    def _load(self) -> dict[str, Any]:
+        return self._parse_raw(self._read_raw())
+
+    def _read(self) -> dict[str, Any]:
+        raw = self._read_raw()
+        snapshot = self._snapshot
+        if snapshot is not None and snapshot[0] == raw:
+            self.boot_error = None
+            return snapshot[1]
+        data = self._parse_raw(raw)
+        self._snapshot = (raw, data)
+        return data
+
+    def _save(self, data: dict[str, Any], *, expected_store_revision: int, expected_raw: bytes | None = None) -> None:
+        if expected_raw is None or self._read_raw() != expected_raw:
+            current = self._load()
+            if int(current["revision"]) != expected_store_revision:
+                raise ProjectStoreError("revision_conflict", "项目存储已被更新，请重试")
         data["revision"] = expected_store_revision + 1
         _atomic(self.path, data)
 
@@ -388,8 +413,8 @@ class ProjectStore:
             normalized[source_name] = {**current, "consumed_at": consumed_at}
         document["consumed_inputs"] = normalized
         document.update(stale=False, stale_reason="", stale_sources=[])
-    def list_projects(self) -> list[dict[str, Any]]: return [_public(p) for p in sorted([p for p in self._load()["projects"] if not p.get("deletion")], key=lambda x: x.get("updated_at", ""), reverse=True)]
-    def get_project(self, project_id: str) -> dict[str, Any]: return _public(self._find(self._load(), project_id))
+    def list_projects(self) -> list[dict[str, Any]]: return [_public(p) for p in sorted([p for p in self._read()["projects"] if not p.get("deletion")], key=lambda x: x.get("updated_at", ""), reverse=True)]
+    def get_project(self, project_id: str) -> dict[str, Any]: return _public(self._find(self._read(), project_id))
     def deletion_preview(self, project_ids):
         return WorkTrash(self).preview(project_ids)
 
@@ -443,7 +468,7 @@ class ProjectStore:
             self._touch(project, actor, "workspace_connected", {"label": path.name})
         return _public(project)
     def local_workspace_path(self, project_id: str) -> Path:
-        project = self._find(self._load(), project_id); value = str((project.get("local_workspace") or {}).get("local_path") or "")
+        project = self._find(self._read(), project_id); value = str((project.get("local_workspace") or {}).get("local_path") or "")
         path = Path(value).expanduser().resolve() if value else None
         if path is None: raise ProjectStoreError("workspace_not_connected", "尚未连接本地素材目录")
         if not path.is_dir(): raise ProjectStoreError("workspace_not_found", "已连接的本地素材目录不可用")
@@ -526,7 +551,7 @@ class ProjectStore:
             block["locked"] = bool(locked); self._touch(project, actor, "block_locked" if locked else "block_unlocked", {"document": document_name, "block_id": block_id})
         return _public(project)
     def document_diff(self, project_id: str, document_name: str, from_version: int, to_version: int) -> str:
-        project = self._find(self._load(), project_id); doc = project["documents"].get(document_name)
+        project = self._find(self._read(), project_id); doc = project["documents"].get(document_name)
         if doc is None: raise ProjectStoreError("document_invalid", "文档类型无效")
         versions = {int(v["version"]): v for v in doc["history"]}
         if from_version not in versions or to_version not in versions: raise ProjectStoreError("version_not_found", "版本不存在")
@@ -650,7 +675,7 @@ class ProjectStore:
     def reject_known_reference_ids(self, project_id: str, asset_ids: list[str]) -> list[str]:
         if not isinstance(asset_ids, list) or any(not isinstance(value, str) or not value for value in asset_ids) or len(set(asset_ids)) != len(asset_ids):
             raise ProjectStoreError("asset_ids_invalid", "资产 ID 必须是不重复的非空字符串")
-        project = self._find(self._load(), project_id)
+        project = self._find(self._read(), project_id)
         reference_ids = {str(item.get("id")) for item in project.get("references", [])}
         rejected = [asset_id for asset_id in asset_ids if asset_id in reference_ids]
         if rejected:
@@ -785,7 +810,7 @@ class ProjectStore:
         return _public(project)
 
     def account_review_context(self, project_id: str) -> list[dict[str, str]]:
-        data = self._load(); current = self._find(data, project_id)
+        data = self._read(); current = self._find(data, project_id)
         account = str(current.get("account") or "").strip()
         platform = str(current.get("platform") or "").strip()
         if not account:

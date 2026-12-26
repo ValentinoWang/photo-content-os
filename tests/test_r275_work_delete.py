@@ -226,7 +226,7 @@ def test_preview_is_lazy_batch_reads_are_bounded_and_cas_is_per_item(env):
     preview = store.deletion_preview([p['id'] for p in projects[:2]])
     assert len(preview) == 2 and all(p['can_move_folder'] for p in preview)
     changed = store.update_project(projects[0]['id'], {'title': 'new'})
-    with patch.object(store, '_load', wraps=store._load) as read:
+    with patch.object(store, '_read_raw', wraps=store._read_raw) as read:
         result = delete(env, projects[:2])
     assert read.call_count == 2
     assert result['results'][0]['code'] == 'revision_conflict'
@@ -458,11 +458,11 @@ def test_json_read_budget_and_folder_scan_scope_do_not_grow_per_item(env, unrela
     selected = [work(env, f'selected-{i}')[0] for i in range(2)]
     for i in range(unrelated):
         work(env, f'unrelated-{i}')
-    with patch.object(store, '_load', wraps=store._load) as read, patch('os.walk', wraps=os.walk) as walk:
+    with patch.object(store, '_read_raw', wraps=store._read_raw) as read, patch('os.walk', wraps=os.walk) as walk:
         store.deletion_preview([p['id'] for p in selected])
     assert read.call_count == 1
     assert {Path(call.args[0]).name for call in walk.call_args_list} == {'selected-0', 'selected-1'}
-    with patch.object(store, '_load', wraps=store._load) as read, patch('os.walk', side_effect=AssertionError('record-only delete must not walk folders')):
+    with patch.object(store, '_read_raw', wraps=store._read_raw) as read, patch('os.walk', side_effect=AssertionError('record-only delete must not walk folders')):
         result = delete(env, selected)
     assert read.call_count == 2 and result['succeeded'] == 2
 

@@ -284,7 +284,8 @@ def test_job_poll_does_not_read_images_or_scan_other_handoffs(handoff, monkeypat
         path.write_text('{bad')
     assert request(route)[0] == 200
     assert reads == baseline and len(reads) == 1
-    assert calls == []
+    # The works list itself is read as bytes on every request; nothing else may be.
+    assert [path for path in calls if path != app.store.path] == []
 
 
 @pytest.mark.parametrize(('fields', 'revision', 'handed'), [

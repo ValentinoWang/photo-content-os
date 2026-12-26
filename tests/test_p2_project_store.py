@@ -4,6 +4,8 @@ import copy
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -384,6 +386,90 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(blocks[1]["id"], "sg_extra")
         # Unlocked script-body rolled back to v2 text
         self.assertEqual(by_id["script-body"]["body"], "旧版正文")
+
+    def test_export_state_becomes_pending_export_immediately_after_document_edit(self):
+        brief_bridge = self.project["documents"]["brief"]["authority_bridge"]
+        exported = self.store.record_document_bridge_export(
+            self.project["id"], "brief",
+            source_document_version=brief_bridge["source_document_version"],
+            source_consumer_surface_digest=brief_bridge["source_consumer_surface_digest"],
+            target_content_digest=brief_bridge["source_consumer_surface_digest"],
+            expected_revision=self.project["revision"],
+        )
+        self.assertEqual(exported["documents"]["brief"]["authority_bridge"]["export_state"], "current")
+
+        self.store.patch_document(
+            exported["id"], "brief", {"brief-goal": "导出后立刻改写"},
+            selected_block_ids=["brief-goal"], expected_revision=exported["revision"],
+        )
+        reloaded = self.store.get_project(self.project["id"])
+        bridge = reloaded["documents"]["brief"]["authority_bridge"]
+        self.assertEqual(bridge["export_state"], "pending_export")
+        self.assertEqual(bridge["source_document_version"], 2)
+
+    def test_mutating_returned_project_or_list_does_not_affect_snapshot_or_file(self):
+        before_bytes = self.store.path.read_bytes()
+        got = self.store.get_project(self.project["id"])
+        got["title"] = "篡改标题"
+        got["documents"]["script"]["blocks"][0]["body"] = "篡改脚本"
+
+        listed = self.store.list_projects()
+        listed[0]["title"] = "篡改列表标题"
+        listed[0]["documents"]["brief"]["blocks"][0]["body"] = "篡改列表正文"
+
+        again = self.store.get_project(self.project["id"])
+        listed_again = self.store.list_projects()
+        self.assertEqual(again["title"], "中文项目")
+        self.assertEqual(again["documents"]["script"]["blocks"][0]["body"], "")
+        self.assertEqual(listed_again[0]["title"], "中文项目")
+        self.assertEqual(listed_again[0]["documents"]["brief"]["blocks"][0]["body"], "")
+        self.assertEqual(self.store.path.read_bytes(), before_bytes)
+
+    def test_get_project_does_not_block_while_another_thread_holds_transaction(self):
+        # Warm snapshot before holding transaction.
+        self.assertEqual(self.store.get_project(self.project["id"])["title"], "中文项目")
+        entered = threading.Event()
+        release = threading.Event()
+
+        def hold_tx():
+            with self.store._transaction() as data:
+                data["projects"][0]["title"] = "事务中未提交标题"
+                entered.set()
+                release.wait(timeout=5)
+
+        writer = threading.Thread(target=hold_tx, daemon=True)
+        writer.start()
+        self.assertTrue(entered.wait(timeout=2))
+
+        result: dict[str, object] = {}
+
+        def read_once():
+            t0 = time.monotonic()
+            result["project"] = self.store.get_project(self.project["id"])
+            result["elapsed"] = time.monotonic() - t0
+
+        reader = threading.Thread(target=read_once, daemon=True)
+        try:
+            reader.start()
+            reader.join(timeout=1.0)
+            finished_in_time = not reader.is_alive()
+        finally:
+            release.set()
+            writer.join(timeout=5)
+            reader.join(timeout=5)
+
+        self.assertTrue(finished_in_time, "get_project blocked while another thread held _transaction")
+        self.assertLess(result["elapsed"], 1.0)
+        self.assertEqual(result["project"]["title"], "中文项目")
+
+    def test_external_store_instance_write_is_visible_on_next_read(self):
+        self.assertEqual(self.store.get_project(self.project["id"])["title"], "中文项目")
+        other = ProjectStore(self.root / "state")
+        other.update_project(self.project["id"], {"title": "另一实例写入"}, expected_revision=self.project["revision"])
+
+        reloaded = self.store.get_project(self.project["id"])
+        self.assertEqual(reloaded["title"], "另一实例写入")
+        self.assertEqual(reloaded["revision"], self.project["revision"] + 1)
 
 
 class WorkspaceManifestTitleTests(unittest.TestCase):

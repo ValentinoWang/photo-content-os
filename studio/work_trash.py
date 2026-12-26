@@ -247,7 +247,7 @@ class WorkTrash:
 
     def preview(self, project_ids):
         project_ids = ids(project_ids)
-        data = self.store._load()
+        data = self.store._read()
         by_id = {p['id']: p for p in data['projects'] if not p.get('deletion')}
         paths = self.paths(data)
         result = []
@@ -364,7 +364,7 @@ class WorkTrash:
 
     def deleted(self):
         result = []
-        for project in self.store._load()['projects']:
+        for project in self.store._read()['projects']:
             deletion = project.get('deletion')
             if not deletion or deletion.get('dismissed_at'):
                 continue
