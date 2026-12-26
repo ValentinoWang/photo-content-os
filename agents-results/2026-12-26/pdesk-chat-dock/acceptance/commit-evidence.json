@@ -1,0 +1,16 @@
+{
+  "source_commit": "d24260c8ce983ca2ce8543e9ef2779688ac1385a",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-26/pdesk-chat-dock/acceptance/unit/result.md",
+      "result_sha256": "129a5baf2f262a701af2d1ae28e45d73478d7b211414ce2b3c25f11ae7921b59",
+      "source_identity": "d24260c8ce983ca2ce8543e9ef2779688ac1385a",
+      "layer": "machine/unit",
+      "run_id": "chat-dock-d24260c"
+    }
+  ],
+  "patch_id": "fceb22df30c00b4f52ab3eb2f3fd9f031dbec834",
+  "preimage": {
+    "acceptance/requests/2026-W52/2026-12-26-Pho_R31-chat-input-at-bottom/dev-acceptance/shots.json": ""
+  }
+}
