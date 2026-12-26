@@ -1,0 +1,27 @@
+{
+  "source_commit": "b018adc9f6c666f3fb374bd7dec3fa1f5a44cd64",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-26/pdesk-six-flaky/acceptance/unit/result.md",
+      "result_sha256": "40b28f807c638557407a02e8c5838b42c6236be85352fcf0e9465d3ea562f5f2",
+      "source_identity": "b018adc9f6c666f3fb374bd7dec3fa1f5a44cd64",
+      "layer": "machine/unit",
+      "run_id": "six-flaky-b018adc"
+    }
+  ],
+  "patch_id": "50a139749c69e47dc83141b9052f0103a9608885",
+  "preimage": {
+    "scripts/intake/archive_batch.py": "845193c24ea96c7a42f34746284ca4e32f15a9d5",
+    "scripts/intake/inbox_desk.py": "f98f22a731bdec71e2a0c5f9473030726296b692",
+    "scripts/video_render/multi_shot.py": "3ecd8545f188cc3bd422bcf25d799b80c2bd8d9e",
+    "studio/script_sheet/desk_sheet.py": "e27530d194b226e7a3306d25b57079d63c8b531c",
+    "studio/static/pages/direct.js": "f146bb8b215a7416153813f44df571d0b8eb8f9c",
+    "studio/static/pages/relay.js": "830b13d89eb7528ffc74537c8bfdf20c2b405c85",
+    "tests/test_desk_sheet.py": "699565c4669a4df86d0ab485d28ae36ddf95ffd5",
+    "tests/test_direct_make_ui.py": "7e8d7b7e996a125aa4233fc26b39d3058f3dd297",
+    "tests/test_files_storage_ui.py": "4dd13b41f0e3f6b439ab007f3e758477344a04b7",
+    "tests/test_inbox_walkthrough.py": "b98b29099cb6c1f305f81b565573eaef0ed8f04a",
+    "tests/test_relay_page_ui.py": "822b54e5d096f9d81668165fd277859336c7e1dc",
+    "tests/test_video_render.py": "bd0e91bb5750b7c0ccb65d0efdae95fbaf8f4d82"
+  }
+}
