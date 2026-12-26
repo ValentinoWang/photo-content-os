@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>传文字到策划台 · 给执行方的规格</title>
+  <link rel="stylesheet" href="../../../design/generated/typography-tokens.css">
+  <link rel="stylesheet" href="../../../studio/static/styles.css">
+  <link rel="stylesheet" href="ftr.css">
+  <style>
+    /* 只管这份规格页的外壳，颜色字号同样只用产品令牌 */
+    body{padding:28px 24px 64px}
+    .sp{max-width:1400px;margin:0 auto}
+    .sp-top{display:grid;gap:6px;margin-bottom:28px}
+    .sp-top p,.sp-note{color:var(--ink-3);max-width:72em}
+    .sp-top a,.sp a{color:var(--ac-soft)}
+    .sp-toc{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+    .sp-toc a{padding:4px 10px;border-radius:var(--r-pill);background:var(--panel);box-shadow:inset 0 0 0 1px var(--rule);text-decoration:none}
+    .sp-sec{margin:44px 0 0}
+    .sp-sec>h2{margin-bottom:6px}
+    .sp-st{margin:28px 0 0}
+    .sp-st>header{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+    .sp-st>header code{padding:2px 8px;border-radius:var(--r-sm);background:var(--ac-bg);color:var(--ac-soft);font-family:var(--f-mo)}
+    .sp-frame{overflow-x:auto;border-radius:16px;background:var(--bg);box-shadow:inset 0 0 0 1px var(--rule-2);padding:24px}
+    /* 静态画布没有挂交互：右栏高度按 1594×884 首屏算（884 − 页头和筛选 174 − 16） */
+    .sp-canvas{width:1298px;--ftr-out-h:694px}
+    .sp-trio{display:grid;grid-template-columns:repeat(3,400px);gap:24px;width:max-content}
+    .sp-trio>div>p{margin-bottom:8px;color:var(--ink-3)}
+    .sp-trio .ftr-out{position:relative;top:auto;--ftr-out-h:640px}
+    .sp-scrim{position:relative;border-radius:var(--r-lg);overflow:hidden}
+    .sp-scrim>.sp-under{pointer-events:none}
+    .sp-scrim>.sp-over{position:absolute;inset:0;display:grid;place-items:center;background:var(--scrim)}
+    .sp-phones{display:flex;gap:28px;width:max-content}
+    .sp-phones figure{margin:0;display:grid;gap:8px}
+    .sp-phones figcaption{color:var(--ink-3)}
+    .sp-phones iframe{width:390px;height:844px;border:0;border-radius:24px;background:var(--bg);box-shadow:var(--shadow-card),inset 0 0 0 1px var(--rule-2)}
+    .sp-entry .lib-head [data-design-id=library-ftr-entry]{box-shadow:0 0 0 2px var(--ac),var(--ring-ac)}
+    .sp table{width:100%;border-collapse:collapse;background:var(--panel);border-radius:var(--r-md);overflow:hidden;box-shadow:inset 0 0 0 1px var(--rule)}
+    .sp th,.sp td{padding:9px 12px;border-top:1px solid var(--rule);text-align:left;vertical-align:top}
+    .sp th{background:var(--panel-2);color:var(--ink-2)}
+    .sp .sp-tw{overflow-x:auto}
+    .sp ul.sp-list{margin:8px 0 0;padding-left:20px;display:grid;gap:6px;max-width:80em}
+    .sp code{font-family:var(--f-mo)}
+  </style>
+</head>
+<body>
+<div class="sp ty-body">
+  <header class="sp-top">
+    <h1 class="ty-page-title">素材库子页「传文字到策划台」· 给执行方的规格</h1>
+    <p class="ty-body">15 个状态逐个画在下面，每块是一个 <code>data-design-state</code>。能点的整页在 <a href="index.html">index.html</a>（加 <code>?state=</code> 换起点）。文案全部照抄 <code>docs/tasks/footage-text-review/odw/design-spec.md</code> 的文案表。</p>
+    <nav class="sp-toc ty-note" aria-label="目录">
+      <a href="#s-start">start</a><a href="#s-picking">picking</a><a href="#s-sent">sent</a><a href="#s-changed">changed</a><a href="#s-withdraw">withdraw</a><a href="#s-unseen">unseen</a><a href="#s-noframe">noframe</a><a href="#s-conn">offline · unlinked · failed</a><a href="#s-empty">empty</a><a href="#s-error">error</a><a href="#s-loading">loading</a><a href="#s-narrow">narrow</a><a href="#s-entry">entry</a><a href="#rules">交互规则</a><a href="#size">尺寸和令牌</a><a href="#reuse">复用</a><a href="#api">给后端</a><a href="#how">画法</a>
+    </nav>
+  </header>
+
+  <section class="sp-sec">
+    <h2 class="sec-title ty-secondary-page-title">一、15 个状态</h2>
+    <p class="sp-note ty-note">画布宽 1298，等于 1594×884 窗口减去左侧导航 224 和页边距 36×2。左栏 878，右栏 400，中间 20。</p>
+
+    <article class="sp-st" id="s-start">
+      <header><code class="ty-note">start</code><span class="ty-row-title">刚打开，一行没勾。右栏是空的，主按钮不能点；「这一趟叫」空着，浅字写「12 月 20 日那趟」</span></header>
+      <div class="sp-frame"><div class="sp-canvas ftr ty-body" data-design-state="start" data-render="start"></div></div>
+    </article>
+
+    <article class="sp-st" id="s-picking">
+      <header><code class="ty-note">picking</code><span class="ty-row-title">勾了 12 行、来自 4 条；一行正在改字；一行带「提到孩子」；一张卡已选「我」，一张还在问是谁</span></header>
+      <p class="sp-note ty-note">沿山脊往上走 5 行 + 山谷和河 2 行 + 码头日落 3 行（「整条勾上」跳过了提到孩子那句）+ 山顶草坡 2 行 = 12 行。山谷和河第 1 行（60 字长句）正在改字：输入框占满这一行剩下的宽度、跟着字数长高，「最清楚」落到下一行。湖边推车还在问是谁。</p>
+      <div class="sp-frame"><div class="sp-canvas ftr ty-body" data-design-state="picking" data-render="picking"></div></div>
+    </article>
+
+    <article class="sp-st" id="s-sent">
+      <header><code class="ty-note">sent</code><span class="ty-row-title">传完。卡头时长后面写「已传 N 行」，行上不挂标记；右栏写传了多少、什么时候，能撤回</span></header>
+      <div class="sp-frame"><div class="sp-canvas ftr ty-body" data-design-state="sent" data-render="sent"></div></div>
+    </article>
+
+    <article class="sp-st" id="s-changed">
+      <header><code class="ty-note">changed</code><span class="ty-row-title">传完以后又有改动。按钮上面写差在哪，主按钮变成「更新到策划台」</span></header>
+      <p class="sp-note ty-note">这里三样都有：改了 2 行（写「改过，还没重传」）、新勾 3 行（写「还没传」）、少了 1 行（沿山脊往上走最后一行取消了勾）。改了和新勾的行在右栏铺一层 <code>--warn-bg</code>。哪样是 0 就不写那一样。</p>
+      <div class="sp-frame"><div class="sp-canvas ftr ty-body" data-design-state="changed" data-render="changed"></div></div>
+    </article>
+
+    <article class="sp-st" id="s-withdraw">
+      <header><code class="ty-note">withdraw</code><span class="ty-row-title">撤回前的确认弹窗</span></header>
+      <div class="sp-frame"><div class="sp-canvas sp-scrim" data-design-state="withdraw">
+        <div class="sp-under ftr ty-body" data-render="withdraw"></div>
+        <div class="sp-over" data-render-dialog></div>
+      </div></div>
+    </article>
+
+    <article class="sp-st" id="s-unseen">
+      <header><code class="ty-note">unseen</code><span class="ty-row-title">这一趟有 8 条还没逐段看过，排在最后，一张合并的卡，能让 AI 看</span></header>
+      <p class="sp-note ty-note">只画列表最后一段：最后一张逐段看过的卡、合并卡、列表最后两句。</p>
+      <div class="sp-frame"><div class="sp-canvas ftr ty-body" data-design-state="unseen" data-render="unseen"></div></div>
+    </article>
+
+    <article class="sp-st" id="s-noframe">
+      <header><code class="ty-note">noframe</code><span class="ty-row-title">一张卡的画面取不到，用占位，文字照常能勾</span></header>
+      <div class="sp-frame"><div class="sp-canvas ftr ty-body" data-design-state="noframe" data-render="noframe"></div></div>
+    </article>
+
+    <article class="sp-st" id="s-conn">
+      <header><code class="ty-note">offline · unlinked · failed</code><span class="ty-row-title">只有右栏变，左栏和 picking 一样，勾选照常</span></header>
+      <div class="sp-frame"><div class="sp-trio">
+        <div><p class="ty-note">offline：策划台连不上。主按钮不能点，写明连上再传</p><div class="ftr ty-body" data-design-state="offline" data-render-out="offline"></div></div>
+        <div><p class="ty-note">unlinked：还没连策划台，按钮上面写一句，主按钮变成「去连接」</p><div class="ftr ty-body" data-design-state="unlinked" data-render-out="unlinked"></div></div>
+        <div><p class="ty-note">failed：没传完，策划台里还是上一次的</p><div class="ftr ty-body" data-design-state="failed" data-render-out="failed"></div></div>
+      </div></div>
+    </article>
+
+    <article class="sp-st" id="s-empty">
+      <header><code class="ty-note">empty</code><span class="ty-row-title">一趟逐段看过的都没有</span></header>
+      <div class="sp-frame"><div class="sp-canvas ftr ty-body" data-design-state="empty" data-render="empty"></div></div>
+    </article>
+
+    <article class="sp-st" id="s-error">
+      <header><code class="ty-note">error</code><span class="ty-row-title">清单读不出来</span></header>
+      <div class="sp-frame"><div class="sp-canvas ftr ty-body" data-design-state="error" data-render="error"></div></div>
+    </article>
+
+    <article class="sp-st" id="s-loading">
+      <header><code class="ty-note">loading</code><span class="ty-row-title">骨架</span></header>
+      <div class="sp-frame"><div class="sp-canvas ftr ty-body" data-design-state="loading" data-render="loading"></div></div>
+    </article>
+
+    <article class="sp-st" id="s-narrow">
+      <header><code class="ty-note">narrow</code><span class="ty-row-title">窗口拉窄到 390：右栏收成底部一条，点「看原文」从底下展开，展开后按钮变成「收起」</span></header>
+      <p class="sp-note ty-note">用 390 宽的 iframe 装 index.html，产品的 <code>@media (max-width:860px)</code> 才会生效：左侧导航变成底部六格，右栏收成导航上面的一条。</p>
+      <div class="sp-frame"><div class="sp-phones" data-design-state="narrow">
+        <figure><iframe src="index.html?state=narrow" title="收起" loading="lazy"></iframe><figcaption class="ty-note">收起：合计、「看原文」、主按钮</figcaption></figure>
+        <figure><iframe src="index.html?state=narrow&amp;open=1" title="展开" loading="lazy"></iframe><figcaption class="ty-note">点「看原文」以后：从底下展开整张右栏，按钮变成「收起」</figcaption></figure>
+      </div></div>
+    </article>
+
+    <article class="sp-st" id="s-entry">
+      <header><code class="ty-note">entry</code><span class="ty-row-title">素材库页头加了入口按钮的样子</span></header>
+      <p class="sp-note ty-note">「添加素材」左边加一个次要按钮，样子和「添加素材」一样（<code>.lib-add</code>）。描边圈只是标出新加的位置，实现时不画。</p>
+      <div class="sp-frame"><div class="sp-canvas sp-entry" data-design-state="entry" data-render-entry></div></div>
+    </article>
+  </section>
+
+  <section class="sp-sec" id="rules">
+    <h2 class="sec-title ty-secondary-page-title">二、交互规则</h2>
+    <ul class="sp-list ty-body">
+      <li>网址 <code>#view=library&amp;tab=text&amp;trip=&lt;一趟的编号&gt;</code>。路径行「素材库」回 <code>#view=library</code>，停在离开时的滚动位置。</li>
+      <li>默认一行都不勾。整页没有一次勾完所有卡的按钮，只有每张卡的「整条勾上」；整条都勾上以后这个按钮变成「整条取消」，两个说法同样 4 个字，按钮宽度不变。</li>
+      <li>「整条勾上」跳过带提醒小标签的行（提到孩子、写了长相、写了地点），卡底出现「有 1 行提到孩子，没替你勾」。这些行可以单独勾。「整条取消」时这句话一起收掉。</li>
+      <li>勾一行：右栏按左边的顺序插进这行，淡淡亮一下 150 毫秒（<code>--ac-bg</code> 退到透明）；开了减少动画就不亮。插进来的行在右栏可视区外时，右栏自己滚到它，左边不动。取消勾选：右栏那行直接拿掉，不闪。</li>
+      <li>左边任何东西都不许跳位置：勾没勾只靠勾选框自己，行上不加竖条和底色；勾选框、时间、图标、第一行字在同一条中线上；画面换图不换尺寸。</li>
+      <li>鼠标移到一行、或键盘走到一行，左边画面换成这几秒的那一帧，右下角写时间（画面行写「最清楚」那一秒，说话行写开始那一秒）。画面在卡里粘住（<code>sticky; top:16px</code>），长卡往下滚画面也看得见。</li>
+      <li>点时间打开现有播放弹窗（<code>clipview.js</code> 的 <code>openClipView</code>），停在那一秒，不自动播，点了才播。</li>
+      <li>点文字就地改：正文变成一个输入框，占满这一行剩下的宽度，跟着字数长高，至少一行；「最清楚」和小标签挪到下一行。改字前后卡高只差这多出来的一行；回车存，Esc 不改，点到别处等于存（同 <code>inbox-put.js</code> 失焦即存）。改过的写「你改过」和「撤回」，撤回回到 AI 原来那句。名字一样点了能改。</li>
+      <li>键盘：Tab 进到第一行的勾选框，上下键换行，空格勾选，回车改字。走到的行画一圈 <code>--ring-sel</code>。</li>
+      <li>「画面里的人是谁？」四个小块用 <code>.lib-wants</code> 的样子。点「我」「朋友」「家人」直接缩成一句「画面里的人：我」加「改」；点「写别的」原地变成输入框，回车定下，Esc 退回四个小块。两种样子都是 40 高，切换不跳。这句话勾了这条里任意一行才进右栏。</li>
+      <li>筛选小块：全部、有人说话、没写是谁、要留意、已勾，单选，数字跟着勾选和回答变。</li>
+      <li>右栏：标题、这一趟叫、原文、底部合计和按钮。右栏一打开就占满窗口剩下的高度，按钮一直在同一个位置；没勾时白纸留白、不缩，勾第一行按钮不动。原文长了在右栏里自己滚。原文每条先正文、后说明：时间一列，正文从同一条竖线开始，画面行第二行用浅一档的小字写「远景，最清楚 0:03」，和正文左对齐。「这一趟叫」默认空着，浅字写「12 月 20 日那趟」，空着就按这句传。右栏只放真正会传的字，任何说明不混进原文。合计的字数按右栏原文去掉空白后数，取整到十。</li>
+      <li>传完：卡头时长后面写「已传 N 行」（<code>--ok</code> 小字），行上不挂「已传」；右栏底部写「已传 12 行，今天 16:40」和「撤回这一趟」，主按钮收起。之后改字、加勾、取消勾都算改动：行上只标例外，改过的写「改过，还没重传」，传完以后新勾的写「还没传」；按钮上面写「和策划台里的不一样：改了 2 行，新勾 3 行，少了 1 行」（是 0 的那样不写），主按钮一律写「更新到策划台」。</li>
+      <li>撤回这一趟：先弹确认（<code>approval.js</code> 的样子，主按钮用 <code>--cut</code>）。点「撤回」后已传标记全部去掉，勾选留着。</li>
+      <li>传到策划台要本人在浏览器里点（同点头弹窗的防代点规则，<code>authorization: "browser"</code>），助手不能代点。</li>
+      <li>读屏：右栏原文区 <code>aria-live="polite"</code>；勾选框用这行的文字当名字（<code>aria-labelledby</code>）；没传完用 <code>role="alert"</code>。</li>
+      <li>窄屏（≤860）：一栏，画面在卡顶铺满；右栏收成底部导航上面的一条（<code>bottom: 66px</code>，同 <code>.wf-dock</code>），只露合计、「看原文」和主按钮；点「看原文」从底下展开整张右栏，按钮变成「收起」，再点收起。</li>
+      <li>景别只有三种：远景、中景、近景。说话行的原话用「」括起来。</li>
+      <li>还没连策划台：按钮上面写「还没连策划台，勾好的都在」，主按钮是「去连接」。一趟都没有时，右上角不放「选一趟」。</li>
+    </ul>
+  </section>
+
+  <section class="sp-sec" id="size">
+    <h2 class="sec-title ty-secondary-page-title">三、尺寸和令牌</h2>
+    <div class="sp-tw"><table class="ty-body">
+      <thead><tr><th>东西</th><th>尺寸</th><th>令牌 / 出处</th></tr></thead>
+      <tbody>
+        <tr><td>两栏</td><td>左 <code>minmax(0,1fr)</code>、右 400、间距 20；1279 以下右栏 340、画面 160；860 以下一栏</td><td><code>#desk-page</code> 现有 <code>max-width:1592px; padding:28px 36px</code></td></tr>
+        <tr><td>视频卡</td><td>内边距 16；画面 208×117（16:9）；画面和文字间距 16；卡与卡 12</td><td>圆角 16、<code>--shadow-card</code> + <code>inset 0 0 0 1px var(--rule)</code>，同 <code>.wf-dock</code> 的面板</td></tr>
+        <tr><td>文字行</td><td>最少高 40；四列 40 / 88 / 18 / 余下；文字上下内边距 9.5，单行刚好 40</td><td>勾选框点得到 40×40（<code>.ck</code>），框本身 18、<code>accent-color: var(--ac-soft)</code></td></tr>
+        <tr><td>字号</td><td>正文 14、名字 15、标题 24、右栏标题 16、标签 12</td><td><code>.ty-body</code>、<code>.ty-row-title</code>、<code>.ty-page-title</code>、<code>.ty-section-title</code>、<code>.ty-label</code></td></tr>
+        <tr><td>提醒小标签</td><td>高 18，左右 8</td><td><code>--warn-bg</code> / <code>--warn</code> / <code>--warn-line</code></td></tr>
+        <tr><td>已传 N 行</td><td>卡头时长后面一段小字</td><td><code>.ty-note</code>、<code>--ok</code></td></tr>
+        <tr><td>勾选</td><td>只有勾选框，行上不加竖条</td><td><code>--ac-soft</code></td></tr>
+        <tr><td>右栏</td><td>外框 <code>--raise</code> 底、圆角 16；里面一张白纸 <code>--panel</code>、圆角 10、内边距 16×18，左右和输入框、按钮对齐（距外框 18）；组与组之间虚线 <code>--rule-2</code>；时间一列按最宽的时间定宽，和正文隔 1 字</td><td>粘住 <code>top:16px</code>；高度 = 窗口高 − 右栏顶到窗口顶的距离 − 16，一打开就占满，按钮底边始终离窗口底 16</td></tr>
+        <tr><td>主按钮</td><td>整宽、高 44</td><td><code>--ac-soft</code>，同 <code>approval.js</code> 的主按钮</td></tr>
+        <tr><td>亮一下</td><td>150 毫秒</td><td><code>--ac-bg</code> → 透明；<code>prefers-reduced-motion</code> 不亮</td></tr>
+        <tr><td>改字中</td><td>行底 <code>--ac-bg</code>；输入框占满正文列，<code>--panel</code> 底，外圈 2px <code>--ac</code> 加 <code>--ring-ac</code>；上下内边距 2 用负外边距抵消，最少一行高</td><td>新</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="sp-sec" id="reuse">
+    <h2 class="sec-title ty-secondary-page-title">四、复用</h2>
+    <div class="sp-tw"><table class="ty-body">
+      <thead><tr><th>这一块</th><th>用现有的</th><th>差别</th></tr></thead>
+      <tbody>
+        <tr><td>路径行和页头</td><td><code>studio/static/ui/workframe.js</code> 的 <code>.wf-head</code> / <code>.wf-crumb</code> / <code>.wf-acts</code></td><td><code>workHead()</code> 写死了「项目」和做法切换，要加一个参数：路径行一个按钮「素材库」、右边放下拉，不放切换</td></tr>
+        <tr><td>筛选小块、问是谁的四个小块</td><td><code>library.js</code> 的 <code>.lib-wants</code></td><td>无</td></tr>
+        <tr><td>勾选框</td><td><code>inbox-cut.js</code> 的 <code>.ck</code></td><td>这里不加 <code>margin:-8px</code>，行高本来就是 40</td></tr>
+        <tr><td>播放弹窗</td><td><code>clipview.js</code> 的 <code>openClipView</code></td><td>要能传起始秒并保持暂停</td></tr>
+        <tr><td>empty / error / loading</td><td><code>desk.js</code> 的 <code>stateBlock</code></td><td>文案按本页传 <code>title</code>、<code>detail</code>、<code>label</code></td></tr>
+        <tr><td>撤回弹窗</td><td><code>approval.js</code> 的 <code>.home-askd</code>、<code>.notice.is-warn</code>、<code>.acts</code></td><td>主按钮换 <code>--cut</code></td></tr>
+        <tr><td>入口按钮</td><td><code>library.js</code> 的 <code>.lib-add</code></td><td>无</td></tr>
+        <tr><td>视频卡、文字行、右栏</td><td>新做</td><td>样式在本稿 <code>ftr.css</code> 第 2–6 段，实现时并进产品样式</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="sp-sec" id="api">
+    <h2 class="sec-title ty-secondary-page-title">五、给后端的接口要求</h2>
+    <ul class="sp-list ty-body">
+      <li>新只读接口：按一趟一次拿全视频的段和说的话，跳过 <code>publicStatus == "先别公开"</code> 和照片，另给这两类的条数和没逐段看过的条数（现在 <code>assets.list</code> 不带段，<code>assets.show</code> 一次一条）。</li>
+      <li>段要多两个字段：景别、最清楚的是第几秒（提示词、校验、存储、格式文件四处，见 survey-report.md 第 4 节）。</li>
+      <li>每行要有提醒类别（提到孩子 / 写了长相 / 写了地点），由看图那一步一起给。</li>
+      <li>改字走现有 <code>assets.fix</code>（<code>visual</code> / <code>text</code>，标 <code>by: "human"</code>）；名字和「画面里的人」要新写口。</li>
+      <li>传到策划台、撤回这一趟：新接口，<code>authorization: "browser"</code>；请求体只有右栏那几行字和「这一趟叫」，不带文件名、路径、画面和声音。返回传了几行和时间；没传完返回原来那份仍在。</li>
+    </ul>
+  </section>
+
+  <section class="sp-sec" id="how">
+    <h2 class="sec-title ty-secondary-page-title">六、画法</h2>
+    <ul class="sp-list ty-body">
+      <li>底子直接引用产品的 <code>design/generated/typography-tokens.css</code> 和 <code>studio/static/styles.css</code>，没有抄令牌；左侧导航照 <code>studio/static/index.html</code> 原样。</li>
+      <li>产品里跟着各自模块走、样式表里找不到的样式（<code>.wf-head</code>、<code>.lib-wants</code>、<code>.ck</code>、<code>.home-askd</code>、<code>.clipd</code>）原样搬进 <code>ftr.css</code> 第 1 段，只为了稿子能独立打开，实现时用原模块。</li>
+      <li>示例是母稿那套「周末去山里」，图来自母稿 <code>img/pics</code>，缩到 480×270，出处在 <code>img/credits.json</code>。一张图在不同行用不同的 <code>object-position</code> 假装是那几秒的帧。</li>
+      <li>真实页面对照：素材库、挑镜头、整理台、项目文件页的整页截图（2026-12-25 拍）。</li>
+    </ul>
+  </section>
+</div>
+<script src="ftr.js"></script>
+<script>
+  document.querySelectorAll('[data-render]').forEach(el => { el.innerHTML = FTR.pageHtml(FTR.preset(el.dataset.render)); });
+  document.querySelectorAll('[data-render-out]').forEach(el => { el.innerHTML = FTR.outHtml(FTR.preset(el.dataset.renderOut)); });
+  document.querySelectorAll('[data-render-dialog]').forEach(el => { el.innerHTML = FTR.withdrawHtml(); });
+  document.querySelectorAll('[data-render-entry]').forEach(el => { el.innerHTML = FTR.entryHtml(); });
+</script>
+</body>
+</html>
