@@ -2,16 +2,39 @@
 from __future__ import annotations
 
 import base64
+import importlib.util
 import io
 import json
 import logging
 import math
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+
+from studio.script_sheet.constants import (
+    FOOTAGE_CAPABILITY,
+    FOOTAGE_LINK_CACHE_TTL_SECONDS,
+    FOOTAGE_LINK_LONG_TTL_STATES,
+    FOOTAGE_LINK_SHORT_TTL_SECONDS,
+    FOOTAGE_LIST_TIMEOUT_SECONDS,
+    FOOTAGE_NOT_FOUND_CODES,
+    FOOTAGE_OFFLINE_CODES,
+    FOOTAGE_RECONCILE_COOLDOWN_SECONDS,
+    FOOTAGE_REFUSED_CODES,
+    FOOTAGE_SEND_RESULTS,
+    FOOTAGE_SEND_TIMEOUT_SECONDS,
+    FOOTAGE_SHOW_TIMEOUT_SECONDS,
+    FOOTAGE_UNLINKED_CODES,
+    FOOTAGE_UNSUPPORTED_CODES,
+    FOOTAGE_VERSION_TIMEOUT_SECONDS,
+    FOOTAGE_WITHDRAW_TIMEOUT_SECONDS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +52,10 @@ CLI_CONTRACT: dict[str, Any] = {
         "add_image_ref": ("works", "add"),
         "create": ("works", "new"),
         "handoff": ("handoff", "show"),
+        "footage_list": ("footage", "list"),
+        "footage_send": ("footage", "send"),
+        "footage_show": ("footage", "show"),
+        "footage_withdraw": ("footage", "withdraw"),
     },
     # works draft --kind 取值
     "patch_kind": "patch",
@@ -150,6 +177,265 @@ class DeskChanged(DeskPortError):
 
 class DeskUnreadable(DeskPortError):
     """Planning Desk returned malformed JSON or invalid/missing required fields."""
+
+
+class DeskUnsupported(DeskPortError):
+    """Planning Desk CLI is missing, too old, or does not support the requested capability."""
+
+
+class DeskRefused(DeskPortError):
+    """Planning Desk explicitly refused the footage request with a user-facing Chinese reason."""
+
+
+class DeskNotFound(DeskPortError):
+    """Requested footage trip does not exist or has already been withdrawn on Planning Desk."""
+
+
+class DeskFailed(DeskPortError):
+    """Planning Desk returned a definite failure envelope (operation did not take effect)."""
+
+
+_footage_cache_lock = threading.Lock()
+_capability_cache: dict[tuple[Any, ...], bool] = {}
+_link_state_cache: dict[tuple[Any, ...], tuple[str, float]] = {}
+_inflight_footage_ops: dict[tuple[str, str], str] = {}
+_reconcile_cooldown: dict[tuple[str, str], float] = {}
+
+
+def clear_footage_caches() -> None:
+    """Clear process-level capability, link-state, and reconcile cooldown caches (used in tests)."""
+    with _footage_cache_lock:
+        _capability_cache.clear()
+        _link_state_cache.clear()
+        _reconcile_cooldown.clear()
+
+
+def _trip_runtime_key(state_dir: Path | str, trip_id: str) -> tuple[str, str]:
+    return (str(Path(state_dir).expanduser().resolve()), str(trip_id))
+
+
+def try_begin_footage_op(state_dir: Path | str, trip_id: str, op: str) -> str | None:
+    """Register an in-flight send/withdraw for one trip. Returns the active op if already running."""
+    key = _trip_runtime_key(state_dir, trip_id)
+    with _footage_cache_lock:
+        active = _inflight_footage_ops.get(key)
+        if active is not None:
+            return active
+        _inflight_footage_ops[key] = op
+        return None
+
+
+def end_footage_op(state_dir: Path | str, trip_id: str) -> None:
+    key = _trip_runtime_key(state_dir, trip_id)
+    with _footage_cache_lock:
+        _inflight_footage_ops.pop(key, None)
+
+
+def active_footage_op(state_dir: Path | str, trip_id: str) -> str | None:
+    key = _trip_runtime_key(state_dir, trip_id)
+    with _footage_cache_lock:
+        return _inflight_footage_ops.get(key)
+
+
+def reconcile_in_cooldown(state_dir: Path | str, trip_id: str) -> bool:
+    key = _trip_runtime_key(state_dir, trip_id)
+    with _footage_cache_lock:
+        ts = _reconcile_cooldown.get(key)
+    return ts is not None and (time.monotonic() - ts) < FOOTAGE_RECONCILE_COOLDOWN_SECONDS
+
+
+def mark_reconcile_cooldown(state_dir: Path | str, trip_id: str) -> None:
+    key = _trip_runtime_key(state_dir, trip_id)
+    with _footage_cache_lock:
+        _reconcile_cooldown[key] = time.monotonic()
+
+
+def clear_reconcile_cooldown(state_dir: Path | str, trip_id: str) -> None:
+    key = _trip_runtime_key(state_dir, trip_id)
+    with _footage_cache_lock:
+        _reconcile_cooldown.pop(key, None)
+
+
+def _stat_sig(path_str: str | None) -> tuple[str, int, int] | None:
+    if not path_str:
+        return None
+    try:
+        p = Path(path_str)
+        st = p.stat()
+        return (str(p.resolve()), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _command_signature(command: Sequence[str]) -> tuple[Any, ...]:
+    cmd_tuple = tuple(command)
+    if not cmd_tuple:
+        return (cmd_tuple, None, None)
+    exe = cmd_tuple[0]
+    exe_path = exe if (os.path.sep in exe or (os.path.altsep and os.path.altsep in exe)) else shutil.which(exe)
+    exe_sig = _stat_sig(exe_path)
+    target_sig: tuple[str, int, int] | None = None
+    if len(cmd_tuple) >= 3 and cmd_tuple[1] == "-m":
+        if exe_path and _stat_sig(sys.executable) == exe_sig:
+            try:
+                spec = importlib.util.find_spec(cmd_tuple[2])
+            except (ImportError, ValueError):
+                spec = None
+            target_sig = _stat_sig(spec.origin) if spec and spec.origin else None
+    elif len(cmd_tuple) >= 2 and not cmd_tuple[1].startswith("-"):
+        target_sig = _stat_sig(cmd_tuple[1])
+    return (cmd_tuple, exe_sig, target_sig)
+
+
+def _unsupported_stderr(returncode: int, stdout: str, stderr: str) -> bool:
+    if returncode == 0 or stdout.strip():
+        return False
+    low = stderr.lower()
+    return any(
+        marker in low
+        for marker in ("unrecognized arguments", "invalid choice", "unknown command", "unknown subcommand", "no such command")
+    )
+
+
+def _validate_nonneg_int(value: Any, *, field: str) -> int:
+    if type(value) is not int or value < 0:
+        raise DeskUnreadable(f"策划台返回的 {field} 不合法", code=f"invalid_{field}")
+    return value
+
+
+def _validate_count_or_list(value: Any, *, field: str) -> int | list[Any]:
+    if value is None:
+        return 0
+    if type(value) is int and value >= 0:
+        return value
+    if isinstance(value, list):
+        return list(value)
+    raise DeskUnreadable(f"策划台返回的 {field} 不合法", code=f"invalid_{field}")
+
+
+def _validate_footage_receipt(raw: Any, *, expected_trip_id: str | None = None) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise DeskUnreadable("策划台返回的回执不是对象", code="invalid_receipt")
+    trip_id = _validate_nonempty_str(raw.get("tripId"), field="receipt.tripId")
+    if expected_trip_id and trip_id != expected_trip_id:
+        raise DeskUnreadable("策划台返回的趟号和发送的不一致", code="mismatched_trip_id")
+    result = _validate_nonempty_str(raw.get("result"), field="receipt.result")
+    if result not in FOOTAGE_SEND_RESULTS:
+        raise DeskUnreadable("策划台返回的回执结果不合法", code="invalid_receipt_result")
+    return {
+        "tripId": trip_id,
+        "result": result,
+        "revision": _validate_nonneg_int(raw.get("revision"), field="receipt.revision"),
+        "clipCount": _validate_nonneg_int(raw.get("clipCount"), field="receipt.clipCount"),
+        "lineCount": _validate_nonneg_int(raw.get("lineCount"), field="receipt.lineCount"),
+        "retiredClips": _validate_count_or_list(raw.get("retiredClips"), field="receipt.retiredClips"),
+        "arrivedRetired": _validate_count_or_list(raw.get("arrivedRetired"), field="receipt.arrivedRetired"),
+        "receivedAt": _validate_nonempty_str(raw.get("receivedAt"), field="receipt.receivedAt"),
+    }
+
+
+def _validate_footage_show(data: dict[str, Any], *, expected_trip_id: str) -> dict[str, Any]:
+    trip_id = _validate_nonempty_str(data.get("tripId") or expected_trip_id, field="tripId")
+    if trip_id != expected_trip_id:
+        raise DeskUnreadable("策划台返回的趟号不一致", code="mismatched_trip_id")
+    title = data.get("title")
+    if not isinstance(title, str):
+        raise DeskUnreadable("策划台返回的标题不合法", code="invalid_title")
+    raw_clips = data.get("clips")
+    if not isinstance(raw_clips, list):
+        raise DeskUnreadable("策划台返回的视频列表不合法", code="invalid_clips")
+    clips: list[dict[str, Any]] = []
+    total_lines = 0
+    for item in raw_clips:
+        if not isinstance(item, dict):
+            raise DeskUnreadable("策划台返回的视频条目不合法", code="invalid_clips")
+        fp = _validate_nonempty_str(item.get("fingerprint"), field="clips[].fingerprint").lower()
+        display_name = item.get("displayName")
+        if not isinstance(display_name, str):
+            raise DeskUnreadable("策划台返回的视频名称不合法", code="invalid_display_name")
+        people = _validate_optional_str(item.get("people"), field="clips[].people")
+        raw_lines = item.get("lines")
+        if not isinstance(raw_lines, list):
+            raise DeskUnreadable("策划台返回的文字行不合法", code="invalid_lines")
+        lines: list[dict[str, Any]] = []
+        for line in raw_lines:
+            if not isinstance(line, dict):
+                raise DeskUnreadable("策划台返回的文字行条目不合法", code="invalid_lines")
+            line_id = _validate_nonempty_str(line.get("lineId"), field="lines[].lineId")
+            digest = _validate_nonempty_str(line.get("contentDigest"), field="lines[].contentDigest")
+            lines.append({
+                "lineId": line_id,
+                "contentDigest": digest,
+                "kind": _validate_optional_str(line.get("kind"), field="lines[].kind"),
+                "text": _validate_optional_str(line.get("text"), field="lines[].text"),
+            })
+            total_lines += 1
+        clips.append({
+            "fingerprint": fp,
+            "displayName": display_name,
+            "people": people,
+            "lines": lines,
+        })
+
+    raw_receipt = data.get("receipt")
+    if isinstance(raw_receipt, dict):
+        receipt = _validate_footage_receipt(raw_receipt, expected_trip_id=expected_trip_id)
+        revision = receipt["revision"]
+        received_at = receipt["receivedAt"]
+    else:
+        rev_val = data.get("revision", 1)
+        revision = _validate_nonneg_int(rev_val, field="revision")
+        received_at = _validate_nonempty_str(
+            data.get("receivedAt") or data.get("updatedAt") or data.get("at"),
+            field="receivedAt",
+        )
+        receipt = {
+            "tripId": trip_id,
+            "result": "replaced",
+            "revision": revision,
+            "clipCount": len(clips),
+            "lineCount": total_lines,
+            "retiredClips": 0,
+            "arrivedRetired": 0,
+            "receivedAt": received_at,
+        }
+    return {
+        "tripId": trip_id,
+        "title": title,
+        "clips": clips,
+        "revision": revision,
+        "receivedAt": received_at,
+        "receipt": receipt,
+    }
+
+
+def _footage_matches_payload(shown: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
+    if shown.get("tripId") != payload.get("tripId"):
+        return False
+    if shown.get("title") != payload.get("title"):
+        return False
+    shown_clips = shown.get("clips")
+    sent_clips = payload.get("clips")
+    if not isinstance(shown_clips, list) or not isinstance(sent_clips, list):
+        return False
+    if len(shown_clips) != len(sent_clips):
+        return False
+
+    def _norm(clips: Sequence[Mapping[str, Any]]) -> list[tuple[Any, ...]]:
+        out: list[tuple[Any, ...]] = []
+        for c in clips:
+            people = c.get("people") or None
+            lines = tuple(
+                sorted(
+                    (str(line.get("lineId") or ""), str(line.get("contentDigest") or ""))
+                    for line in (c.get("lines") or [])
+                )
+            )
+            out.append((str(c.get("fingerprint") or "").lower(), str(c.get("displayName") or ""), people, lines))
+        out.sort()
+        return out
+
+    return _norm(shown_clips) == _norm(sent_clips)
 
 
 def _default_command() -> list[str]:
@@ -525,11 +811,27 @@ def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
 class DeskPort:
     """Subprocess adapter to the Planning Desk CLI."""
 
-    def __init__(self, command: Sequence[str] | str | Path | None = None, *, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
+    def __init__(self, command: Sequence[str] | str | Path | None = None, *, timeout: float | None = None) -> None:
         self.command = _normalize_command(command)
-        self.timeout = float(timeout)
+        self._timeout_override = float(timeout) if timeout is not None else None
+        self.timeout = self._timeout_override if self._timeout_override is not None else DEFAULT_TIMEOUT_SECONDS
 
-    def _run(self, args: Sequence[str], *, payload: Mapping[str, Any] | None = None, allow_waiting_exit: bool = False) -> tuple[dict[str, Any], int]:
+    def _footage_timeout(self, default_seconds: float, override: float | None = None) -> float:
+        if override is not None:
+            return float(override)
+        if self._timeout_override is not None:
+            return self._timeout_override
+        return default_seconds
+
+    def _run(
+        self,
+        args: Sequence[str],
+        *,
+        payload: Mapping[str, Any] | None = None,
+        allow_waiting_exit: bool = False,
+        timeout: float | None = None,
+        footage: bool = False,
+    ) -> tuple[dict[str, Any], int]:
         argv = [*self.command, *args]
         stdin_text: str | None = None
         if payload is not None:
@@ -541,6 +843,7 @@ class DeskPort:
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONUTF8"] = "1"
 
+        eff_timeout = float(timeout) if timeout is not None else self.timeout
         try:
             proc = subprocess.Popen(
                 argv,
@@ -554,10 +857,12 @@ class DeskPort:
                 start_new_session=(os.name == "posix"),
             )
         except OSError as exc:
+            if footage:
+                raise DeskUnsupported("策划台还没装或版本太旧，还收不了文字", code="not_installed") from exc
             raise DeskAway("没找到策划台命令行", code="not_installed") from exc
 
         try:
-            stdout, stderr = proc.communicate(input=stdin_text, timeout=self.timeout)
+            stdout, stderr = proc.communicate(input=stdin_text, timeout=eff_timeout)
         except subprocess.TimeoutExpired as exc:
             _terminate_process_group(proc)
             try:
@@ -568,7 +873,12 @@ class DeskPort:
 
         returncode = proc.returncode if proc.returncode is not None else -1
         if _missing_module_error(returncode, stdout, stderr):
+            if footage:
+                raise DeskUnsupported("这台电脑还没装策划台命令行", code="not_installed", exit_code=returncode)
             raise DeskAway("这台电脑还没装策划台命令行", code="not_installed", exit_code=returncode)
+
+        if footage and _unsupported_stderr(returncode, stdout, stderr):
+            raise DeskUnsupported("策划台版本太旧，还收不了文字", code="unsupported_operation", exit_code=returncode)
 
         if not stdout.strip():
             raise DeskUnreadable("策划台没有返回 JSON", code="empty_output", exit_code=returncode)
@@ -593,11 +903,37 @@ class DeskPort:
             return envelope, returncode
 
         if envelope["ok"] is False:
-            self._raise_error(envelope, returncode, parsed_next)
+            if footage:
+                self._raise_footage_error(envelope, returncode, parsed_next)
+            else:
+                self._raise_error(envelope, returncode, parsed_next)
 
         if returncode != 0:
             raise DeskUnreadable(f"策划台返回异常退出码 {returncode}", code="unexpected_exit", exit_code=returncode, next_steps=parsed_next)
         return envelope, returncode
+
+    def _raise_footage_error(self, envelope: dict[str, Any], returncode: int, next_steps: list[dict[str, Any]]) -> None:
+        raw_err = envelope.get("error")
+        if not isinstance(raw_err, dict):
+            raise DeskUnreadable("策划台报错格式不合法", code="invalid_error", exit_code=returncode, next_steps=next_steps)
+        code = str(raw_err.get("code") or "desk_error")
+        say = str(raw_err.get("say") or "策划台操作没做成")
+        retry_val = raw_err.get("retry")
+        retry = str(retry_val) if isinstance(retry_val, str) and retry_val else None
+        raw_data = envelope.get("data")
+        data = raw_data if isinstance(raw_data, dict) else None
+
+        if code in FOOTAGE_UNSUPPORTED_CODES:
+            raise DeskUnsupported(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
+        if returncode == 3 or code in FOOTAGE_UNLINKED_CODES or retry == "login":
+            raise DeskDenied(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
+        if code in FOOTAGE_NOT_FOUND_CODES:
+            raise DeskNotFound(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
+        if code in FOOTAGE_REFUSED_CODES:
+            raise DeskRefused(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
+        if code in FOOTAGE_OFFLINE_CODES or retry == "later" or returncode == 5:
+            raise DeskAway(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
+        raise DeskFailed(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
 
     def _raise_error(self, envelope: dict[str, Any], returncode: int, next_steps: list[dict[str, Any]]) -> None:
         raw_err = envelope.get("error")
@@ -898,6 +1234,217 @@ class DeskPort:
         if "segments" in data and data["segments"] is not None:
             result["segments"] = _validate_segments(data["segments"])
         return result
+
+    def _probe_footage_capability(self, sig: tuple[Any, ...], *, timeout: float | None = None) -> bool:
+        with _footage_cache_lock:
+            cached = _capability_cache.get(sig)
+        if cached is not None:
+            return cached
+
+        argv = [*self.command, "--version", "--json"]
+        env = os.environ.copy()
+        env["NO_COLOR"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONUTF8"] = "1"
+        eff_timeout = self._footage_timeout(FOOTAGE_VERSION_TIMEOUT_SECONDS, timeout)
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                start_new_session=(os.name == "posix"),
+            )
+        except OSError:
+            with _footage_cache_lock:
+                _capability_cache[sig] = False
+            return False
+
+        try:
+            stdout, stderr = proc.communicate(timeout=eff_timeout)
+        except subprocess.TimeoutExpired as exc:
+            _terminate_process_group(proc)
+            try:
+                proc.communicate(timeout=2.0)
+            except (subprocess.TimeoutExpired, OSError):
+                proc.wait()
+            raise DeskAway("检查策划台版本超时", code="timeout", retry="later") from exc
+
+        returncode = proc.returncode if proc.returncode is not None else -1
+        supported = False
+        if returncode == 0 and stdout.strip() and not _missing_module_error(returncode, stdout, stderr):
+            try:
+                parsed = _parse_json_strict(stdout)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                caps = parsed.get("capabilities")
+                if isinstance(caps, list) and FOOTAGE_CAPABILITY in caps:
+                    supported = True
+        with _footage_cache_lock:
+            _capability_cache[sig] = supported
+        return supported
+
+    def _ensure_footage_supported(self, *, timeout: float | None = None) -> tuple[Any, ...]:
+        sig = _command_signature(self.command)
+        if not self._probe_footage_capability(sig, timeout=timeout):
+            raise DeskUnsupported("策划台还收不了文字，请先升级策划台。", code="desk_unsupported")
+        return sig
+
+    def _invalidate_link_cache(self, sig: tuple[Any, ...]) -> None:
+        with _footage_cache_lock:
+            _link_state_cache.pop(sig, None)
+
+    def _set_link_cache(self, sig: tuple[Any, ...], state: str) -> None:
+        with _footage_cache_lock:
+            _link_state_cache[sig] = (state, time.monotonic())
+
+    def footage_state(self, *, force: bool = False, timeout: float | None = None) -> str:
+        sig = _command_signature(self.command)
+        if not force:
+            with _footage_cache_lock:
+                entry = _link_state_cache.get(sig)
+            if entry is not None:
+                cached_state, cached_at = entry
+                ttl = (
+                    FOOTAGE_LINK_CACHE_TTL_SECONDS
+                    if cached_state in FOOTAGE_LINK_LONG_TTL_STATES
+                    else FOOTAGE_LINK_SHORT_TTL_SECONDS
+                )
+                if (time.monotonic() - cached_at) < ttl:
+                    return cached_state
+
+        try:
+            supported = self._probe_footage_capability(sig, timeout=timeout)
+        except DeskAway:
+            self._set_link_cache(sig, "offline")
+            return "offline"
+        if not supported:
+            self._set_link_cache(sig, "unsupported")
+            return "unsupported"
+
+        try:
+            self._run(
+                [*_CMDS["footage_list"], "--json"],
+                timeout=self._footage_timeout(FOOTAGE_LIST_TIMEOUT_SECONDS, timeout),
+                footage=True,
+            )
+            state = "ready"
+        except DeskDenied:
+            state = "unlinked"
+        except DeskUnsupported:
+            state = "unsupported"
+        except DeskAway:
+            state = "offline"
+        except DeskPortError:
+            state = "offline"
+        self._set_link_cache(sig, state)
+        return state
+
+    def footage_show(self, trip_id: str, *, timeout: float | None = None) -> dict[str, Any] | None:
+        total_budget = self._footage_timeout(FOOTAGE_SHOW_TIMEOUT_SECONDS, timeout)
+        deadline = time.monotonic() + total_budget
+        self._ensure_footage_supported(timeout=total_budget)
+        remaining = max(0.1, deadline - time.monotonic())
+        try:
+            envelope, returncode = self._run(
+                [*_CMDS["footage_show"], str(trip_id), "--json"],
+                timeout=remaining,
+                footage=True,
+            )
+        except DeskNotFound:
+            return None
+        raw_data = envelope.get("data")
+        if raw_data is None:
+            return None
+        if not isinstance(raw_data, dict):
+            raise DeskUnreadable("策划台返回的 data 不是对象", code="invalid_data", exit_code=returncode)
+        if raw_data.get("state") == "withdrawn" or raw_data.get("withdrawn") is True:
+            return None
+        return _validate_footage_show(raw_data, expected_trip_id=str(trip_id))
+
+    def footage_send(self, payload: Mapping[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
+        sig = self._ensure_footage_supported()
+        trip_id = str(payload.get("tripId") or "")
+        try:
+            envelope, returncode = self._run(
+                [*_CMDS["footage_send"], "--json"],
+                payload=payload,
+                timeout=self._footage_timeout(FOOTAGE_SEND_TIMEOUT_SECONDS, timeout),
+                footage=True,
+            )
+        except DeskAway as exc:
+            self._invalidate_link_cache(sig)
+            if exc.code == "timeout" and trip_id:
+                try:
+                    shown = self.footage_show(trip_id)
+                except DeskPortError as show_exc:
+                    raise DeskUnreadable(
+                        "传到策划台超时，目前不确定有没有传完，请稍后核对。",
+                        code="send_timeout_uncertain",
+                    ) from show_exc
+                if shown is not None and _footage_matches_payload(shown, payload):
+                    self._set_link_cache(sig, "ready")
+                    return {"state": "done", "receipt": shown["receipt"]}
+                raise DeskUnreadable(
+                    "传到策划台超时，目前不确定有没有传完，请稍后核对。",
+                    code="send_timeout_uncertain",
+                ) from exc
+            raise
+        except (DeskDenied, DeskUnsupported):
+            self._invalidate_link_cache(sig)
+            raise
+
+        data = self._require_data(envelope, returncode)
+        if data.get("state") != "done":
+            raise DeskUnreadable("策划台返回的发送状态不是 done", code="invalid_state", exit_code=returncode)
+        receipt = _validate_footage_receipt(data.get("receipt"), expected_trip_id=trip_id or None)
+        self._set_link_cache(sig, "ready")
+        return {"state": "done", "receipt": receipt}
+
+    def footage_withdraw(self, trip_id: str, *, timeout: float | None = None) -> dict[str, Any]:
+        sig = self._ensure_footage_supported()
+        try:
+            envelope, returncode = self._run(
+                [*_CMDS["footage_withdraw"], str(trip_id), "--json"],
+                timeout=self._footage_timeout(FOOTAGE_WITHDRAW_TIMEOUT_SECONDS, timeout),
+                footage=True,
+            )
+        except DeskNotFound:
+            self._set_link_cache(sig, "ready")
+            return {"state": "done", "alreadyWithdrawn": True}
+        except DeskAway as exc:
+            self._invalidate_link_cache(sig)
+            if exc.code == "timeout":
+                try:
+                    shown = self.footage_show(str(trip_id))
+                except DeskPortError as show_exc:
+                    raise DeskUnreadable(
+                        "撤回超时，目前不确定有没有撤掉，请稍后再试。",
+                        code="withdraw_timeout_uncertain",
+                    ) from show_exc
+                if shown is None:
+                    self._set_link_cache(sig, "ready")
+                    return {"state": "done", "alreadyWithdrawn": True}
+                raise DeskUnreadable(
+                    "撤回超时，目前不确定有没有撤掉，请稍后再试。",
+                    code="withdraw_timeout_uncertain",
+                ) from exc
+            raise
+        except (DeskDenied, DeskUnsupported):
+            self._invalidate_link_cache(sig)
+            raise
+
+        data = self._require_data(envelope, returncode)
+        already = data.get("alreadyWithdrawn", False)
+        if type(already) is not bool:
+            raise DeskUnreadable("策划台返回的 alreadyWithdrawn 不是布尔值", code="invalid_already_withdrawn", exit_code=returncode)
+        self._set_link_cache(sig, "ready")
+        return {"state": "done", "alreadyWithdrawn": already}
 
 
 def port_for(app: Any) -> DeskPort:

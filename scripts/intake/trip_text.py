@@ -18,6 +18,7 @@ from scripts.constants import ALLOWED_SHOTS
 from scripts.intake import asset_library_index, segment_actions, text_search
 from scripts.media import now_iso
 from studio.desk.policy import is_trusted_web
+from studio.script_sheet import desk_port
 
 _log = logging.getLogger("intake.trip_text")
 
@@ -100,7 +101,84 @@ def _trip_lock(app: Any, trip_id: str):
 
 
 def _empty_trip_state() -> dict[str, Any]:
-    return {"version": 1, "name": "", "picks": {}, "clips": {}, "edits": {}}
+    return {"version": 1, "name": "", "picks": {}, "clips": {}, "edits": {}, "sent": None, "sending": None}
+
+
+def _validate_sending_record(raw: Any) -> dict[str, str] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+    op = raw.get("op")
+    at = raw.get("at")
+    if op not in ("send", "withdraw") or not isinstance(at, str) or not at.strip():
+        raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+    return {"op": op, "at": at}
+
+
+def _validate_sent_record(raw: Any) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+    at = raw.get("at")
+    name = raw.get("name")
+    receipt = raw.get("receipt")
+    clips_in = raw.get("clips")
+    rows_in = raw.get("rows")
+    if (
+        not isinstance(at, str)
+        or not at.strip()
+        or not isinstance(name, str)
+        or not isinstance(receipt, dict)
+        or not isinstance(clips_in, dict)
+        or not isinstance(rows_in, dict)
+    ):
+        raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+    if (
+        not isinstance(receipt.get("tripId"), str)
+        or not receipt["tripId"].strip()
+        or not isinstance(receipt.get("result"), str)
+        or type(receipt.get("revision")) is not int
+        or receipt["revision"] < 0
+        or type(receipt.get("clipCount")) is not int
+        or receipt["clipCount"] < 0
+        or type(receipt.get("lineCount")) is not int
+        or receipt["lineCount"] < 0
+        or not isinstance(receipt.get("receivedAt"), str)
+        or not receipt["receivedAt"].strip()
+    ):
+        raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+    clips_out: dict[str, dict[str, str]] = {}
+    for ckey, item in clips_in.items():
+        if not isinstance(ckey, str) or not isinstance(item, dict):
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        stitle = item.get("sendTitle")
+        who = item.get("who")
+        fp = item.get("fingerprint", "")
+        if not isinstance(stitle, str) or not isinstance(who, str) or not isinstance(fp, str):
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        rec: dict[str, str] = {"sendTitle": stitle, "who": who}
+        if fp:
+            rec["fingerprint"] = fp.lower()
+        clips_out[ckey] = rec
+    rows_out: dict[str, str] = {}
+    for rid, dig in rows_in.items():
+        if (
+            not isinstance(rid, str)
+            or not _row_id_re.fullmatch(rid)
+            or not isinstance(dig, str)
+            or not _digest_re.fullmatch(dig)
+        ):
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        rows_out[rid] = dig
+    return {
+        "at": at,
+        "receipt": deepcopy(receipt),
+        "name": name,
+        "clips": clips_out,
+        "rows": rows_out,
+    }
 
 
 def _validate_trip_state(raw: Any) -> dict[str, Any]:
@@ -152,7 +230,9 @@ def _validate_trip_state(raw: Any) -> dict[str, Any]:
         if prev_by is None or isinstance(prev_by, str):
             rec["prevBy"] = prev_by
         edits[row_id] = rec
-    return {"version": 1, "name": name, "picks": picks, "clips": clips, "edits": edits}
+    sent = _validate_sent_record(raw.get("sent"))
+    sending = _validate_sending_record(raw.get("sending"))
+    return {"version": 1, "name": name, "picks": picks, "clips": clips, "edits": edits, "sent": sent, "sending": sending}
 
 
 def _read_trip_state(app: Any, trip_id: str) -> dict[str, Any]:
@@ -288,6 +368,13 @@ def _extract_date(raw: str) -> str:
     return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
 
 
+def _default_trip_title(date_str: str) -> str:
+    m = re.fullmatch(r"\d{4}-(\d{2})-(\d{2})", date_str or "")
+    if m:
+        return f"{int(m.group(1))} 月 {int(m.group(2))} 日那趟"
+    return "没写日期的一趟"
+
+
 def _row_id_for(file_sha: str, start_ms: int, end_ms: int, kind: str) -> str:
     payload = f"{file_sha}:{start_ms}:{end_ms}:{kind}".encode("utf-8")
     return hashlib.sha256(payload).hexdigest()[:32]
@@ -396,6 +483,7 @@ def _build_clip_rows(
     picks: dict[str, dict[str, Any]],
     edits: dict[str, dict[str, Any]],
     terms: dict[str, tuple[str, ...]],
+    sent_rows: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], bool, bool, int, dict[str, dict[str, Any]]]:
     """Return (rows, has_visual, has_people, unreadable_count, row_meta_map)."""
     version = row.get("version")
@@ -500,6 +588,10 @@ def _build_clip_rows(
                 original = edits[row_id]["original"]
         frame = seg.get("frame") if isinstance(seg.get("frame"), str) and seg.get("frame") else card["frame"]
         picked = row_id in picks and picks[row_id].get("digest") == digest
+        if sent_rows and row_id in sent_rows:
+            sent_status = "yes" if sent_rows[row_id] == digest else "changed"
+        else:
+            sent_status = "no"
         out_row = {
             "rowId": row_id,
             "digest": digest,
@@ -514,7 +606,7 @@ def _build_clip_rows(
             "edited": edited,
             "original": original,
             "picked": picked,
-            "sent": "no",
+            "sent": sent_status,
         }
         built_rows.append(out_row)
         row_meta[row_id] = {
@@ -539,6 +631,10 @@ def _build_clip_rows(
             elif row_id in edits:
                 original = edits[row_id]["original"]
         picked = row_id in picks and picks[row_id].get("digest") == digest
+        if sent_rows and row_id in sent_rows:
+            sent_status = "yes" if sent_rows[row_id] == digest else "changed"
+        else:
+            sent_status = "no"
         out_row = {
             "rowId": row_id,
             "digest": digest,
@@ -553,7 +649,7 @@ def _build_clip_rows(
             "edited": edited,
             "original": original,
             "picked": picked,
-            "sent": "no",
+            "sent": sent_status,
         }
         built_rows.append(out_row)
         row_meta[row_id] = {
@@ -582,6 +678,8 @@ def _assemble_trip(
     picks = state["picks"]
     clip_overrides = state["clips"]
     edits = state["edits"]
+    sent_rec = state.get("sent")
+    sent_rows = sent_rec["rows"] if isinstance(sent_rec, dict) else None
 
     sorted_entries = sorted(
         group["entries"],
@@ -605,7 +703,7 @@ def _assemble_trip(
         version = row.get("version")
         file_sha = row.get("sha256") or row.get("source_sha256")
         built_rows, has_visual, has_people, unreadable, meta_map = _build_clip_rows(
-            card, row, picks=picks, edits=edits, terms=terms,
+            card, row, picks=picks, edits=edits, terms=terms, sent_rows=sent_rows,
         )
         unreadable_total += unreadable
         if type(version) is not int or version < 1 or not isinstance(file_sha, str) or not file_sha.strip():
@@ -674,6 +772,36 @@ def _assemble_trip(
         "unseen": unseen_count,
         "pickedRows": picked_rows,
     }
+    sent_summary: dict[str, Any] | None = None
+    if isinstance(sent_rec, dict):
+        sent_clips = sent_rec["clips"]
+        gone = sum(1 for rid in sent_rec["rows"] if rid not in row_index)
+        effective_name = (custom_name or "").strip() or _default_trip_title(latest_date)
+        labels_changed = effective_name != sent_rec["name"]
+        if not labels_changed:
+            by_fp = {c["sha256"].lower(): c for c in clips_out}
+            for ckey, smeta in sent_clips.items():
+                cur_clip = None
+                if ":" in ckey and not ckey.startswith("fp:"):
+                    aid, _, ver_s = ckey.rpartition(":")
+                    if ver_s.isdigit():
+                        cur_clip = clip_index.get((aid, int(ver_s)))
+                if cur_clip is None and smeta.get("fingerprint"):
+                    cur_clip = by_fp.get(smeta["fingerprint"].lower())
+                if cur_clip is not None and (cur_clip["sendTitle"], cur_clip["who"]) != (
+                    smeta["sendTitle"],
+                    smeta["who"],
+                ):
+                    labels_changed = True
+                    break
+        sent_summary = {
+            "rows": len(sent_rec["rows"]),
+            "clips": len(sent_clips),
+            "at": sent_rec["at"],
+            "gone": gone,
+            "labelsChanged": labels_changed,
+        }
+
     payload = {
         "trip": trip_summary,
         "name": custom_name,
@@ -695,6 +823,7 @@ def _assemble_trip(
             "count": unseen_count,
             "assetVersions": unseen_versions,
         },
+        "sent": sent_summary,
         "revision": revision,
     }
     return payload, row_index, clip_index
@@ -725,6 +854,12 @@ def show_trip(app: Any, trip_id: str) -> dict[str, Any]:
     if group is None:
         raise TripTextError(404, "trip_missing", "没找到这一趟拍摄，请刷新后再试。")
     state = _read_trip_state(app, trip_id)
+    if state.get("sending") is not None and desk_port.active_footage_op(_state_dir(app), trip_id) is None:
+        # 延迟导入以避开 trip_text_send -> trip_text 的循环引用。
+        from scripts.intake import trip_text_send
+
+        if trip_text_send.reconcile_sent(app, trip_id, group, state["sending"]):
+            state = _read_trip_state(app, trip_id)
     terms = _load_terms()
     view, _, _ = _assemble_trip(group, state, terms, int(index.get("revision") or 0))
     return view
@@ -1250,7 +1385,7 @@ def footage_bindings():
             "required": ["tripId"],
             "properties": {**common, "tripId": nonempty},
         },
-        "responses": {"200": ok("trip", "name", "clips", "counts", "hidden", "unseen", "revision"), **err_responses},
+        "responses": {"200": ok("trip", "name", "clips", "counts", "hidden", "unseen", "revision", "sent"), **err_responses},
     }, _handle
 
     yield {

@@ -6,10 +6,10 @@ import {ensureStyles as ensureHeadStyles} from '/ui/workframe.js';
 import {requestAssetsLook} from '/pages/library.js';
 
 const ICON = {
-  shot: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>',
-  talk: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.6A8 8 0 1 1 21 12z"/></svg>',
-  gone: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m3 3 18 18"/><circle cx="9" cy="9" r="1.5"/></svg>',
-  spark: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.6 5.4L19 10l-5.4 1.6L12 17l-1.6-5.4L5 10l5.4-1.6z"/></svg>',
+  shot: '<svg class="ftr-ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>',
+  talk: '<svg class="ftr-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.6A8 8 0 1 1 21 12z"/></svg>',
+  gone: '<svg class="ftr-ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m3 3 18 18"/><circle cx="9" cy="9" r="1.5"/></svg>',
+  spark: '<svg class="ftr-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.6 5.4L19 10l-5.4 1.6L12 17l-1.6-5.4L5 10l5.4-1.6z"/></svg>',
 };
 const FLAG_LABELS = {child: '提到孩子', looks: '写了长相', place: '写了地点'};
 const FILTER_LABELS = {all: '全部', talk: '有人说话', nowho: '没写是谁', flag: '要留意', picked: '已勾'};
@@ -17,7 +17,7 @@ const FILTER_LABELS = {all: '全部', talk: '有人说话', nowho: '没写是谁
 const STYLES = `
 .ftr{color:var(--ink);font-family:var(--f-ui);overflow-wrap:anywhere}
 .ftr [hidden]{display:none!important}
-.ftr .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ftr .ftr-ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 .ftr :is(input:not([type=checkbox]):not([type=radio]),select){background:var(--panel);border:1px solid var(--rule-2);border-radius:12px;padding:6px 12px;min-height:46px;min-width:0;width:100%;color:var(--ink);font-size:var(--ty-body-size);font-weight:var(--ty-body-weight);line-height:var(--ty-body-lh);font-family:var(--f-ui)}
 .ftr select{appearance:none;-webkit-appearance:none;padding:6px 32px 6px 12px;background:linear-gradient(45deg,transparent 50%,var(--ink-3) 50%) calc(100% - 17px) 55%/5px 5px no-repeat,linear-gradient(135deg,var(--ink-3) 50%,transparent 50%) calc(100% - 12px) 55%/5px 5px no-repeat,var(--panel);text-overflow:ellipsis}
 .ftr .lib-wants{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;padding:1px;overflow-x:auto;scrollbar-width:none}
@@ -42,7 +42,7 @@ const STYLES = `
 .ftr-frame img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
 .ftr-tc{position:absolute;right:6px;bottom:6px;padding:2px 7px;border-radius:var(--r-sm);background:var(--media-scrim);color:var(--on-ac);font-variant-numeric:tabular-nums}
 .ftr-frame.is-gone{display:grid;place-items:center;align-content:center;gap:6px;padding:12px;background:var(--raise);color:var(--ink-3);text-align:center}
-.ftr-frame.is-gone .ic{width:22px;height:22px}
+.ftr-frame.is-gone .ftr-ic{width:22px;height:22px}
 .ftr-body{min-width:0;display:grid;align-content:start}
 .ftr-chead{display:flex;align-items:center;gap:4px 12px;min-height:40px;flex-wrap:wrap}
 .ftr-name{min-width:0;padding:4px 6px;margin:0 -6px;border:0;background:none;border-radius:var(--r-sm);color:var(--ink);text-align:left;cursor:text}
@@ -99,7 +99,7 @@ const STYLES = `
 .ftr-unseen .ftr-body{align-content:center;gap:10px;justify-items:start}
 .ftr-unseen .ftr-ai-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .ftr-ai{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:6px 14px;border:2px solid transparent;border-radius:12px;background:linear-gradient(var(--panel),var(--panel)) padding-box,linear-gradient(105deg,var(--ai-violet),var(--ai-rose) 52%,var(--ai-indigo)) border-box;color:var(--ink);cursor:pointer;white-space:nowrap}
-.ftr-ai .ic{color:var(--ai-violet)}
+.ftr-ai .ftr-ic{color:var(--ai-violet)}
 .ftr-quota,.ftr-ai-note{color:var(--ink-3)}
 .ftr-ai-note.is-warn{color:var(--warn-ink)}
 
@@ -144,16 +144,16 @@ const STYLES = `
 .ftr-askd .notice.is-cut{margin-top:0}
 .ftr-skel i{display:block;border-radius:var(--r-md);background:var(--raise)}
 .ftr-skel .ftr-frame{background:var(--raise)}
-.ftr-skel .bar{height:14px;margin:13px 0;border-radius:var(--r-sm)}
-.ftr-skel .bar.w40{width:40%}
-.ftr-skel .bar.w50{width:50%}
-.ftr-skel .bar.w76{width:76%}
-.ftr-skel .bar.w84{width:84%}
-.ftr-skel .bar.w90{width:90%}
-.ftr-skel .bar.w100{width:100%}
-.ftr-skel .bar.h40{height:40px}
-.ftr-skel .bar.h180{height:180px}
-.ftr-skel .bar.h44{height:44px}
+.ftr-skel .ftr-skbar{height:14px;margin:13px 0;border-radius:var(--r-sm)}
+.ftr-skel .ftr-skbar.w40{width:40%}
+.ftr-skel .ftr-skbar.w50{width:50%}
+.ftr-skel .ftr-skbar.w76{width:76%}
+.ftr-skel .ftr-skbar.w84{width:84%}
+.ftr-skel .ftr-skbar.w90{width:90%}
+.ftr-skel .ftr-skbar.w100{width:100%}
+.ftr-skel .ftr-skbar.h40{height:40px}
+.ftr-skel .ftr-skbar.h180{height:180px}
+.ftr-skel .ftr-skbar.h44{height:44px}
 .ftr-skel .skel-pill{width:420px;max-width:100%;height:32px;border-radius:var(--r-pill)}
 .ftr-out.ftr-skel{padding:18px}
 .ftr.is-sending .ftr-list{pointer-events:none;opacity:.68}
@@ -731,9 +731,9 @@ export function mount(ctx) {
     if (disposed) return;
     wrap.classList.toggle('is-sending', st.sending);
     if (st.view === 'loading') {
-      const card = '<div class="ftr-card ftr-skel"><i class="ftr-frame"></i><div><i class="bar w40"></i><i class="bar w90"></i><i class="bar w76"></i><i class="bar w84"></i></div></div>';
+      const card = '<div class="ftr-card ftr-skel"><i class="ftr-frame"></i><div><i class="ftr-skbar w40"></i><i class="ftr-skbar w90"></i><i class="ftr-skbar w76"></i><i class="ftr-skbar w84"></i></div></div>';
       wrap.dataset.designState = 'loading';
-      wrap.innerHTML = headHtml() + `<div class="ftr-bar ftr-skel"><i class="skel-pill"></i></div><div class="ftr-grid" aria-busy="true"><div class="ftr-list">${card}${card}${card}</div><div class="ftr-out ftr-skel"><i class="bar w50"></i><i class="bar w100 h40"></i><i class="bar w100 h180"></i><i class="bar w100 h44"></i></div></div>`;
+      wrap.innerHTML = headHtml() + `<div class="ftr-bar ftr-skel"><i class="skel-pill"></i></div><div class="ftr-grid" aria-busy="true"><div class="ftr-list">${card}${card}${card}</div><div class="ftr-out ftr-skel"><i class="ftr-skbar w50"></i><i class="ftr-skbar w100 h40"></i><i class="ftr-skbar w100 h180"></i><i class="ftr-skbar w100 h44"></i></div></div>`;
       return;
     }
     if (st.view === 'empty') { wrap.dataset.designState = 'empty'; wrap.innerHTML = headHtml() + stateBlock('empty', {title: '还没有逐段看过的视频', detail: '先在整理台收一趟，再让 AI 看一遍', label: '去整理台', action: 'inbox'}); return; }
@@ -1440,6 +1440,8 @@ export function mount(ctx) {
       else if (error?.code === 'upstream_unavailable' || error?.state === 'upstream') { st.linkState = 'offline'; checkLink(); }
       else if (error?.code === 'desk_unlinked') st.linkState = 'unlinked';
       else if (error?.code === 'desk_unsupported') st.linkState = 'unsupported';
+      else if (error?.code === 'desk_refused' || error?.code === 'send_unsure') st.sendError = toldOr(error, st.sent ? '没传完，策划台里还是上一次的' : '没传完，策划台里还没有');
+      else if (error?.code === 'trip_text_unreadable' && error?.told) st.sendError = error.told;
       else st.sendError = st.sent ? '没传完，策划台里还是上一次的' : '没传完，策划台里还没有';
       refreshRight();
       notifyPageFailure(error);

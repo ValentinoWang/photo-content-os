@@ -275,11 +275,12 @@ export function mount(ctx) {
   }
   const {root, draft, signal, run, stateBlock} = ctx;
   const canSendText = Array.isArray(ctx.catalog) && ctx.catalog.some(item => item?.op === 'trip_text.send');
+  const hasLinkOp = Array.isArray(ctx.catalog) && ctx.catalog.some(item => item?.op === 'trip_text.link');
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, styles];
   root.innerHTML = `<div class="lib10 ty-body">
     <header class="lib-head" data-design-id="library-head" data-design-component="screen-head">
       <div><h1 class="ty-page-title">素材库</h1><p class="ty-note" data-count></p></div>
-      <div class="lib-head-acts">${canSendText ? `<button type="button" class="btn ty-body lib-add" data-ftr-entry data-design-id="library-ftr-entry">${SEND_SVG}<span>传文字到策划台</span></button>` : ''}<button type="button" class="btn ty-body lib-add" data-add>${PLUS_SVG}<span>添加素材</span></button></div>
+      <div class="lib-head-acts"><button type="button" class="btn ty-body lib-add" data-add>${PLUS_SVG}<span>添加素材</span></button></div>
     </header>
     <form class="lib-findbar" data-design-id="library-find" data-design-component="findbar">
       <label data-field><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
@@ -1245,8 +1246,27 @@ export function mount(ctx) {
   };
   fine.oninput = () => { draft.fine = fine.value; };
   project.onchange = () => refresh();
+  async function loadTextEntry() {
+    if (!canSendText || !hasLinkOp) return;
+    try {
+      const {data: res} = await run('trip_text.link', {}, {signal});
+      if (signal.aborted || !res?.state || res.state === 'unsupported') return;
+      const acts = $('.lib-head-acts');
+      if (!acts || acts.querySelector('[data-ftr-entry]')) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn ty-body lib-add';
+      btn.dataset.ftrEntry = '';
+      btn.dataset.designId = 'library-ftr-entry';
+      btn.innerHTML = `${SEND_SVG}<span>传文字到策划台</span>`;
+      btn.onclick = () => ctx.go('library', {tab: 'text'});
+      acts.prepend(btn);
+    } catch {
+      // Never block or fail the Library page when checking text-send link state.
+    }
+  }
+
   $('[data-add]').onclick = () => ctx.go('inbox');
-  $('[data-ftr-entry]')?.addEventListener('click', () => ctx.go('library', {tab: 'text'}));
   const maybeLoadMore = () => {
     if (!hasScrolled || !cursor || moreLoading || moreFailed || pending || more.hidden) return;
     const rect = more.getBoundingClientRect();
@@ -1294,6 +1314,7 @@ export function mount(ctx) {
 
   refresh();
   loadSecondCopy();
+  loadTextEntry();
   return {
     data,
     dispose() {

@@ -37,3 +37,60 @@ STEP_DEFAULTS = (
     ("edit", "还没开始"),
     ("film", "还没出片"),
 )
+
+# Planning Desk footage text CLI contract (mediapilot >= 0.5.0).
+FOOTAGE_CAPABILITY = "footage_text_v1"
+FOOTAGE_VERSION_TIMEOUT_SECONDS = 10.0
+FOOTAGE_LIST_TIMEOUT_SECONDS = 10.0
+FOOTAGE_SEND_TIMEOUT_SECONDS = 110.0
+FOOTAGE_WITHDRAW_TIMEOUT_SECONDS = 60.0
+FOOTAGE_SHOW_TIMEOUT_SECONDS = 20.0
+FOOTAGE_RECONCILE_TIMEOUT_SECONDS = 8.0
+FOOTAGE_RECONCILE_COOLDOWN_SECONDS = 60.0
+FOOTAGE_LINK_CACHE_TTL_SECONDS = 60.0
+FOOTAGE_LINK_SHORT_TTL_SECONDS = 5.0
+FOOTAGE_LINK_LONG_TTL_STATES = frozenset({"ready", "unsupported"})
+FOOTAGE_LINK_STATES = ("ready", "unlinked", "offline", "unsupported")
+FOOTAGE_SEND_RESULTS = frozenset({"created", "replaced", "unchanged"})
+FOOTAGE_ALLOWED_ORIENTATIONS = frozenset({"横屏", "竖屏", "方形"})
+FOOTAGE_UNLINKED_CODES = frozenset({
+    "unauthenticated",
+    "unauthorized",
+    "auth_expired",
+    "token_expired",
+    "unpaired",
+    "pairing_revoked",
+    "not_logged_in",
+    "footage_studio_required",
+})
+FOOTAGE_UNSUPPORTED_CODES = frozenset({
+    "unknown_command",
+    "unsupported_operation",
+    "not_implemented",
+    "command_not_found",
+    "unknown_subcommand",
+    "unsupported",
+    "desk_unsupported",
+})
+FOOTAGE_OFFLINE_CODES = frozenset({
+    "timeout",
+    "retry_later",
+    "rate_limited",
+    "too_many_requests",
+    "upstream_unavailable",
+    "network_error",
+    "connection_error",
+    "service_unavailable",
+})
+FOOTAGE_REFUSED_CODES = frozenset({
+    "footage_other_computer",
+    "footage_too_large",
+    "footage_upload_gone",
+    "invalid_arguments",
+})
+FOOTAGE_NOT_FOUND_CODES = frozenset({
+    "not_found",
+    "trip_not_found",
+    "footage_not_found",
+    "already_withdrawn",
+})

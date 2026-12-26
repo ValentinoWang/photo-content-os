@@ -28,8 +28,14 @@ from scripts.intake import asset_library_index as ali  # noqa: E402
 from scripts.intake import trip_text  # noqa: E402
 from studio.desk.sessions import agent_token, issue_session  # noqa: E402
 from studio.project_store import ProjectStore  # noqa: E402
+from studio.script_sheet import desk_port as dp  # noqa: E402
 from studio.server import StudioApplication  # noqa: E402
 from tests.test_desk_runtime import _raw_http  # noqa: E402
+from tests.test_trip_text_send import (  # noqa: E402
+    make_fake_footage_cli,
+    read_fake_cli_state,
+    update_fake_cli_state,
+)
 
 
 def _make_mp4(dest: Path, *, color: str = "#3e5c56", size: str = "320x180", duration_s: float = 12.0) -> bool:
@@ -96,150 +102,14 @@ def _make_asset(
     }
 
 
-def _install_fake_send_ops(app: StudioApplication) -> dict:
-    """Register fake trip_text.{link,send,withdraw} and wrap trip_text.show with sent tracking."""
-    harness = {
-        "link_state": "ready",
-        "send_error": None,
-        "withdraw_error": None,
-        "sent_by_trip": {},
-        "sent_rows_by_trip": {},
-        "sent_labels_by_trip": {},
-        "send_calls": [],
-        "withdraw_calls": [],
-    }
-    common = {
-        "key": {"type": "string", "minLength": 1, "maxLength": 200},
-        "revision": {"type": ["integer", "string"]},
-    }
-    failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
-    err_responses = {code: failure for code in ("400", "403", "404", "409", "422", "502", "503")}
-
-    def link_handler(ctx, op, value):
-        return 200, {"ok": True, "data": {"state": harness["link_state"]}}
-
-    def send_handler(ctx, op, value):
-        harness["send_calls"].append(value)
-        err = harness["send_error"]
-        if err:
-            return err["status"], {"ok": False, "error": {"code": err["code"], "message": err["message"]}}
-        tid = value["tripId"]
-        row_digests: dict[str, str] = {}
-        clip_labels: dict[str, tuple[str, str]] = {}
-        for clip in value["clips"]:
-            clip_labels[f"{clip['assetId']}:{clip['version']}"] = (clip["sendTitle"], clip["who"])
-            for row in clip["rows"]:
-                row_digests[row["rowId"]] = row["digest"]
-        sent_obj = {
-            "rows": len(row_digests),
-            "clips": len(value["clips"]),
-            "at": "2026-12-26T16:40:00+08:00",
-            "gone": 0,
-            "labelsChanged": False,
-        }
-        harness["sent_by_trip"][tid] = sent_obj
-        harness["sent_rows_by_trip"][tid] = row_digests
-        harness["sent_labels_by_trip"][tid] = (value["name"], clip_labels)
-        return 200, {"ok": True, "data": {"sent": sent_obj}}
-
-    def withdraw_handler(ctx, op, value):
-        harness["withdraw_calls"].append(value)
-        err = harness["withdraw_error"]
-        if err:
-            return err["status"], {"ok": False, "error": {"code": err["code"], "message": err["message"]}}
-        tid = value["tripId"]
-        harness["sent_by_trip"].pop(tid, None)
-        harness["sent_rows_by_trip"].pop(tid, None)
-        harness["sent_labels_by_trip"].pop(tid, None)
-        return 200, {"ok": True, "data": {"sent": None}}
-
-    # Wrap trip_text.show so the page sees realistic sent/changed flags from the server.
-    orig_cmd = app.registry._commands["trip_text.show"]
-    orig_show = orig_cmd.handler
-
-    def wrapped_show(ctx, op, value):
-        status, body = orig_show(ctx, op, value)
-        if status != 200 or not body.get("ok"):
-            return status, body
-        data = body["data"]
-        tid = data["trip"]["tripId"]
-        sent_obj = harness["sent_by_trip"].get(tid)
-        if not sent_obj:
-            data["sent"] = None
-            return status, body
-        sent_rows = harness["sent_rows_by_trip"].get(tid, {})
-        sent_name, sent_clips = harness["sent_labels_by_trip"].get(tid, ("", {}))
-        seen_ids: set[str] = set()
-        labels_changed = False
-        md = ""
-        m = re.match(r"^\d{4}-(\d{2})-(\d{2})$", data["trip"].get("date") or "")
-        if m:
-            md = f"{int(m.group(1))} 月 {int(m.group(2))} 日那趟"
-        else:
-            md = "没写日期的一趟"
-        cur_name = (data.get("name") or "").strip() or md
-        if cur_name != sent_name:
-            labels_changed = True
-        for clip in data["clips"]:
-            ck = f"{clip['assetId']}:{clip['version']}"
-            if ck in sent_clips and sent_clips[ck] != (clip["sendTitle"], clip["who"]):
-                labels_changed = True
-            for row in clip["rows"]:
-                rid = row["rowId"]
-                seen_ids.add(rid)
-                if rid not in sent_rows:
-                    row["sent"] = "no"
-                elif sent_rows[rid] == row["digest"]:
-                    row["sent"] = "yes"
-                else:
-                    row["sent"] = "changed"
-        gone = sum(1 for rid in sent_rows if rid not in seen_ids)
-        data["sent"] = {**sent_obj, "gone": gone, "labelsChanged": labels_changed}
-        return status, body
-
-    app.registry._commands["trip_text.show"] = dataclasses.replace(orig_cmd, handler=wrapped_show)
-
-    app.registry.register(
-        "footage",
-        {
-            "op": "trip_text.link",
-            "authorization": "agent",
-            "readOnly": True,
-            "cost": False,
-            "stoppable": False,
-            "resumable": False,
-            "parameters": {"type": "object", "additionalProperties": False, "properties": dict(common)},
-            "responses": {"200": {"type": "object"}, **err_responses},
-        },
-        link_handler,
-    )
-    app.registry.register(
-        "footage",
-        {
-            "op": "trip_text.send",
-            "authorization": "browser",
-            "cost": False,
-            "stoppable": False,
-            "resumable": False,
-            "parameters": {"type": "object", "additionalProperties": True},
-            "responses": {"200": {"type": "object"}, **err_responses},
-        },
-        send_handler,
-    )
-    app.registry.register(
-        "footage",
-        {
-            "op": "trip_text.withdraw",
-            "authorization": "browser",
-            "cost": False,
-            "stoppable": False,
-            "resumable": False,
-            "parameters": {"type": "object", "additionalProperties": True},
-            "responses": {"200": {"type": "object"}, **err_responses},
-        },
-        withdraw_handler,
-    )
-    return harness
+def _attach_fake_cli(app: StudioApplication, root: Path, *, supported: bool) -> dict:
+    """Wire app.planning_command to a fake mediapilot CLI for real trip_text.{link,send,withdraw}."""
+    dp.clear_footage_caches()
+    cli_dir = root / ("fake_cli_ok" if supported else "fake_cli_old")
+    overrides = {} if supported else {"versionMode": "no_cap"}
+    cmd, state_path, script_path = make_fake_footage_cli(cli_dir, **overrides)
+    app.planning_command = cmd
+    return {"cli_state": state_path, "cli_script": script_path, "cmd": cmd}
 
 
 class LibraryTextStaticTests(unittest.TestCase):
@@ -251,12 +121,17 @@ class LibraryTextStaticTests(unittest.TestCase):
 
         self.assertIn("ctx.tab === 'text'", lib_js)
         self.assertIn("trip_text.send", lib_js)
+        self.assertIn("trip_text.link", lib_js)
         self.assertIn("export async function requestAssetsLook", lib_js)
 
         self.assertIn("from '/ui/workframe.js'", page_js)
         self.assertIn("from '/ui/approval.js'", page_js)
         self.assertIn("from '/ui/clipview.js'", page_js)
         self.assertIn("from '/pages/library.js'", page_js)
+        self.assertIn("desk_refused", page_js)
+        self.assertIn("send_unsure", page_js)
+        self.assertIn("ftr-ic", page_js)
+        self.assertIn("ftr-skbar", page_js)
         self.assertIn("isComposing", page_js)
         self.assertIn("keyCode === 229", page_js)
         self.assertIn("策划台里还有", page_js)
@@ -329,7 +204,7 @@ try {{
         app = StudioApplication(store)
         app.asset_index_path = index_path
         app.media_root = media_root
-        harness = _install_fake_send_ops(app) if install_send else None
+        harness = _attach_fake_cli(app, root, supported=install_send)
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), app.handler())
         port = server.server_address[1]
@@ -492,12 +367,16 @@ try {{
 const ctx = await browser.newContext({viewport: {width: 1594, height: 884}});
 await ctx.addCookies([{name: cfg.cname, value: cfg.cval, url: cfg.base}]);
 const p = await ctx.newPage();
+const linkDone = p.waitForResponse(r => r.url().includes('/api/desk/run/trip_text.link'));
 await p.goto(cfg.base + '/#view=library');
 await p.waitForSelector('.lib10 .lib-head');
+await linkDone;
+await p.waitForTimeout(80);
 const hasEntry = await p.locator('[data-design-id="library-ftr-entry"]').count();
 
 await p.goto(cfg.base + '/#view=library&tab=text');
 await p.waitForSelector('[data-card]');
+await p.waitForFunction(() => document.querySelector('.ftr-why')?.textContent?.includes('策划台还收不了'));
 const checkedCount = await p.locator('[data-ck]:checked').count();
 const sendDisabled = await p.locator('[data-send]').isDisabled();
 const whyText = (await p.locator('.ftr-why').textContent()).trim();
@@ -699,17 +578,20 @@ await ctx.close();
                     self.assertLessEqual(res2["h390Open"]["sw"], res2["h390Open"]["cw"])
 
                     # Verify first send payload matches right paper row IDs and default name verbatim.
-                    self.assertGreaterEqual(len(harness["send_calls"]), 2)
-                    first_send = harness["send_calls"][0]
-                    self.assertEqual(first_send["name"], "12 月 20 日那趟")
-                    sent_row_ids = [r["rowId"] for c in first_send["clips"] for r in c["rows"]]
+                    cli_calls = read_fake_cli_state(harness["cli_state"])["calls"]
+                    send_calls = [c for c in cli_calls if c["argv"][:2] == ["footage", "send"]]
+                    withdraw_calls = [c for c in cli_calls if c["argv"][:2] == ["footage", "withdraw"]]
+                    self.assertGreaterEqual(len(send_calls), 2)
+                    first_send = send_calls[0]["payload"]
+                    self.assertEqual(first_send["title"], "12 月 20 日那趟")
+                    sent_row_ids = [line["lineId"] for c in first_send["clips"] for line in c["lines"]]
                     right_row_ids = [r["id"] for r in res2["rightRowsBeforeSend"]]
                     self.assertEqual(sent_row_ids, right_row_ids)
-                    self.assertEqual(first_send["clips"][0]["who"], "我")
-                    self.assertEqual(len(harness["withdraw_calls"]), 1)
+                    self.assertEqual(first_send["clips"][0]["people"], "我")
+                    self.assertEqual(len(withdraw_calls), 1)
 
-                    # Part 3: Verify failed send, offline, and unlinked states against the same server.
-                    harness["send_error"] = {"status": 502, "code": "send_failed", "message": "发送中断"}
+                    # Part 3: Verify failed send (502), desk_refused (409), offline, unlinked, non-blocking entry, and private -> gone.
+                    update_fake_cli_state(harness["cli_state"], sendMode="server_error")
                     res_fail = self._run_pw(
                         """
 const ctx = await browser.newContext({viewport: {width: 1594, height: 884}});
@@ -729,26 +611,118 @@ await ctx.close();
                     self.assertEqual(res_fail["failText"], "没传完，策划台里还没有")
                     self.assertEqual(res_fail["retryBtn"], "再传一次")
 
-                    harness["send_error"] = None
-                    harness["link_state"] = "offline"
-                    res_off = self._run_pw(
+                    # desk_refused displays Planning Desk's Chinese reason verbatim.
+                    update_fake_cli_state(harness["cli_state"], sendMode="refused_other_computer")
+                    res_refused = self._run_pw(
                         """
 const ctx = await browser.newContext({viewport: {width: 1594, height: 884}});
 await ctx.addCookies([{name: cfg.cname, value: cfg.cval, url: cfg.base}]);
 const p = await ctx.newPage();
 await p.goto(cfg.base + '/#view=library&tab=text');
-await p.waitForFunction(() => document.querySelector('.ftr-why')?.textContent?.includes('连不上'));
-const why = (await p.locator('.ftr-why').textContent()).trim();
-const disabled = await p.locator('[data-send]').isDisabled();
-console.log('RESULT_JSON:' + JSON.stringify({why, disabled}));
+await p.waitForSelector('[data-send]');
+await p.click('[data-send]');
+await p.waitForSelector('[data-design-id="ftr-fail"]');
+const failText = (await p.locator('[data-design-id="ftr-fail"]').textContent()).trim();
+console.log('RESULT_JSON:' + JSON.stringify({failText}));
 await ctx.close();
 """,
                         {"base": base2, "cname": cname2, "cval": cval2},
                     )
+                    self.assertEqual(res_refused["failText"], "这一趟已在另一台电脑传过，请先在策划台确认")
+
+                    # send_unsure displays uncertain message verbatim with retry button "再传一次".
+                    update_fake_cli_state(harness["cli_state"], sendMode="bad_json")
+                    res_unsure = self._run_pw(
+                        """
+const ctx = await browser.newContext({viewport: {width: 1594, height: 884}});
+await ctx.addCookies([{name: cfg.cname, value: cfg.cval, url: cfg.base}]);
+const p = await ctx.newPage();
+await p.goto(cfg.base + '/#view=library&tab=text');
+await p.waitForSelector('[data-send]');
+await p.click('[data-send]');
+await p.waitForSelector('[data-design-id="ftr-fail"]');
+const failText = (await p.locator('[data-design-id="ftr-fail"]').textContent()).trim();
+const retryBtn = (await p.locator('[data-send]').textContent()).trim();
+console.log('RESULT_JSON:' + JSON.stringify({failText, retryBtn}));
+await ctx.close();
+""",
+                        {"base": base2, "cname": cname2, "cval": cval2},
+                    )
+                    self.assertEqual(res_unsure["failText"], "不确定传完没有，再传一次不会重复。")
+                    self.assertEqual(res_unsure["retryBtn"], "再传一次")
+
+                    # Send cleanly, then mark clip 2 as 先别公开 -> page shows "少了 2 行" and "更新到策划台".
+                    update_fake_cli_state(harness["cli_state"], sendMode="ok")
+                    res_sent_again = self._run_pw(
+                        """
+const ctx = await browser.newContext({viewport: {width: 1594, height: 884}});
+await ctx.addCookies([{name: cfg.cname, value: cfg.cval, url: cfg.base}]);
+const p = await ctx.newPage();
+await p.goto(cfg.base + '/#view=library&tab=text');
+await p.waitForSelector('[data-send]');
+await p.click('[data-send]');
+await p.waitForSelector('[data-design-id="ftr-sent"]');
+console.log('RESULT_JSON:' + JSON.stringify({ok: true}));
+await ctx.close();
+""",
+                        {"base": base2, "cname": cname2, "cval": cval2},
+                    )
+                    self.assertTrue(res_sent_again["ok"])
+
+                    idx2 = ali.load_index(_idx2)
+                    target2 = next(a for a in idx2["assets"] if a["asset_id"] == id2)
+                    updated2 = {**target2, "public_status": "先别公开"}
+                    if isinstance(updated2.get("versions"), list):
+                        updated2["versions"] = [{**v, "public_status": "先别公开"} for v in updated2["versions"]]
+                    idx2, _ = ali.upsert_asset(idx2, updated2)
+                    ali.save_index(_idx2, idx2)
+                    res_gone = self._run_pw(
+                        """
+const ctx = await browser.newContext({viewport: {width: 1594, height: 884}});
+await ctx.addCookies([{name: cfg.cname, value: cfg.cval, url: cfg.base}]);
+const p = await ctx.newPage();
+await p.goto(cfg.base + '/#view=library&tab=text');
+await p.waitForSelector('[data-design-id="ftr-diff"]');
+const diffText = (await p.locator('[data-design-id="ftr-diff"]').textContent()).trim();
+const sendLabel = (await p.locator('[data-send]').textContent()).trim();
+console.log('RESULT_JSON:' + JSON.stringify({diffText, sendLabel}));
+await ctx.close();
+""",
+                        {"base": base2, "cname": cname2, "cval": cval2},
+                    )
+                    self.assertIn("少了 2 行", res_gone["diffText"])
+                    self.assertEqual(res_gone["sendLabel"], "更新到策划台")
+
+                    # Offline: entry button still appears on Library (since state != unsupported),
+                    # and page renders without waiting for a slow trip_text.link.
+                    update_fake_cli_state(harness["cli_state"], sendMode="ok", listMode="offline", listDelay=0.4)
+                    dp.clear_footage_caches()
+                    res_off = self._run_pw(
+                        """
+const ctx = await browser.newContext({viewport: {width: 1594, height: 884}});
+await ctx.addCookies([{name: cfg.cname, value: cfg.cval, url: cfg.base}]);
+const p = await ctx.newPage();
+await p.goto(cfg.base + '/#view=library');
+await p.waitForSelector('.lib10 .lib-head');
+const entryBeforeLink = await p.locator('[data-design-id="library-ftr-entry"]').count();
+await p.waitForSelector('[data-design-id="library-ftr-entry"]');
+const entryAfterLink = await p.locator('[data-design-id="library-ftr-entry"]').count();
+await p.goto(cfg.base + '/#view=library&tab=text');
+await p.waitForFunction(() => document.querySelector('.ftr-why')?.textContent?.includes('连不上'));
+const why = (await p.locator('.ftr-why').textContent()).trim();
+const disabled = await p.locator('[data-send]').isDisabled();
+console.log('RESULT_JSON:' + JSON.stringify({entryBeforeLink, entryAfterLink, why, disabled}));
+await ctx.close();
+""",
+                        {"base": base2, "cname": cname2, "cval": cval2},
+                    )
+                    self.assertEqual(res_off["entryBeforeLink"], 0)
+                    self.assertEqual(res_off["entryAfterLink"], 1)
                     self.assertEqual(res_off["why"], "策划台连不上，勾好的都在，连上再传")
                     self.assertTrue(res_off["disabled"])
 
-                    harness["link_state"] = "unlinked"
+                    update_fake_cli_state(harness["cli_state"], listMode="unlinked", listDelay=0.0)
+                    dp.clear_footage_caches()
                     res_unlinked = self._run_pw(
                         """
 const ctx = await browser.newContext({viewport: {width: 1594, height: 884}});
@@ -1114,8 +1088,12 @@ await ctx.close();
                         failures.append("2_switch_trip_lost_pick")
                     if not res["r2CheckedAfterLeave"]:
                         failures.append("3_leave_library_lost_pick")
-                    if len(harness["send_calls"]) != 1:
-                        failures.append(f"4_double_send_count={len(harness['send_calls'])}")
+                    reg_send_calls = [
+                        c for c in read_fake_cli_state(harness["cli_state"])["calls"]
+                        if c["argv"][:2] == ["footage", "send"]
+                    ]
+                    if len(reg_send_calls) != 1:
+                        failures.append(f"4_double_send_count={len(reg_send_calls)}")
                     if not (res["failEditOpen"] and res["failEditValue"] == "用户新打的一句话"):
                         failures.append(f"5_fix_fail_lost_text={res['failEditOpen']},{res['failEditValue']!r}")
                     if not ("服务端已更新的句子" in res["conflictMsg"] and res["r1AfterRetry"] == "我要改成的句子"):

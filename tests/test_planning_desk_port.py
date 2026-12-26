@@ -512,3 +512,212 @@ def test_fake_desk_rejects_unknown_after_and_unknown_id(tmp_path: Path):
     )
     assert bad_drop_id.returncode == 2
     assert json.loads(bad_drop_id.stdout)["error"]["code"] == "invalid_arguments"
+
+
+def _sample_footage_payload(trip_id: str = "0a1b2c3d4e5f6071") -> dict:
+    return {
+        "tripId": trip_id,
+        "title": "周末两场短跑",
+        "clips": [
+            {
+                "fingerprint": "a" * 64,
+                "displayName": "看台短跑甲",
+                "durationMs": 35700,
+                "orientation": "横屏",
+                "people": "我",
+                "derivedFrom": None,
+                "lines": [
+                    {
+                        "lineId": "b" * 32,
+                        "kind": "visual",
+                        "startMs": 1000,
+                        "endMs": 5000,
+                        "text": "人从镜头前跑过",
+                        "shot": "近景",
+                        "bestMs": 3200,
+                        "authoredBy": "human",
+                        "contentDigest": "c" * 32,
+                    },
+                    {
+                        "lineId": "d" * 32,
+                        "kind": "speech",
+                        "startMs": 6000,
+                        "endMs": 8000,
+                        "text": "接下来去休息",
+                        "shot": "",
+                        "bestMs": None,
+                        "authoredBy": "ai",
+                        "contentDigest": "e" * 32,
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def test_footage_state_capability_and_ttl_caches_and_states(tmp_path: Path, monkeypatch):
+    from tests.test_trip_text_send import make_fake_footage_cli, read_fake_cli_state, update_fake_cli_state
+
+    dp.clear_footage_caches()
+    try:
+        # 1. Missing binary -> unsupported
+        assert DeskPort(["/definitely/missing/mediapilot-xyz"]).footage_state() == "unsupported"
+
+        # 2. Old CLI without --json or without footage_text_v1 -> unsupported
+        cmd_old, _, _ = make_fake_footage_cli(tmp_path / "old_text", versionMode="old_text")
+        assert DeskPort(cmd_old).footage_state() == "unsupported"
+
+        cmd_badflag, _, _ = make_fake_footage_cli(tmp_path / "bad_flag", versionMode="bad_flag")
+        assert DeskPort(cmd_badflag).footage_state() == "unsupported"
+
+        cmd_nocap, _, _ = make_fake_footage_cli(tmp_path / "no_cap", versionMode="no_cap")
+        assert DeskPort(cmd_nocap).footage_state() == "unsupported"
+
+        # 3. Supported CLI: capability cached by file path+mtime; state cached for 60s.
+        fake_now = [1000.0]
+        monkeypatch.setattr(dp.time, "monotonic", lambda: fake_now[0])
+
+        cmd, st_path, script_path = make_fake_footage_cli(tmp_path / "ok_cli")
+        port = DeskPort(cmd)
+        assert port.footage_state() == "ready"
+        calls1 = read_fake_cli_state(st_path)["calls"]
+        assert [c["argv"] for c in calls1] == [["--version", "--json"], ["footage", "list", "--json"]]
+
+        # Within 60s -> cached, zero new processes!
+        fake_now[0] += 30.0
+        assert port.footage_state() == "ready"
+        assert len(read_fake_cli_state(st_path)["calls"]) == 2
+
+        # After 60s -> re-checks footage list, STILL reuses cached --version --json!
+        fake_now[0] += 35.0
+        update_fake_cli_state(st_path, listMode="unlinked")
+        assert port.footage_state() == "unlinked"
+        calls3 = read_fake_cli_state(st_path)["calls"]
+        assert [c["argv"] for c in calls3] == [
+            ["--version", "--json"],
+            ["footage", "list", "--json"],
+            ["footage", "list", "--json"],
+        ]
+
+        # unlinked only caches for 5 seconds: cached at +3s, re-checked at +6s!
+        fake_now[0] += 3.0
+        assert port.footage_state() == "unlinked"
+        assert len(read_fake_cli_state(st_path)["calls"]) == 3
+        fake_now[0] += 3.0
+        update_fake_cli_state(st_path, listMode="offline")
+        assert port.footage_state() == "offline"
+        assert len(read_fake_cli_state(st_path)["calls"]) == 4
+
+        # offline only caches for 5 seconds too: cached at +3s, re-checked at +6s!
+        fake_now[0] += 3.0
+        assert port.footage_state() == "offline"
+        assert len(read_fake_cli_state(st_path)["calls"]) == 4
+        fake_now[0] += 3.0
+        update_fake_cli_state(st_path, listMode="ok")
+        assert port.footage_state() == "ready"
+        assert len(read_fake_cli_state(st_path)["calls"]) == 5
+
+        # Touching CLI script changes mtime -> re-probes --version --json!
+        st = script_path.stat()
+        os.utime(script_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        update_fake_cli_state(st_path, listMode="offline")
+        assert port.footage_state() == "offline"
+        calls4 = read_fake_cli_state(st_path)["calls"]
+        assert calls4[-2]["argv"] == ["--version", "--json"]
+        assert calls4[-1]["argv"] == ["footage", "list", "--json"]
+
+        # Server doesn't know footage list -> unsupported (cached 60s)
+        fake_now[0] += 6.0
+        update_fake_cli_state(st_path, listMode="unsupported")
+        assert port.footage_state() == "unsupported"
+        calls_u = len(read_fake_cli_state(st_path)["calls"])
+        fake_now[0] += 30.0
+        assert port.footage_state() == "unsupported"
+        assert len(read_fake_cli_state(st_path)["calls"]) == calls_u
+    finally:
+        dp.clear_footage_caches()
+
+
+def test_footage_send_withdraw_timeout_and_errors(tmp_path: Path):
+    from tests.test_trip_text_send import make_fake_footage_cli, read_fake_cli_state, update_fake_cli_state
+
+    dp.clear_footage_caches()
+    try:
+        cmd, st_path, _ = make_fake_footage_cli(tmp_path / "send_cli")
+        port = DeskPort(cmd)
+        payload = _sample_footage_payload()
+
+        # Created -> unchanged -> replaced
+        r1 = port.footage_send(payload)
+        assert r1["state"] == "done" and r1["receipt"]["result"] == "created" and r1["receipt"]["revision"] == 1
+        r2 = port.footage_send(payload)
+        assert r2["receipt"]["result"] == "unchanged" and r2["receipt"]["revision"] == 1
+        p2 = _sample_footage_payload()
+        p2["title"] = "改过标题的一趟"
+        r3 = port.footage_send(p2)
+        assert r3["receipt"]["result"] == "replaced" and r3["receipt"]["revision"] == 2
+
+        # Body stays on stdin, never in argv
+        for call in read_fake_cli_state(st_path)["calls"]:
+            joined = " ".join(call["argv"])
+            assert "人从镜头前跑过" not in joined
+            assert "改过标题的一趟" not in joined
+
+        # Withdraw succeeds, and second withdraw (alreadyWithdrawn=True) also succeeds
+        w1 = port.footage_withdraw(payload["tripId"])
+        assert w1 == {"state": "done", "alreadyWithdrawn": False}
+        w2 = port.footage_withdraw(payload["tripId"])
+        assert w2 == {"state": "done", "alreadyWithdrawn": True}
+
+        # Withdraw when server returns trip_not_found still succeeds
+        update_fake_cli_state(st_path, withdrawMode="not_found")
+        assert port.footage_withdraw(payload["tripId"]) == {"state": "done", "alreadyWithdrawn": True}
+
+        # Refused error preserves Chinese say
+        update_fake_cli_state(st_path, sendMode="refused_other_computer")
+        with pytest.raises(dp.DeskRefused) as ref_exc:
+            port.footage_send(payload)
+        assert "另一台电脑" in ref_exc.value.say
+
+        # footage_studio_required -> DeskDenied
+        update_fake_cli_state(st_path, sendMode="studio_required")
+        with pytest.raises(DeskDenied):
+            port.footage_send(payload)
+
+        # Definite failure envelope -> DeskFailed (distinct from DeskUnreadable)
+        update_fake_cli_state(st_path, sendMode="server_error")
+        with pytest.raises(dp.DeskFailed):
+            port.footage_send(payload)
+
+        # Malformed JSON -> DeskUnreadable (uncertain outcome)
+        update_fake_cli_state(st_path, sendMode="bad_json")
+        with pytest.raises(DeskUnreadable):
+            port.footage_send(payload)
+
+        # Timeout with child process killed & footage show verification
+        pid_file = tmp_path / "footage_timeout.pid"
+        cmd_to, st_to, _ = make_fake_footage_cli(
+            tmp_path / "timeout_cli",
+            sendMode="timeout_landed",
+            sleepSeconds=10.0,
+            pidFile=str(pid_file),
+        )
+        fast_port = DeskPort(cmd_to, timeout=0.5)
+        t0 = time.monotonic()
+        landed = fast_port.footage_send(payload)
+        assert time.monotonic() - t0 < 4.0
+        assert landed["state"] == "done" and landed["receipt"]["clipCount"] == 1
+        pid = int(pid_file.read_text(encoding="utf-8").strip())
+        deadline = time.monotonic() + 2.0
+        while _pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _pid_alive(pid)
+
+        # Timeout where content does NOT match -> DeskUnreadable (never treated as not-sent or success)
+        p_diff = _sample_footage_payload()
+        p_diff["title"] = "还没落盘的新标题"
+        update_fake_cli_state(st_to, sendMode="timeout_unlanded")
+        with pytest.raises(DeskUnreadable):
+            fast_port.footage_send(p_diff)
+    finally:
+        dp.clear_footage_caches()
