@@ -1,0 +1,17 @@
+{
+  "source_commit": "f6b3841949083f213612be36090e36d791d9b9e2",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-26/pdesk-footage-text/acceptance/unit/result.md",
+      "result_sha256": "565feb56667265cf908b3972cb38ecc79f6b738325bd97dc32087ebb8a1e50c4",
+      "source_identity": "f6b3841949083f213612be36090e36d791d9b9e2",
+      "layer": "machine/unit",
+      "run_id": "footage-text-f6b3841"
+    }
+  ],
+  "patch_id": "56f53ae41a54b1f27d48f2dab6713dc8c7ba25b2",
+  "preimage": {
+    "scripts/intake/trip_text_open.py": "b80c38df698801f21a138a55cbabd88d8f8e99b7",
+    "tests/test_trip_text_open.py": "3885a3a3f0e30cabd2a0c48892a9e790ea28f996"
+  }
+}
