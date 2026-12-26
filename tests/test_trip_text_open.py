@@ -446,6 +446,45 @@ def test_locate_error_states_corrupt_state_and_no_leakage(
         _stop_studio(env)
 
 
+def test_locate_skips_corrupt_trip_when_target_in_another_trip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    env = _start_studio(tmp_path, monkeypatch)
+    try:
+        clip_path = env["project_dir"] / "good_clip.mp4"
+        sha, size = _write_dummy_video(clip_path, b"good-media-payload")
+        aid = ali.stable_asset_id("trip-proj", "good_clip.mp4")
+        _write_index(
+            env["app"].asset_index_path,
+            [_make_asset_entry(asset_id=aid, title="好素材", rel_path="good_clip.mp4", sha256=sha, size=size)],
+        )
+
+        # Corrupt trip sorts BEFORE good trip so scan hits it first.
+        trip_dir = env["state_dir"] / "trip-text"
+        trip_dir.mkdir(parents=True, exist_ok=True)
+        (trip_dir / f"{'a' * 16}.json").write_text("{not valid json", encoding="utf-8")
+        _write_sent_trip(
+            env["state_dir"],
+            "b" * 16,
+            {f"{aid}:1": {"fingerprint": sha, "sendTitle": "另一趟的镜头", "who": ""}},
+        )
+
+        # Target is in another valid trip -> opens normally despite earlier corrupt file.
+        st_ok, body_ok = _post_op(env, "trip_text.locate", {"fingerprint": sha, "startMs": 1000, "endMs": 3000})
+        assert st_ok == 200, body_ok
+        assert body_ok["data"]["title"] == "另一趟的镜头"
+
+        # Target is not in any good file while a corrupt file exists -> 503 trip_text_unreadable (BE-11).
+        missing_sha = "e" * 64
+        st_miss, body_miss = _post_op(
+            env, "trip_text.locate", {"fingerprint": missing_sha, "startMs": 0, "endMs": 2000}
+        )
+        assert st_miss == 503, body_miss
+        assert body_miss["error"]["code"] == "trip_text_unreadable"
+    finally:
+        _stop_studio(env)
+
+
 def test_locate_split_long_video_single_cross_gap_and_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     env = _start_studio(tmp_path, monkeypatch)
     try:

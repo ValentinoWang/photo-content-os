@@ -56,6 +56,7 @@ def _find_sent_clip(app: Any, fingerprint: str) -> tuple[str, str | None]:
         raise trip_text.TripTextError(503, "trip_text_unreadable", TRIP_TEXT_OPEN_MSG_STATE_UNREADABLE) from exc
 
     best: tuple[str, str, str, str | None] | None = None
+    unreadable_exc: trip_text.TripTextError | None = None
     for entry in entries:
         if entry.suffix != ".json":
             continue
@@ -68,7 +69,9 @@ def _find_sent_clip(app: Any, fingerprint: str) -> tuple[str, str | None]:
             if exc.code == "folder_denied":
                 raise
             _log.warning("trip_text_open state_file_unreadable code=%s", exc.code)
-            raise trip_text.TripTextError(503, "trip_text_unreadable", TRIP_TEXT_OPEN_MSG_STATE_UNREADABLE) from exc
+            if unreadable_exc is None:
+                unreadable_exc = exc
+            continue
 
         sent = state.get("sent")
         if not isinstance(sent, dict):
@@ -94,6 +97,10 @@ def _find_sent_clip(app: Any, fingerprint: str) -> tuple[str, str | None]:
                 best = candidate
 
     if best is None:
+        if unreadable_exc is not None:
+            raise trip_text.TripTextError(
+                503, "trip_text_unreadable", TRIP_TEXT_OPEN_MSG_STATE_UNREADABLE
+            ) from unreadable_exc
         raise trip_text.TripTextError(404, "clip_not_sent", TRIP_TEXT_OPEN_MSG_NOT_SENT)
     return best[2], best[3]
 
