@@ -1,0 +1,17 @@
+{
+  "source_commit": "9908f096a4625d06c51de992d7e4f760916a176f",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-26/pdesk-full-suite/acceptance/unit/result.md",
+      "result_sha256": "96800353f4dd52523ca8c3dfbcc49bab0a2ec9ad954e1d960533e23e3c26ee36",
+      "source_identity": "9908f096a4625d06c51de992d7e4f760916a176f",
+      "layer": "machine/unit",
+      "run_id": "full-suite-9908f09"
+    }
+  ],
+  "patch_id": "de01ab0639b4bd92decb8249111eab9a90666ef0",
+  "preimage": {
+    "acceptance/requests/2026-W52/2026-12-21-Pho_R28-spoken-edit-p0-p1-and-avatar/dev-acceptance/shots.json": "",
+    "acceptance/requests/2026-W52/2026-12-26-Pho_R32-opened-page-stays/dev-acceptance/shots.json": ""
+  }
+}
