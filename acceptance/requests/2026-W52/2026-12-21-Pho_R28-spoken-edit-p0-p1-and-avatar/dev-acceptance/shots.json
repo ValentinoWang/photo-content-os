@@ -1,0 +1,41 @@
+{
+  "schema": "dev-shots/v1",
+  "items": {
+    "H-01": {
+      "fingerprint": "2b742fbcb6e9904cc4c932af1032e822304a94328f8b2ba24e3391e5cf78eacd",
+      "screenshots": [
+        {
+          "path": "evidence/H-01-67646ecdb8b7.png",
+          "sha256": "67646ecdb8b71ac4422c8558513ff4e2d277e641b8e927980575ab42ad03eb38",
+          "caption": "三段原片按稿子拼成粗稿：60 帧、高动态范围、单独字幕轨都读回对得上",
+          "captured_at": "2026-12-26T06:23:29.389401+00:00",
+          "captured_commit": "6923f40016eb1bb593d2963e0bbe844a378d12f7"
+        }
+      ]
+    },
+    "H-02": {
+      "fingerprint": "bada993628c91d3b813c94ad2fc4bd235c0c2fd2de48546f31134fe864d6d033",
+      "screenshots": [
+        {
+          "path": "evidence/H-02-5b216134d230.png",
+          "sha256": "5b216134d230f27105f2ac473d710d88188b99ee1e6c4fc8a5e712b0e9899cce",
+          "caption": "四种毛病都报了，正常的没误报，放宽标准后同一段不再报",
+          "captured_at": "2026-12-26T06:23:29.583729+00:00",
+          "captured_commit": "6923f40016eb1bb593d2963e0bbe844a378d12f7"
+        }
+      ]
+    },
+    "H-03": {
+      "fingerprint": "6d617ed51d4009695366556418a4c3079732528c93e8f3e9ee260713ca4f7b1a",
+      "screenshots": [
+        {
+          "path": "evidence/H-03-822a00fc078d.png",
+          "sha256": "822a00fc078d4101eb912ee8dbeeed6d79f6c52df6854ddbf425a39be2ac533d",
+          "caption": "撤掉第 2 版只露第 3 版，仓库检查通过，数字人 31 项全过、先估费用",
+          "captured_at": "2026-12-26T06:23:29.769749+00:00",
+          "captured_commit": "6923f40016eb1bb593d2963e0bbe844a378d12f7"
+        }
+      ]
+    }
+  }
+}

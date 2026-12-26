@@ -1,0 +1,24 @@
+{
+  "schema": "dev-shots/v1",
+  "items": {
+    "H-01": {
+      "fingerprint": "e6303c8a3b622d329d00a274003648453181d6be5038a74f62be9897371640d7",
+      "screenshots": [
+        {
+          "path": "evidence/H-01-df2ee23807c9.jpg",
+          "sha256": "df2ee23807c93ebe9252b9ae987a659ee296c4371898e4f426df296f4678d69f",
+          "caption": "改前：后台一读完，确认框没了，勾好的 3 个也没了",
+          "captured_at": "2026-12-26T07:38:44.704416+00:00",
+          "captured_commit": "8197b99ac952014c8f4c62443545fc408672610a"
+        },
+        {
+          "path": "evidence/H-01-a8bff539cf50.jpg",
+          "sha256": "a8bff539cf50c9dd202e9437205a957394023740bca4d114d3ceb3a5306ea988",
+          "caption": "改后：后台读完，确认框还开着，勾好的 3 个都在",
+          "captured_at": "2026-12-26T07:38:44.926773+00:00",
+          "captured_commit": "3957ca3a6fbdfa59f6be364e2deb4aa913753b99"
+        }
+      ]
+    }
+  }
+}
