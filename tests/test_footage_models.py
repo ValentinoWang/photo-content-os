@@ -557,6 +557,101 @@ def test_quota_retry_time_parsing_and_formatting():
         assert llm.extract_quota_retry_at(bad) is None
 
 
+def test_validate_decision_optional_shot_best_ms_people(caplog):
+    import logging
+    from media_ops.footage_models import _validate_decision
+
+    base = {
+        "picture": "海边日落",
+        "scene": "01 外景",
+        "facts": "太阳落到海平线",
+        "story": "结尾空镜",
+        "fit": "旅行短片",
+        "tags": ["海边"],
+        "confidence": "high",
+        "reason": "清楚",
+        "tier": "可能有用",
+        "tierReason": "正常",
+    }
+
+    # 1) Valid new fields (including boundary bestMs and people=False)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        ok_out = _validate_decision(
+            {
+                **base,
+                "segments": [
+                    {"startMs": 1000, "endMs": 4000, "line": "远景海面", "shot": "远景", "bestMs": 1000, "people": False},
+                    {"startMs": 4000, "endMs": 8000, "line": "人物转身", "shot": "中景", "bestMs": 6200, "people": True},
+                    {"startMs": 8000, "endMs": 10000, "line": "手部特写", "shot": "近景", "bestMs": 10000, "people": False},
+                ],
+            },
+            provider="codex_cli",
+        )
+    assert ok_out["segments"] == [
+        {"startMs": 1000, "endMs": 4000, "line": "远景海面", "shot": "远景", "bestMs": 1000, "people": False},
+        {"startMs": 4000, "endMs": 8000, "line": "人物转身", "shot": "中景", "bestMs": 6200, "people": True},
+        {"startMs": 8000, "endMs": 10000, "line": "手部特写", "shot": "近景", "bestMs": 10000, "people": False},
+    ]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    # 2) Legacy response without the three fields stays identical
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        legacy_out = _validate_decision(
+            {**base, "segments": [{"startMs": 0, "endMs": 3000, "line": "旧版返回"}]},
+            provider="codex_cli",
+        )
+    assert legacy_out["segments"] == [{"startMs": 0, "endMs": 3000, "line": "旧版返回"}]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    # 3) Invalid values drop only the bad field, log warning, and do not fail the whole call
+    bad_cases = [
+        {"startMs": 1000, "endMs": 4000, "line": "错景别", "shot": "特写", "bestMs": 2000, "people": True},
+        {"startMs": 1000, "endMs": 4000, "line": "毫秒越界", "shot": "中景", "bestMs": 5000, "people": False},
+        {"startMs": 1000, "endMs": 4000, "line": "毫秒字符串", "shot": "近景", "bestMs": "2000", "people": True},
+        {"startMs": 1000, "endMs": 4000, "line": "毫秒布尔", "bestMs": True},
+        {"startMs": 1000, "endMs": 4000, "line": "人字段错类型", "people": "yes"},
+        {"startMs": 1000, "endMs": 4000, "line": "人字段数字", "people": 1},
+    ]
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        bad_out = _validate_decision({**base, "segments": bad_cases}, provider="codex_cli")
+    assert bad_out["segments"] == [
+        {"startMs": 1000, "endMs": 4000, "line": "错景别", "bestMs": 2000, "people": True},
+        {"startMs": 1000, "endMs": 4000, "line": "毫秒越界", "shot": "中景", "people": False},
+        {"startMs": 1000, "endMs": 4000, "line": "毫秒字符串", "shot": "近景", "people": True},
+        {"startMs": 1000, "endMs": 4000, "line": "毫秒布尔"},
+        {"startMs": 1000, "endMs": 4000, "line": "人字段错类型"},
+        {"startMs": 1000, "endMs": 4000, "line": "人字段数字"},
+    ]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 6
+    assert any("field=shot" in m and "type=str" in m and "startMs=1000" in m and "endMs=4000" in m for m in warnings)
+    assert any("field=bestMs" in m and "type=int" in m and "startMs=1000" in m and "endMs=4000" in m for m in warnings)
+    assert any("field=bestMs" in m and "type=str" in m for m in warnings)
+    assert any("field=bestMs" in m and "type=bool" in m for m in warnings)
+    assert any("field=people" in m and "type=str" in m for m in warnings)
+    assert any("field=people" in m and "type=int" in m for m in warnings)
+    for m in warnings:
+        assert "value=" not in m
+        for leaked in ("特写", "5000", "2000", "yes"):
+            assert leaked not in m
+
+
+def test_vision_prompt_describes_shot_best_ms_and_people(fake_clis):
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), (20, 40, 60)).save(buf, "PNG")
+    blob = buf.getvalue()
+    vision = FootageVision()
+    vision.analyze([{"assetId": "a1", "images": [blob], "motion": []}], execution_id="prompt-check")
+    calls = _read_calls(fake_clis["log"])
+    assert len(calls) == 1
+    prompt_text = calls[0]["prompt"]
+    for token in ("shot", "bestMs", "people", "远景", "中景", "近景", "毫秒"):
+        assert token in prompt_text
+
+
 def test_footage_vision_error_modes_and_temp_cleanup(tmp_path, monkeypatch, fake_clis):
     buf = io.BytesIO()
     Image.new("RGB", (32, 32), (10, 20, 30)).save(buf, "PNG")
@@ -566,6 +661,14 @@ def test_footage_vision_error_modes_and_temp_cleanup(tmp_path, monkeypatch, fake
 
     assert vision_timeout_sec(1) > 0
     assert vision_timeout_sec(10) > vision_timeout_sec(1)
+    assert vision_timeout_sec(1) == 90
+    assert vision_timeout_sec(4) == 90
+    assert vision_timeout_sec(5) == 105
+    monkeypatch.setenv("OPENCLAW_FOOTAGE_VISION_TIMEOUT_SEC", "30")
+    assert vision_timeout_sec(1) == 30
+    monkeypatch.setenv("OPENCLAW_FOOTAGE_VISION_TIMEOUT_SEC", "150")
+    assert vision_timeout_sec(1) == 150
+    monkeypatch.delenv("OPENCLAW_FOOTAGE_VISION_TIMEOUT_SEC", raising=False)
 
     # Bad JSON
     write_json_atomic(fake_clis["codex_state"], {"logged_in": True, "mode": "bad_json"})

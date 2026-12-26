@@ -26,7 +26,7 @@ from atomic_write import write_json_atomic
 from constants import MEDIA_IMAGE_EXTS, MEDIA_VIDEO_EXTS
 from intake import asset_library_index, take_assets, text_search
 from media import now_iso, path_inside, stable_json_hash
-from media_ops import rename_media_file
+from media_ops import footage_models, rename_media_file
 from pipeline import shot_segments
 from runtime_paths import local_media_root
 from studio.desk.sessions import DeskError
@@ -594,7 +594,7 @@ def _extract_window_rows(
                     break
             if not visual and not speech:
                 continue
-            rows.append({
+            row_item: dict[str, Any] = {
                 "startMs": s_ms,
                 "endMs": e_ms,
                 "visual": visual,
@@ -606,7 +606,9 @@ def _extract_window_rows(
                 "owner": "look",
                 "by": "ai",
                 "updatedAt": timestamp,
-            })
+            }
+            row_item.update(footage_models.extract_optional_segment_fields(seg, s_ms, e_ms))
+            rows.append(row_item)
 
     if not rows:
         visual = ""

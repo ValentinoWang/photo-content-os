@@ -6,8 +6,10 @@ import unicodedata
 from pathlib import Path, PurePosixPath
 
 if __package__ and "." in __package__:
+    from ..constants import ALLOWED_SHOTS
     from ..media import read_json_object
 else:
+    from constants import ALLOWED_SHOTS
     from media import read_json_object
 
 _ZERO_SCAN_ID = "0" * 64
@@ -444,13 +446,27 @@ def _detail_segments(row, default_frame):
         if not isinstance(seg, dict):
             continue
         steady = seg.get("steady") if "steady" in seg else seg.get("stable")
+        start_ms = seg.get("startMs")
+        end_ms = seg.get("endMs")
+        shot_val = seg.get("shot")
+        best_ms_val = seg.get("bestMs")
+        people_val = seg.get("people")
         out.append({
-            "startMs": seg.get("startMs"),
-            "endMs": seg.get("endMs"),
+            "startMs": start_ms,
+            "endMs": end_ms,
             "visual": seg.get("visual") or seg.get("text") or "",
             "steady": steady,
             "best": bool(seg.get("best")) or seg.get("decision") == "特别好",
             "frame": seg.get("frame") or default_frame,
+            "shot": shot_val if isinstance(shot_val, str) and shot_val in ALLOWED_SHOTS else "",
+            "bestMs": (
+                best_ms_val
+                if type(best_ms_val) is int
+                and (type(start_ms) is not int or best_ms_val >= start_ms)
+                and (type(end_ms) is not int or best_ms_val <= end_ms)
+                else None
+            ),
+            "people": people_val if isinstance(people_val, bool) else None,
         })
     out.sort(key=lambda s: (s["startMs"] if type(s["startMs"]) is int else -1,
                             s["endMs"] if type(s["endMs"]) is int else -1))

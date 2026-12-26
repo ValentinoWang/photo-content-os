@@ -23,7 +23,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 import llm  # noqa: E402
 from atomic_write import write_bytes_atomic  # noqa: E402
-from constants import SUPPORTED_IMAGE_SUFFIXES  # noqa: E402
+from constants import ALLOWED_SHOTS, MIN_VISION_TIMEOUT_SEC, SUPPORTED_IMAGE_SUFFIXES  # noqa: E402
 
 LOGGER = logging.getLogger(__name__)
 
@@ -137,7 +137,7 @@ def vision_timeout_sec(frame_count: int) -> int:
         except ValueError:
             pass
     count = max(1, int(frame_count))
-    return max(45, min(600, 30 + count * 15))
+    return max(MIN_VISION_TIMEOUT_SEC, min(600, 30 + count * 15))
 
 
 def _detect_image_suffix(data: bytes) -> str:
@@ -238,6 +238,39 @@ def _build_safe_items(inputs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]
     return safe_items, sheet_blobs, expected_ids
 
 
+def extract_optional_segment_fields(seg: dict[str, Any], start_ms: int, end_ms: int) -> dict[str, Any]:
+    """Validate optional shot/bestMs/people fields for a segment range; drop invalid ones with a warning."""
+    extras: dict[str, Any] = {}
+    if "shot" in seg and seg["shot"] is not None:
+        raw_shot = seg["shot"]
+        if isinstance(raw_shot, str) and raw_shot.strip() in ALLOWED_SHOTS:
+            extras["shot"] = raw_shot.strip()
+        else:
+            LOGGER.warning(
+                "footage_vision.segment_invalid_field field=%s type=%s startMs=%d endMs=%d",
+                "shot", type(raw_shot).__name__, start_ms, end_ms,
+            )
+    if "bestMs" in seg and seg["bestMs"] is not None:
+        raw_best_ms = seg["bestMs"]
+        if type(raw_best_ms) is int and start_ms <= raw_best_ms <= end_ms:
+            extras["bestMs"] = raw_best_ms
+        else:
+            LOGGER.warning(
+                "footage_vision.segment_invalid_field field=%s type=%s startMs=%d endMs=%d",
+                "bestMs", type(raw_best_ms).__name__, start_ms, end_ms,
+            )
+    if "people" in seg and seg["people"] is not None:
+        raw_people = seg["people"]
+        if isinstance(raw_people, bool):
+            extras["people"] = raw_people
+        else:
+            LOGGER.warning(
+                "footage_vision.segment_invalid_field field=%s type=%s startMs=%d endMs=%d",
+                "people", type(raw_people).__name__, start_ms, end_ms,
+            )
+    return extras
+
+
 def _validate_decision(entry: Any, *, provider: str | None) -> dict[str, Any]:
     if not isinstance(entry, dict):
         raise _friendly_error("invalid_output", provider, kind="vision")
@@ -274,7 +307,9 @@ def _validate_decision(entry: Any, *, provider: str | None) -> dict[str, Any]:
         line = seg.get("line", "")
         if type(start_ms) is not int or type(end_ms) is not int or end_ms < start_ms or not isinstance(line, str):
             raise _friendly_error("invalid_output", provider, kind="vision")
-        segments.append({"startMs": start_ms, "endMs": end_ms, "line": line.strip()})
+        item: dict[str, Any] = {"startMs": start_ms, "endMs": end_ms, "line": line.strip()}
+        item.update(extract_optional_segment_fields(seg, start_ms, end_ms))
+        segments.append(item)
     result["segments"] = segments
     return result
 
@@ -306,7 +341,10 @@ class FootageVision:
             (
                 "输出必须是单个 JSON 对象，顶层键严格等于本次素材的 assetId 列表（不能多、不能少）。"
                 "每个值包含：picture、scene、facts、story、fit、tags（字符串数组）、"
-                "confidence（high|medium|low）、reason、segments（{startMs,endMs,line} 数组）、"
+                "confidence（high|medium|low）、reason、"
+                "segments（{startMs,endMs,line} 数组，每段可选加 "
+                "shot（远景|中景|近景）、bestMs（落在该段内的整数毫秒，指最清楚那一刻，不是好不好）、"
+                "people（布尔，有没有看得清的人））、"
                 "tier（特别好|可能有用|建议删）、tierReason。"
             ),
         ])
@@ -450,6 +488,7 @@ __all__ = [
     "FootageVision",
     "NO_CHARGE_ERROR_CODES",
     "TEXT_TIMEOUT_SEC",
+    "extract_optional_segment_fields",
     "main",
     "vision_timeout_sec",
 ]

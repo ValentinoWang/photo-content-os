@@ -1677,3 +1677,7 @@ PAGE_SPECS: tuple[PageSpec, ...] = (
 )
 
 PAGE_SPECS_BY_ID: dict[str, PageSpec] = {spec.id: spec for spec in PAGE_SPECS}
+
+# --- footage vision / segment fields ---
+ALLOWED_SHOTS = frozenset({"远景", "中景", "近景"})
+MIN_VISION_TIMEOUT_SEC = 90

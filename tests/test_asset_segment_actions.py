@@ -982,6 +982,187 @@ def test_extract_window_rows_clamps_bounds_and_drops_under_300ms():
     assert fb_rows[0]["visual"] == "整窗备用画面"
 
 
+def test_extract_window_rows_and_detail_segments_optional_fields(caplog):
+    import logging
+
+    win = {"no": 1, "startMs": 2000, "endMs": 5000}
+
+    # Valid fields; best stays False and independent of bestMs
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        valid_rows = segment_actions._extract_window_rows(
+            {
+                "segments": [
+                    {
+                        "startMs": 2000,
+                        "endMs": 4500,
+                        "line": "海边转身",
+                        "shot": "中景",
+                        "bestMs": 3200,
+                        "people": True,
+                        "best": False,
+                    }
+                ]
+            },
+            win,
+            "固定",
+        )
+    assert len(valid_rows) == 1
+    assert valid_rows[0]["shot"] == "中景"
+    assert valid_rows[0]["bestMs"] == 3200
+    assert valid_rows[0]["people"] is True
+    assert valid_rows[0]["best"] is False
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    # Legacy segment without the three fields keeps the exact legacy key set
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        legacy_rows = segment_actions._extract_window_rows(
+            {"segments": [{"startMs": 2000, "endMs": 4500, "line": "旧版段"}]},
+            win,
+            "固定",
+        )
+    assert len(legacy_rows) == 1
+    assert set(legacy_rows[0].keys()) == {
+        "startMs", "endMs", "visual", "speech", "stable", "best", "frame", "reason", "owner", "by", "updatedAt",
+    }
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    # Invalid values (wrong shot word, bestMs outside clamped bounds, string bestMs, wrong people type)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        bad_rows = segment_actions._extract_window_rows(
+            {
+                "segments": [
+                    {"startMs": 1000, "endMs": 4000, "line": "裁后越界", "shot": "特写", "bestMs": 1500, "people": "yes"},
+                    {"startMs": 2000, "endMs": 5000, "line": "字符串毫秒", "bestMs": "3000", "people": 1},
+                ]
+            },
+            win,
+            "固定",
+        )
+    assert len(bad_rows) == 2
+    for row in bad_rows:
+        assert "shot" not in row
+        assert "bestMs" not in row
+        assert "people" not in row
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 5
+    assert any("field=shot" in m and "type=str" in m and "startMs=2000" in m and "endMs=4000" in m for m in warnings)
+    assert any("field=bestMs" in m and "type=int" in m and "startMs=2000" in m and "endMs=4000" in m for m in warnings)
+    assert any("field=bestMs" in m and "type=str" in m and "startMs=2000" in m and "endMs=5000" in m for m in warnings)
+    assert any("field=people" in m and "type=str" in m for m in warnings)
+    assert any("field=people" in m and "type=int" in m for m in warnings)
+    for m in warnings:
+        assert "value=" not in m
+        for leaked in ("特写", "1500", "3000", "yes"):
+            assert leaked not in m
+
+    # _detail_segments includes shot, bestMs, people with "", None, None defaults
+    details = text_search._detail_segments(
+        {
+            "segments": [
+                {"startMs": 0, "endMs": 2000, "visual": "新段", "shot": "近景", "bestMs": 1200, "people": False},
+                {"startMs": 2000, "endMs": 4000, "visual": "老段"},
+                {"startMs": 4000, "endMs": 6000, "visual": "坏段", "shot": "大全景", "bestMs": "5000", "people": 1},
+            ]
+        },
+        "横屏",
+    )
+    assert (details[0]["shot"], details[0]["bestMs"], details[0]["people"]) == ("近景", 1200, False)
+    assert (details[1]["shot"], details[1]["bestMs"], details[1]["people"]) == ("", None, None)
+    assert (details[2]["shot"], details[2]["bestMs"], details[2]["people"]) == ("", None, None)
+
+
+def test_look_preserves_shot_best_ms_people_on_human_segment(env_root):
+    clip = _ffmpeg_clip(env_root.media_root / "2026" / "h1.mp4", color="blue", duration_s=1.5)
+    _seed_index(
+        env_root.index_path,
+        [
+            _make_asset_entry(
+                asset_id="h1",
+                rel_path="2026/h1.mp4",
+                sha256=file_sha256(clip),
+                size=clip.stat().st_size,
+                title="人改保留三字段",
+                media_type="video",
+            )
+        ],
+    )
+
+    def analyze_first(inputs, execution_id):
+        win = inputs[0]["sheetWindows"][0]
+        return {
+            "h1": {
+                "segments": [
+                    {
+                        "startMs": win["startMs"],
+                        "endMs": win["endMs"],
+                        "line": "初看画面",
+                        "shot": "中景",
+                        "bestMs": win["startMs"] + 500,
+                        "people": True,
+                    }
+                ]
+            }
+        }
+
+    app = SimpleNamespace(
+        store=SimpleNamespace(state_dir=env_root.state_dir),
+        asset_index_path=env_root.index_path,
+        media_root=env_root.media_root,
+        footage_vision=SimpleNamespace(analyze=analyze_first, via="Codex", price=lambda n: 0),
+    )
+    segment_actions.look_segments(app, [{"assetId": "h1", "version": 1}], key="h1-look-1")
+    loaded = ali.load_index(env_root.index_path)
+    first_seg = ali.get_asset(loaded, "h1")["versions"][-1]["segments"][0]
+    assert first_seg["shot"] == "中景"
+    assert first_seg["bestMs"] == first_seg["startMs"] + 500
+    assert first_seg["people"] is True
+
+    # Human edits the text; shot, bestMs, people must stay
+    fix_res = segment_actions.fix_segment(
+        app,
+        "h1",
+        1,
+        first_seg["startMs"],
+        first_seg["endMs"],
+        visual="人改后的描述",
+    )
+    assert fix_res["segment"]["by"] == "human"
+    assert fix_res["segment"]["shot"] == "中景"
+    assert fix_res["segment"]["bestMs"] == first_seg["startMs"] + 500
+    assert fix_res["segment"]["people"] is True
+
+    # Re-looking forcibly with different fields must preserve human segment and its three fields
+    def analyze_second(inputs, execution_id):
+        win = inputs[0]["sheetWindows"][0]
+        return {
+            "h1": {
+                "segments": [
+                    {
+                        "startMs": win["startMs"],
+                        "endMs": win["endMs"],
+                        "line": "重看试图覆盖",
+                        "shot": "远景",
+                        "bestMs": win["startMs"],
+                        "people": False,
+                    }
+                ]
+            }
+        }
+
+    app.footage_vision = SimpleNamespace(analyze=analyze_second, via="Codex", price=lambda n: 0)
+    segment_actions.look_segments(app, [{"assetId": "h1", "version": 1}], key="h1-look-2", force=True)
+    loaded_after = ali.load_index(env_root.index_path)
+    after_seg = ali.get_asset(loaded_after, "h1")["versions"][-1]["segments"][0]
+    assert after_seg["by"] == "human"
+    assert after_seg["visual"] == "人改后的描述"
+    assert after_seg["shot"] == "中景"
+    assert after_seg["bestMs"] == first_seg["startMs"] + 500
+    assert after_seg["people"] is True
+
+
 def test_refine_accepts_single_json_code_fence(env_root):
     _seed_index(
         env_root.index_path,
