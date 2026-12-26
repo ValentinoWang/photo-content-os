@@ -1,0 +1,16 @@
+{
+  "source_commit": "522a3b08db76f753d4e9a5953572f16bb39b544e",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-26/pdesk-link-opens-piece/acceptance/unit/result.md",
+      "result_sha256": "3e2c3a398be8cd7a9f399f8c967e20a99c5719d6e37938ad1c6c5e2af9107429",
+      "source_identity": "522a3b08db76f753d4e9a5953572f16bb39b544e",
+      "layer": "machine/unit",
+      "run_id": "link-opens-522a3b0"
+    }
+  ],
+  "patch_id": "f7334ff169c3888d676b821ae75427f32c99cbf5",
+  "preimage": {
+    "acceptance/requests/2026-W52/2026-12-26-Pho_R33-link-opens-piece/dev-acceptance/shots.json": ""
+  }
+}
