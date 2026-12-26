@@ -1316,6 +1316,11 @@ def _write_asset_speech(
         if new_rows is not None:
             merged = _merge_preserving_human(list(latest.get("speech") or []), new_rows)
             payload["speech"] = merged
+            if any(isinstance(r, dict) and r.get("by") == "human" for r in merged):
+                if state == "no_voice":
+                    payload["speechState"] = {"sha256": expected_sha, "state": "done", "at": now}
+                if has_voice is False:
+                    payload["hasVoice"] = True
         updated, changed = asset_library_index.upsert_asset(index, payload)
         if changed:
             asset_library_index._write(idx_path, updated)
