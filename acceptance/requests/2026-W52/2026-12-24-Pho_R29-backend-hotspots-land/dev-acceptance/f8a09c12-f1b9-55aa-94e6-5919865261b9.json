@@ -1,0 +1,27 @@
+{
+  "schema": "request-acceptance/v1",
+  "id": "f8a09c12-f1b9-55aa-94e6-5919865261b9",
+  "request_id": "2026-12-24-Pho_R29-backend-hotspots-land",
+  "project": "photo-content-os",
+  "item": "H-01",
+  "verdict": "pass",
+  "reason": "",
+  "criteria_sha256": "d635d519889cddb6a6d404d3d859104fc97b45e5485b00e387a2d0a03bba813f",
+  "fingerprint": "d6e98e372bc55f17e66f35451a9e3d5c0b5ed8935f6449f02683df5c8914b71e",
+  "dev_tip": "0da4eae410aa16f04c17396e4bf893bf82bf5547",
+  "actor": "phone-passkey",
+  "proof": {
+    "fingerprint": "8281bbd97a19bbfb",
+    "payload": "{\"card\":\"2026-12-24-Pho_R29-backend-hotspots-land\",\"credential\":\"AqpbnM8HRfFAY7ciKUvz1gR9kDk\",\"criteria_sha256\":\"d635d519889cddb6a6d404d3d859104fc97b45e5485b00e387a2d0a03bba813f\",\"dev_tip\":\"0da4eae410aa16f04c17396e4bf893bf82bf5547\",\"expires_at\":1798191010312,\"fingerprints\":{\"H-01\":\"d6e98e372bc55f17e66f35451a9e3d5c0b5ed8935f6449f02683df5c8914b71e\"},\"issued_at\":1798190710312,\"items\":[{\"key\":\"H-01\",\"verdict\":\"pass\"}],\"kind\":\"request\",\"nonce\":\"d1650b05047237b7318a97f7533f8b28\",\"project\":\"photo-content-os\",\"rp\":\"mediapilot.cloud\",\"v\":2}",
+    "assertion": {
+      "id": "AqpbnM8HRfFAY7ciKUvz1gR9kDk",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiZEFUcmllT25kYVJTTFhKVXFmU3gxYURocTk4dW1hampvOTU3UXJBRzExSSIsIm9yaWdpbiI6Imh0dHBzOi8vbWVkaWFwaWxvdC5jbG91ZCIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+      "authenticatorData": "k3CLGqgAm7LO2dc3AetKpcPK5WwiFgvOMjli5vRd2KodAAAAAA",
+      "signature": "MEUCIQDw9Yd1M5B8wpcfulfhI1mNt79KSVP_3TfLOrtVVCriNwIgHt4qZKP0paOltbjGc8kqHAiC1O-9oyQmUVYLQGzCQlg",
+      "userHandle": "rdilDPQLUdUWCb6E3gaTzw"
+    },
+    "verified_at": 1798190716667
+  },
+  "created_at": "2026-12-25T09:25:16.937799+00:00",
+  "created_ns": 1798190716937824000
+}

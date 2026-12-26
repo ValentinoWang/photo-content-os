@@ -1,0 +1,55 @@
+{
+  "schema": "dev-shots/v1",
+  "items": {
+    "H-01": {
+      "fingerprint": "a03d8bb1d431242e240656ed1f4cffd0de4b0b1cb1320ce1b78a75d32fff6db5",
+      "screenshots": [
+        {
+          "path": "evidence/H-01-513a38c10a1c.png",
+          "sha256": "513a38c10a1cc3672ebb80d8b836ca5c35a60771f78b116f9381f12f997b5d3e",
+          "caption": "整理台入库前：每批写明改成什么名字、归到哪个文件夹",
+          "captured_at": "2026-12-26T00:57:11.841911+00:00",
+          "captured_commit": "8c2eebe0f71ee859161dce3e83e7876c665e7e72"
+        },
+        {
+          "path": "evidence/H-01-640ff15aa0df.png",
+          "sha256": "640ff15aa0dfc479e3107a5557b8aacc4c1760eb864c6c27fcd1e953009a9e27",
+          "caption": "入库以后：放进了哪两件作品，30 天内能撤回",
+          "captured_at": "2026-12-26T00:57:12.309202+00:00",
+          "captured_commit": "8c2eebe0f71ee859161dce3e83e7876c665e7e72"
+        },
+        {
+          "path": "evidence/H-01-7ceffb8d1112.jpg",
+          "sha256": "7ceffb8d1112e6424183a4f8e514591d98881883d86c35836932f7d3abce698a",
+          "caption": "素材库：没插外接盘时写着还差一份",
+          "captured_at": "2026-12-26T00:57:13.198932+00:00",
+          "captured_commit": "8c2eebe0f71ee859161dce3e83e7876c665e7e72"
+        }
+      ]
+    },
+    "H-02": {
+      "fingerprint": "17d3afb4fe735583ed6af6b81cba4b1493f43b4ee9e0dbe18415172819c80a1d",
+      "screenshots": [
+        {
+          "path": "evidence/H-02-98218c802df8.jpg",
+          "sha256": "98218c802df838d4ea3b87e0a247e3797d8ff949294215a0cccec9a0416bd13c",
+          "caption": "素材库：先列出对得上的素材，AI 一键细找再给出从几秒到几秒",
+          "captured_at": "2026-12-26T00:57:36.493357+00:00",
+          "captured_commit": "8c2eebe0f71ee859161dce3e83e7876c665e7e72"
+        }
+      ]
+    },
+    "H-03": {
+      "fingerprint": "523065eb4afb9e9dae85aa0d75d813920fe467a143f4e234d950776f7fd579fd",
+      "screenshots": [
+        {
+          "path": "evidence/H-03-33beabe9ff0d.jpg",
+          "sha256": "33beabe9ff0d26c4030c24110dbda0e9de81a6c996cabbdd75862e56e463f848",
+          "caption": "设置与诊断：发给 AI 助手的那句话",
+          "captured_at": "2026-12-26T00:57:14.992394+00:00",
+          "captured_commit": "f9f06ade79439ab0e112c6d5d296e22c9b905f90"
+        }
+      ]
+    }
+  }
+}

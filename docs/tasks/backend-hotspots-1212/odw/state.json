@@ -1,0 +1,18 @@
+{
+  "odw": "full",
+  "mode": "full",
+  "created_at": 1797075376,
+  "orchestrator_session_id": "01a26a08-e51f-7941-a9e4-b53c2680df46",
+  "triage": null,
+  "skip_analysis": "同一项目已有 CDX 两轮分析及明确七项方案，用户指定只用 cdx",
+  "analysis": null,
+  "converged": true,
+  "gate": "pass",
+  "review_rounds": 1,
+  "threads": {
+    "plan": "01a26a0a-a147-7c80-ad13-3bb190815f4b",
+    "review": [
+      "01a26a20-21ea-7c83-af2e-e416261d789a"
+    ]
+  }
+}

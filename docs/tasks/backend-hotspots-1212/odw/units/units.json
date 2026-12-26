@@ -1,0 +1,203 @@
+{
+  "schema": 1,
+  "manifest_id": "backend-hotspots-1212",
+  "session": "01a26a08-e51f-7941-a9e4-b53c2680df46",
+  "created_at": 1797075376,
+  "source": "manual",
+  "odw": "~/Desktop/创业项目/内容创作/production-desk/docs/tasks/backend-hotspots-1212/odw",
+  "max_parallel": null,
+  "units": [
+    {
+      "id": "A",
+      "task": "~/Desktop/创业项目/内容创作/production-desk/docs/tasks/backend-hotspots-1212/odw/units/TASK-A.md",
+      "mode": "write",
+      "files": [
+        "scripts/video_tools/ffmpeg_capabilities.py",
+        "scripts/video_tools/video_subtitles.py",
+        "scripts/quality/backend_hotspots_preflight.py",
+        "tests/test_pf_video_pipeline.py",
+        "tests/test_backend_hotspots_preflight.py"
+      ],
+      "depends_on": [],
+      "verify": "'~/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox' run \"$PWD\" -- /usr/bin/env OBSIDIAN_ROOT=\"${OBSIDIAN_ROOT:?设置开发机可访问的协议文档根绝对路径}\" /bin/bash -c '\"$PWD/.venv/bin/python\" \"$PWD/scripts/quality/backend_hotspots_preflight.py\" --profile long && exec \"$PWD/.venv/bin/python\" -m pytest -q \"$PWD/tests/test_backend_hotspots_preflight.py\" \"$PWD/tests/test_direct_video_subtitles.py\" \"$PWD/tests/test_pf_video_pipeline.py\" \"$PWD/tests/test_obsidian_doc_sync.py\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null
+    },
+    {
+      "id": "B",
+      "task": "~/Desktop/创业项目/内容创作/production-desk/docs/tasks/backend-hotspots-1212/odw/units/TASK-B.md",
+      "mode": "write",
+      "files": [
+        "studio/server.py",
+        "studio/inbox_manifest.py",
+        "tests/test_backend_hotspots_studio_transport.py"
+      ],
+      "depends_on": [],
+      "verify": "'~/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox' run \"$PWD\" -- /bin/bash -c 'exec \"$PWD/.venv/bin/python\" -m pytest -q \"$PWD/tests/test_backend_hotspots_studio_transport.py\" \"$PWD/tests/test_studio_review.py\" \"$PWD/tests/test_r226_api.py\" \"$PWD/tests/test_r226_jobs.py\" \"$PWD/tests/test_plan_inbox_batches.py\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null
+    },
+    {
+      "id": "C",
+      "task": "~/Desktop/创业项目/内容创作/production-desk/docs/tasks/backend-hotspots-1212/odw/units/TASK-C.md",
+      "mode": "write",
+      "files": [
+        "studio/media_review.py",
+        "tests/test_backend_hotspots_media_review.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "B",
+          "needs": "可调用的 studio.inbox_manifest.read_inbox_manifest 与缺失、损坏、读取失败分类及原始字节摘要对照回执"
+        }
+      ],
+      "verify": "'~/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox' run \"$PWD\" -- /bin/bash -c 'exec \"$PWD/.venv/bin/python\" -m pytest -q \"$PWD/tests/test_backend_hotspots_media_review.py\" \"$PWD/tests/test_studio_review.py\" \"$PWD/tests/test_plan_inbox_batches.py\" \"$PWD/tests/test_r226_api.py\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null
+    },
+    {
+      "id": "D",
+      "task": "~/Desktop/创业项目/内容创作/production-desk/docs/tasks/backend-hotspots-1212/odw/units/TASK-D.md",
+      "mode": "write",
+      "files": [
+        "scripts/pipeline/select_shots.py",
+        "scripts/pipeline/shot_quality.py",
+        "scripts/pipeline/shot_previews.py",
+        "tests/test_backend_hotspots_shot_selection.py"
+      ],
+      "depends_on": [],
+      "verify": "'~/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox' run \"$PWD\" -- /bin/bash -c 'exec \"$PWD/.venv/bin/python\" -m pytest -q \"$PWD/tests/test_backend_hotspots_shot_selection.py\" \"$PWD/tests/test_shot_selection_a2.py\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null
+    },
+    {
+      "id": "E",
+      "task": "~/Desktop/创业项目/内容创作/production-desk/docs/tasks/backend-hotspots-1212/odw/units/TASK-E.md",
+      "mode": "write",
+      "files": [
+        "scripts/llm.py",
+        "scripts/direct_video/generate.py",
+        "tests/test_backend_hotspots_direct_dispatch.py"
+      ],
+      "depends_on": [],
+      "verify": "'~/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox' run \"$PWD\" -- /bin/bash -c 'exec \"$PWD/.venv/bin/python\" -m pytest -q \"$PWD/tests/test_backend_hotspots_direct_dispatch.py\" \"$PWD/tests/test_r276_direct_video.py\" \"$PWD/tests/test_r277_revisions.py\" \"$PWD/tests/test_r278_style_base.py\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null
+    },
+    {
+      "id": "F",
+      "task": "~/Desktop/创业项目/内容创作/production-desk/docs/tasks/backend-hotspots-1212/odw/units/TASK-F.md",
+      "mode": "write",
+      "files": [
+        "scripts/direct_video/media.py",
+        "tests/test_backend_hotspots_direct_render.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "E",
+          "needs": "初写、改稿、配音重定时进入 LocalMedia.render 的最终帧时钟约定与分阶段同输入基线回执"
+        }
+      ],
+      "verify": "'~/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox' run \"$PWD\" -- /bin/bash -c 'exec \"$PWD/.venv/bin/python\" -m pytest -q \"$PWD/tests/test_backend_hotspots_direct_render.py\" \"$PWD/tests/test_r276_direct_media.py\" \"$PWD/tests/test_r276_direct_d.py\" \"$PWD/tests/test_r277_revisions.py\" \"$PWD/tests/test_r278_style_base.py\" \"$PWD/tests/test_video_black_frames.py\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null
+    },
+    {
+      "id": "G",
+      "task": "~/Desktop/创业项目/内容创作/production-desk/docs/tasks/backend-hotspots-1212/odw/units/TASK-G.md",
+      "mode": "write",
+      "files": [
+        "studio/roughcut/store.py",
+        "tests/test_backend_hotspots_roughcut_contract.py"
+      ],
+      "depends_on": [],
+      "verify": "'~/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox' run \"$PWD\" -- /bin/bash -c 'exec \"$PWD/.venv/bin/python\" -m pytest -q \"$PWD/tests/test_backend_hotspots_roughcut_contract.py\" \"$PWD/tests/test_r226_api.py\" \"$PWD/tests/test_r226_jobs.py\" \"$PWD/tests/test_r226_planner.py\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null
+    },
+    {
+      "id": "H",
+      "task": "~/Desktop/创业项目/内容创作/production-desk/docs/tasks/backend-hotspots-1212/odw/units/TASK-H.md",
+      "mode": "write",
+      "files": [
+        "scripts/bridge/openclaw_video_execution.py",
+        "scripts/media_ops/media_project_selection.py",
+        "tests/test_p1a_installed_concat_return.py",
+        "tests/test_backend_hotspots_concat_recovery.py"
+      ],
+      "depends_on": [
+        {
+          "unit": "A",
+          "needs": "installed 前置入口和锁定 wheel 来源提交、独立期望 SHA-256、开发机预检通过回执"
+        }
+      ],
+      "verify": "'~/Desktop/创业项目/内容创作/production-desk/.agents/skills/photo-remote-dev-box/scripts/rbox' run \"$PWD\" -- /usr/bin/env P1A_AGENT_WHEEL=\"${P1A_AGENT_WHEEL:?设置开发机上的锁定 wheel 绝对路径}\" P1A_AGENT_WHEEL_SHA256=\"${P1A_AGENT_WHEEL_SHA256:?设置独立核验的 wheel SHA-256}\" /bin/bash -c '\"$PWD/.venv/bin/python\" \"$PWD/scripts/quality/backend_hotspots_preflight.py\" --profile installed && exec \"$PWD/.venv/bin/python\" -m pytest -q \"$PWD/tests/test_backend_hotspots_concat_recovery.py\" \"$PWD/tests/test_p1a_installed_concat_return.py\" \"$PWD/tests/test_concat_backend.py\"'",
+      "intent": "diagnostic",
+      "worker": "codex",
+      "model": "gpt-6.1-terra",
+      "state": "pending",
+      "log": null,
+      "thread_id": null,
+      "ready_at": null,
+      "launched_at": null,
+      "ended_at": null,
+      "hold_reason": null
+    }
+  ]
+}
