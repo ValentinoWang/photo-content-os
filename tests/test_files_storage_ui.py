@@ -261,8 +261,13 @@ try {
   const page = await ctx.newPage();
   page.on('pageerror', err => errors.push(err.message));
 
+  // One start-up read is held back until the confirm dialog is open: its late answer must not mount the page again.
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/setup/state', async route => { await held; await route.continue(); });
+
   await page.goto(`${origin}/`, {waitUntil: 'domcontentloaded'});
-  await page.waitForSelector('[data-nav="projects"]', {timeout: 15000});
+  await page.waitForFunction(() => document.querySelector('[data-nav="projects"]')?.onclick, null, {timeout: 15000});
   await page.evaluate(pid => { location.hash = `view=files&projectId=${encodeURIComponent(pid)}`; }, projectId);
   await page.waitForSelector('[data-design-id="files-list"] .fl-row', {timeout: 15000});
 
@@ -286,6 +291,11 @@ try {
   await page.click('[data-more-menu] summary');
   await page.click('[data-fst-open]');
   await page.waitForSelector('dialog.fst-dlg[open] [data-fst-confirm]', {timeout: 10000});
+  // The unread count is asked for right after start-up finishes, so seeing that request means start-up is done.
+  const started = page.waitForRequest(req => req.url().endsWith('/api/desk/run/status'), {timeout: 15000});
+  release();
+  await started;
+  assert.equal(await page.locator('dialog.fst-dlg[open] [data-fst-confirm]').count(), 1, 'late start-up reads closed the open dialog');
   const mixedText = await page.locator('dialog.fst-dlg').innerText();
   assert.ok(mixedText.includes('移走这 2 个'), `expected 移走这 2 个: ${mixedText}`);
   assert.ok(mixedText.includes('随时能放回来'), `missing 随时能放回来: ${mixedText}`);

@@ -679,6 +679,7 @@ async function bootstrap() {
       bindNavigation();
       window.addEventListener('hashchange',navigate,true);
     }
+    const openPage = activePage;
     const results = await Promise.allSettled([refreshAccount(),api('/api/diagnostics'),
       api('/api/settings/analysis-budget'),api('/api/setup/state'),api('/api/upstream/tasks'),
       api('/api/review/music-settings')]);
@@ -693,7 +694,9 @@ async function bootstrap() {
     state.wizard = Math.max(1,order.indexOf(state.setup?.current_step)+1);
     updateFrame();
     stopLoading();
-    navigate();
+    // Someone may have opened a page while those reads ran: mounting it again would close their dialog and drop
+    // what they picked. Old screens read these values only when drawn, so they still redraw.
+    if (activePage === openPage || activePage.state === 'legacy') navigate();
     scheduleIdleAskCount();
   } catch (error) {
     stopLoading();
