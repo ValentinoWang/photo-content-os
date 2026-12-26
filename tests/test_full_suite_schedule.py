@@ -161,9 +161,12 @@ print("worker", *sys.argv[1:])
         assert {p.name for p in tools if p.isfile()} == set(checker)
     assert git("-C", str(stage), "rev-parse", "--show-toplevel") == str(stage.resolve())
     subprocess.run(["bash", "-n", stage / "run.sh"], check=True, timeout=10)
+    run_sh = (stage / "run.sh").read_text()
+    assert "git update-ref refs/remotes/origin/main HEAD" in run_sh
+    assert "musicdl==" in run_sh
     staged, = stage.glob("*.whl")
     assert staged.name == wheel.name and staged.read_bytes() == wheel.read_bytes()
-    assert hashlib.sha256(wheel.read_bytes()).hexdigest() in (stage / "run.sh").read_text()
+    assert hashlib.sha256(wheel.read_bytes()).hexdigest() in run_sh
     if sys.platform.startswith("linux"):  # The generated runner uses GNU cp, timeout and sha256sum.
         _exercise_worker(stage, staged, wheel, sha)
 
@@ -279,3 +282,85 @@ def test_receipt_requires_matching_commit_and_completion(tmp_path):
     assert suite.result(tmp_path, SHA)["state"] == "incomplete"
     (tmp_path / "steps.json").write_text("{")
     assert suite.result(tmp_path, SHA)["state"] == "incomplete"
+
+
+def test_subtests_junit_completes(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    tests_dir = src / "tests"
+    tests_dir.mkdir(parents=True)
+    (src / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (tests_dir / "test_sub.py").write_text(
+        "import unittest\n"
+        "class SubTests(unittest.TestCase):\n"
+        "    def test_items(self):\n"
+        "        for i in range(2):\n"
+        "            with self.subTest(i=i):\n"
+        "                self.assertGreaterEqual(i, 0)\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "output"
+    out.mkdir()
+    (tmp_path / "unregistered-media.txt").write_text("", encoding="utf-8")
+    monkeypatch.setattr(suite, "CHECKS", {"pytest": suite.CHECKS["pytest"]})
+    monkeypatch.chdir(src)
+    suite._run_checks(out, SHA)
+    result = suite.result(out, SHA)
+    assert result["state"] == "completed", result
+    assert result["failed"] == 0, result
+    assert result["counts_by_kind"]["backend"] == {"passed": 1, "skipped": 0, "failed": 0}
+
+
+def test_junit_subtest_count_mismatch_rejected(tmp_path):
+    cases = '<testcase name="ok"/>' * 3907
+    xml = tmp_path / "junit.xml"
+    xml.write_text(f'<testsuites><testsuite tests="6026">{cases}</testsuite></testsuites>', encoding="utf-8")
+    assert suite._junit(xml, subtests=2119) == (3907, 0, [])
+    for wrong in (0, 2118, 2120):
+        with pytest.raises(ValueError, match="JUnit 测试明细不全"):
+            suite._junit(xml, subtests=wrong)
+    _receipt(tmp_path, xml=xml.read_text(encoding="utf-8"))
+    result = suite.result(tmp_path, SHA)
+    assert result["state"] == "collection_error"
+    assert "JUnit 测试明细不全" in result["reason"]
+    log = tmp_path / "summary.log"
+    log.write_text("1 failed, 2 passed, 2 subtests passed, 1 subtest failed in 0.02s\n", encoding="utf-8")
+    assert suite._subtests(log) == 3
+
+
+def test_missing_per_file_junit_reports_incomplete_with_filename(tmp_path):
+    pytest_dir = tmp_path / "pytest"
+    pytest_dir.mkdir()
+    (pytest_dir / "0000-test_ok.xml").write_text(GREEN, encoding="utf-8")
+    (pytest_dir / "0000-test_ok.log").write_text("1 passed in 0.01s\n", encoding="utf-8")
+    (pytest_dir / "0001-test_no_xml.log").write_text("1 passed in 0.01s\n", encoding="utf-8")
+    _receipt(tmp_path, xml=None)
+    files = [
+        dict(file="tests/test_ok.py", exit_code=0, xml="pytest/0000-test_ok.xml", log="pytest/0000-test_ok.log"),
+        dict(file="tests/test_no_xml.py", exit_code=0, xml="pytest/0001-test_no_xml.xml", log="pytest/0001-test_no_xml.log"),
+    ]
+    (tmp_path / suite.PYTEST_MANIFEST).write_text(json.dumps(dict(files=files)), encoding="utf-8")
+    missing = suite.result(tmp_path, SHA)
+    assert missing["state"] == "incomplete"
+    assert "没跑完" in missing["reason"] and "tests/test_no_xml.py" in missing["reason"]
+
+    files[1]["exit_code"] = 124
+    (tmp_path / suite.PYTEST_MANIFEST).write_text(json.dumps(dict(files=files)), encoding="utf-8")
+    timed_out = suite.result(tmp_path, SHA)
+    assert timed_out["state"] == "incomplete"
+    assert "没跑完" in timed_out["reason"] and "tests/test_no_xml.py" in timed_out["reason"]
+
+    files[1]["exit_code"] = 5
+    (tmp_path / suite.PYTEST_MANIFEST).write_text(json.dumps(dict(files=files)), encoding="utf-8")
+    empty = suite.result(tmp_path, SHA)
+    assert empty["state"] == "completed"
+    assert empty["counts_by_kind"]["backend"] == {"passed": 1, "skipped": 0, "failed": 0}
+
+
+def test_scheduled_test_lists_exist_and_do_not_overlap():
+    solo = set(suite.SOLO_TESTS)
+    long_running = set(suite.LONG_TESTS)
+    assert len(solo) == len(suite.SOLO_TESTS)
+    assert len(long_running) == len(suite.LONG_TESTS)
+    assert solo.isdisjoint(long_running)
+    for rel in (*suite.SOLO_TESTS, *suite.LONG_TESTS):
+        assert (ROOT / rel).is_file(), rel

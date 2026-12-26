@@ -44,7 +44,7 @@ $R ai-check; $R exposure-check                                                 #
 - **开发机副本带 git 索引**：裸仓库 `/root/pco.git`，提交从本机推上去（开发机不放 GitHub 凭据；183 个提交只要 3 秒）。推送后副本 `reset --mixed` 到本机同一提交，`git status` 和本机一样；测试和交付检查要 `git ls-files`、`git log`。
 - **排队**：全量、门禁、渲染用 `RBOX_QUEUE=heavy`，同一时间只跑一个；只开一个浏览器的拍图用 `light`（最多 3 个并排、和 heavy 互斥）。外壳 `queue_run.sh` 和寸木那份一样，按内容哈希存，不原地覆盖。排队的后台任务自动 `nice -n 10`。
 - **路径两边一样**：开发机上建了和本机同名的绝对路径（下表），测试和门禁里写死的仓库路径、worktree 软链都不用改。
-- **4 核**：pytest 不要开超过 4 路。全量目前是单进程（没装 pytest-xdist；要不要加由用户定）。
+- **4 核**：pytest 不要开超过 4 路。全量按文件并行，一份一个进程，见「已知的红」；没装 pytest-xdist，也不需要。
 
 ## 开发机上的目录
 
@@ -139,6 +139,7 @@ R277（以及 R276 `--real`）复制 Studio 状态时写死了 macOS 的 `/bin/c
 ## 已知的红（开发机全量）
 
 每 6 小时检查一次 `origin/dev`，有新提交才跑全量。用 `python3 scripts/tooling/full_suite.py photo status` 查看结果。
+全量测试按文件并行跑（最多核数 × 5 ÷ 8 个），最长的五份先开跑，`test_r276_direct_video.py`、`test_r277_api.py`、`test_r276_direct_api.py` 三个卡时间的等其余跑完再逐个单独跑。
 全量先校验策划台真包的 SHA-256，再装进独立环境副本。免费机缺少思源黑体时会自动安装 `fonts-noto-cjk`。
 带真包的临时机任务会补装缺失的 `melt`，并从同级 `planning-desk` 已提交的 OpenAPI 取视频校验所需的定义，供 `PF_MC_OPENAPI` 使用。
 
