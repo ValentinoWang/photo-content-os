@@ -90,6 +90,33 @@ def _make_black_then_sharp_video(path: Path) -> None:
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", "-movflags", "+faststart", "-y", str(path)], check=True)
 
 
+def _make_red_then_blue_video(path: Path) -> None:
+    """Create a 4s video: 0-2s solid red, 2-4s solid blue."""
+    work = path.parent
+    seg_red = work / "_seg_red.mp4"
+    seg_blue = work / "_seg_blue.mp4"
+    lst = work / "_concat_rb.txt"
+    common = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "24", "-g", "12", "-an", "-y"]
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=red:s=320x240:d=2.0:r=24", *common, str(seg_red)],
+        check=True,
+    )
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=320x240:d=2.0:r=24", *common, str(seg_blue)],
+        check=True,
+    )
+    write_bytes_atomic(
+        lst,
+        f"file '{seg_red.name}'\nfile '{seg_blue.name}'\n".encode("utf-8"),
+        random_temp=True,
+        cleanup="always",
+    )
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", "-movflags", "+faststart", "-y", str(path)],
+        check=True,
+    )
+
+
 def _make_hdr_video(path: Path) -> None:
     """Create a 2s 10-bit PQ BT.2020 test video."""
     # Draw vivid colored bars in 10-bit PQ/bt2020 so tonemapping keeps contrast and color.
@@ -1316,6 +1343,184 @@ class InboxFrameTests(unittest.TestCase):
         payload = json.loads(raw.decode("utf-8"))
         self.assertEqual(payload["error"]["code"], "media_not_found")
         self.assertEqual(payload["error"]["message"], "这张读不出来")
+
+    def test_ms_selects_video_frame_and_caches_per_bucket(self) -> None:
+        if not _has_ffmpeg():
+            self.skipTest("ffmpeg not installed")
+        clip = self.project_dir / "red_then_blue.mp4"
+        _make_red_then_blue_video(clip)
+        asset_id = "m" * 32
+        sha = _sha256_file(clip)
+        self._write_manifest([self._make_item(clip, asset_id, "video", sha256=sha)])
+        frames_dir = self.staging_dir / "frames"
+
+        with mock.patch("scripts.intake.inbox_frame._score_frame", side_effect=AssertionError("must not score ms frame")):
+            # First half (red), including ms=0 and bucket rounding (550 -> 500).
+            status0, headers0, body0 = self._get(
+                f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320&ms=0",
+                headers=self._browser_headers(),
+            )
+            self.assertEqual(status0, 200)
+            self.assertEqual(headers0["cache-control-all"], "private, max-age=31536000, immutable")
+            r0, _, b0 = self._mean_rgb(body0)
+            self.assertGreater(r0, 180.0)
+            self.assertLess(b0, 60.0)
+            self.assertTrue((frames_dir / f"{sha}_320_ms0.jpg").is_file())
+
+            status1, _, body1 = self._get(
+                f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320&ms=500",
+                headers=self._browser_headers(),
+            )
+            self.assertEqual(status1, 200)
+            r1, _, b1 = self._mean_rgb(body1)
+            self.assertGreater(r1, 180.0)
+            self.assertLess(b1, 60.0)
+            self.assertTrue((frames_dir / f"{sha}_320_ms500.jpg").is_file())
+
+            # Second half (blue).
+            status2, _, body2 = self._get(
+                f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320&ms=3000",
+                headers=self._browser_headers(),
+            )
+            self.assertEqual(status2, 200)
+            r2, _, b2 = self._mean_rgb(body2)
+            self.assertGreater(b2, 180.0)
+            self.assertLess(r2, 60.0)
+            self.assertTrue((frames_dir / f"{sha}_320_ms3000.jpg").is_file())
+
+            # Past video duration clamps near the last frame instead of failing.
+            status3, _, body3 = self._get(
+                f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320&ms=99000",
+                headers=self._browser_headers(),
+            )
+            self.assertEqual(status3, 200)
+            r3, _, b3 = self._mean_rgb(body3)
+            self.assertGreater(b3, 180.0)
+            self.assertLess(r3, 60.0)
+            self.assertTrue((frames_dir / f"{sha}_320_ms99000.jpg").is_file())
+
+        # Same 100ms bucket (550 -> 500) hits cache without calling _render_media.
+        with mock.patch("scripts.intake.inbox_frame._render_media", side_effect=AssertionError("should hit ms bucket cache")):
+            status_hit, _, body_hit = self._get(
+                f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320&ms=550",
+                headers=self._browser_headers(),
+            )
+        self.assertEqual(status_hit, 200)
+        self.assertEqual(body_hit, body1)
+
+        # Omitted ms keeps the legacy cache filename distinct from ms=0.
+        status_default, _, body_default = self._get(
+            f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status_default, 200)
+        self.assertTrue(body_default.startswith(b"\xff\xd8"))
+        self.assertTrue((frames_dir / f"{sha}_320.jpg").is_file())
+
+    def test_ms_validation_rejects_invalid_values(self) -> None:
+        clip = self.project_dir / "invalid_ms.jpg"
+        _make_portrait_exif_jpeg(clip)
+        asset_id = "n" * 32
+        self._write_manifest([self._make_item(clip, asset_id, "image")])
+
+        for bad in ("?w=320&ms=-100", "?w=320&ms=1.5", "?w=320&ms=abc", "?w=320&ms=", "?w=320&ms=100&ms=200", "?w=320&ms=+100"):
+            status, _, raw = self._get(
+                f"/api/footage/frame/{self.scan_id}/{asset_id}{bad}",
+                headers=self._browser_headers(),
+            )
+            self.assertEqual(status, 400, f"bad query {bad!r} returned {status}")
+            payload = json.loads(raw.decode("utf-8"))
+            self.assertEqual(payload["error"]["code"], "invalid_ms", f"bad query {bad!r} payload={payload}")
+
+        for bad_ms in (-1, 1.5, "100", True):
+            with self.assertRaises(ValueError):
+                inbox_frame.render_frame(self.app, self.scan_id, asset_id, width=320, ms=bad_ms)  # type: ignore[arg-type]
+
+    def test_ms_ignored_for_photo_and_missing_version_stays_404(self) -> None:
+        photo = self.project_dir / "photo_ms.jpg"
+        _make_portrait_exif_jpeg(photo)
+        asset_id = "p" * 32
+        sha = _sha256_file(photo)
+        self._write_manifest([self._make_item(photo, asset_id, "image", sha256=sha)])
+        frames_dir = self.staging_dir / "frames"
+
+        status, _, body1 = self._get(
+            f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320&ms=500",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue((frames_dir / f"{sha}_320.jpg").is_file())
+        self.assertFalse((frames_dir / f"{sha}_320_ms500.jpg").exists())
+
+        with mock.patch("scripts.intake.inbox_frame._render_media", side_effect=AssertionError("photo should reuse cache")):
+            status2, _, body2 = self._get(
+                f"/api/footage/frame/{self.scan_id}/{asset_id}?w=320&ms=1200",
+                headers=self._browser_headers(),
+            )
+        self.assertEqual(status2, 200)
+        self.assertEqual(body2, body1)
+
+        # Missing version with ms still returns 404 version_not_found and creates no cache file.
+        aid = "verms01"
+        self._build_two_version_asset(aid)
+        before = set(frames_dir.iterdir()) if frames_dir.exists() else set()
+        status_v, _, raw_v = self._get(
+            f"/api/footage/frame/{self.scan_id}/{aid}?w=320&v=99&ms=500",
+            headers=self._browser_headers(),
+        )
+        self.assertEqual(status_v, 404)
+        payload = json.loads(raw_v.decode("utf-8"))
+        self.assertEqual(payload["error"]["code"], "version_not_found")
+        self.assertEqual(payload["error"]["message"], "这一版找不到了")
+        after = set(frames_dir.iterdir()) if frames_dir.exists() else set()
+        self.assertEqual(after, before)
+
+    def test_singleflight_distinguishes_ms_values(self) -> None:
+        clip = self.project_dir / "sf_ms.mp4"
+        write_bytes_atomic(clip, b"\x00\x00\x00\x18ftypmp42", random_temp=True, cleanup="always")
+        asset_id = "q" * 32
+        sha = _sha256_file(clip)
+        self._write_manifest([self._make_item(clip, asset_id, "video", sha256=sha)])
+
+        calls: list[int | None] = []
+        calls_lock = threading.Lock()
+        barrier = threading.Event()
+
+        def fake_render(path: Path, media_type: str, width: int, deadline: float, ms: int | None = None) -> bytes:
+            with calls_lock:
+                calls.append(ms)
+                if len(calls) >= 2:
+                    barrier.set()
+            barrier.wait(timeout=2)
+            time.sleep(0.15)
+            color = (220, 20, 20) if ms is not None else (20, 20, 220)
+            buf = io.BytesIO()
+            Image.new("RGB", (width, width), color).save(buf, format="JPEG")
+            return buf.getvalue()
+
+        results: dict[str, Path | None] = {}
+        res_lock = threading.Lock()
+
+        def run(label: str, ms: int | None) -> None:
+            path = inbox_frame.render_frame(self.app, self.scan_id, asset_id, width=320, ms=ms)
+            with res_lock:
+                results[label] = path
+
+        with mock.patch("scripts.intake.inbox_frame._render_media", side_effect=fake_render):
+            threads = [
+                threading.Thread(target=run, args=("default", None)),
+                threading.Thread(target=run, args=("ms500", 500)),
+                threading.Thread(target=run, args=("ms550", 550)),
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+
+        self.assertEqual(sorted(calls, key=lambda x: -1 if x is None else x), [None, 500])
+        self.assertEqual(results["default"].name, f"{sha}_320.jpg")
+        self.assertEqual(results["ms500"].name, f"{sha}_320_ms500.jpg")
+        self.assertEqual(results["ms550"].name, f"{sha}_320_ms500.jpg")
 
 
 if __name__ == "__main__":

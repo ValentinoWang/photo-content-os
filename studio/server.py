@@ -960,14 +960,28 @@ class StudioApplication:
                             render_frame,
                         )
 
-                        query = urllib.parse.parse_qs(parsed.query)
+                        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
                         widths = query.get("w", [])
                         if len(widths) != 1 or not widths[0].isascii() or not widths[0].isdecimal():
                             self._json(HTTPStatus.BAD_REQUEST, _error("invalid_width", "图片宽度无效"))
                             return
+                        ms_values = query.get("ms")
+                        ms_param: int | None = None
+                        if ms_values is not None:
+                            if len(ms_values) != 1 or not ms_values[0].isascii() or not ms_values[0].isdecimal():
+                                self._json(HTTPStatus.BAD_REQUEST, _error("invalid_ms", "画面时间无效"))
+                                return
+                            ms_param = int(ms_values[0])
                         version = query.get("v", [None])[0]
                         try:
-                            frame = render_frame(app, segments[3], segments[4], width=int(widths[0]), version=version)
+                            frame = render_frame(
+                                app,
+                                segments[3],
+                                segments[4],
+                                width=int(widths[0]),
+                                version=version,
+                                ms=ms_param,
+                            )
                         except FrameQueueTimeout:
                             self._send(
                                 HTTPStatus.SERVICE_UNAVAILABLE,

@@ -77,7 +77,7 @@ class _InflightFrame:
 
 
 _INFLIGHT_LOCK = threading.Lock()
-_INFLIGHT: dict[tuple[str, int], _InflightFrame] = {}
+_INFLIGHT: dict[tuple[str, int, int | None], _InflightFrame] = {}
 
 
 def _validate_ids(scan_id: str, asset_id: str) -> None:
@@ -91,6 +91,14 @@ def _validate_width(width: int) -> int:
     if type(width) is not int or width not in ALLOWED_WIDTHS:
         raise ValueError("invalid_width")
     return width
+
+
+def _normalize_ms(ms: int | None) -> int | None:
+    if ms is None:
+        return None
+    if type(ms) is not int or ms < 0:
+        raise ValueError("invalid_ms")
+    return (ms // 100) * 100
 
 
 def _no_symlink_below(root: Path, relative: PurePosixPath | Path) -> Path | None:
@@ -622,12 +630,12 @@ def resolve_asset_media(app: Any, scan_id: str, asset_id: str) -> Path | None:
     return entry[0] if entry is not None else None
 
 
-def _cache_path(sha256: str, width: int) -> Path:
+def _cache_path(sha256: str, width: int, ms: int | None = None) -> Path:
     root = staging_root().resolve()
     frames_dir = root / "frames"
     if frames_dir.is_symlink():
         raise ValueError("frames_cache_symlink")
-    name = f"{sha256}_{width}.jpg"
+    name = f"{sha256}_{width}.jpg" if ms is None else f"{sha256}_{width}_ms{ms}.jpg"
     if Path(name).name != name:
         raise ValueError("invalid_cache_name")
     path = frames_dir / name
@@ -774,7 +782,7 @@ def _extract_video_frame(path: Path, timestamp: float, vf: str, deadline: float)
     return data if data.startswith(_JPEG_SOI) else None
 
 
-def _render_video(path: Path, width: int, deadline: float) -> bytes | None:
+def _render_video(path: Path, width: int, deadline: float, ms: int | None = None) -> bytes | None:
     probed = _probe_video(path, deadline)
     if probed is None:
         return None
@@ -785,6 +793,11 @@ def _render_video(path: Path, width: int, deadline: float) -> bytes | None:
         LOGGER.warning("inbox_frame video_filter_failed asset=%s reason=%s",
                        _CURRENT_ASSET_ID.get(), type(exc).__name__)
         return None
+    if ms is not None:
+        if time.monotonic() >= deadline:
+            return None
+        target_ts = min(ms / 1000.0, max(0.0, duration - 0.1))
+        return _extract_video_frame(path, target_ts, vf, deadline)
     best_data: bytes | None = None
     best_score: tuple[bool, float] = (False, -1.0)
     for ratio in _SAMPLE_RATIOS:
@@ -800,18 +813,33 @@ def _render_video(path: Path, width: int, deadline: float) -> bytes | None:
     return best_data
 
 
-def _render_media(path: Path, media_type: str, width: int, deadline: float) -> bytes | None:
+def _render_media(
+    path: Path,
+    media_type: str,
+    width: int,
+    deadline: float,
+    ms: int | None = None,
+) -> bytes | None:
     if media_type == "image":
         return _render_image(path, width, deadline)
     if media_type == "video":
-        return _render_video(path, width, deadline)
+        return _render_video(path, width, deadline, ms=ms)
     return None
 
 
-def render_frame(app: Any, scan_id: str, asset_id: str, *, width: int, version: int | str | None = None) -> Path | None:
+def render_frame(
+    app: Any,
+    scan_id: str,
+    asset_id: str,
+    *,
+    width: int,
+    version: int | str | None = None,
+    ms: int | None = None,
+) -> Path | None:
     """Render and atomically cache a JPEG frame for the asset at width 320, 640, or 1280."""
     _validate_ids(scan_id, asset_id)
     _validate_width(width)
+    ms_bucket = _normalize_ms(ms)
 
     found_row = _lookup_scan_row(scan_id, asset_id, app=app)
     if found_row is None:
@@ -819,7 +847,8 @@ def render_frame(app: Any, scan_id: str, asset_id: str, *, width: int, version: 
         if fallback is None:
             return None
         source_path, sha256, media_type = fallback
-        cache_file = _cache_path(sha256, width)
+        effective_ms = ms_bucket if media_type == "video" else None
+        cache_file = _cache_path(sha256, width, ms=effective_ms)
         cached = _read_valid_cache(cache_file)
         if cached is not None:
             return cached
@@ -834,7 +863,8 @@ def render_frame(app: Any, scan_id: str, asset_id: str, *, width: int, version: 
         if media_type not in ("image", "video"):
             return None
 
-        cache_file = _cache_path(sha256, width)
+        effective_ms = ms_bucket if media_type == "video" else None
+        cache_file = _cache_path(sha256, width, ms=effective_ms)
         cached = _read_valid_cache(cache_file)
         if cached is not None:
             return cached
@@ -849,7 +879,7 @@ def render_frame(app: Any, scan_id: str, asset_id: str, *, width: int, version: 
             return None
 
     queue_deadline = time.monotonic() + QUEUE_TIMEOUT_SECONDS
-    flight_key = (sha256, width)
+    flight_key = (sha256, width, effective_ms)
     with _INFLIGHT_LOCK:
         cached = _read_valid_cache(cache_file)
         if cached is not None:
@@ -888,7 +918,10 @@ def render_frame(app: Any, scan_id: str, asset_id: str, *, width: int, version: 
             return cached
         # Start the per-frame render budget only after acquiring a render slot.
         render_deadline = time.monotonic() + FRAME_TIMEOUT_SECONDS
-        data = _render_media(source_path, media_type, width, render_deadline)
+        if effective_ms is None:
+            data = _render_media(source_path, media_type, width, render_deadline)
+        else:
+            data = _render_media(source_path, media_type, width, render_deadline, ms=effective_ms)
         if not data or not data.startswith(_JPEG_SOI) or time.monotonic() >= render_deadline:
             flight.result = None
             return None
