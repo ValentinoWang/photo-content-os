@@ -1151,15 +1151,6 @@ try {
           overflow: document.documentElement.scrollWidth > window.innerWidth,
         };
       });
-      if (width > 760) {
-        await p2.evaluate(h => {
-          const sc = document.querySelector('.side-content');
-          if (sc) {
-            sc.style.minHeight = `${h}px`;
-            sc.style.height = `${h}px`;
-          }
-        }, height);
-      }
       const fullH = Math.max(height, geom.scrollH);
       if (fullH > height) {
         await p2.setViewportSize({width, height: fullH});
@@ -1175,6 +1166,7 @@ try {
           lastErr = err;
         }
       }
+      if (fullH > height) await p2.setViewportSize({width, height});
       if (!buf) throw lastErr;
       console.log(`FPNG ${name} ${buf.toString('base64')}`);
       return geom;

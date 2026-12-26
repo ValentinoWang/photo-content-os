@@ -423,20 +423,8 @@ async function captureFullPage(page, fname, width, height) {
   await page.waitForTimeout(200);
   const totalHeight = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, window.innerHeight));
   await page.setViewportSize({width, height: totalHeight});
-  if (width > 860) {
-    await page.evaluate(origH => {
-      const inner = document.querySelector('.side-content');
-      if (inner) inner.style.minHeight = `${origH}px`;
-    }, height);
-  }
   await page.waitForTimeout(180);
   await page.screenshot({path: path.join(EVIDENCE_DIR, fname), fullPage: true});
-  if (width > 860) {
-    await page.evaluate(() => {
-      const inner = document.querySelector('.side-content');
-      if (inner) inner.style.minHeight = '';
-    });
-  }
   await page.setViewportSize({width, height});
 }
 

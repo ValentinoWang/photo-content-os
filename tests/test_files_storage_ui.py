@@ -531,19 +531,10 @@ async function mountFilesAndStorage(page, {pick = [], clearSession = true} = {})
 
 async function stretchAndShot(page, vp, filePath) {
   const fullHeight = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body.scrollHeight));
-  // Keep sidebar card anchored at original viewport height on desktop when stretching window.
-  if (vp.width > 860) {
-    await page.evaluate(h => {
-      const sc = document.querySelector('.side-content');
-      if (sc) {
-        sc.style.setProperty('min-height', `${h}px`);
-        sc.style.setProperty('height', `${h}px`);
-      }
-    }, vp.height);
-  }
   await page.setViewportSize({width: vp.width, height: fullHeight});
   await page.waitForTimeout(150);
   await page.screenshot({path: filePath, fullPage: true});
+  await page.setViewportSize({width: vp.width, height: vp.height});
 }
 
 async function assertCommon(page, label, vp) {

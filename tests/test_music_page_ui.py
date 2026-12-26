@@ -622,13 +622,6 @@ async function shootFull(page, name, isMobile, origHeight) {
   await page.evaluate(() => document.fonts ? document.fonts.ready : Promise.resolve());
   await page.waitForTimeout(120);
   const {width} = page.viewportSize();
-  const sideContent = await page.locator('.side-content').count();
-  if (!isMobile && sideContent) {
-    await page.evaluate(h => {
-      const el = document.querySelector('.side-content');
-      if (el) el.style.minHeight = h + 'px';
-    }, origHeight);
-  }
   const tall = await page.evaluate(() => document.documentElement.scrollHeight);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
   assert.equal(overflow, false, `${name} horizontal overflow`);
@@ -642,12 +635,6 @@ async function shootFull(page, name, isMobile, origHeight) {
     await page.waitForTimeout(100);
   }
   await page.screenshot({path: join(outDir, name), fullPage: true});
-  if (!isMobile && sideContent) {
-    await page.evaluate(() => {
-      const el = document.querySelector('.side-content');
-      if (el) el.style.minHeight = '';
-    });
-  }
   await page.setViewportSize({width, height: origHeight});
   return settledTall;
 }

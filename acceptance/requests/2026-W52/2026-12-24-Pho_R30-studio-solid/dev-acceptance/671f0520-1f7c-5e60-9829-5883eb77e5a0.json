@@ -1,0 +1,27 @@
+{
+  "schema": "request-acceptance/v1",
+  "id": "671f0520-1f7c-5e60-9829-5883eb77e5a0",
+  "request_id": "2026-12-24-Pho_R30-studio-solid",
+  "project": "photo-content-os",
+  "item": "H-02",
+  "verdict": "pass",
+  "reason": "",
+  "criteria_sha256": "222894d2eceed96a9df58058fdc8ecda77a1fc85b4309c7b6bc206e000e90d7d",
+  "fingerprint": "66ca3830296e91261a3212964a0bf6f2894f0fb9f2898bc25f8dc6b373e48c16",
+  "dev_tip": "ee6c07dca52708a1840dc62cc6a56811336e69bc",
+  "actor": "phone-passkey",
+  "proof": {
+    "fingerprint": "8281bbd97a19bbfb",
+    "payload": "{\"card\":\"2026-12-24-Pho_R30-studio-solid\",\"credential\":\"AqpbnM8HRfFAY7ciKUvz1gR9kDk\",\"criteria_sha256\":\"222894d2eceed96a9df58058fdc8ecda77a1fc85b4309c7b6bc206e000e90d7d\",\"dev_tip\":\"ee6c07dca52708a1840dc62cc6a56811336e69bc\",\"expires_at\":1798249384613,\"fingerprints\":{\"H-01\":\"79348d56160af22b4abd5d8aa41e095a27a9f8b0ce7388e5375d94ce2b95490a\",\"H-02\":\"66ca3830296e91261a3212964a0bf6f2894f0fb9f2898bc25f8dc6b373e48c16\",\"H-03\":\"b683248da1d3554f4bc49678bcfa11bcf135324f5fbc11ec7c88cb12f875b2e2\"},\"issued_at\":1798249084613,\"items\":[{\"key\":\"H-01\",\"verdict\":\"pass\"},{\"key\":\"H-02\",\"verdict\":\"pass\"},{\"key\":\"H-03\",\"verdict\":\"pass\"}],\"kind\":\"request\",\"nonce\":\"df888475bb5fe8d03586f484617e454d\",\"project\":\"photo-content-os\",\"rp\":\"mediapilot.cloud\",\"v\":2}",
+    "assertion": {
+      "id": "AqpbnM8HRfFAY7ciKUvz1gR9kDk",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiaWRLOWpjdmtBbmcxT0xzWE9OMVRKOGdrLWlmWXJ4cEZZTm1JWHd4RmV5dyIsIm9yaWdpbiI6Imh0dHBzOi8vbWVkaWFwaWxvdC5jbG91ZCIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+      "authenticatorData": "k3CLGqgAm7LO2dc3AetKpcPK5WwiFgvOMjli5vRd2KodAAAAAA",
+      "signature": "MEUCIQCKXKN3FidMYlDBOnDceAw6Khj9QI9iT8pey_5EVJLR4gIgDq0O8ik-M1Z_f3xIqkvapt7CGVGemTtFS-qVTOwQMC0",
+      "userHandle": "rdilDPQLUdUWCb6E3gaTzw"
+    },
+    "verified_at": 1798249089691
+  },
+  "created_at": "2026-12-26T01:38:10.292011+00:00",
+  "created_ns": 1798249090292017000
+}

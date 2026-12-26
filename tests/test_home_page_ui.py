@@ -1172,9 +1172,29 @@ try {
     // Capture full-page screenshot & height
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow at 1594');
     const h = await page.evaluate(() => document.documentElement.scrollHeight);
-    console.log('HEIGHT home-u-full ' + h);
+    let hFinal = h;
+    if (h > 884) {
+      await page.setViewportSize({width: 1594, height: h});
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      hFinal = await page.evaluate(() => document.documentElement.scrollHeight);
+      if (hFinal > h) {
+        await page.setViewportSize({width: 1594, height: hFinal});
+        await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+        hFinal = await page.evaluate(() => document.documentElement.scrollHeight);
+      }
+      const acct = await page.evaluate(() => {
+        const el = document.querySelector('details.acct');
+        if (!el || el.hidden) return null;
+        const r = el.getBoundingClientRect();
+        return r.height > 0 ? {bottom: r.bottom, scrollH: document.documentElement.scrollHeight} : null;
+      });
+      assert(acct, 'sidebar .acct card must be visible on home-u-full');
+      assert(acct.scrollH - acct.bottom <= 40, `sidebar .acct bottom gap too large on home-u-full: ${acct.scrollH - acct.bottom}px`);
+    }
+    console.log('HEIGHT home-u-full ' + hFinal);
     const png = await page.screenshot({fullPage: true});
     console.log('PNG home-u-full ' + png.toString('base64'));
+    if (hFinal > 884) await page.setViewportSize({width: 1594, height: 884});
     assert.deepEqual(errors, []);
     await ctx.close();
   }
@@ -1184,9 +1204,29 @@ try {
     const {ctx, page, errors} = await openPage(1920, 1080, 1, 'normal');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow at 1920');
     const h = await page.evaluate(() => document.documentElement.scrollHeight);
-    console.log('HEIGHT home-d-full ' + h);
+    let hFinal = h;
+    if (h > 1080) {
+      await page.setViewportSize({width: 1920, height: h});
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      hFinal = await page.evaluate(() => document.documentElement.scrollHeight);
+      if (hFinal > h) {
+        await page.setViewportSize({width: 1920, height: hFinal});
+        await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+        hFinal = await page.evaluate(() => document.documentElement.scrollHeight);
+      }
+      const acct = await page.evaluate(() => {
+        const el = document.querySelector('details.acct');
+        if (!el || el.hidden) return null;
+        const r = el.getBoundingClientRect();
+        return r.height > 0 ? {bottom: r.bottom, scrollH: document.documentElement.scrollHeight} : null;
+      });
+      assert(acct, 'sidebar .acct card must be visible on home-d-full');
+      assert(acct.scrollH - acct.bottom <= 40, `sidebar .acct bottom gap too large on home-d-full: ${acct.scrollH - acct.bottom}px`);
+    }
+    console.log('HEIGHT home-d-full ' + hFinal);
     const png = await page.screenshot({fullPage: true});
     console.log('PNG home-d-full ' + png.toString('base64'));
+    if (hFinal > 1080) await page.setViewportSize({width: 1920, height: 1080});
     assert.deepEqual(errors, []);
     await ctx.close();
   }

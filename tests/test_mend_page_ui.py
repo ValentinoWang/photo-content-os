@@ -997,15 +997,6 @@ async function setupPage(vp, dpr, mode) {
 
   // Stretch viewport height to full content height BEFORE waiting for lazy images so all imgs enter the viewport and decode.
   const fullHeight = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body.scrollHeight));
-  if (vp.width > 860) {
-    await page.evaluate(h => {
-      const sc = document.querySelector('.side-content');
-      if (sc) {
-        sc.style.setProperty('min-height', `${h}px`);
-        sc.style.setProperty('height', `${h}px`);
-      }
-    }, vp.height);
-  }
   await page.setViewportSize({ width: vp.width, height: fullHeight });
   await page.waitForTimeout(150);
   await page.evaluate(async () => {
@@ -1218,6 +1209,7 @@ async function setupPage(vp, dpr, mode) {
 
   info.mobShortTaps = mobShortTaps;
   const buf = await page.screenshot({ fullPage: true });
+  await page.setViewportSize({ width: vp.width, height: vp.height });
   closing = true;
   while (releasePending.length) releasePending.pop()();
   return { ctx, buf, info };

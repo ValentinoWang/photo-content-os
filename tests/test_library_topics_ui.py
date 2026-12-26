@@ -1260,19 +1260,11 @@ try {
     for (const t of f13b5.talls) {
       assert.ok(t.hasTall && t.nh > t.nw && Math.abs(t.ih - t.fh) <= 1 && t.iw < t.fw * 0.65 && Math.abs(t.padL - t.padR) <= 2, `${name} portrait card ${t.i}: ${JSON.stringify(t)}`);
     }
-    if (w > 760) {
-      await p.evaluate(hh => {
-        const sc = document.querySelector('.side-content');
-        if (sc) {
-          sc.style.minHeight = `${hh}px`;
-          sc.style.height = `${hh}px`;
-        }
-      }, h);
-    }
     const fullH = await p.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body.scrollHeight));
     await p.setViewportSize({ width: w, height: Math.max(h, fullH) });
     await p.waitForTimeout(100);
     console.log(`PNG ${name} ` + (await p.screenshot({ fullPage: true })).toString('base64'));
+    await p.setViewportSize({ width: w, height: h });
     await c.close();
   };
 

@@ -1372,7 +1372,344 @@ try {
   assert.equal(r4Rest.emptyCheck.stepsHidden, false);
   await emitShot('state-frame-empty', 1440, 900);
 
-  console.log('REPORT ' + JSON.stringify({errors, checks, pollCheck, mobCheck, statePreserve, r2FrameCheck, r4FrameCheck, r4Rest}));
+  // 8) U1 chat-dock geometry, scroll preservation, read-only roundtrip, and mobile invariance
+  const waitRaf = async () => {
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  };
+  const rectsOverlap = (a, b) => !(a.bottom <= b.top + 0.5 || a.top >= b.bottom - 0.5 || a.right <= b.left + 0.5 || a.left >= b.right - 0.5);
+
+  const longTalk = Array.from({length: 14}, (_, i) => ({
+    who: i % 2 === 0 ? 'me' : 'ai',
+    text: i % 2 === 0
+      ? `第 ${i + 1} 句：把这一镜节奏再收紧一点，让开头更抓人。`
+      : `第 ${i + 1} 句：好的，我把前面铺垫减掉半秒，留出停顿给字幕。`,
+  }));
+
+  const mountChatDock = async (withDock, talkList, canEditBoard = true) => {
+    await page.evaluate(async ({fx, withDock, talkList, canEditBoard}) => {
+      if (window.__u1Abort) window.__u1Abort();
+      document.querySelectorAll('.sf-toast').forEach(t => t.remove());
+      document.querySelectorAll('dialog.pickd').forEach(d => d.remove());
+      const {mountFrame} = await import('/ui/scriptframe.js');
+      const host = document.getElementById('desk-page');
+      host.replaceChildren();
+      const s = structuredClone(fx.scriptPage);
+      s.page = 'board';
+      s.canEdit = {script: true, board: canEditBoard, plan: false};
+      s.board = {shots: [{id: 'sh_1', no: 1, text: '画面'}]};
+      s.talk = {
+        earlier: [
+          {who: 'me', text: '之前说过的一句需求'},
+          {who: 'ai', text: '好的，已经按之前那版处理了'},
+        ],
+        earlierLabel: '之前说过 1 句',
+        now: structuredClone(talkList),
+      };
+      window.__u1Sheet = s;
+      window.__deskHttpMock = async () => ({status: 200, json: {ok: true, data: structuredClone(window.__u1Sheet)}});
+      const ctrl = new AbortController();
+      const cleanups = [];
+      window.__u1Abort = () => { ctrl.abort(); cleanups.forEach(fn => fn()); };
+      const frame = await mountFrame({
+        root: host, projectId: s.projectId, screen: 'board', signal: ctrl.signal,
+        onDispose: fn => cleanups.push(fn), go: () => {},
+        run: (op, args, opts) => window.__deskRun(op, args, {
+          ...opts,
+          signal: opts?.signal ? AbortSignal.any([ctrl.signal, opts.signal]) : ctrl.signal,
+        }),
+      }, {page: 'board'});
+      window.__u1Frame = frame;
+      frame.body.innerHTML = '<div class="mock-body ty-body" style="min-height:2400px;align-content:start">长分镜页占位</div>';
+      if (withDock) {
+        frame.dock.innerHTML = '<div class="mock-dock"><div><strong class="ty-row-title">有 2 处改法等你定</strong><p class="ty-note">用了以后，分镜第 2、3 镜也要跟着换</p></div><button type="button" class="btn">去看看</button></div>';
+      } else {
+        frame.dock.replaceChildren();
+      }
+    }, {fx: fixture, withDock, talkList, canEditBoard});
+    await waitRaf();
+  };
+
+  const u1Report = {desktop: {}, expandedTop: {}, emptyDock: {}, narrow1280: null, longChat: null, roRoundtrip: null, mobile390: null, otherTabs: null};
+
+  // 8a) 1594x884 and 1920x1065: long board page at top & bottom
+  for (const [w, h] of [[1594, 884], [1920, 1065]]) {
+    await page.setViewportSize({width: w, height: h});
+    await mountChatDock(true, fixture.scriptPage.talk.now);
+    const topGeo = await page.evaluate(() => {
+      window.scrollTo(0, 0);
+      const ai = document.querySelector('.auxp[data-auxp="ai"] .sf-ask .aitell').getBoundingClientRect();
+      const dock = document.querySelector('.sf-dock-slot').getBoundingClientRect();
+      const seg = document.querySelector('.aux > .seg3').getBoundingClientRect();
+      const told = document.querySelector('.told3 > summary').getBoundingClientRect();
+      const tries = document.querySelector('.sf-chat .tries').getBoundingClientRect();
+      return {
+        gap: Math.round((dock.top - ai.bottom) * 10) / 10,
+        toldGap: Math.round((told.top - seg.bottom) * 10) / 10,
+        triesToAiGap: Math.round((ai.top - tries.bottom) * 10) / 10,
+        ai: {top: ai.top, bottom: ai.bottom, left: ai.left, right: ai.right},
+        seg: {top: seg.top, bottom: seg.bottom, left: seg.left, right: seg.right},
+        tries: {top: tries.top, bottom: tries.bottom, left: tries.left, right: tries.right},
+      };
+    });
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await waitRaf();
+    const botGeo = await page.evaluate(() => {
+      const ai = document.querySelector('.auxp[data-auxp="ai"] .sf-ask .aitell').getBoundingClientRect();
+      const dock = document.querySelector('.sf-dock-slot').getBoundingClientRect();
+      const seg = document.querySelector('.aux > .seg3').getBoundingClientRect();
+      return {
+        gap: Math.round((dock.top - ai.bottom) * 10) / 10,
+        ai: {top: ai.top, bottom: ai.bottom, left: ai.left, right: ai.right},
+        seg: {top: seg.top, bottom: seg.bottom, left: seg.left, right: seg.right},
+      };
+    });
+    assert.ok(topGeo.toldGap >= 0 && topGeo.toldGap <= 24, `${w}x${h} top: 昨天说过 gap below tabs out of 0..24px: ${topGeo.toldGap}`);
+    assert.ok(topGeo.triesToAiGap >= -0.5, `${w}x${h} top: tries bottom crosses aiBox top: ${topGeo.triesToAiGap}`);
+    assert.ok(topGeo.gap >= 8 && topGeo.gap <= 40, `${w}x${h} top gap out of 8..40px: ${topGeo.gap}`);
+    assert.ok(botGeo.gap >= 8 && botGeo.gap <= 40, `${w}x${h} bottom gap out of 8..40px: ${botGeo.gap}`);
+    assert.equal(rectsOverlap(topGeo.ai, topGeo.seg), false, `${w}x${h} top: aiBox overlaps tabs`);
+    assert.equal(rectsOverlap(botGeo.ai, botGeo.seg), false, `${w}x${h} bottom: aiBox overlaps tabs`);
+    u1Report.desktop[`${w}x${h}`] = {topGap: topGeo.gap, bottomGap: botGeo.gap, toldGap: topGeo.toldGap, triesToAiGap: topGeo.triesToAiGap};
+
+    // Long chat + expanded "昨天说过" at top: aiBox still 8..40px above dock and does not overlap tries
+    await mountChatDock(true, longTalk);
+    const expandedGeo = await page.evaluate(async () => {
+      window.scrollTo(0, 0);
+      document.querySelector('.told3').open = true;
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const ai = document.querySelector('.auxp[data-auxp="ai"] .sf-ask .aitell').getBoundingClientRect();
+      const dock = document.querySelector('.sf-dock-slot').getBoundingClientRect();
+      const tries = document.querySelector('.sf-chat .tries').getBoundingClientRect();
+      return {
+        gap: Math.round((dock.top - ai.bottom) * 10) / 10,
+        triesToAiGap: Math.round((ai.top - tries.bottom) * 10) / 10,
+        ai: {top: ai.top, bottom: ai.bottom, left: ai.left, right: ai.right},
+        tries: {top: tries.top, bottom: tries.bottom, left: tries.left, right: tries.right},
+      };
+    });
+    assert.ok(expandedGeo.gap >= 8 && expandedGeo.gap <= 40, `${w}x${h} expanded top gap out of 8..40px: ${expandedGeo.gap}`);
+    assert.equal(rectsOverlap(expandedGeo.ai, expandedGeo.tries), false, `${w}x${h} expanded top: aiBox overlaps tries: ${JSON.stringify(expandedGeo)}`);
+    assert.ok(expandedGeo.triesToAiGap >= -0.5, `${w}x${h} expanded top: tries bottom crosses aiBox top: ${expandedGeo.triesToAiGap}`);
+    u1Report.expandedTop[`${w}x${h}`] = {gap: expandedGeo.gap, triesToAiGap: expandedGeo.triesToAiGap};
+
+    // Empty dock: .sf-ask box bottom sits 14px above window bottom (while page has room to scroll)
+    await mountChatDock(false, fixture.scriptPage.talk.now);
+    const emptyGeo = await page.evaluate(() => {
+      window.scrollTo(0, 0);
+      const dock = document.querySelector('.sf-dock-slot');
+      const aiEl = document.querySelector('.auxp[data-auxp="ai"] .sf-ask .aitell');
+      const ai = aiEl.getBoundingClientRect();
+      return {
+        dockDisplay: getComputedStyle(dock).display,
+        winBottomGap: Math.round((window.innerHeight - ai.bottom) * 10) / 10,
+        askBottomCss: getComputedStyle(aiEl).bottom,
+      };
+    });
+    assert.equal(emptyGeo.dockDisplay, 'none', `${w}x${h} empty dock must be display:none`);
+    assert.equal(emptyGeo.askBottomCss, '14px', `${w}x${h} empty dock must stick ask box at bottom:14px`);
+    assert.ok(Math.abs(emptyGeo.winBottomGap - 14) <= 2, `${w}x${h} empty dock input bottom gap expected ~14px, got ${emptyGeo.winBottomGap}`);
+    u1Report.emptyDock[`${w}x${h}`] = emptyGeo;
+  }
+
+  // 8b) 1280x720: "之前说过" row must not overlap tabs at top or scrolled
+  await page.setViewportSize({width: 1280, height: 720});
+  await mountChatDock(true, longTalk);
+  const check1280 = await page.evaluate(async () => {
+    const measure = () => {
+      const seg = document.querySelector('.aux > .seg3').getBoundingClientRect();
+      const told = document.querySelector('.told3 > summary').getBoundingClientRect();
+      return {
+        seg: {top: seg.top, bottom: seg.bottom, left: seg.left, right: seg.right},
+        told: {top: told.top, bottom: told.bottom, left: told.left, right: told.right},
+      };
+    };
+    window.scrollTo(0, 0);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const top = measure();
+    window.scrollTo(0, 600);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const mid = measure();
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const bot = measure();
+    return {top, mid, bot};
+  });
+  for (const pos of ['top', 'mid', 'bot']) {
+    assert.equal(rectsOverlap(check1280[pos].told, check1280[pos].seg), false, `1280x720 ${pos}: 之前说过 overlaps tabs: ${JSON.stringify(check1280[pos])}`);
+  }
+  assert.ok(check1280.top.told.top >= check1280.top.seg.bottom - 0.5, `1280x720 top: 之前说过 must sit below tabs: ${JSON.stringify(check1280.top)}`);
+  u1Report.narrow1280 = {
+    topClearance: Math.round((check1280.top.told.top - check1280.top.seg.bottom) * 10) / 10,
+    midClearance: Math.round((check1280.mid.told.top - check1280.mid.seg.bottom) * 10) / 10,
+    botClearance: Math.round((check1280.bot.told.top - check1280.bot.seg.bottom) * 10) / 10,
+  };
+
+  // 8c) Long chat (14 turns): internal scroll, opens at bottom, unchanged refresh keeps user scroll, new turn scrolls to bottom
+  await page.setViewportSize({width: 1594, height: 884});
+  await mountChatDock(true, longTalk);
+  const longChatRes = await page.evaluate(async () => {
+    const talk = document.querySelector('.sf-chat > .talk');
+    const open = {
+      scrollHeight: talk.scrollHeight,
+      clientHeight: talk.clientHeight,
+      scrollTop: talk.scrollTop,
+      gapFromBottom: talk.scrollHeight - talk.clientHeight - talk.scrollTop,
+    };
+    talk.scrollTop = 24;
+    const scrolledTo = talk.scrollTop;
+    await window.__u1Frame.refresh();
+    const afterSameRefresh = talk.scrollTop;
+    window.__u1Sheet = {
+      ...window.__u1Sheet,
+      talk: {
+        ...window.__u1Sheet.talk,
+        now: [...window.__u1Sheet.talk.now, {who: 'ai', text: '新来的一条回复，应该自动滚到最底。'}],
+      },
+    };
+    await window.__u1Frame.refresh();
+    const afterNewTurnGap = talk.scrollHeight - talk.clientHeight - talk.scrollTop;
+    return {open, scrolledTo, afterSameRefresh, afterNewTurnGap};
+  });
+  assert.ok(longChatRes.open.scrollHeight > longChatRes.open.clientHeight, `long chat must scroll internally: ${JSON.stringify(longChatRes.open)}`);
+  assert.ok(longChatRes.open.gapFromBottom <= 2, `long chat must open at bottom: ${JSON.stringify(longChatRes.open)}`);
+  assert.equal(longChatRes.afterSameRefresh, longChatRes.scrolledTo, `unchanged refresh must preserve scrollTop: ${JSON.stringify(longChatRes)}`);
+  assert.ok(longChatRes.afterNewTurnGap <= 2, `new turn must scroll to bottom: ${JSON.stringify(longChatRes)}`);
+  u1Report.longChat = longChatRes;
+
+  // 8d) Read-only -> editable roundtrip: roBox sticks to bottom while chat stays on top; aiBox returns inside .sf-ask with draft preserved and roBox takes 0 space
+  const roRoundtrip = await page.evaluate(async () => {
+    window.scrollTo(0, 0);
+    const ta = document.querySelector('.aitell textarea');
+    ta.value = '切只读再回来也不丢的草稿';
+    ta.dispatchEvent(new Event('input', {bubbles: true}));
+    window.__u1Sheet = {...window.__u1Sheet, canEdit: {script: true, board: false, plan: false}};
+    await window.__u1Frame.refresh();
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const roEl = document.querySelector('.sf-ro');
+    const roRect = roEl.getBoundingClientRect();
+    const chatRect = document.querySelector('.sf-chat').getBoundingClientRect();
+    const dockRect = document.querySelector('.sf-dock-slot').getBoundingClientRect();
+    const duringRo = {
+      hasAiBox: Boolean(document.querySelector('.aitell')),
+      roVisible: !roEl.hidden,
+      roInsideAsk: roEl.parentElement?.classList.contains('sf-ask') || false,
+      roGap: Math.round((dockRect.top - roRect.bottom) * 10) / 10,
+      chatAboveRo: chatRect.bottom <= roRect.top + 0.5,
+    };
+    window.__u1Sheet = {...window.__u1Sheet, canEdit: {script: true, board: true, plan: false}};
+    await window.__u1Frame.refresh();
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const aiBox = document.querySelector('.aitell');
+    const ask = document.querySelector('.sf-ask');
+    const aiRect = aiBox.getBoundingClientRect();
+    const roAfter = document.querySelector('.sf-ro');
+    const roAfterRect = roAfter.getBoundingClientRect();
+    const dockAfter = document.querySelector('.sf-dock-slot').getBoundingClientRect();
+    return {
+      duringRo,
+      aiReturned: Boolean(aiBox),
+      insideAsk: Boolean(aiBox && ask && aiBox.parentElement === ask),
+      aiGap: Math.round((dockAfter.top - aiRect.bottom) * 10) / 10,
+      roHidden: Boolean(roAfter?.hidden),
+      roDisplay: getComputedStyle(roAfter).display,
+      roHeight: roAfterRect.height,
+      draft: document.querySelector('.aitell textarea')?.value || '',
+    };
+  });
+  assert.equal(roRoundtrip.duringRo.hasAiBox, false, 'read-only must detach aiBox');
+  assert.equal(roRoundtrip.duringRo.roVisible, true, 'read-only must show .sf-ro');
+  assert.equal(roRoundtrip.duringRo.roInsideAsk, true, 'read-only box must live inside .sf-ask');
+  assert.ok(roRoundtrip.duringRo.roGap >= 8 && roRoundtrip.duringRo.roGap <= 40, `read-only box gap out of 8..40px: ${roRoundtrip.duringRo.roGap}`);
+  assert.equal(roRoundtrip.duringRo.chatAboveRo, true, 'chat must stay above read-only box');
+  assert.equal(roRoundtrip.aiReturned, true, 'editable must restore aiBox');
+  assert.equal(roRoundtrip.insideAsk, true, 'restored aiBox must live inside .sf-ask');
+  assert.ok(roRoundtrip.aiGap >= 8 && roRoundtrip.aiGap <= 40, `restored aiBox gap out of 8..40px: ${roRoundtrip.aiGap}`);
+  assert.equal(roRoundtrip.roHidden, true, 'editable must hide .sf-ro');
+  assert.equal(roRoundtrip.roDisplay, 'none', 'hidden .sf-ro must be display:none');
+  assert.equal(roRoundtrip.roHeight, 0, 'hidden .sf-ro must take 0 height');
+  assert.equal(roRoundtrip.draft, '切只读再回来也不丢的草稿', 'draft must survive read-only roundtrip');
+  u1Report.roRoundtrip = roRoundtrip;
+
+  // 8e) .sb.off still hides aux; ver/ref tabs remain top-aligned
+  const otherTabs = await page.evaluate(async () => {
+    document.querySelector('[data-auxtab="ver"]').click();
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const seg = document.querySelector('.aux > .seg3').getBoundingClientRect();
+    const ver = document.querySelector('.auxp[data-auxp="ver"]');
+    const verRect = ver.getBoundingClientRect();
+    const verFirst = ver.firstElementChild?.getBoundingClientRect();
+    const verGrow = getComputedStyle(ver).flexGrow;
+    document.querySelector('[data-auxtab="ref"]').click();
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const ref = document.querySelector('.auxp[data-auxp="ref"]');
+    const refGrow = getComputedStyle(ref).flexGrow;
+    document.querySelector('[data-auxtab="ai"]').click();
+    document.querySelector('[data-aux]').click();
+    const auxDisplayWhenOff = getComputedStyle(document.querySelector('.aux')).display;
+    document.querySelector('[data-aux]').click();
+    return {
+      verTopDelta: Math.round((verRect.top - seg.bottom) * 10) / 10,
+      verFirstDelta: verFirst ? Math.round((verFirst.top - verRect.top) * 10) / 10 : null,
+      verGrow,
+      refGrow,
+      auxDisplayWhenOff,
+    };
+  });
+  assert.equal(otherTabs.verGrow, '0', 'ver tab must not stretch');
+  assert.equal(otherTabs.refGrow, '0', 'ref tab must not stretch');
+  assert.ok(Math.abs(otherTabs.verTopDelta - 14) <= 1, `ver tab must start 14px below tabs, got ${otherTabs.verTopDelta}`);
+  assert.equal(otherTabs.auxDisplayWhenOff, 'none', '.sb.off must hide .aux on desktop');
+  u1Report.otherTabs = otherTabs;
+
+  // 8f) 390x844: no desktop chat-dock styles applied, aux position & height match plain flow
+  await page.setViewportSize({width: 390, height: 844});
+  await mountChatDock(true, fixture.scriptPage.talk.now);
+  const mobile390 = await page.evaluate(() => {
+    window.scrollTo(0, 0);
+    const aux = document.querySelector('.aux');
+    const seg = document.querySelector('.aux > .seg3');
+    const auxp = document.querySelector('.auxp[data-auxp="ai"]');
+    const chat = document.querySelector('.sf-chat');
+    const ask = document.querySelector('.sf-ask');
+    const ai = document.querySelector('.sf-ask .aitell');
+    const talk = document.querySelector('.sf-chat > .talk');
+    const auxRect = aux.getBoundingClientRect();
+    const segRect = seg.getBoundingClientRect();
+    const chatRect = chat.getBoundingClientRect();
+    const askRect = ask.getBoundingClientRect();
+    return {
+      auxDisplay: getComputedStyle(aux).display,
+      segPosition: getComputedStyle(seg).position,
+      auxpDisplay: getComputedStyle(auxp).display,
+      chatPosition: getComputedStyle(chat).position,
+      chatMarginTop: getComputedStyle(chat).marginTop,
+      askDisplay: getComputedStyle(ask).display,
+      aiPosition: getComputedStyle(ai).position,
+      aiMarginTop: getComputedStyle(ai).marginTop,
+      talkMaxHeight: getComputedStyle(talk).maxHeight,
+      talkOverflowY: getComputedStyle(talk).overflowY,
+      chatToAskGap: Math.round(askRect.top - chatRect.bottom),
+      auxRect: {top: Math.round(auxRect.top), left: Math.round(auxRect.left), height: Math.round(auxRect.height)},
+      expectedHeight: Math.round(segRect.height + 14 + (askRect.bottom - chatRect.top) + 4 + 16),
+    };
+  });
+  assert.equal(mobile390.auxDisplay, 'block', `390px aux must stay block: ${JSON.stringify(mobile390)}`);
+  assert.equal(mobile390.segPosition, 'static', `390px seg3 must stay static: ${JSON.stringify(mobile390)}`);
+  assert.equal(mobile390.auxpDisplay, 'block', `390px auxp must stay block: ${JSON.stringify(mobile390)}`);
+  assert.equal(mobile390.chatPosition, 'static', `390px sf-chat must stay static: ${JSON.stringify(mobile390)}`);
+  assert.equal(mobile390.chatMarginTop, '0px', `390px sf-chat must have 0px margin-top: ${JSON.stringify(mobile390)}`);
+  assert.equal(mobile390.askDisplay, 'block', `390px sf-ask must stay block: ${JSON.stringify(mobile390)}`);
+  assert.equal(mobile390.aiPosition, 'static', `390px aiBox must stay static: ${JSON.stringify(mobile390)}`);
+  assert.equal(mobile390.aiMarginTop, '0px', `390px aiBox must have 0px margin-top: ${JSON.stringify(mobile390)}`);
+  assert.equal(mobile390.talkMaxHeight, 'none', `390px talk must have no max-height: ${JSON.stringify(mobile390)}`);
+  assert.equal(mobile390.talkOverflowY, 'visible', `390px talk must have overflow-y: visible: ${JSON.stringify(mobile390)}`);
+  assert.equal(mobile390.chatToAskGap, 12, `390px .tries margin-bottom must collapse to 12px gap: ${JSON.stringify(mobile390)}`);
+  assert.ok(Math.abs(mobile390.auxRect.height - mobile390.expectedHeight) <= 1, `390px aux height must match plain wrapped flow: ${JSON.stringify(mobile390)}`);
+  u1Report.mobile390 = mobile390;
+
+  await page.evaluate(() => { if (window.__u1Abort) window.__u1Abort(); });
+
+  console.log('REPORT ' + JSON.stringify({errors, checks, pollCheck, mobCheck, statePreserve, r2FrameCheck, r4FrameCheck, r4Rest, u1Report}));
 } finally {
   await browser.close();
 }

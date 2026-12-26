@@ -140,6 +140,7 @@ const FRAME_CSS = `
 .sf-root .aux .seg3{display:flex;border-radius:8px}
 .sf-root .aux .seg3 button{flex:1;padding:5px 4px;border-radius:5px}
 .sf-root .auxp{margin-top:14px;padding:0 4px 4px}
+.sf-root .sf-chat,.sf-root .sf-ask{min-width:0}
 .sf-root .told3{margin:0 4px 12px}
 .sf-root .told3>summary{display:flex;align-items:center;gap:4px;min-height:32px;color:var(--ink-3);cursor:pointer;list-style:none}
 .sf-root .told3>summary::-webkit-details-marker{display:none}
@@ -291,6 +292,20 @@ dialog.sf-diffd .btn:disabled{opacity:1;background:var(--panel-2);border-color:v
 }
 @media (min-width:1660px){
   .sf-root .sb{grid-template-columns:minmax(0,1fr) 380px}
+}
+@media (min-width:1181px){
+  .sf-root .sb:not(.off)>.aux{align-self:stretch;display:flex;flex-direction:column}
+  .sf-root .aux>.seg3{position:sticky;top:12px;z-index:3}
+  .sf-root .aux>.auxp[data-auxp=ai]:not([hidden]){flex:1;display:flex;flex-direction:column}
+  .sf-root .auxp>.sf-ask{flex:1;display:flex;flex-direction:column}
+  .sf-root .auxp>.sf-ask>*:not([hidden]){position:sticky;bottom:92px;z-index:2;margin-top:auto}
+  .sf-root:has(>.sf-dock-slot:empty) .auxp>.sf-ask>*:not([hidden]){bottom:14px}
+  .sf-root .sf-chat>.talk{max-height:max(180px,calc(100dvh - 690px));overflow-y:auto;overscroll-behavior:contain}
+  .sf-root .sf-chat:has(>.told3[open])>.talk{max-height:max(90px,calc(100dvh - 794px))}
+  .sf-root .sf-chat>.told3>.talk{max-height:96px;overflow-y:auto;overscroll-behavior:contain}
+}
+@media (min-width:1181px) and (min-height:780px){
+  .sf-root .auxp>.sf-chat{position:sticky;top:64px;z-index:1}
 }
 @media (max-width:1180px){
   .sf-root .sb{grid-template-columns:minmax(0,1fr)}
@@ -712,6 +727,8 @@ export async function mountFrame(ctx, opts = {}) {
   let auxOpen = page !== 'plan';
   let auxTab = 'ai';
   let draftText = '';
+  let lastTalkKey = null;
+  let talkScrollPending = false;
   let offlineMode = false;
   let disposed = false;
   let activeAskId = null;
@@ -887,6 +904,7 @@ export async function mountFrame(ctx, opts = {}) {
     sb.classList.toggle('off', !auxOpen);
     auxToggle.textContent = auxOpen ? '收起辅助栏' : '打开辅助栏';
     auxToggle.setAttribute('aria-expanded', String(auxOpen));
+    if (auxOpen) flushTalkScroll();
   });
 
   utabs.append(tabGroup, twin, auxToggle);
@@ -1076,7 +1094,11 @@ export async function mountFrame(ctx, opts = {}) {
   });
   roBox.append(roText, roLink);
 
-  auxAi.append(earlierDetails, nowTalk, triesWrap, aiBox, roBox);
+  const chatWrap = el('div', 'sf-chat');
+  chatWrap.append(earlierDetails, nowTalk, triesWrap);
+  const askWrap = el('div', 'sf-ask');
+  askWrap.append(aiBox, roBox);
+  auxAi.append(chatWrap, askWrap);
 
   // Versions panel
   const auxVer = el('div', 'auxp');
@@ -1139,6 +1161,16 @@ export async function mountFrame(ctx, opts = {}) {
     return current.canEdit[page] !== false;
   }
 
+  function flushTalkScroll() {
+    if (!talkScrollPending || auxAi.hidden || !auxOpen) return;
+    if (nowTalk.scrollHeight > nowTalk.clientHeight) {
+      nowTalk.scrollTop = nowTalk.scrollHeight;
+      talkScrollPending = false;
+    } else if (nowTalk.clientHeight > 0) {
+      talkScrollPending = false;
+    }
+  }
+
   function setAuxTab(tab) {
     if (tab === 'ai' && current?.ai?.state === 'off') {
       tab = 'ver';
@@ -1150,6 +1182,7 @@ export async function mountFrame(ctx, opts = {}) {
     auxAi.hidden = auxTab !== 'ai';
     auxVer.hidden = auxTab !== 'ver';
     auxRef.hidden = auxTab !== 'ref';
+    if (auxTab === 'ai') flushTalkScroll();
   }
 
   function aiCanRun(data) {
@@ -1261,9 +1294,15 @@ export async function mountFrame(ctx, opts = {}) {
       }
     }
     const nowList = Array.isArray(data.talk?.now) ? data.talk.now : [];
-    nowTalk.replaceChildren();
-    for (const turn of nowList) {
-      nowTalk.append(el('p', `ty-body ${turn.who === 'me' ? 'me' : 'it'}`, turn.text || ''));
+    const nowKey = JSON.stringify(nowList.map(turn => [turn?.who === 'me' ? 'me' : 'it', String(turn?.text || '')]));
+    if (nowKey !== lastTalkKey) {
+      lastTalkKey = nowKey;
+      nowTalk.replaceChildren();
+      for (const turn of nowList) {
+        nowTalk.append(el('p', `ty-body ${turn?.who === 'me' ? 'me' : 'it'}`, turn?.text || ''));
+      }
+      talkScrollPending = true;
+      flushTalkScroll();
     }
 
     // Editable vs read-only (detach gradient box entirely when read-only; keep node in memory to preserve draft)
@@ -1277,7 +1316,7 @@ export async function mountFrame(ctx, opts = {}) {
       roLink.hidden = !safeExternalUrl(data.link?.openUrl);
       return;
     }
-    if (!aiBox.isConnected) auxAi.insertBefore(aiBox, roBox);
+    if (!aiBox.isConnected) askWrap.insertBefore(aiBox, roBox);
     aiBox.hidden = false;
     roBox.hidden = true;
 

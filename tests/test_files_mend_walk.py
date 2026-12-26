@@ -169,25 +169,11 @@ async function shoot(page, name) {
   await page.setViewportSize({ width: 1594, height: 884 });
   await page.waitForTimeout(150);
   const fullHeight = await page.evaluate(() => Math.max(884, document.documentElement.scrollHeight, document.body.scrollHeight));
-  await page.evaluate(h => {
-    const sc = document.querySelector('.side-content');
-    if (sc) {
-      sc.style.setProperty('min-height', `${h}px`);
-      sc.style.setProperty('height', `${h}px`);
-    }
-  }, 884);
   await page.setViewportSize({ width: 1594, height: fullHeight });
   await page.waitForTimeout(150);
   const out = path.join(cfg.evidenceDir, name);
   await page.screenshot({ path: out, fullPage: true });
   await page.setViewportSize({ width: 1594, height: 884 });
-  await page.evaluate(() => {
-    const sc = document.querySelector('.side-content');
-    if (sc) {
-      sc.style.removeProperty('min-height');
-      sc.style.removeProperty('height');
-    }
-  });
   shots.push({ name, width: 1594, height: fullHeight });
 }
 

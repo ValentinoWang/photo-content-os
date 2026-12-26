@@ -1211,7 +1211,7 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
     return state;
   };
 
-  const captureFull = async (page, file, origWidth, origHeight, isDesktop) => {
+  const captureFull = async (page, file, origWidth, origHeight) => {
     await page.waitForTimeout(200);
     let info = await page.evaluate(() => ({
       bodySize: getComputedStyle(document.documentElement).getPropertyValue('--ty-body-size').trim(),
@@ -1224,12 +1224,6 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
     if (info.overflowX) throw new Error(`horizontal overflow on ${file}: ${info.scrollW} > ${info.clientW}`);
 
     if (info.scrollH > origHeight) {
-      if (isDesktop) {
-        await page.evaluate(h => {
-          const sc = document.querySelector('.side-content');
-          if (sc) sc.style.minHeight = h + 'px';
-        }, origHeight);
-      }
       await page.setViewportSize({ width: origWidth, height: info.scrollH });
       await page.waitForTimeout(160);
       const h2 = await page.evaluate(() => document.documentElement.scrollHeight);
@@ -1241,12 +1235,6 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
     await page.screenshot({ path: path.join(cfg.evidenceDir, file), fullPage: true });
     const capturedHeight = await page.evaluate(() => document.documentElement.scrollHeight);
     await page.setViewportSize({ width: origWidth, height: origHeight });
-    if (isDesktop) {
-      await page.evaluate(() => {
-        const sc = document.querySelector('.side-content');
-        if (sc) sc.style.minHeight = '';
-      });
-    }
     return capturedHeight;
   };
 
@@ -1513,7 +1501,7 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   if (playheadCheckDesktop.bottomDelta === null || playheadCheckDesktop.bottomDelta < 0 || playheadCheckDesktop.bottomDelta > 4) {
     throw new Error(`playhead bottom does not match draft (-2px +-2px): ${JSON.stringify(playheadCheckDesktop)}`);
   }
-  await captureFull(pU, 'cut-u-full.png', 1594, 884, true);
+  await captureFull(pU, 'cut-u-full.png', 1594, 884);
 
   // Helper to compute exact contained video rectangle inside .ct-pic for corner pixel assertions.
   const measureContainedVideo = async (page, vw, vh) => page.evaluate(({ vw, vh }) => {
@@ -1555,7 +1543,7 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   });
   const portraitBoxU = await measureContainedVideo(pU, 270, 480);
   if (portraitBoxU.objectFit !== 'contain') throw new Error(`portrait video objectFit=${portraitBoxU.objectFit}`);
-  await captureFull(pU, 'cut-portrait-u.png', 1594, 884, true);
+  await captureFull(pU, 'cut-portrait-u.png', 1594, 884);
 
   await mountCutWithRoutes(pU, makeMediaSample('art-land', '/__test_preview_landscape.mp4', '/__test_poster_landscape.jpg'));
   await pU.waitForFunction(() => {
@@ -1575,7 +1563,7 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   });
   const landscapeBoxU = await measureContainedVideo(pU, 480, 270);
   if (landscapeBoxU.objectFit !== 'contain') throw new Error(`landscape playing video objectFit=${landscapeBoxU.objectFit}`);
-  await captureFull(pU, 'cut-landscape-u.png', 1594, 884, true);
+  await captureFull(pU, 'cut-landscape-u.png', 1594, 884);
   await pU.evaluate(() => { document.querySelector('.ct-pic video')?.pause(); });
 
   // E05d #2: Missing / null / 0 duration_sec -> 时长没读到, then resolves from preview metadata
@@ -1628,7 +1616,7 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   nodurStatic.roughcut.artifacts = [];
   const nodurState = await mountCutWithRoutes(pU, nodurStatic);
   await pU.waitForSelector('[data-ct-nodur]');
-  await captureFull(pU, 'cut-nodur-u.png', 1594, 884, true);
+  await captureFull(pU, 'cut-nodur-u.png', 1594, 884);
   await pU.click('[data-ct-sw="jcut"]');
   await pU.waitForTimeout(150);
   if (!nodurState.calls.some(c => c.op === 'cut.draft' && c.body.command?.type === 'set_technique' && c.body.command?.id === 'jcut')) {
@@ -1742,7 +1730,7 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   await pU.locator('[data-ct-occ]').first().click();
   await pU.waitForSelector('[data-ct-detail="occ"]');
   await checkWaveGeometryAndColors(pU, 'desktop-occ-open');
-  await captureFull(pU, 'cut-occ-u.png', 1594, 884, true);
+  await captureFull(pU, 'cut-occ-u.png', 1594, 884);
   await pU.click('[data-ct-close-detail]');
   await checkWaveGeometryAndColors(pU, 'desktop-occ-closed');
 
@@ -1794,19 +1782,19 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
       if (await pU.locator('[data-ct-change-song]').isEnabled()) throw new Error('换一首 must be disabled while rearranging');
       if (await pU.locator('[data-ct-sw]').first().isDisabled()) throw new Error('switches must stay enabled while rearranging');
     }
-    await captureFull(pU, `cut-${name}-u.png`, 1594, 884, true);
+    await captureFull(pU, `cut-${name}-u.png`, 1594, 884);
   }
 
   // Multi-song & swap detail expanded (desktop)
   await mountCutWithRoutes(pU, multiSample);
   await pU.waitForSelector('.bm-swap');
   await checkMultiSongNoOverlap(pU, 'desktop-multi');
-  await captureFull(pU, 'cut-multi-u.png', 1594, 884, true);
+  await captureFull(pU, 'cut-multi-u.png', 1594, 884);
   await pU.click('.bm-swap');
   await pU.waitForSelector('[data-ct-detail="swap"]');
   await checkWaveGeometryAndColors(pU, 'desktop-swap-open');
   await checkMultiSongNoOverlap(pU, 'desktop-swap-open');
-  await captureFull(pU, 'cut-swap-u.png', 1594, 884, true);
+  await captureFull(pU, 'cut-swap-u.png', 1594, 884);
 
   // Error (unreadable 503): no 未命名作品! Use ctx title if provided, else 作品名没读到.
   await mountCutWithRoutes(pU, readyForCap, { cutShowError: { status: 503, code: 'cut_unreadable', message: '粗剪没读到，上一次存的还在' } });
@@ -1814,7 +1802,7 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   if (!errText.includes('粗剪没读到') || errText.includes('还没选歌')) throw new Error(`BE-11 failed: ${errText}`);
   if (errText.includes('未命名作品')) throw new Error(`error page must not say 未命名作品: ${errText}`);
   if (!errText.includes('作品名没读到')) throw new Error(`error page missing 作品名没读到 fallback: ${errText}`);
-  await captureFull(pU, 'cut-error-u.png', 1594, 884, true);
+  await captureFull(pU, 'cut-error-u.png', 1594, 884);
 
   // Error with ctx.projectTitle provided -> show that title instead of fallback
   await pU.evaluate(async ({ pid, catalog }) => {
@@ -2016,7 +2004,7 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   await pD.waitForSelector('[data-design-id="cut-timeline"]');
   await pD.evaluate(() => window.__cutHandle.seek(19));
   const dMetrics = await measureBlocks(pD);
-  await captureFull(pD, 'cut-d-full.png', 1920, 1080, true);
+  await captureFull(pD, 'cut-d-full.png', 1920, 1080);
   await cD.close();
 
   // --- Mobile 390x844 (2x): cut-m-full + state captures ---
@@ -2120,7 +2108,7 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
     return el ? getComputedStyle(el).display === 'none' : true;
   });
   if (!playheadHiddenM) throw new Error('mobile timeline must hide .ct-now-layer playhead');
-  await captureFull(pM, 'cut-m-full.png', 390, 844, false);
+  await captureFull(pM, 'cut-m-full.png', 390, 844);
 
   // Mobile primary route: tap "看第 1 处" then "下一处" through every occurrence of duck (6) & pause (6),
   // asserting every tapped button has tapHeight >= 40px at the 390x844 phone viewport.
@@ -2189,11 +2177,11 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   });
   const portraitBoxM = await measureContainedVideo(pM, 270, 480);
   if (portraitBoxM.objectFit !== 'contain') throw new Error(`mobile portrait objectFit=${portraitBoxM.objectFit}`);
-  await captureFull(pM, 'cut-portrait-m.png', 390, 844, false);
+  await captureFull(pM, 'cut-portrait-m.png', 390, 844);
 
   await mountCutWithRoutes(pM, nodurStatic);
   await pM.waitForSelector('[data-ct-nodur]');
-  await captureFull(pM, 'cut-nodur-m.png', 390, 844, false);
+  await captureFull(pM, 'cut-nodur-m.png', 390, 844);
 
   // Restore readyForCap on mobile before occ/lib captures
   await mountCutWithRoutes(pM, readyForCap);
@@ -2203,7 +2191,7 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   await pM.locator('[data-ct-occ]').first().click();
   await pM.waitForSelector('[data-ct-detail="occ"]');
   await checkWaveGeometryAndColors(pM, 'mobile-occ-open');
-  await captureFull(pM, 'cut-occ-m.png', 390, 844, false);
+  await captureFull(pM, 'cut-occ-m.png', 390, 844);
   await pM.click('[data-ct-close-detail]');
 
   await pM.click('[data-ct-open-lib]');
@@ -2229,21 +2217,21 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
     ['speech-missing', { speech: { done: 2, missing: 2, minutes: null } }],
   ]) {
     await mountCutWithRoutes(pM, { ...readyForCap, ...patch });
-    await captureFull(pM, `cut-${name}-m.png`, 390, 844, false);
+    await captureFull(pM, `cut-${name}-m.png`, 390, 844);
   }
 
   await mountCutWithRoutes(pM, multiSample);
   await pM.waitForSelector('.bm-swap');
   await checkMultiSongNoOverlap(pM, 'mobile-multi');
-  await captureFull(pM, 'cut-multi-m.png', 390, 844, false);
+  await captureFull(pM, 'cut-multi-m.png', 390, 844);
   await pM.click('.bm-swap');
   await pM.waitForSelector('[data-ct-detail="swap"]');
   await checkWaveGeometryAndColors(pM, 'mobile-swap-open');
   await checkMultiSongNoOverlap(pM, 'mobile-swap-open');
-  await captureFull(pM, 'cut-swap-m.png', 390, 844, false);
+  await captureFull(pM, 'cut-swap-m.png', 390, 844);
 
   await mountCutWithRoutes(pM, readyForCap, { cutShowError: { status: 503, code: 'cut_unreadable', message: '粗剪没读到，上一次存的还在' } });
-  await captureFull(pM, 'cut-error-m.png', 390, 844, false);
+  await captureFull(pM, 'cut-error-m.png', 390, 844);
   await cM.close();
 
   await browser.close();
