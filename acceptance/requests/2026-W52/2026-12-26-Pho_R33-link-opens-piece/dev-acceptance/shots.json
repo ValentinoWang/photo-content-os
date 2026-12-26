@@ -1,0 +1,31 @@
+{
+  "schema": "dev-shots/v1",
+  "items": {
+    "H-01": {
+      "fingerprint": "71adcfd453a45bf0c70b0b3b6b508fedf2b2f04b5d027cfea57d7eafff5af356",
+      "screenshots": [
+        {
+          "path": "evidence/H-01-c889ff92ee1b.png",
+          "sha256": "c889ff92ee1b5d4c1c27ab2cf6e9598ab97accadd200302782115e3a6392c87d",
+          "caption": "改前：点「在 Studio 打开」只到工作台首页",
+          "captured_at": "2026-12-26T08:47:42.039560+00:00",
+          "captured_commit": "a8b35afab8cc67428a90a34b1589048682d76c3c"
+        },
+        {
+          "path": "evidence/H-01-05fd2ecde348.png",
+          "sha256": "05fd2ecde348ed38bef2be4ac1947538476ed9a68035e6565233ae5b449cd877",
+          "caption": "改后：直接打开「山里的一天」的成片页",
+          "captured_at": "2026-12-26T08:47:42.241681+00:00",
+          "captured_commit": "00e9f5fffce61978a82d647d1a6119c6d31829bb"
+        },
+        {
+          "path": "evidence/H-01-f13637c34807.png",
+          "sha256": "f13637c348070ce57c7846281ad55fe22ec164c635f3638e8f0b646c48c1b365",
+          "caption": "改后：这台电脑上没有那件作品时，作品清单上面说没有找到",
+          "captured_at": "2026-12-26T08:47:42.562727+00:00",
+          "captured_commit": "00e9f5fffce61978a82d647d1a6119c6d31829bb"
+        }
+      ]
+    }
+  }
+}
