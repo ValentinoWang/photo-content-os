@@ -1,0 +1,27 @@
+{
+  "schema": "request-acceptance/v1",
+  "id": "fb2c77d3-bc69-5062-915e-bad3ee47114d",
+  "request_id": "2026-12-26-Pho_R33-link-opens-piece",
+  "project": "photo-content-os",
+  "item": "H-01",
+  "verdict": "pass",
+  "reason": "",
+  "criteria_sha256": "de43671b4d02b3194bb10e7219cc8081b5ad1d25dcf289ad18e286ba37f8575e",
+  "fingerprint": "671940295dde025dba207878f485ee8b43b4c785d525c29f7e6658095de05add",
+  "dev_tip": "ed1e5cb68363338db11aa872e26403086f7ffb3f",
+  "actor": "phone-passkey",
+  "proof": {
+    "fingerprint": "8281bbd97a19bbfb",
+    "payload": "{\"card\":\"2026-12-26-Pho_R33-link-opens-piece\",\"credential\":\"AqpbnM8HRfFAY7ciKUvz1gR9kDk\",\"criteria_sha256\":\"de43671b4d02b3194bb10e7219cc8081b5ad1d25dcf289ad18e286ba37f8575e\",\"dev_tip\":\"ed1e5cb68363338db11aa872e26403086f7ffb3f\",\"expires_at\":1798287345068,\"fingerprints\":{\"H-01\":\"671940295dde025dba207878f485ee8b43b4c785d525c29f7e6658095de05add\"},\"issued_at\":1798287045068,\"items\":[{\"key\":\"H-01\",\"verdict\":\"pass\"}],\"kind\":\"request\",\"nonce\":\"0ce4ab428cd6815afc0ada4a6d63ae13\",\"project\":\"photo-content-os\",\"rp\":\"mediapilot.cloud\",\"v\":2}",
+    "assertion": {
+      "id": "AqpbnM8HRfFAY7ciKUvz1gR9kDk",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoia1VnYzMwcXNfOG9pUFM2WnI3SnRIdkl6SUtFMFN4S3dVUWlNNHhnSlQ3QSIsIm9yaWdpbiI6Imh0dHBzOi8vbWVkaWFwaWxvdC5jbG91ZCIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+      "authenticatorData": "k3CLGqgAm7LO2dc3AetKpcPK5WwiFgvOMjli5vRd2KodAAAAAA",
+      "signature": "MEQCIGOdfWDA11XNM_3eOqrptdK5YU_CCIca620O-ikT_Xc_AiAIktM_bMMmea0reylJ_yr9JjbAfNWMmCZW2my996Yl8A",
+      "userHandle": "rdilDPQLUdUWCb6E3gaTzw"
+    },
+    "verified_at": 1798287049236
+  },
+  "created_at": "2026-12-26T12:10:49.526906+00:00",
+  "created_ns": 1798287049526941000
+}
