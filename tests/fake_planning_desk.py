@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone fake Planning Desk CLI matching the finalized 2026-12-25 06:16 contract.
+"""Standalone fake Planning Desk CLI matching real mediapilot wire shapes.
 
 Backed by a JSON state file. Never calls any real service, model, or network.
 """
@@ -11,6 +11,7 @@ import fcntl
 import io
 import json
 import os
+import re
 import sys
 import time
 import uuid
@@ -29,6 +30,7 @@ from scripts.atomic_write import write_json_atomic, write_text_atomic  # noqa: E
 ALLOWED_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
 IMAGE_MAX_EDGE = 800
 IMAGE_MAX_BYTES = 256 * 1024
+_TARGET_INDEX_RE = re.compile(r"第(\d+)段")
 
 
 def _now_iso() -> str:
@@ -43,6 +45,14 @@ def _new_seg_id() -> str:
     return f"p_{uuid.uuid4().hex[:12]}"
 
 
+def _next_doc_revision(work: dict[str, Any]) -> int:
+    revs = [int(work.get("version", 0))]
+    for key in (work.get("history") or {}):
+        if str(key).isdigit():
+            revs.append(int(key))
+    return max(revs) + 1
+
+
 def default_state() -> dict[str, Any]:
     initial_segments = [
         {"id": "p_111111111111", "text": "断更一个月，我以为是懒。"},
@@ -53,6 +63,13 @@ def default_state() -> dict[str, Any]:
         "mode": "ok",
         "askPolicy": "auto",
         "refsError": None,
+        "accounts": [
+            {"publicAccountId": "acct_demo_1", "displayName": "默认账号", "platform": "video"},
+        ],
+        "accountsNextCursor": None,
+        "accountsError": None,
+        "candidateShowFailRemaining": 0,
+        "reviseDropTarget": False,
         "sleepSeconds": 30.0,
         "pidFile": None,
         "dailyCapCny": "5.00",
@@ -61,11 +78,14 @@ def default_state() -> dict[str, Any]:
         "nextAskNum": 1,
         "nextRefNum": 1,
         "idempotency": {},
+        "newIdempotency": {},
         "calls": [],
         "works": {
             "w_demo": {
                 "work": "w_demo",
+                "account_id": "acct_demo_1",
                 "title": "断更一个月的复盘",
+                "sessionRevision": 1,
                 "version": 1,
                 "foreign": False,
                 "segments": copy.deepcopy(initial_segments),
@@ -86,6 +106,8 @@ def default_state() -> dict[str, Any]:
                 "nods": [],
                 "openUrl": "https://desk.example/works/w_demo",
                 "estimateCny": "0.02",
+                "handoffStatus": "accepted",
+                "productionStatus": None,
             },
         },
     }
@@ -208,6 +230,42 @@ def _find_conflicts(
     return conflicts
 
 
+def _extract_user_say(instruction: str) -> str:
+    marker = "修改要求："
+    if marker in instruction:
+        return instruction.split(marker, 1)[1].strip()
+    return instruction.strip()
+
+
+def _create_candidate_revision(
+    work: dict[str, Any],
+    instruction: str,
+    *,
+    drop_target: bool = False,
+) -> tuple[int, list[dict[str, str]], int]:
+    matches = [int(m) for m in _TARGET_INDEX_RE.findall(instruction)]
+    target_indices = set(matches) if matches else set(range(1, len(work["segments"]) + 1))
+    user_say = _extract_user_say(instruction)
+    revised: list[dict[str, str]] = []
+    changed_count = 0
+    dropped = False
+    for idx, seg in enumerate(work["segments"], start=1):
+        if idx in target_indices:
+            if drop_target and not dropped:
+                dropped = True
+                continue
+            revised.append({
+                "id": seg["id"],
+                "text": f"{seg['text']}（已按「{user_say[:12]}」润色）",
+            })
+            changed_count += 1
+        else:
+            revised.append({"id": seg["id"], "text": seg["text"]})
+    cand_rev = _next_doc_revision(work)
+    work.setdefault("history", {})[str(cand_rev)] = copy.deepcopy(revised)
+    return cand_rev, revised, changed_count
+
+
 def edit_on_desk(
     state_path: Path,
     work_id: str,
@@ -220,7 +278,7 @@ def edit_on_desk(
         state = read_state(state_path)
         work = state["works"][work_id]
         work["segments"], _ = _apply_edits(work["segments"], edits)
-        work["version"] += 1
+        work["version"] = _next_doc_revision(work)
         work.setdefault("history", {})[str(work["version"])] = copy.deepcopy(work["segments"])
         work["versions"].insert(0, {
             "version": work["version"],
@@ -242,11 +300,16 @@ def approve_nod(state_path: Path, work_id: str, pending_id: str) -> None:
         if nod["status"] != "done":
             est = Decimal(nod["estimateCny"])
             state["dailySpentCny"] = _format_money(Decimal(state["dailySpentCny"]) + est)
-            candidate = _build_candidate(work, nod["targets"], nod["prompt"], nod["estimateCny"])
+            cand_rev, _revised, changed_count = _create_candidate_revision(
+                work,
+                nod["prompt"],
+                drop_target=bool(state.get("reviseDropTarget")),
+            )
+            candidate = {"candidateRevision": cand_rev, "actual_cny": nod["estimateCny"]}
             nod["status"] = "done"
             nod["candidate"] = candidate
-            nod["say"] = f"改好了 {len(candidate['items'])} 段。"
-            work["pendingCandidate"] = candidate
+            nod["say"] = f"改好了 {changed_count} 段。"
+            work["pendingCandidate"] = {"candidateRevision": cand_rev}
             work.setdefault("session", {"conversationTurns": []})["conversationTurns"].extend([
                 {"who": "me", "text": nod["prompt"]},
                 {"who": "ai", "text": nod["say"]},
@@ -272,6 +335,8 @@ def _err(
         "ok": False,
         "error": {"code": code, "say": say, "retry": retry},
         "next": [],
+        "waiting": None,
+        "cost": None,
     }
     if data is not None:
         body["data"] = data
@@ -298,15 +363,6 @@ def _read_stdin_json(args: list[str]) -> dict[str, Any]:
 
 def _format_money(val: Decimal) -> str:
     return f"{val:.2f}"
-
-
-def _build_candidate(work: dict[str, Any], targets: list[str], say: str, actual_cny: str) -> dict[str, Any]:
-    seg_map = {s["id"]: s["text"] for s in work["segments"]}
-    items = [
-        {"id": tid, "text": f"{seg_map.get(tid, '')}（已按「{say[:12]}」润色）"}
-        for tid in targets
-    ]
-    return {"items": items, "actual_cny": actual_cny}
 
 
 def _handle_mode(state: dict[str, Any], work_id: str | None) -> int | None:
@@ -344,8 +400,18 @@ def _handle_mode(state: dict[str, Any], work_id: str | None) -> int | None:
                     }
                 ],
                 "current_segments": cur_segs,
-                "current_version": cur_ver,
+                "current_version": str(cur_ver),
             },
+        )
+    if mode == "version_changed_no_conflicts":
+        work = state["works"].get(work_id or "w_demo", {})
+        cur_ver = work.get("version", 1)
+        return _err(
+            "version_changed",
+            "内容已有改动，请先读取最新版",
+            "reread",
+            5,
+            data={"current_version": str(cur_ver)},
         )
     if mode == "bad_json":
         sys.stdout.write("{not valid json\n")
@@ -359,13 +425,22 @@ def _handle_mode(state: dict[str, Any], work_id: str | None) -> int | None:
         return _emit({
             "ok": True,
             "data": {
-                "version": 1,
-                "copyText": "a\nb",
+                "version": "1",
+                "creativeRevision": "1",
+                "copyText": "a\n\nb",
                 "segments": [{"id": "p_111111111111", "text": "a"}, {"id": "p_111111111111", "text": "b"}],
             },
         }, 0)
     if mode == "empty_segment_id":
-        return _emit({"ok": True, "data": {"version": 1, "copyText": "a", "segments": [{"id": "", "text": "a"}]}}, 0)
+        return _emit({
+            "ok": True,
+            "data": {
+                "version": "1",
+                "creativeRevision": "1",
+                "copyText": "a",
+                "segments": [{"id": "", "text": "a"}],
+            },
+        }, 0)
     return _err("unknown_mode", f"未知测试模式 {mode}", None, 2)
 
 
@@ -424,10 +499,35 @@ def main(argv: list[str] | None = None) -> int:
         state.setdefault("calls", []).append({"argv": raw_argv, "at": _now_iso()})
         write_state(state_path, state)
 
-        inferred_work = cmd_args[2] if len(cmd_args) >= 3 and cmd_args[:2] in (["works", "show"], ["works", "draft"], ["works", "quote"], ["handoff", "show"]) else None
+        inferred_work = (
+            cmd_args[2]
+            if len(cmd_args) >= 3 and cmd_args[:2] in (["works", "show"], ["works", "draft"], ["works", "quote"], ["handoff", "show"])
+            else None
+        )
         mode_rc = _handle_mode(state, inferred_work)
         if mode_rc is not None:
             return mode_rc
+
+        # accounts list
+        if cmd_args[:2] == ["accounts", "list"]:
+            acct_err = state.get("accountsError")
+            if isinstance(acct_err, dict):
+                return _err(
+                    str(acct_err.get("code") or "retry_later"),
+                    str(acct_err.get("say") or "账号列表暂时不可用"),
+                    acct_err.get("retry"),
+                    int(acct_err.get("exit_code", 5)),
+                )
+            return _emit({
+                "ok": True,
+                "data": {
+                    "items": state.get("accounts", []),
+                    "next_cursor": state.get("accountsNextCursor"),
+                },
+                "next": [],
+                "waiting": None,
+                "cost": None,
+            }, 0)
 
         # works show <work> [--version N]
         if cmd_args[:2] == ["works", "show"] and len(cmd_args) >= 3:
@@ -440,6 +540,11 @@ def main(argv: list[str] | None = None) -> int:
             ver_arg = _flag_value(cmd_args, "--version")
             if ver_arg is not None:
                 ver_num = int(ver_arg)
+                fail_rem = int(state.get("candidateShowFailRemaining", 0))
+                if fail_rem > 0 and ver_num != work["version"]:
+                    state["candidateShowFailRemaining"] = fail_rem - 1
+                    write_state(state_path, state)
+                    return _err("retry_later", "候选正文暂时读不到，请稍后再试", "later", 5)
                 hist = work.get("history", {}).get(str(ver_num))
                 if hist is None:
                     return _err("not_found", "找不到这一版", None, 2)
@@ -449,16 +554,22 @@ def main(argv: list[str] | None = None) -> int:
                 segments = work["segments"]
 
             refs_value: Any = {"error": state["refsError"]} if state.get("refsError") else work.get("refs", [])
+            session_rev = int(work.get("sessionRevision", 1))
+            session_obj = dict(work.get("session", {"conversationTurns": []}))
+            session_obj["revision"] = session_rev
             return _emit({
                 "ok": True,
                 "data": {
-                    "version": ver_num,
-                    "copyText": "\n".join(s["text"] for s in segments),
+                    "publicSessionId": work_id,
+                    "account_id": work.get("account_id"),
+                    "version": str(session_rev),
+                    "creativeRevision": str(ver_num),
+                    "copyText": "\n\n".join(s["text"] for s in segments),
                     "segments": segments,
                     "versions": work["versions"],
                     "refs": refs_value,
                     "openUrl": work["openUrl"],
-                    "session": work.get("session", {"conversationTurns": []}),
+                    "session": session_obj,
                     "pendingCandidate": work.get("pendingCandidate"),
                     "nods": _public_nods(work),
                 },
@@ -476,24 +587,41 @@ def main(argv: list[str] | None = None) -> int:
             assert work is not None
             payload = _read_stdin_json(cmd_args)
             _record_payload_keys(state, payload)
-            bad = _check_allowed_keys(payload, {"say", "targets", "version"}, "works quote")
+            bad = _check_allowed_keys(payload, {"instruction", "kind"}, "works quote")
             if bad is not None:
                 return _err("invalid_arguments", bad, None, 2)
+            if any(flag in cmd_args for flag in ("--based-on", "--version", "--kind")):
+                return _err("invalid_arguments", "报价不接受该参数。", None, 2)
+            if payload.get("kind", "revise") != "revise":
+                return _err("invalid_arguments", "不支持为这项操作报价。", None, 2)
             write_state(state_path, state)
             est_str = str(work.get("estimateCny", "0.02"))
+            cap_dec = Decimal(str(state["dailyCapCny"]))
+            spent_dec = Decimal(str(state["dailySpentCny"]))
+            rem_dec = max(Decimal("0.00"), cap_dec - spent_dec)
             return _emit({
                 "ok": True,
                 "data": {
-                    "daily_cap_cny": state["dailyCapCny"],
+                    "publicSessionId": work_id,
+                    "account_id": work.get("account_id"),
+                    "operation_id": "requestDocumentAiRevision",
+                    "kind": "revise",
+                    "version": str(work["version"]),
+                    "estimate_cny": est_str,
+                    "max_cny": est_str,
+                    "calls": 1,
+                    "auto_cost_mode": "studio_daily_cap" if state.get("askPolicy") == "auto" else "ask_each_time",
+                    "daily_cost_cap_cny": state["dailyCapCny"],
                     "daily_spent_cny": state["dailySpentCny"],
-                    "autoCostMode": "studio_daily_cap" if state.get("askPolicy") == "auto" else "ask_each_time",
+                    "daily_remaining_cny": _format_money(rem_dec),
+                    "will_auto_run": state.get("askPolicy") == "auto",
                 },
                 "next": [],
                 "waiting": None,
-                "cost": {"estimate_cny": est_str, "calls": 1, "run_with": f"--max-cost {est_str}"},
+                "cost": None,
             }, 0)
 
-        # works draft <work> --kind patch|revise --input -
+        # works draft <work> --kind patch|revise --based-on N --input -
         if cmd_args[:2] == ["works", "draft"] and len(cmd_args) >= 3:
             work_id = cmd_args[2]
             work, err_rc = _check_work(state, work_id)
@@ -504,11 +632,25 @@ def main(argv: list[str] | None = None) -> int:
             payload = _read_stdin_json(cmd_args)
             _record_payload_keys(state, payload)
 
+            acct = _flag_value(cmd_args, "--account") or work.get("account_id")
+            if not acct:
+                write_state(state_path, state)
+                return _err("invalid_arguments", "请先用 --account 指定要操作的账号。", None, 2)
+
+            based_on_raw = _flag_value(cmd_args, "--based-on")
+            if based_on_raw is None:
+                write_state(state_path, state)
+                return _err("invalid_arguments", "请带上改动前的正文版本号。", None, 2)
+            if not based_on_raw.isdigit() or int(based_on_raw) < 1:
+                write_state(state_path, state)
+                return _err("invalid_arguments", "改动前的正文版本号必须是正整数。", None, 2)
+            base_version = int(based_on_raw)
+
             if kind == "patch":
-                bad = _check_allowed_keys(payload, {"version", "edits"}, "works draft --kind patch")
+                bad = _check_allowed_keys(payload, {"edits"}, "works draft --kind patch")
                 if bad is not None:
+                    write_state(state_path, state)
                     return _err("invalid_arguments", bad, None, 2)
-                base_version = int(payload.get("version", 0))
                 edits = list(payload.get("edits", []))
                 for edit in edits:
                     if not isinstance(edit, dict):
@@ -524,6 +666,7 @@ def main(argv: list[str] | None = None) -> int:
                 if base_version != work["version"]:
                     base_hist = work.get("history", {}).get(str(base_version))
                     if base_hist is None:
+                        write_state(state_path, state)
                         return _err(
                             "version_changed",
                             "这篇稿子刚被改过，先重新读一次",
@@ -532,11 +675,12 @@ def main(argv: list[str] | None = None) -> int:
                             data={
                                 "conflicts": [],
                                 "current_segments": work["segments"],
-                                "current_version": work["version"],
+                                "current_version": str(work["version"]),
                             },
                         )
                     conflicts = _find_conflicts(base_hist, work["segments"], edits)
                     if conflicts:
+                        write_state(state_path, state)
                         return _err(
                             "version_changed",
                             "这篇稿子刚被改过，先重新读一次",
@@ -545,7 +689,7 @@ def main(argv: list[str] | None = None) -> int:
                             data={
                                 "conflicts": conflicts,
                                 "current_segments": work["segments"],
-                                "current_version": work["version"],
+                                "current_version": str(work["version"]),
                             },
                         )
                 known_ids = {s["id"] for s in work["segments"]}
@@ -570,7 +714,9 @@ def main(argv: list[str] | None = None) -> int:
                     return _emit({
                         "ok": True,
                         "data": {
-                            "version": work["version"],
+                            "publicSessionId": work_id,
+                            "version": str(work.get("sessionRevision", 1)),
+                            "creativeRevision": str(work["version"]),
                             "segments": work["segments"],
                             "added": [],
                             "unchanged": True,
@@ -580,7 +726,7 @@ def main(argv: list[str] | None = None) -> int:
                         "cost": None,
                     }, 0)
                 work["segments"] = new_segments
-                work["version"] += 1
+                work["version"] = _next_doc_revision(work)
                 work.setdefault("history", {})[str(work["version"])] = copy.deepcopy(work["segments"])
                 work["versions"].insert(0, {
                     "version": work["version"],
@@ -593,7 +739,9 @@ def main(argv: list[str] | None = None) -> int:
                 envelope = {
                     "ok": True,
                     "data": {
-                        "version": work["version"],
+                        "publicSessionId": work_id,
+                        "version": str(work.get("sessionRevision", 1)),
+                        "creativeRevision": str(work["version"]),
                         "segments": work["segments"],
                         "added": added,
                         "unchanged": False,
@@ -608,15 +756,27 @@ def main(argv: list[str] | None = None) -> int:
             if kind == "revise":
                 bad = _check_allowed_keys(
                     payload,
-                    {"version", "say", "targets", "studioUserClicked"},
+                    {"instruction", "studioUserClicked"},
                     "works draft --kind revise",
                 )
                 if bad is not None:
+                    write_state(state_path, state)
                     return _err("invalid_arguments", bad, None, 2)
+                instruction = payload.get("instruction")
+                if not isinstance(instruction, str) or not instruction.strip():
+                    write_state(state_path, state)
+                    return _err("invalid_arguments", "请写明想怎么改这篇稿子。", None, 2)
+                if base_version != work["version"]:
+                    write_state(state_path, state)
+                    return _err(
+                        "version_changed",
+                        "内容已有改动，请先读取最新版",
+                        "reread",
+                        5,
+                        data={"current_version": str(work["version"]), "current_segments": work["segments"]},
+                    )
                 pending_id = f"pend_{state['nextAskNum']}"
                 state["nextAskNum"] += 1
-                say = str(payload.get("say", ""))
-                targets = [str(t) for t in payload.get("targets", [])]
                 studio_clicked = payload.get("studioUserClicked") is True
                 est_str = str(work.get("estimateCny", "0.02"))
                 est = Decimal(est_str)
@@ -640,8 +800,7 @@ def main(argv: list[str] | None = None) -> int:
                         "candidate": None,
                         "say": "正在改稿，稍等一下。",
                         "expires_at": _expires_iso(),
-                        "prompt": say,
-                        "targets": targets,
+                        "prompt": instruction,
                         "estimateCny": est_str,
                     })
                     envelope = {
@@ -654,42 +813,54 @@ def main(argv: list[str] | None = None) -> int:
                     rc = 0
                 elif policy == "agent":
                     reason = "agent"
-                    envelope, rc = _waiting_nod(state, work, pending_id, say, targets, est_str, reason, "agent 交来的，请去策划台点一下。")
+                    envelope, rc = _waiting_nod(state, work, pending_id, instruction, est_str, reason, "agent 交来的，请去策划台点一下。")
                 elif not studio_clicked:
                     reason = "not_clicked"
-                    envelope, rc = _waiting_nod(state, work, pending_id, say, targets, est_str, reason, "没带网页点击标记，请去策划台点一下。")
+                    envelope, rc = _waiting_nod(state, work, pending_id, instruction, est_str, reason, "没带网页点击标记，请去策划台点一下。")
                 elif policy == "cap" or (policy == "auto" and spent + est > cap):
                     reason = "daily_cap"
                     envelope, rc = _waiting_nod(
-                        state, work, pending_id, say, targets, est_str, reason,
+                        state, work, pending_id, instruction, est_str, reason,
                         f"今天在这里用了 {state['dailySpentCny']} 元，到你定的数了。点完这边自己接着改。",
                         extra_waiting={"daily_spent_cny": state["dailySpentCny"], "daily_cap_cny": state["dailyCapCny"]},
                     )
                 elif policy == "ask":
                     reason = "ask_each_time"
-                    envelope, rc = _waiting_nod(state, work, pending_id, say, targets, est_str, reason, f"约 {est_str} 元，你定的是每次都问。点完这边自己接着改。")
+                    envelope, rc = _waiting_nod(
+                        state, work, pending_id, instruction, est_str, reason,
+                        f"约 {est_str} 元，你定的是每次都问。点完这边自己接着改。",
+                    )
                 else:
                     state["dailySpentCny"] = _format_money(spent + est)
-                    candidate = _build_candidate(work, targets, say, est_str)
+                    cand_rev, _revised, changed_count = _create_candidate_revision(
+                        work,
+                        instruction,
+                        drop_target=bool(state.get("reviseDropTarget")),
+                    )
+                    candidate = {"candidateRevision": cand_rev}
                     work["pendingCandidate"] = candidate
                     work.setdefault("session", {"conversationTurns": []})["conversationTurns"].extend([
-                        {"who": "me", "text": say},
-                        {"who": "ai", "text": f"改好了 {len(candidate['items'])} 段。"},
+                        {"who": "me", "text": instruction},
+                        {"who": "ai", "text": f"改好了 {changed_count} 段。"},
                     ])
                     envelope = {
                         "ok": True,
                         "data": {
-                            "state": "done",
+                            "publicSessionId": work_id,
+                            "auto_run": True,
                             "pending_id": pending_id,
                             "candidate": candidate,
-                            "reply": f"改好了 {len(candidate['items'])} 段。",
-                            "daily_spent_cny": state["dailySpentCny"],
-                            "daily_cap_cny": state["dailyCapCny"],
-                            "openUrl": work["openUrl"],
                         },
                         "next": [],
                         "waiting": None,
-                        "cost": {"estimate_cny": est_str, "actual_cny": est_str, "calls": 1},
+                        "cost": {
+                            "estimate_cny": est_str,
+                            "max_cny": est_str,
+                            "actual_cny": est_str,
+                            "daily_used_cny": state["dailySpentCny"],
+                            "daily_cap_cny": state["dailyCapCny"],
+                            "calls": 1,
+                        },
                     }
                     rc = 0
 
@@ -698,31 +869,18 @@ def main(argv: list[str] | None = None) -> int:
 
             return _err("invalid_arguments", f"不支持的 draft 类型: {kind}", None, 2)
 
-        # links add <url> --input -
+        # links add <url> --input - (in real CLI this is a paid task requiring --account)
         if cmd_args[:2] == ["links", "add"] and len(cmd_args) >= 3:
-            url = cmd_args[2]
-            payload = _read_stdin_json(cmd_args)
-            _record_payload_keys(state, payload)
-            bad = _check_allowed_keys(payload, {"url", "work", "title", "note"}, "links add")
-            if bad is not None:
-                return _err("invalid_arguments", bad, None, 2)
-            work_id = str(payload.get("work", "w_demo"))
-            work, err_rc = _check_work(state, work_id)
-            if err_rc is not None:
-                return err_rc
-            assert work is not None
-            ref_entry = {
-                "id": f"r_{state['nextRefNum']}",
-                "kind": "link",
-                "title": payload.get("title"),
-                "note": payload.get("note"),
-                "url": url,
-            }
-            state["nextRefNum"] += 1
-            work.setdefault("refs", []).append(ref_entry)
-            envelope = {"ok": True, "data": {"ref": ref_entry}, "next": [], "waiting": None, "cost": None}
-            write_state(state_path, state)
-            return _emit(envelope, 0)
+            acct = _flag_value(cmd_args, "--account")
+            if not acct:
+                return _err("invalid_arguments", "请先用 --account 指定要操作的账号。", None, 2)
+            return _emit({
+                "ok": True,
+                "data": {"pending_id": f"pend_link_{state['nextAskNum']}"},
+                "next": [],
+                "waiting": {"on": "user", "reason": "ask_each_time", "say": "需要点头确认拆解任务"},
+                "cost": {"estimate_cny": "0.10", "calls": 1},
+            }, 4)
 
         # works add <work> --input - (image thumbnail)
         if cmd_args[:2] == ["works", "add"] and len(cmd_args) >= 3:
@@ -739,32 +897,79 @@ def main(argv: list[str] | None = None) -> int:
             bad_img = _validate_received_image(payload)
             if bad_img is not None:
                 return _err("invalid_arguments", bad_img, None, 2)
-            ref_id = f"r_{state['nextRefNum']}"
+            ref_id = f"cr_{state['nextRefNum']}"
             state["nextRefNum"] += 1
             ref_entry = {
                 "id": ref_id,
                 "kind": "image",
                 "title": payload.get("title"),
                 "note": payload.get("note"),
-                "url": f"https://desk.example/refs/{ref_id}",
+                "url": None,
             }
             work.setdefault("refs", []).append(ref_entry)
-            envelope = {"ok": True, "data": {"ref": ref_entry}, "next": [], "waiting": None, "cost": None}
+            envelope = {
+                "ok": True,
+                "data": {
+                    "publicSessionId": work_id,
+                    "publicResourceId": ref_id,
+                    "version": str(work["version"]),
+                    "mimeType": payload.get("mimeType"),
+                    "title": payload.get("title"),
+                    "note": payload.get("note"),
+                    "unchanged": False,
+                },
+                "next": [],
+                "waiting": None,
+                "cost": None,
+            }
             write_state(state_path, state)
             return _emit(envelope, 0)
 
-        # works new --input -
+        # works new [--account A] --input -
         if cmd_args[:2] == ["works", "new"]:
             payload = _read_stdin_json(cmd_args)
             _record_payload_keys(state, payload)
-            bad = _check_allowed_keys(payload, {"title"}, "works new")
+            bad = _check_allowed_keys(payload, {"title", "requestRef"}, "works new")
+            if "requestRef" in payload and (
+                not isinstance(payload["requestRef"], str)
+                or not re.fullmatch(r"[0-9a-f]{32}", payload["requestRef"])
+            ):
+                bad = "requestRef 格式不对，需要 32 位小写十六进制。"
             if bad is not None:
+                write_state(state_path, state)
                 return _err("invalid_arguments", bad, None, 2)
+            acct_flag = _flag_value(cmd_args, "--account")
+            idem_key = json.dumps(
+                {"account": acct_flag, "input": payload},
+                sort_keys=True,
+                ensure_ascii=False,
+            )
+            idem_map = state.setdefault("newIdempotency", {})
+            existing_id = idem_map.get(idem_key)
+            if existing_id and existing_id in state["works"]:
+                work = state["works"][existing_id]
+                write_state(state_path, state)
+                return _emit({
+                    "ok": True,
+                    "data": {
+                        "publicSessionId": existing_id,
+                        "account_id": work.get("account_id"),
+                        "version": str(work.get("sessionRevision", 0)),
+                        "creativeRevision": str(work["version"]),
+                        "state": "draft",
+                    },
+                    "next": [],
+                    "waiting": None,
+                    "cost": None,
+                }, 0)
+
             work_id = f"w_{state['nextWorkNum']}"
             state["nextWorkNum"] += 1
             work = {
                 "work": work_id,
+                "account_id": acct_flag,
                 "title": str(payload.get("title", "")),
+                "sessionRevision": 0,
                 "version": 1,
                 "foreign": False,
                 "segments": [],
@@ -785,11 +990,20 @@ def main(argv: list[str] | None = None) -> int:
                 "nods": [],
                 "openUrl": f"https://desk.example/works/{work_id}",
                 "estimateCny": "0.02",
+                "handoffStatus": "accepted",
+                "productionStatus": None,
             }
             state["works"][work_id] = work
+            idem_map[idem_key] = work_id
             envelope = {
                 "ok": True,
-                "data": {"work": work_id, "version": 1, "segments": [], "openUrl": work["openUrl"]},
+                "data": {
+                    "publicSessionId": work_id,
+                    "account_id": acct_flag,
+                    "version": "0",
+                    "creativeRevision": "1",
+                    "state": "draft",
+                },
                 "next": [],
                 "waiting": None,
                 "cost": None,
@@ -804,15 +1018,24 @@ def main(argv: list[str] | None = None) -> int:
             if err_rc is not None:
                 return err_rc
             assert work is not None
+            final_ver = next((v["version"] for v in work["versions"] if v.get("isFinal")), work["version"])
+            prod_status = work.get("productionStatus")
+            production = {"status": prod_status} if prod_status else None
             return _emit({
                 "ok": True,
                 "data": {
-                    "work": work_id,
-                    "version": work["version"],
-                    "finalVersion": next((v["version"] for v in work["versions"] if v.get("isFinal")), None),
-                    "state": "delivered",
-                    "openUrl": work["openUrl"],
-                    "segments": work["segments"],
+                    "publicSessionId": work_id,
+                    "version": str(work.get("sessionRevision", 1)),
+                    "revision": 1,
+                    "item": {
+                        "publicHandoffId": f"handoff_{work_id}",
+                        "format": "video",
+                        "status": work.get("handoffStatus", "accepted"),
+                        "revision": 1,
+                        "target": "production",
+                        "creativeDocumentRef": {"revision": final_ver},
+                    },
+                    "production": production,
                 },
                 "next": [],
                 "waiting": None,
@@ -826,8 +1049,7 @@ def _waiting_nod(
     state: dict[str, Any],
     work: dict[str, Any],
     pending_id: str,
-    say: str,
-    targets: list[str],
+    instruction: str,
     est_str: str,
     reason: str,
     waiting_say: str,
@@ -841,8 +1063,7 @@ def _waiting_nod(
         "candidate": None,
         "say": waiting_say,
         "expires_at": expires_at,
-        "prompt": say,
-        "targets": targets,
+        "prompt": instruction,
         "estimateCny": est_str,
     })
     waiting: dict[str, Any] = {

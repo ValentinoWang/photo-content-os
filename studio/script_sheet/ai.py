@@ -560,7 +560,7 @@ def _normalize_desk_items(
     base_texts: Mapping[str, str],
     source_texts: Sequence[str],
 ) -> list[dict[str, Any]] | None:
-    if not raw_items:
+    if not raw_items or not expected_targets:
         return None
     by_id: dict[str, str] = {}
     for entry in raw_items:
@@ -569,7 +569,7 @@ def _normalize_desk_items(
         if not sid or not isinstance(text, str) or sid in by_id:
             return None
         by_id[sid] = text
-    if set(by_id.keys()) != set(expected_targets):
+    if any(sid not in by_id for sid in expected_targets):
         return None
     out: list[dict[str, Any]] = []
     for sid in expected_targets:
@@ -615,19 +615,20 @@ def _apply_desk_result(
             rec["daySpentCny"] = result["dailySpentCny"]
         if result.get("reason") is not None:
             rec["why"] = result["reason"]
+        if result.get("actualCny") is not None:
+            rec["spentCny"] = result.get("actualCny")
 
         if new_state == "done":
             base_texts = {it["id"]: it.get("baseText", "") for it in (rec.get("items") or [])}
             items = _normalize_desk_items(result.get("items") or [], rec["targets"], base_texts, source_texts)
-            if result.get("actualCny") is not None:
-                rec["spentCny"] = result.get("actualCny")
             if items is None:
                 rec["state"] = "failed"
-                rec["why"] = "AI 返回的段和要的不一致，这次作废。"
+                rec["why"] = "AI 把段落合并或拆开了，对不上原来那几段。" + (
+                    "候选留在策划台，打开就能看。" if rec.get("openUrl") else "请到策划台查看候选稿。"
+                )
             else:
                 rec["items"] = items
                 rec["state"] = "done"
-                rec["spentCny"] = result.get("actualCny")
                 rec["reply"] = result.get("reply")
                 rec["why"] = None
         elif new_state in ("ask", "cap", "running"):
@@ -760,9 +761,6 @@ def _refresh_desk_quote(app: Any, project_id: str, work_id: str, base_version: i
             _QUOTE_FAILED_AT[skey] = (work_id, time.time())
             _QUOTE_INFLIGHT.discard(skey)
         return
-    with _GUARD:
-        _QUOTE_FAILED_AT.pop(skey, None)
-        _QUOTE_INFLIGHT.discard(skey)
     try:
         with _locked_asks(app, project_id):
             data = _read_asks(app, project_id)
@@ -776,6 +774,10 @@ def _refresh_desk_quote(app: Any, project_id: str, work_id: str, base_version: i
             _write_asks(app, project_id, data)
     except ScriptSheetError:
         logger.warning("改稿记录不可读，跳过缓存报价 %s", project_id)
+    finally:
+        with _GUARD:
+            _QUOTE_FAILED_AT.pop(skey, None)
+            _QUOTE_INFLIGHT.discard(skey)
 
 
 def _maybe_refresh_desk_quote(app: Any, project_id: str, work_id: str, base_version: int, data: Mapping[str, Any]) -> None:

@@ -1637,4 +1637,63 @@ def test_refresh_copy_timeout_with_no_pending_edits_marks_away(tmp_path, monkeyp
     assert sheet["link"]["why"] == "away", sheet["link"]
 
 
+def test_w1_put_to_desk_same_title_two_projects_get_two_works_and_retry_keeps_one(tmp_path, monkeypatch):
+    from studio.script_sheet import desk_sheet
 
+    media_root = tmp_path / "media"
+    media_root.mkdir()
+    monkeypatch.setenv("LOCAL_MEDIA_ROOT", str(media_root))
+    state_dir = tmp_path / "state"
+    store = ProjectStore(state_dir)
+    proj_a = store.create_project(title="完全相同的项目标题", platform="抖音")
+    proj_b = store.create_project(title="完全相同的项目标题", platform="抖音")
+    for p in (proj_a, proj_b):
+        store.save_blocks(
+            p["id"],
+            "script",
+            [{"id": "b1", "title": "正文", "body": "第一句。\n第二句。", "locked": False}],
+            base_version=p["documents"]["script"]["version"],
+            actor="user",
+            reason="seed",
+        )
+    desk_state_path = tmp_path / "desk_state.json"
+    fake.write_state(desk_state_path, fake.default_state())
+    app = SimpleNamespace(
+        store=store,
+        planning_command=[sys.executable, FAKE_SCRIPT, "--state", str(desk_state_path)],
+    )
+
+    res_a = desk_sheet.put_to_desk(app, proj_a["id"])
+    res_b = desk_sheet.put_to_desk(app, proj_b["id"])
+    assert res_a["workId"] != res_b["workId"]
+
+    # Simulate local copy lost after `works new` succeeded for proj_c: retrying gets the SAME workId
+    proj_c = store.create_project(title="重试防重标题", platform="抖音")
+    res_c1 = desk_sheet.put_to_desk(app, proj_c["id"])
+    _copy_path(store, proj_c["id"]).unlink()
+    res_c2 = desk_sheet.put_to_desk(app, proj_c["id"])
+    assert res_c2["workId"] == res_c1["workId"]
+
+
+def test_w1_put_to_desk_sanitizes_sent_title_without_modifying_local_project_title(tmp_path, monkeypatch):
+    from studio.script_sheet import desk_sheet
+
+    media_root = tmp_path / "media"
+    media_root.mkdir()
+    monkeypatch.setenv("LOCAL_MEDIA_ROOT", str(media_root))
+    state_dir = tmp_path / "state"
+    store = ProjectStore(state_dir)
+    raw_title = "本机原标题\n第二行\x07第三行"
+    proj = store.create_project(title=raw_title, platform="抖音")
+    pid = proj["id"]
+    desk_state_path = tmp_path / "desk_state.json"
+    fake.write_state(desk_state_path, fake.default_state())
+    app = SimpleNamespace(
+        store=store,
+        planning_command=[sys.executable, FAKE_SCRIPT, "--state", str(desk_state_path)],
+    )
+
+    res = desk_sheet.put_to_desk(app, pid)
+    sent_title = fake.read_state(desk_state_path)["works"][res["workId"]]["title"]
+    assert sent_title == "本机原标题 第二行 第三行"
+    assert store.get_project(pid)["title"] == raw_title

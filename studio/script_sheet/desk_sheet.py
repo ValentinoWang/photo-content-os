@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import fcntl
+import hashlib
 import json
 import logging
 import re
@@ -2568,8 +2569,9 @@ def put_to_desk(app: Any, project_id: str, *, actor: str = "user") -> dict[str, 
                 }
             if existing is None:
                 port = dp.port_for(app)
+                request_ref = hashlib.sha256(str(pid).encode("utf-8")).hexdigest()[:32]
                 try:
-                    created = port.create(title, [])
+                    created = port.create(title, [], request_ref=request_ref)
                 except dp.DeskPortError as exc:
                     _raise_desk_error(exc)
                     raise  # unreachable

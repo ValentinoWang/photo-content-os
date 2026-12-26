@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -39,16 +40,16 @@ from studio.script_sheet.constants import (
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# 策划台命令和字段表（按 2026-12-25 定稿《策划台定稿字段.md》及 U10-方案.md §1.1, §1.4, §1.5, §5.8）
+# 策划台命令和字段表（按实测命令行协议对齐）
 # ---------------------------------------------------------------------------
 CLI_CONTRACT: dict[str, Any] = {
-    "source": "策划台定稿字段.md (2026-12-25 06:16) / U10-方案.md §1.1, §1.4, §1.5, §5.8 (06:45)",
+    "source": "mediapilot CLI real wire contract",
     "commands": {
+        "accounts_list": ("accounts", "list"),
         "show": ("works", "show"),
         "patch": ("works", "draft"),
         "quote": ("works", "quote"),
         "revise": ("works", "draft"),
-        "add_link_ref": ("links", "add"),
         "add_image_ref": ("works", "add"),
         "create": ("works", "new"),
         "handoff": ("handoff", "show"),
@@ -62,10 +63,13 @@ CLI_CONTRACT: dict[str, Any] = {
     "revise_kind": "revise",
     "kind_flag": "--kind",
     "version_flag": "--version",
+    "based_on_flag": "--based-on",
+    "account_flag": "--account",
     # 正文一律只走标准输入，绝不进命令行参数或日志
     "input_stdin_flags": ("--input", "-"),
     # 读（works show <work> [--version N]）
     "show_fields": (
+        "creativeRevision",
         "version",
         "copyText",
         "segments",
@@ -78,11 +82,11 @@ CLI_CONTRACT: dict[str, Any] = {
     ),
     "edit_sources": ("planning_desk", "studio", "agent"),
     "nod_statuses": ("pending", "running", "done", "failed"),
-    # 存几段字（works draft <work> --kind patch）
-    "patch_payload_fields": ("version", "edits"),
-    "patch_response_fields": ("version", "segments", "added", "unchanged"),
+    # 存几段字（works draft <work> --kind patch --based-on N）
+    "patch_payload_fields": ("edits",),
+    "patch_response_fields": ("creativeRevision", "version", "segments", "added", "unchanged"),
     "conflict_fields": ("conflicts", "current_segments", "current_version"),
-    # 报价与改稿（works quote / works draft <work> --kind revise）
+    # 报价与改稿（works quote / works draft <work> --kind revise --based-on N）
     "studio_clicked_field": "studioUserClicked",
     "waiting_reason_to_state": {
         "ask_each_time": "ask",
@@ -101,6 +105,9 @@ CLI_CONTRACT: dict[str, Any] = {
 }
 
 DEFAULT_TIMEOUT_SECONDS = 20.0
+_CANDIDATE_READBACK_FAILED_REPLY = "AI 改好了，正文暂时没读回来。候选留在策划台，打开就能看。"
+_CREATE_TITLE_MAX_LEN = 200
+_CREATE_TITLE_FALLBACK = "未命名稿子"
 VALID_ASK_STATES = frozenset({"running", "ask", "cap", "done", "failed"})
 VALID_EDIT_SOURCES = frozenset(CLI_CONTRACT["edit_sources"])
 VALID_NOD_STATUSES = frozenset(CLI_CONTRACT["nod_statuses"])
@@ -462,15 +469,72 @@ def _parse_json_strict(text: str) -> Any:
 
 
 def _validate_version(value: Any, *, field: str = "version") -> int:
-    if type(value) is not int or value < 0:
+    if type(value) is int:
+        if value >= 0:
+            return value
         raise DeskUnreadable(f"策划台返回的 {field} 不合法", code="invalid_version")
-    return value
+    if type(value) is str and value and value.isascii() and value.isdigit():
+        if len(value) == 1 or value[0] != "0":
+            try:
+                return int(value)
+            except ValueError:
+                pass
+    raise DeskUnreadable(f"策划台返回的 {field} 不合法", code="invalid_version")
 
 
 def _validate_optional_version(value: Any, *, field: str = "finalVersion") -> int | None:
     if value is None:
         return None
     return _validate_version(value, field=field)
+
+
+def _body_version(data: Mapping[str, Any], *, field: str = "version") -> int:
+    """Read document body revision from ``creativeRevision`` first, falling back to ``version``."""
+    raw = data.get("creativeRevision")
+    if raw is None:
+        raw = data.get("version")
+    return _validate_version(raw, field=field)
+
+
+def _extract_candidate_revision(candidate: Any) -> int | None:
+    if not isinstance(candidate, Mapping):
+        return None
+    raw = candidate.get("candidateRevision")
+    if raw is None:
+        return None
+    return _validate_version(raw, field="candidate.candidateRevision")
+
+
+def _sanitize_create_title(title: Any) -> str:
+    raw = "" if title is None else str(title)
+    cleaned = "".join(
+        " " if (ch in ("\r", "\n") or unicodedata.category(ch) in {"Cc", "Zl", "Zp"}) else ch
+        for ch in raw
+    ).strip()
+    return cleaned[:_CREATE_TITLE_MAX_LEN].rstrip() or _CREATE_TITLE_FALLBACK
+
+
+def _build_revise_instruction(
+    segments: Sequence[Mapping[str, str]],
+    targets: Sequence[str],
+    say: str,
+) -> str:
+    if not targets:
+        return str(say)
+    seg_by_id = {seg["id"]: (idx, seg["text"]) for idx, seg in enumerate(segments, start=1)}
+    target_lines: list[str] = []
+    for tid in targets:
+        entry = seg_by_id.get(tid)
+        if entry is None:
+            raise DeskRefused("要改的段落不在这版稿子里，请先重新读取后再改。", code="target_not_found")
+        pos, text = entry
+        preview = " ".join(text.split())[:30]
+        target_lines.append(f"第{pos}段（开头：「{preview}」）")
+    return (
+        f"只改以下段落：{'、'.join(target_lines)}。"
+        f"其余段落一字不动，保持总段数不变（共{len(segments)}段）。\n"
+        f"修改要求：{say}"
+    )
 
 
 def _validate_nonempty_str(value: Any, *, field: str) -> str:
@@ -590,15 +654,50 @@ def _validate_versions(raw: Any) -> tuple[list[dict[str, Any]], int | None]:
     return result, final_version
 
 
-def _validate_ref(raw: Any) -> dict[str, str | None]:
+def _validate_ref(raw: Any, *, default_kind: str | None = None) -> dict[str, str | None]:
     if not isinstance(raw, dict):
         raise DeskUnreadable("策划台返回的参考不合法", code="invalid_ref")
+    raw_id = raw.get("id") or raw.get("publicResourceId") or raw.get("publicSourceId")
+    kind = _validate_optional_str(raw.get("kind"), field="ref.kind")
+    if kind is None:
+        kind = default_kind
     return {
-        "id": _validate_nonempty_str(raw.get("id"), field="ref.id"),
-        "kind": _validate_optional_str(raw.get("kind"), field="ref.kind"),
+        "id": _validate_nonempty_str(raw_id, field="ref.id"),
+        "kind": kind,
         "title": _validate_optional_str(raw.get("title"), field="ref.title"),
         "note": _validate_optional_str(raw.get("note"), field="ref.note"),
         "url": _validate_optional_str(raw.get("url"), field="ref.url"),
+    }
+
+
+def _parse_show_ref_tolerant(raw: Any) -> dict[str, str | None] | None:
+    if not isinstance(raw, dict):
+        return None
+    ref_id: str | None = None
+    for key in ("id", "publicResourceId", "publicSourceId"):
+        cand = raw.get(key)
+        if isinstance(cand, str) and cand.strip():
+            ref_id = cand
+            break
+    if ref_id is None:
+        return None
+    kind = raw.get("kind") if isinstance(raw.get("kind"), str) else (
+        raw.get("category") if isinstance(raw.get("category"), str) else None
+    )
+    title: str | None = None
+    for key in ("title", "displayName", "fileName"):
+        cand = raw.get(key)
+        if isinstance(cand, str):
+            title = cand
+            break
+    note = raw.get("note") if isinstance(raw.get("note"), str) else None
+    url = raw.get("url") if isinstance(raw.get("url"), str) else None
+    return {
+        "id": ref_id,
+        "kind": kind,
+        "title": title,
+        "note": note,
+        "url": url,
     }
 
 
@@ -613,7 +712,16 @@ def _validate_refs(raw: Any) -> tuple[list[dict[str, str | None]] | None, str | 
         raise DeskUnreadable("策划台返回的参考读不到且缺少说明", code="invalid_refs")
     if not isinstance(raw, list):
         raise DeskUnreadable("策划台返回的参考列表不合法", code="invalid_refs")
-    return [_validate_ref(item) for item in raw], None
+    out: list[dict[str, str | None]] = []
+    for item in raw:
+        parsed = _parse_show_ref_tolerant(item)
+        if parsed is not None:
+            out.append(parsed)
+        else:
+            logger.warning("忽略策划台返回的未识别参考条目")
+    if raw and not out:
+        return None, "参考暂时读不到"
+    return out, None
 
 
 def _validate_conversation_turns(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1005,7 +1113,7 @@ class DeskPort:
         final_version = _validate_optional_version(data.get("finalVersion")) if "finalVersion" in data else derived_final
         refs, refs_error = _validate_refs(data.get("refs"))
         return {
-            "version": _validate_version(data.get("version")),
+            "version": _body_version(data),
             "copyText": copy_text,
             "segments": segments,
             "versions": versions,
@@ -1024,16 +1132,23 @@ class DeskPort:
         base: int,
         edits: Sequence[Mapping[str, Any]],
     ) -> dict[str, Any]:
-        args = [*_CMDS["patch"], str(work), CLI_CONTRACT["kind_flag"], CLI_CONTRACT["patch_kind"]]
+        args = [
+            *_CMDS["patch"],
+            str(work),
+            CLI_CONTRACT["kind_flag"],
+            CLI_CONTRACT["patch_kind"],
+            CLI_CONTRACT["based_on_flag"],
+            str(base),
+        ]
         edits_list = [dict(e) for e in edits]
-        payload: dict[str, Any] = {"version": base, "edits": edits_list}
+        payload: dict[str, Any] = {"edits": edits_list}
         envelope, returncode = self._run(args, payload=payload)
         data = self._require_data(envelope, returncode)
         raw_unchanged = data.get("unchanged", False)
         if type(raw_unchanged) is not bool:
             raise DeskUnreadable("策划台返回的 unchanged 不是布尔值", code="invalid_unchanged")
         return {
-            "version": _validate_version(data.get("version")),
+            "version": _body_version(data),
             "segments": _validate_segments(data.get("segments")),
             "added": _validate_added(data.get("added"), edit_count=len(edits_list)),
             "unchanged": raw_unchanged,
@@ -1046,32 +1161,66 @@ class DeskPort:
         targets: Sequence[str] = (),
         base: int | None = None,
     ) -> dict[str, Any]:
+        del targets
         args = [*_CMDS["quote"], str(work)]
-        payload: dict[str, Any] = {"say": str(say), "targets": [str(t) for t in targets]}
-        if base is not None:
-            payload["version"] = base
+        # Read-only works quote has no --based-on. Check the quoted revision on receipt.
+        payload: dict[str, Any] = {"kind": "revise", "instruction": str(say)}
         envelope, returncode = self._run(args, payload=payload)
         data = self._require_data(envelope, returncode)
+        if base is not None:
+            version = _validate_version(data.get("version"), field="version")
+            if version != base:
+                raise DeskChanged("内容已有改动，请先读取最新版", current_version=version)
         cost = envelope.get("cost") if isinstance(envelope.get("cost"), dict) else {}
         calls_raw = cost.get("calls") if "calls" in cost else data.get("calls")
         if calls_raw is not None and (type(calls_raw) is not int or calls_raw < 0):
             raise DeskUnreadable("策划台返回的 calls 不合法", code="invalid_calls")
-        est_raw = cost.get("estimate_cny") if cost.get("estimate_cny") is not None else data.get("estimateCny")
+        est_raw = data.get("estimate_cny")
+        if est_raw is None:
+            est_raw = cost.get("estimate_cny")
+        if est_raw is None:
+            est_raw = data.get("estimateCny")
         if est_raw is None:
             est_raw = data.get("max_cny")
+        daily_cap_raw = data.get("daily_cost_cap_cny")
+        if daily_cap_raw is None:
+            daily_cap_raw = data.get("daily_cap_cny") if "daily_cap_cny" in data else data.get("dayCapCny")
+        daily_spent_raw = data.get("daily_spent_cny") if "daily_spent_cny" in data else data.get("daySpentCny")
+        auto_mode_raw = data.get("auto_cost_mode") if "auto_cost_mode" in data else data.get("autoCostMode")
         return {
             "estimateCny": _validate_money(est_raw, field="estimateCny"),
             "calls": calls_raw,
-            "dailyCapCny": _validate_money(
-                data.get("daily_cap_cny") if "daily_cap_cny" in data else data.get("dayCapCny"),
-                field="dailyCapCny",
-            ),
-            "dailySpentCny": _validate_money(
-                data.get("daily_spent_cny") if "daily_spent_cny" in data else data.get("daySpentCny"),
-                field="dailySpentCny",
-            ),
-            "autoCostMode": _validate_optional_str(data.get("autoCostMode"), field="autoCostMode"),
+            "dailyCapCny": _validate_money(daily_cap_raw, field="dailyCapCny"),
+            "dailySpentCny": _validate_money(daily_spent_raw, field="dailySpentCny"),
+            "autoCostMode": _validate_optional_str(auto_mode_raw, field="autoCostMode"),
         }
+
+    def _finish_revise(self, work: str, normalized: dict[str, Any]) -> dict[str, Any]:
+        result = self._hydrate_candidate_items(work, normalized)
+        if result["reply"] == _CANDIDATE_READBACK_FAILED_REPLY and not (result["openUrl"] or "").strip():
+            result["reply"] = "AI 改好了，正文暂时没读回来。请到策划台查看候选稿。"
+        return result
+
+    def _hydrate_candidate_items(self, work: str, normalized: dict[str, Any]) -> dict[str, Any]:
+        if normalized["state"] != "done" or normalized["items"]:
+            return normalized
+        # Only retry the read. The write may already have been billed.
+        try:
+            revision = _extract_candidate_revision(normalized["candidate"])
+        except DeskUnreadable:
+            revision = None
+        if revision is not None and revision > 0:
+            for _ in range(3):
+                try:
+                    shown = self.show(work, version=revision)
+                except DeskPortError:
+                    continue
+                if shown["version"] == revision and shown["segments"]:
+                    normalized["items"] = shown["segments"]
+                    return normalized
+        logger.warning("策划台候选正文读不到，保留本次花费，候选版本 %s", revision)
+        normalized.update(state="failed", items=[], reply=_CANDIDATE_READBACK_FAILED_REPLY)
+        return normalized
 
     def _normalize_revise(self, envelope: dict[str, Any], returncode: int) -> dict[str, Any]:
         raw_data = envelope.get("data")
@@ -1080,48 +1229,99 @@ class DeskPort:
         cost = envelope.get("cost") if isinstance(envelope.get("cost"), dict) else {}
         reason_map: dict[str, str] = CLI_CONTRACT["waiting_reason_to_state"]
 
-        reason = _validate_optional_str(waiting.get("reason") or data.get("reason"), field="reason")
-        if returncode == 4 or waiting.get("on") == "user":
-            if reason is not None:
-                if reason not in reason_map:
-                    raise DeskUnreadable(f"策划台返回的等待原因不认识: {reason}", code="invalid_waiting_reason")
-                if reason == "not_clicked":
-                    logger.warning("planning desk returned waiting.reason=not_clicked; Studio web click flag was missing")
-                state = reason_map[reason]
-            else:
-                state = data.get("state") if data.get("state") in {"ask", "cap"} else "ask"
-        else:
-            state = data.get("state")
-            if state is None:
-                state = "running" if waiting.get("on") == "job" else "done"
-            if not isinstance(state, str) or state not in VALID_ASK_STATES:
-                raise DeskUnreadable("策划台返回的改稿状态不合法", code="invalid_state", exit_code=returncode)
+        actual_cny_raw = cost.get("actual_cny") if cost.get("actual_cny") is not None else data.get("actual_cny")
+        estimate_cny_raw = cost.get("estimate_cny") if cost.get("estimate_cny") is not None else data.get("estimateCny")
+        daily_spent_raw = (
+            cost.get("daily_used_cny")
+            if cost.get("daily_used_cny") is not None
+            else (
+                cost.get("daily_spent_cny")
+                if cost.get("daily_spent_cny") is not None
+                else (
+                    waiting.get("daily_spent_cny")
+                    if waiting.get("daily_spent_cny") is not None
+                    else data.get("daily_spent_cny")
+                )
+            )
+        )
+        daily_cap_raw = (
+            cost.get("daily_cap_cny")
+            if cost.get("daily_cap_cny") is not None
+            else (
+                waiting.get("daily_cap_cny")
+                if waiting.get("daily_cap_cny") is not None
+                else data.get("daily_cap_cny")
+            )
+        )
 
+        def _safe_money(raw: Any, *, field: str) -> str | None:
+            try:
+                return _validate_money(raw, field=field)
+            except DeskUnreadable:
+                return None
+
+        def _safe_opt_str(raw: Any) -> str | None:
+            return raw if isinstance(raw, str) else None
+
+        actual_cny = _safe_money(actual_cny_raw, field="actual_cny")
+        charged = actual_cny is not None
         candidate = data.get("candidate")
-        items = _extract_candidate_items(candidate, data.get("items"))
-        reply = waiting.get("say") if waiting.get("say") is not None else data.get("reply")
-        open_url = waiting.get("url") if waiting.get("url") is not None else data.get("openUrl")
-        pending_id = waiting.get("pending_id") if waiting.get("pending_id") is not None else data.get("pending_id")
-        expires_at = waiting.get("expires_at") if waiting.get("expires_at") is not None else data.get("expires_at")
-        actual_cny = cost.get("actual_cny") if cost.get("actual_cny") is not None else data.get("actual_cny")
-        estimate_cny = cost.get("estimate_cny") if cost.get("estimate_cny") is not None else data.get("estimateCny")
-        daily_spent = waiting.get("daily_spent_cny") if waiting.get("daily_spent_cny") is not None else data.get("daily_spent_cny")
-        daily_cap = waiting.get("daily_cap_cny") if waiting.get("daily_cap_cny") is not None else data.get("daily_cap_cny")
+        reply_raw = waiting.get("say") if waiting.get("say") is not None else data.get("reply")
+        open_url_raw = waiting.get("url") if waiting.get("url") is not None else data.get("openUrl")
+        pending_id_raw = waiting.get("pending_id") if waiting.get("pending_id") is not None else data.get("pending_id")
+        expires_at_raw = waiting.get("expires_at") if waiting.get("expires_at") is not None else data.get("expires_at")
 
-        return {
-            "state": state,
-            "reason": reason,
-            "pendingId": _validate_optional_str(pending_id, field="pending_id"),
-            "expiresAt": _validate_optional_str(expires_at, field="expires_at"),
-            "candidate": candidate,
-            "items": items,
-            "reply": _validate_optional_str(reply, field="reply"),
-            "actualCny": _validate_money(actual_cny, field="actual_cny"),
-            "estimateCny": _validate_money(estimate_cny, field="estimate_cny"),
-            "dailySpentCny": _validate_money(daily_spent, field="daily_spent_cny"),
-            "dailyCapCny": _validate_money(daily_cap, field="daily_cap_cny"),
-            "openUrl": _validate_optional_str(open_url, field="openUrl"),
-        }
+        try:
+            reason = _validate_optional_str(waiting.get("reason") or data.get("reason"), field="reason")
+            if returncode == 4 or waiting.get("on") == "user":
+                if reason is not None:
+                    if reason not in reason_map:
+                        raise DeskUnreadable(f"策划台返回的等待原因不认识: {reason}", code="invalid_waiting_reason")
+                    if reason == "not_clicked":
+                        logger.warning("planning desk returned waiting.reason=not_clicked; Studio web click flag was missing")
+                    state = reason_map[reason]
+                else:
+                    state = data.get("state") if data.get("state") in {"ask", "cap"} else "ask"
+            else:
+                state = data.get("state")
+                if state is None:
+                    state = "running" if waiting.get("on") == "job" else "done"
+                if not isinstance(state, str) or state not in VALID_ASK_STATES:
+                    raise DeskUnreadable("策划台返回的改稿状态不合法", code="invalid_state", exit_code=returncode)
+
+            items = _extract_candidate_items(candidate, data.get("items"))
+            return {
+                "state": state,
+                "reason": reason,
+                "pendingId": _validate_optional_str(pending_id_raw, field="pending_id"),
+                "expiresAt": _validate_optional_str(expires_at_raw, field="expires_at"),
+                "candidate": candidate,
+                "items": items,
+                "reply": _validate_optional_str(reply_raw, field="reply"),
+                "actualCny": _validate_money(actual_cny_raw, field="actual_cny"),
+                "estimateCny": _validate_money(estimate_cny_raw, field="estimate_cny"),
+                "dailySpentCny": _validate_money(daily_spent_raw, field="daily_spent_cny"),
+                "dailyCapCny": _validate_money(daily_cap_raw, field="daily_cap_cny"),
+                "openUrl": _validate_optional_str(open_url_raw, field="openUrl"),
+            }
+        except DeskUnreadable as exc:
+            if not charged:
+                raise
+            logger.warning("改稿已扣费但返回体字段不可读，保留花费并转为失败: %s", exc)
+            return {
+                "state": "failed",
+                "reason": None,
+                "pendingId": _safe_opt_str(pending_id_raw),
+                "expiresAt": _safe_opt_str(expires_at_raw),
+                "candidate": candidate,
+                "items": [],
+                "reply": _CANDIDATE_READBACK_FAILED_REPLY,
+                "actualCny": actual_cny,
+                "estimateCny": _safe_money(estimate_cny_raw, field="estimate_cny"),
+                "dailySpentCny": _safe_money(daily_spent_raw, field="daily_spent_cny"),
+                "dailyCapCny": _safe_money(daily_cap_raw, field="daily_cap_cny"),
+                "openUrl": _safe_opt_str(open_url_raw),
+            }
 
     def revise(
         self,
@@ -1131,16 +1331,28 @@ class DeskPort:
         targets: Sequence[str],
         by_hand: bool = False,
     ) -> dict[str, Any]:
-        args = [*_CMDS["revise"], str(work), CLI_CONTRACT["kind_flag"], CLI_CONTRACT["revise_kind"]]
-        payload: dict[str, Any] = {
-            "version": base,
-            "say": str(say),
-            "targets": [str(t) for t in targets],
-        }
+        target_ids = [str(t) for t in targets]
+        shown = self.show(work, version=base)
+        if shown["version"] != base:
+            raise DeskRefused("正文版本变了，请重新读取后再改。", code="version_changed")
+        instruction = _build_revise_instruction(shown["segments"], target_ids, str(say))
+        args = [
+            *_CMDS["revise"],
+            str(work),
+            CLI_CONTRACT["kind_flag"],
+            CLI_CONTRACT["revise_kind"],
+            CLI_CONTRACT["based_on_flag"],
+            str(base),
+        ]
+        payload: dict[str, Any] = {"instruction": instruction}
         if by_hand:
             payload[CLI_CONTRACT["studio_clicked_field"]] = True
         envelope, returncode = self._run(args, payload=payload, allow_waiting_exit=True)
-        return self._normalize_revise(envelope, returncode)
+        normalized = self._normalize_revise(envelope, returncode)
+        cur_url = normalized.get("openUrl")
+        if (not isinstance(cur_url, str) or not cur_url.strip()) and shown.get("openUrl"):
+            normalized["openUrl"] = shown["openUrl"]
+        return self._finish_revise(work, normalized)
 
     def ask_state(self, work: str, pending_id: str) -> dict[str, Any]:
         shown = self.show(work)
@@ -1150,53 +1362,100 @@ class DeskPort:
         status_map = {"pending": "ask", "running": "running", "done": "done", "failed": "failed"}
         state = status_map[nod["status"]]
         candidate = nod.get("candidate")
-        items = _extract_candidate_items(candidate, None)
-        actual_cny = candidate.get("actual_cny") if isinstance(candidate, dict) else None
-        return {
+        actual_cny_raw = candidate.get("actual_cny") if isinstance(candidate, dict) else None
+        actual_cny = _validate_money(actual_cny_raw, field="actual_cny")
+        reply = nod.get("say")
+        try:
+            items = _extract_candidate_items(candidate, None)
+        except DeskUnreadable as exc:
+            if state != "done" and actual_cny is None:
+                raise
+            logger.warning("点头改稿候选内容不可读，保留花费并转为失败 work=%s err=%s", work, exc)
+            state = "failed"
+            items = []
+            reply = _CANDIDATE_READBACK_FAILED_REPLY
+        normalized = {
             "state": state,
             "reason": None,
             "pendingId": nod["pending_id"],
             "expiresAt": nod.get("expires_at"),
             "candidate": candidate,
             "items": items,
-            "reply": nod.get("say"),
-            "actualCny": _validate_money(actual_cny, field="actual_cny"),
+            "reply": reply,
+            "actualCny": actual_cny,
             "estimateCny": None,
             "dailySpentCny": None,
             "dailyCapCny": None,
             "openUrl": shown.get("openUrl"),
         }
+        return self._finish_revise(work, normalized)
 
     def add_ref(self, work: str, item: Mapping[str, Any]) -> dict[str, str | None]:
         kind = item.get("kind")
         is_image = kind == "image" or any(k in item for k in ("path", "imagePath", "dataBytes", "dataBase64"))
-        if is_image:
-            payload = _prepare_image_thumbnail(item)
-            args = [*_CMDS["add_image_ref"], str(work)]
-        else:
-            url = item.get("url")
-            if not isinstance(url, str) or not url.strip():
-                raise ValueError("链接参考必须提供 url")
-            payload = {"url": url.strip(), "work": str(work)}
-            title = item.get("title")
-            if title is not None and title != "":
-                payload["title"] = title
-            note = item.get("note")
-            if note is not None and note != "":
-                payload["note"] = note
-            args = [*_CMDS["add_link_ref"], url.strip()]
-
+        if not is_image:
+            raise DeskUnsupported("策划台暂时不能从这里加链接参考，请在策划台里加。", code="unsupported_link_ref")
+        payload = _prepare_image_thumbnail(item)
+        args = [*_CMDS["add_image_ref"], str(work)]
         envelope, returncode = self._run(args, payload=payload)
         data = self._require_data(envelope, returncode)
         raw_ref = data.get("ref") if isinstance(data.get("ref"), dict) else data
-        return _validate_ref(raw_ref)
+        return _validate_ref(raw_ref, default_kind="image")
 
-    def create(self, title: str, segments: Sequence[Any]) -> dict[str, Any]:
-        create_payload: dict[str, Any] = {"title": str(title)}
-        envelope, returncode = self._run([*_CMDS["create"]], payload=create_payload)
+    def _resolve_single_account(self) -> str:
+        envelope, returncode = self._run([*_CMDS["accounts_list"]])
         data = self._require_data(envelope, returncode)
-        work_id = _validate_nonempty_str(data.get("work") or data.get("workId") or data.get("id"), field="work")
-        version = _validate_version(data.get("version"))
+        raw_items = data.get("items")
+        if not isinstance(raw_items, list):
+            raise DeskUnreadable("策划台返回的账号列表不合法", code="invalid_accounts")
+        account_ids: list[str] = []
+        for entry in raw_items:
+            if not isinstance(entry, dict):
+                raise DeskUnreadable("策划台返回的账号条目不合法", code="invalid_accounts")
+            acct_id = _validate_nonempty_str(entry.get("publicAccountId"), field="accounts[].publicAccountId")
+            if acct_id not in account_ids:
+                account_ids.append(acct_id)
+        has_more = bool(
+            (isinstance(data.get("next_cursor"), str) and data["next_cursor"].strip())
+            or (isinstance(data.get("nextCursor"), str) and data["nextCursor"].strip())
+            or data.get("hasMore") is True
+            or data.get("has_more") is True
+        )
+        if not account_ids and not has_more:
+            raise DeskRefused("策划台里还没有账号，先去策划台加一个。", code="no_account")
+        if len(account_ids) > 1 or has_more:
+            if has_more:
+                count_text = f"超过 {len(account_ids)} 个" if account_ids else "多个"
+                raise DeskRefused(
+                    f"策划台里有{count_text}账号，分不清放到哪个。先在策划台建好这篇，再到这里写。",
+                    code="multiple_accounts",
+                )
+            raise DeskRefused(
+                f"策划台里有 {len(account_ids)} 个账号，分不清放到哪个。先在策划台建好这篇，再到这里写。",
+                code="multiple_accounts",
+            )
+        return account_ids[0]
+
+    def create(
+        self,
+        title: str,
+        segments: Sequence[Any],
+        request_ref: str | None = None,
+    ) -> dict[str, Any]:
+        account_id = self._resolve_single_account()
+        create_payload: dict[str, Any] = {"title": _sanitize_create_title(title)}
+        if request_ref is not None and str(request_ref).strip():
+            create_payload["requestRef"] = str(request_ref).strip()
+        envelope, returncode = self._run(
+            [*_CMDS["create"], CLI_CONTRACT["account_flag"], account_id],
+            payload=create_payload,
+        )
+        data = self._require_data(envelope, returncode)
+        work_id = _validate_nonempty_str(
+            data.get("publicSessionId") or data.get("work") or data.get("workId") or data.get("id"),
+            field="work",
+        )
+        version = _body_version(data)
         open_url = _validate_optional_str(data.get("openUrl"), field="openUrl")
 
         if not segments:
@@ -1206,15 +1465,24 @@ class DeskPort:
         for seg in segments:
             text = seg.get("text", "") if isinstance(seg, Mapping) else str(seg)
             edits.append({"after": "", "text": str(text)})
-        patch_payload: dict[str, Any] = {"version": version, "edits": edits}
+        patch_payload: dict[str, Any] = {"edits": edits}
         patch_env, patch_rc = self._run(
-            [*_CMDS["patch"], work_id, CLI_CONTRACT["kind_flag"], CLI_CONTRACT["patch_kind"]],
+            [
+                *_CMDS["patch"],
+                work_id,
+                CLI_CONTRACT["kind_flag"],
+                CLI_CONTRACT["patch_kind"],
+                CLI_CONTRACT["account_flag"],
+                account_id,
+                CLI_CONTRACT["based_on_flag"],
+                str(version),
+            ],
             payload=patch_payload,
         )
         patch_data = self._require_data(patch_env, patch_rc)
         return {
             "work": work_id,
-            "version": _validate_version(patch_data.get("version")),
+            "version": _body_version(patch_data),
             "segments": _validate_segments(patch_data.get("segments")),
             "openUrl": open_url,
         }
@@ -1223,12 +1491,31 @@ class DeskPort:
         args = [*_CMDS["handoff"], str(work)]
         envelope, returncode = self._run(args)
         data = self._require_data(envelope, returncode)
-        work_id = data.get("work") or data.get("workId") or work
+        work_id = data.get("publicSessionId") or data.get("work") or data.get("workId") or work
+        production = data.get("production") if isinstance(data.get("production"), Mapping) else {}
+        item = data.get("item") if isinstance(data.get("item"), Mapping) else {}
+        creative_ref = (
+            item.get("creativeDocumentRef")
+            if isinstance(item.get("creativeDocumentRef"), Mapping)
+            else {}
+        )
+        state_raw = production.get("status")
+        if state_raw is None:
+            state_raw = item.get("status")
+        if state_raw is None:
+            state_raw = data.get("state") if data.get("state") is not None else data.get("status")
+        doc_rev = creative_ref.get("revision")
+        version = _validate_version(doc_rev) if doc_rev is not None else _body_version(data)
+        final_version = (
+            _validate_optional_version(doc_rev)
+            if doc_rev is not None
+            else _validate_optional_version(data.get("finalVersion"))
+        )
         result: dict[str, Any] = {
             "work": _validate_nonempty_str(work_id, field="work"),
-            "version": _validate_version(data.get("version")),
-            "finalVersion": _validate_optional_version(data.get("finalVersion")),
-            "state": _validate_optional_str(data.get("state") or data.get("status"), field="state"),
+            "version": version,
+            "finalVersion": final_version,
+            "state": _validate_optional_str(state_raw, field="state"),
             "openUrl": _validate_optional_str(data.get("openUrl"), field="openUrl"),
         }
         if "segments" in data and data["segments"] is not None:

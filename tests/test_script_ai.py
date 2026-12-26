@@ -1661,3 +1661,93 @@ def test_board_and_plan_proposals_fields_partial_use_states_and_upstream(tmp_pat
     assert all(r["proposal"] is None for r in d_plan["plan"]["rows"])
     assert d_plan["plan"]["facts"]["subtitle"]["proposal"] is None
     assert d_plan["plan"]["facts"]["cover"]["proposal"] is None
+
+
+def test_w1_desk_revise_picks_target_from_full_candidate_and_records_cost_on_void_or_failed(tmp_path, monkeypatch):
+    from studio.script_sheet import ai as script_ai
+
+    # 1) Full candidate (all 3 segments) -> picks only targeted segment, ignores others
+    store, state_dir, pid, work_id, desk_state_path, cmd = _setup_delivered_desk(
+        tmp_path / "pick", monkeypatch, ask_policy="auto"
+    )
+    with _live_app(state_dir, planning_cmd=cmd) as (_, app, port, web):
+        service.read_sheet(app, pid, "script")
+        st, body = _http_json(
+            port,
+            "POST",
+            "/api/desk/run/script.ask",
+            {
+                "projectId": pid,
+                "askId": "w1_pick_1",
+                "page": "script",
+                "say": "更精炼",
+                "targets": ["p_222222222222"],
+                "baseVersion": 1,
+            },
+            web,
+        )
+        assert st == 200, body
+        sheet = _wait_ai_state(app, pid, "done")
+        assert sheet["ai"]["spentCny"] == "0.02"
+        by_id = {seg["id"]: seg for seg in sheet["script"]["segments"]}
+        assert by_id["p_222222222222"]["proposal"] is not None
+        assert "更精炼" in by_id["p_222222222222"]["proposal"]["text"]
+        assert by_id["p_111111111111"]["proposal"] is None
+        assert by_id["p_333333333333"]["proposal"] is None
+
+    # 2) Candidate missing target segment -> voided with exact message + spentCny recorded
+    store2, state_dir2, pid2, _, desk_state_path2, cmd2 = _setup_delivered_desk(
+        tmp_path / "merged", monkeypatch, ask_policy="auto"
+    )
+    st2_data = fake.read_state(desk_state_path2)
+    st2_data["reviseDropTarget"] = True
+    fake.write_state(desk_state_path2, st2_data)
+    with _live_app(state_dir2, planning_cmd=cmd2) as (_, app2, port2, web2):
+        service.read_sheet(app2, pid2, "script")
+        st, body = _http_json(
+            port2,
+            "POST",
+            "/api/desk/run/script.ask",
+            {
+                "projectId": pid2,
+                "askId": "w1_merge_1",
+                "page": "script",
+                "say": "压缩一下",
+                "targets": ["p_222222222222"],
+                "baseVersion": 1,
+            },
+            web2,
+        )
+        assert st == 200, body
+        sheet2 = _wait_ai_state(app2, pid2, "failed")
+        assert sheet2["ai"]["why"] == "AI 把段落合并或拆开了，对不上原来那几段。候选留在策划台，打开就能看。"
+        assert sheet2["ai"]["spentCny"] == "0.02"
+
+    # 3) Candidate readback fails 3 times -> state=failed, exact message, spentCny recorded, paid revise sent once
+    store3, state_dir3, pid3, _, desk_state_path3, cmd3 = _setup_delivered_desk(
+        tmp_path / "readfail", monkeypatch, ask_policy="auto"
+    )
+    st3_data = fake.read_state(desk_state_path3)
+    st3_data["candidateShowFailRemaining"] = 3
+    fake.write_state(desk_state_path3, st3_data)
+    with _live_app(state_dir3, planning_cmd=cmd3) as (_, app3, port3, web3):
+        service.read_sheet(app3, pid3, "script")
+        st, body = _http_json(
+            port3,
+            "POST",
+            "/api/desk/run/script.ask",
+            {
+                "projectId": pid3,
+                "askId": "w1_readfail_1",
+                "page": "script",
+                "say": "润色一下",
+                "targets": ["p_222222222222"],
+                "baseVersion": 1,
+            },
+            web3,
+        )
+        assert st == 200, body
+        sheet3 = _wait_ai_state(app3, pid3, "failed")
+        assert sheet3["ai"]["why"] == "AI 改好了，正文暂时没读回来。候选留在策划台，打开就能看。"
+        assert sheet3["ai"]["spentCny"] == "0.02"
+        assert _revise_call_count(desk_state_path3) == 1
