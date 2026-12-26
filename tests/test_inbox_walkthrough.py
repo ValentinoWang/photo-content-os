@@ -1658,3 +1658,126 @@ def test_inbox_walkthrough_f40_r2_breaks_and_edge_cases(tmp_path, monkeypatch):
 
     assert _snapshot_originals(files) == orig_shas
     _assert_no_module_stubs()
+
+
+def test_apply_all_resume_waits_for_background_batch_lock(tmp_path, monkeypatch):
+    """When background replica watcher briefly holds a batch lock, user apply_all(resume=True) waits instead of 409."""
+    import fcntl
+    import threading
+    from intake import archive_replica
+
+    media_root = tmp_path / "media"
+    raw_dir = media_root / "inbox-raw"
+    state_dir = tmp_path / "state"
+    music_root = tmp_path / "music"
+    bin_dir = tmp_path / "fake-bin"
+    responses_path = tmp_path / "codex-responses.json"
+    trash = _TempTrashBackend(tmp_path / "trash")
+    for d in (media_root, raw_dir, state_dir, music_root):
+        d.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setenv("LOCAL_MEDIA_ROOT", str(media_root))
+    monkeypatch.setenv("MUSIC_LIBRARY_ROOT", str(music_root))
+    _install_fake_codex(bin_dir, responses_path, monkeypatch)
+
+    road_photo = _make_jpeg(raw_dir / "IMG_9000.JPG", (140, 120, 80), "2026:07:09 08:00:00", seed=1)
+    photo = _make_jpeg(raw_dir / "IMG_9001.JPG", (90, 140, 180), "2026:07:10 09:00:00", seed=2)
+    write_json_atomic(responses_path, {})
+
+    with _live_server(state_dir, trash) as (_srv, app, port, headers):
+        archive_replica.stop_watcher(app)
+        folder_ref = pick_folder(app, str(raw_dir))["folderRef"]
+        scan_res = _run_scan(port, headers, folder_ref)
+        scan_id = scan_res["scanId"]
+        scan_doc = inbox_desk.load_scan(scan_id)
+        by_name = {
+            Path(str(row.get("absolute_path") or row.get("path"))).name: inbox_desk._item_asset_id(row)
+            for row in scan_doc["items"]
+            if row.get("media_type") != "metadata"
+        }
+        s_seed, b_seed = _post_op(port, headers, "footage.draft", {
+            "scanId": scan_id,
+            "manual": [
+                {"assetId": by_name[road_photo.name], "place": "山路", "picture": "山道", "confirmed": True},
+                {"assetId": by_name[photo.name], "place": "湖边", "picture": "湖面", "confirmed": True},
+            ],
+        })
+        assert s_seed == 200, (s_seed, b_seed)
+        plan_id = b_seed["data"]["planId"]
+        s_desk, b_desk = _post_op(port, headers, "footage.desk", {"scanId": scan_id, "planId": plan_id})
+        assert s_desk == 200, (s_desk, b_desk)
+        desk = b_desk["data"]
+        assert len(desk["albums"]) == 2, desk["albums"]
+        second_aid = desk["albums"][1]["memberIds"][0]
+        target_photo = photo if by_name[photo.name] == second_aid else road_photo
+
+        orig_mode = stat.S_IMODE(target_photo.stat().st_mode)
+        if os.geteuid() == 0:
+            pytest.skip("chmod 000 does not block root")
+        try:
+            target_photo.chmod(0o000)
+            s_fail, b_fail = _post_op(port, headers, "footage.desk.apply_all", {
+                "scanId": scan_id, "planId": plan_id,
+                "expectedRevision": desk["revision"],
+                "key": "lock-wait-1",
+            })
+            if s_fail == 428:
+                ask_id = b_fail["askId"]
+                s_dec, _ = _post_op(port, headers, "asks.decide", {"askId": ask_id, "decision": "approve"})
+                assert s_dec == 200
+                s_fail, b_fail = _post_op(port, headers, "footage.desk.apply_all", {
+                    "scanId": scan_id, "planId": plan_id,
+                    "expectedRevision": desk["revision"],
+                    "askId": ask_id,
+                    "key": "lock-wait-1",
+                })
+            assert s_fail >= 400, (s_fail, b_fail)
+            s_unfin, b_unfin = _post_op(port, headers, "footage.desk.apply_all", {
+                "scanId": scan_id, "planId": plan_id,
+                "expectedRevision": desk["revision"],
+                "key": "lock-wait-retry",
+            })
+            assert s_unfin == 409 and b_unfin["error"]["code"] == "run_unfinished", (s_unfin, b_unfin)
+            run_id = b_unfin["error"]["runId"]
+        finally:
+            target_photo.chmod(orig_mode)
+
+        journals_dir = archive_batch._store_root(app) / "journals"
+        unfinished_journals = [
+            p for p in sorted(journals_dir.glob("*.json"))
+            if json.loads(p.read_text(encoding="utf-8")).get("state") != "published"
+        ]
+        assert len(unfinished_journals) == 1, unfinished_journals
+        batch_id = unfinished_journals[0].stem
+        lock_path = archive_batch._batch_lock_path(app, batch_id)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+
+        locked_evt = threading.Event()
+
+        def hold_then_release() -> None:
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                locked_evt.set()
+                time.sleep(0.35)
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+
+        holder = threading.Thread(target=hold_then_release, daemon=True)
+        holder.start()
+        assert locked_evt.wait(timeout=5.0)
+        try:
+            s_res, b_res = _post_op(port, headers, "footage.desk.apply_all", {
+                "scanId": scan_id, "planId": plan_id,
+                "runId": run_id,
+                "resume": True,
+            })
+        finally:
+            holder.join(timeout=5.0)
+        assert s_res == 200, (s_res, b_res)
+        archived = _archived_files(media_root)
+        archived_photos = [p for p in archived if p.suffix.lower() in {".jpg", ".jpeg"}]
+        assert len(archived_photos) == 2, archived
+        assert len(archived) == len({p.resolve() for p in archived})
+

@@ -1234,18 +1234,25 @@ def _local_script_segments(app: Any, project_id: str) -> list[dict[str, Any]]:
 
 
 def _record_retry_away(app: Any, project_id: str, exc: dp.DeskPortError, clock: Callable[[], float]) -> dict[str, Any]:
+    is_timeout = isinstance(exc, dp.DeskAway) and exc.code == "timeout"
     with _locked_copy(app, project_id):
         cur = _read_copy(app, project_id)
         if cur is not None:
             idx = int(cur.get("retryIndex") or 0)
+            first_timeout = is_timeout and idx == 0
+            status = "busy" if first_timeout else "away"
+            why = "sending" if first_timeout else "away"
             delay = RETRY_DELAYS[min(idx, len(RETRY_DELAYS) - 1)]
-            cur["why"] = "away"
+            cur["why"] = why
             cur["lastError"] = exc.say
             cur["retryIndex"] = idx + 1
             cur["nextRetryAt"] = clock() + delay
             _write_copy(app, project_id, cur)
             _schedule_flush(app, project_id, delay)
-            return {"status": "away", "projectId": project_id, "retryIn": delay}
+            result: dict[str, Any] = {"status": status, "projectId": project_id, "retryIn": delay}
+            if first_timeout:
+                result["reason"] = "timeout"
+            return result
     return {"status": "away", "projectId": project_id, "retryIn": RETRY_DELAYS[0]}
 
 

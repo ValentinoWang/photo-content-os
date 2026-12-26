@@ -255,14 +255,19 @@ class BrowserRenderTests(unittest.TestCase):
 
     def test_timeout_is_bounded_and_other_shots_continue(self):
         value = json.loads(self.manifest.read_text())
-        value['shots'][1]['timeout_seconds'] = 2
+        timeout_s = 2
+        value['shots'][1]['timeout_seconds'] = timeout_s
         self.manifest.write_text(json.dumps(value))
         (self.root / 'assets/shot-2.html').write_text('<script>window.seekFrame = () => new Promise(() => {});</script>')
-        started = time.monotonic()
         result = render_shots(load_manifest(self.manifest), self.output)
-        self.assertLess(time.monotonic() - started, 20)
+        recorded = json.loads((self.output / 'shot-status.json').read_text(encoding='utf-8'))
         self.assertEqual([shot['status'] for shot in result['shots']], ['completed', 'failed', 'completed'])
         self.assertEqual(result['shots'][1]['code'], 'shot_timeout')
+        timed_out = recorded['shots'][1]
+        self.assertIn('elapsed_seconds', timed_out)
+        self.assertLessEqual(timed_out['elapsed_seconds'], timeout_s + 8)
+        for name in ('shot-1', 'shot-3'):
+            self.assertEqual(len(list((self.output / name / 'frames').glob('frame-*.png'))), 6)
 
     def test_remote_asset_is_rejected(self):
         (self.root / 'assets/shot-2.html').write_text('<img src="https://example.invalid/private.png"><script>window.seekFrame=()=>{};</script>')

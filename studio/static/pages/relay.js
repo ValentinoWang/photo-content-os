@@ -688,7 +688,7 @@ export async function mount(ctx) {
     if (focus) cur.focus({preventScroll: true});
   };
 
-  const seekSoundToTime = (sec, {play = true, end = null} = {}) => {
+  const seekSoundToTime = (sec, {play = true, end = null, barIdx = null} = {}) => {
     if (!videoEl.paused) videoEl.pause();
     soundRangeEnd = end != null && Number.isFinite(end) ? Number(end) : null;
     soundErr.hidden = true;
@@ -717,7 +717,7 @@ export async function mount(ctx) {
       pendingSoundSeek = null;
       applySeek();
     } else {
-      pendingSoundSeek = {time: clamped, play};
+      pendingSoundSeek = {time: clamped, play, barIdx};
       audioEl.load();
     }
   };
@@ -741,9 +741,12 @@ export async function mount(ctx) {
 
   audioEl.addEventListener('loadedmetadata', () => {
     if (pendingSoundSeek) {
-      const {time, play} = pendingSoundSeek;
+      const {time, play, barIdx} = pendingSoundSeek;
       pendingSoundSeek = null;
-      try { audioEl.currentTime = Math.max(0, Math.min(audioEl.duration || time, time)); } catch {}
+      const targetTime = (barIdx != null && Number.isFinite(audioEl.duration) && audioEl.duration > 0)
+        ? (barIdx / BAR_COUNT) * audioEl.duration
+        : time;
+      try { audioEl.currentTime = Math.max(0, Math.min(audioEl.duration || targetTime, targetTime)); } catch {}
       if (play) {
         audioEl.play().catch(() => {
           barsRow.dataset.playing = 'false';
@@ -770,7 +773,7 @@ export async function mount(ctx) {
     }
     const dur = soundDuration();
     if (dur > 0) {
-      const idx = Math.floor((audioEl.currentTime / dur) * BAR_COUNT);
+      const idx = Math.min(BAR_COUNT - 1, Math.floor(((audioEl.currentTime / dur) * BAR_COUNT) + 1e-4));
       if (idx !== activeBarIdx && idx >= 0 && idx < BAR_COUNT) {
         setActiveBar(idx, {focus: false});
       }
@@ -1138,7 +1141,7 @@ export async function mount(ctx) {
     barsRow.dataset.playing = 'true';
     setActiveBar(idx, {focus: false});
     const dur = soundDuration();
-    seekSoundToTime((idx / BAR_COUNT) * dur, {play: true});
+    seekSoundToTime((idx / BAR_COUNT) * dur, {play: true, barIdx: idx});
   });
 
   barsRow.addEventListener('keydown', event => {

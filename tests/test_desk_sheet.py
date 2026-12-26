@@ -155,11 +155,24 @@ def _make_delivered_fixture(
     return app, store, pid, rev, desk_state_path, desc_path, rec_path
 
 
+@pytest.fixture(autouse=True)
+def _cancel_leaked_desk_sheet_timers():
+    from studio.script_sheet import desk_sheet
+
+    yield
+    with desk_sheet._LOCKS_GUARD:
+        timers = list(desk_sheet._TIMERS.values())
+        desk_sheet._TIMERS.clear()
+    for t in timers:
+        t.cancel()
+
+
 def _set_desk_mode(desk_state_path: Path, mode: str, **extra) -> None:
-    st = fake.read_state(desk_state_path)
-    st["mode"] = mode
-    st.update(extra)
-    fake.write_state(desk_state_path, st)
+    with fake._locked_state(desk_state_path):
+        st = fake.read_state(desk_state_path)
+        st["mode"] = mode
+        st.update(extra)
+        fake.write_state(desk_state_path, st)
 
 
 def _store_sha(store: ProjectStore) -> str:
@@ -1534,4 +1547,94 @@ def test_duplicate_new_segment_without_was_keeps_old_text_in_both_paths(tmp_path
     copy_b = json.loads(_copy_path(store, pid).read_text(encoding="utf-8"))
     assert any(k["segmentId"] == real_id and k["text"] == "覆盖后的新段文字。" for k in copy_b["kept"])
     assert any(s["id"] == real_id and s["text"] == "第三次覆盖的新段文字。" for s in desk_sheet._effective_segments(copy_b))
+
+
+def test_flush_timeout_distinguished_from_offline_away(tmp_path, monkeypatch):
+    """Subprocess timeout reports busy/sending rather than misreporting true offline away."""
+    from studio.script_sheet import desk_sheet
+
+    app, store, pid, _, desk_state_path, _, _ = _make_delivered_fixture(tmp_path, monkeypatch)
+    service.read_sheet(app, pid, "script")
+    service.save_draft(app, pid, base_version=1, changes=[{"id": "p_111111111111", "text": "超时验证。"}])
+
+    orig_save = dp.DeskPort.save
+    monkeypatch.setattr(
+        dp.DeskPort,
+        "save",
+        lambda self, *a, **k: (_ for _ in ()).throw(dp.DeskAway("连策划台超时了，稍后再试", code="timeout", retry="later")),
+    )
+    res_timeout = desk_sheet.flush(app, pid, force=True)
+    assert res_timeout["status"] == "busy", res_timeout
+    assert res_timeout.get("reason") == "timeout", res_timeout
+    sheet_timeout = service.read_sheet(app, pid, "script")
+    assert sheet_timeout["link"]["state"] == "waiting"
+    assert sheet_timeout["link"]["why"] == "sending", sheet_timeout["link"]
+
+    # True offline still reports status=away and link.why=away
+    monkeypatch.setattr(dp.DeskPort, "save", orig_save)
+    _set_desk_mode(desk_state_path, "away")
+    res_away = desk_sheet.flush(app, pid, force=True)
+    assert res_away["status"] == "away", res_away
+    sheet_away = service.read_sheet(app, pid, "script")
+    assert sheet_away["link"]["why"] == "away", sheet_away["link"]
+
+
+def test_consecutive_timeouts_escalate_from_busy_to_away_and_reset_after_save(tmp_path, monkeypatch):
+    """First timeout reports busy/sending; second consecutive timeout switches to away until a save succeeds."""
+    from studio.script_sheet import desk_sheet
+
+    app, store, pid, _, desk_state_path, _, _ = _make_delivered_fixture(tmp_path, monkeypatch)
+    service.read_sheet(app, pid, "script")
+    service.save_draft(app, pid, base_version=1, changes=[{"id": "p_111111111111", "text": "连续超时。"}])
+
+    orig_save = dp.DeskPort.save
+    orig_show = dp.DeskPort.show
+
+    def raise_timeout(self, *a, **k):
+        raise dp.DeskAway("连策划台超时了，稍后再试", code="timeout", retry="later")
+
+    monkeypatch.setattr(dp.DeskPort, "save", raise_timeout)
+    monkeypatch.setattr(dp.DeskPort, "show", raise_timeout)
+
+    r1 = desk_sheet.flush(app, pid, force=True)
+    assert r1["status"] == "busy" and r1.get("reason") == "timeout", r1
+    assert service.read_sheet(app, pid, "script")["link"]["why"] == "sending"
+
+    r2 = desk_sheet.flush(app, pid, force=True)
+    assert r2["status"] == "away", r2
+    assert service.read_sheet(app, pid, "script")["link"]["why"] == "away"
+
+    # Successful flush resets retryIndex to 0, so a fresh timeout starts from busy again
+    monkeypatch.setattr(dp.DeskPort, "save", orig_save)
+    monkeypatch.setattr(dp.DeskPort, "show", orig_show)
+    assert desk_sheet.flush(app, pid, force=True)["status"] == "saved"
+    copy_ok = json.loads(_copy_path(store, pid).read_text(encoding="utf-8"))
+    assert copy_ok["retryIndex"] == 0
+
+    service.save_draft(app, pid, base_version=2, changes=[{"id": "p_111111111111", "text": "重置后再超时。"}])
+    monkeypatch.setattr(dp.DeskPort, "save", raise_timeout)
+    r3 = desk_sheet.flush(app, pid, force=True)
+    assert r3["status"] == "busy" and r3.get("reason") == "timeout", r3
+    assert service.read_sheet(app, pid, "script")["link"]["why"] == "sending"
+
+
+def test_refresh_copy_timeout_with_no_pending_edits_marks_away(tmp_path, monkeypatch):
+    """Reading latest copy timing out with zero pending edits must report link.why=away, not sending."""
+    from studio.script_sheet import desk_sheet
+
+    app, _store, pid, _, _desk_state_path, _, _ = _make_delivered_fixture(tmp_path, monkeypatch)
+    service.read_sheet(app, pid, "script")
+
+    monkeypatch.setattr(
+        dp.DeskPort,
+        "show",
+        lambda self, *a, **k: (_ for _ in ()).throw(dp.DeskAway("连策划台超时了，稍后再试", code="timeout", retry="later")),
+    )
+    desk_sheet._refresh_copy(app, pid)
+    sheet = service.read_sheet(app, pid, "script")
+    assert sheet["link"]["pending"] == 0
+    assert sheet["link"]["state"] == "waiting"
+    assert sheet["link"]["why"] == "away", sheet["link"]
+
+
 

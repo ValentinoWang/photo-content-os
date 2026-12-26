@@ -1377,3 +1377,200 @@ try {
             "direct-conflict-u.png", "direct-conflict-m.png",
         ):
             assert (EVIDENCE_DIR / name).is_file(), f"missing capture: {name}"
+
+
+def test_direct_step2_concurrent_open_does_not_wipe_retry_buttons(tmp_path, monkeypatch):
+    """Clicking step 2 while initial auto-open or a slow form read is in flight must not wipe shot 03 retry buttons."""
+    node, pw_module, executable = _resolve_playwright()
+    media_root = tmp_path / "media"
+    media_root.mkdir()
+    monkeypatch.setenv("LOCAL_MEDIA_ROOT", str(media_root))
+
+    model = _CountingFakeModel()
+    media = _FakeMedia()
+    with _start_server(tmp_path / "state", model, media) as srv:
+        app = srv["app"]
+        gen = app.direct_video.generator
+        now_dt = datetime.now(timezone.utc)
+        failed_proj = srv["store"].create_project(title="并发打开重现", local_workspace=str(media_root))
+        f_job = gen.create(failed_proj["id"], {"script": "\n".join(TALK_LINES), "style": "浅底图解"}, background=False)
+        f_root = gen.path(failed_proj["id"], f_job["jobId"])
+        f_raw = gen.read(failed_proj["id"], f_job["jobId"])
+        f_raw["createdAt"] = (now_dt - timedelta(seconds=240)).isoformat().replace("+00:00", "Z")
+        f_raw["design"] = {
+            "status": "done",
+            **fake_design([{"shotId": f"{i+1:02d}"} for i in range(7)]),
+            "palette": {"background": "#10383C", "primary": "#6FD0D8", "accent": "#E8CB8C", "neutral": "#E4EBEB"},
+            "source": {"kind": "library", "name": "浅底图解"},
+        }
+        f_raw["status"] = "failed"
+        f_raw["failureCode"] = "lint_failed_after_retry"
+        for idx, s in enumerate(f_raw["shots"]):
+            if idx == 2:
+                s.update(status="failed", failureCode="lint_failed_after_retry", attempts=2, checks={"errors": [{"code": "lint", "message": "字号太小"}], "warnings": []})
+            else:
+                st = now_dt - timedelta(seconds=220 - idx * 10)
+                en = st + timedelta(seconds=28 + idx * 2)
+                s.update(status="rendered", posterRevision=0, writingStartedAt=st.isoformat().replace("+00:00", "Z"), writtenAt=en.isoformat().replace("+00:00", "Z"))
+        gen.save(f_root, f_raw)
+
+        script = r"""
+import assert from 'node:assert/strict';
+const {chromium} = await import(process.env.PW_MODULE);
+const browser = await chromium.launch({executablePath: process.env.CHROME_EXE || undefined, headless: true});
+try {
+  const ctx = await browser.newContext({viewport: {width: 1594, height: 884}});
+  await ctx.addCookies([{name: process.env.COOKIE_NAME, value: process.env.COOKIE_VALUE, domain: '127.0.0.1', path: '/'}]);
+  const page = await ctx.newPage();
+
+  // Hold the first direct.form.show response so initial openMakeStep(2) is still awaiting while user clicks step 2.
+  let formCalls = 0;
+  let releaseFirstForm;
+  const firstFormHeld = new Promise(resolve => { releaseFirstForm = resolve; });
+  let releaseHeldNext;
+  let holdNextForm = false;
+  const heldNext = new Promise(resolve => { releaseHeldNext = resolve; });
+
+  await page.route('**/api/desk/run/direct.form.show', async route => {
+    formCalls += 1;
+    if (formCalls === 1) {
+      await firstFormHeld;
+      await route.continue();
+      return;
+    }
+    if (holdNextForm) {
+      await heldNext;
+      await route.continue();
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.goto(`${process.env.ORIGIN}/#view=direct&projectId=${process.env.FAILED_PID}`);
+  await page.waitForSelector('[data-dr-step="2"]', {timeout: 15000});
+  await page.locator('[data-dr-step="2"]').click();
+  releaseFirstForm();
+  await page.locator('[data-dm-open-retry="03"]').waitFor({state: 'visible', timeout: 15000});
+
+  // Now hold any subsequent direct.form.show and click step 2 again: already on step 2, must not tear down retry buttons!
+  holdNextForm = true;
+  await page.locator('[data-dr-step="2"]').click();
+  await page.waitForTimeout(150);
+  const check = await page.evaluate(() => {
+    const cards = document.querySelectorAll('[data-dm-shot="03"]');
+    const btns = cards[0]?.querySelectorAll('.dr-m-shot-acts button') || [];
+    return {cardCount: cards.length, btnCount: btns.length};
+  });
+  releaseHeldNext();
+  assert.equal(check.cardCount, 1, `expected exactly 1 shot 03 card, got ${JSON.stringify(check)}`);
+  assert.ok(check.btnCount >= 2, `shot 03 retry buttons wiped while step 2 reopened: ${JSON.stringify(check)}`);
+  console.log('OK');
+} finally {
+  await browser.close();
+}
+"""
+        env = os.environ.copy()
+        env.update({
+            "PW_MODULE": pw_module,
+            "CHROME_EXE": executable or "",
+            "ORIGIN": srv["origin"],
+            "COOKIE_NAME": srv["cookie_name"],
+            "COOKIE_VALUE": srv["cookie_value"],
+            "FAILED_PID": failed_proj["id"],
+        })
+        proc = subprocess.run([node, "--input-type=module", "-e", script], env=env, capture_output=True, text=True, timeout=120)
+        assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+
+def test_direct_step2_mount_throw_shows_notice_and_allows_retry_click(tmp_path, monkeypatch):
+    """If direct-make.js mount() throws on first open of step 2, notice appears and clicking step 2 again recovers."""
+    node, pw_module, executable = _resolve_playwright()
+    media_root = tmp_path / "media"
+    media_root.mkdir()
+    monkeypatch.setenv("LOCAL_MEDIA_ROOT", str(media_root))
+
+    model = _CountingFakeModel()
+    media = _FakeMedia()
+    with _start_server(tmp_path / "state", model, media) as srv:
+        app = srv["app"]
+        gen = app.direct_video.generator
+        now_dt = datetime.now(timezone.utc)
+        failed_proj = srv["store"].create_project(title="挂载失败重试", local_workspace=str(media_root))
+        f_job = gen.create(failed_proj["id"], {"script": "\n".join(TALK_LINES), "style": "浅底图解"}, background=False)
+        f_root = gen.path(failed_proj["id"], f_job["jobId"])
+        f_raw = gen.read(failed_proj["id"], f_job["jobId"])
+        f_raw["createdAt"] = (now_dt - timedelta(seconds=240)).isoformat().replace("+00:00", "Z")
+        f_raw["design"] = {
+            "status": "done",
+            **fake_design([{"shotId": f"{i+1:02d}"} for i in range(7)]),
+            "palette": {"background": "#10383C", "primary": "#6FD0D8", "accent": "#E8CB8C", "neutral": "#E4EBEB"},
+            "source": {"kind": "library", "name": "浅底图解"},
+        }
+        f_raw["status"] = "failed"
+        f_raw["failureCode"] = "lint_failed_after_retry"
+        for idx, s in enumerate(f_raw["shots"]):
+            if idx == 2:
+                s.update(status="failed", failureCode="lint_failed_after_retry", attempts=2, checks={"errors": [{"code": "lint", "message": "字号太小"}], "warnings": []})
+            else:
+                st = now_dt - timedelta(seconds=220 - idx * 10)
+                en = st + timedelta(seconds=28 + idx * 2)
+                s.update(status="rendered", posterRevision=0, writingStartedAt=st.isoformat().replace("+00:00", "Z"), writtenAt=en.isoformat().replace("+00:00", "Z"))
+        gen.save(f_root, f_raw)
+
+        script = r"""
+import assert from 'node:assert/strict';
+const {chromium} = await import(process.env.PW_MODULE);
+const browser = await chromium.launch({executablePath: process.env.CHROME_EXE || undefined, headless: true});
+try {
+  const ctx = await browser.newContext({viewport: {width: 1594, height: 884}});
+  await ctx.addCookies([{name: process.env.COOKIE_NAME, value: process.env.COOKIE_VALUE, domain: '127.0.0.1', path: '/'}]);
+  const page = await ctx.newPage();
+
+  await page.addInitScript(() => {
+    window.__failNextDirectMakeMount = true;
+  });
+  await page.route('**/pages/direct-make.js', async route => {
+    const resp = await route.fetch();
+    const body = await resp.text();
+    const patched = body.replace(
+      'export async function mount(ctx) {',
+      "export async function mount(ctx) { if (window.__failNextDirectMakeMount) { window.__failNextDirectMakeMount = false; throw new Error('injected mount failure'); }",
+    );
+    assert.notEqual(patched, body, 'failed to instrument direct-make.js mount');
+    await route.fulfill({response: resp, body: patched, contentType: 'text/javascript; charset=utf-8'});
+  });
+
+  await page.goto(`${process.env.ORIGIN}/#view=direct&projectId=${process.env.FAILED_PID}`);
+  await page.waitForSelector('[data-dr-step="2"]', {timeout: 15000});
+  await page.waitForFunction(
+    () => (document.querySelector('[data-dr-notice]')?.textContent || '').includes('前两步页面没打开'),
+    null,
+    {timeout: 5000},
+  );
+  const noticeText = await page.locator('[data-dr-notice]').textContent() || '';
+  assert.match(noticeText, /前两步页面没打开/, `missing error notice: ${noticeText}`);
+  assert.match(noticeText, /请再试一次/, `missing retry hint: ${noticeText}`);
+
+  // Click step 2 again -> must clear stuck state and mount normally!
+  await page.locator('[data-dr-step="2"]').click();
+  await page.locator('[data-dm-open-retry="03"]').waitFor({state: 'visible', timeout: 10000});
+  const btns = await page.locator('[data-dm-shot="03"] .dr-m-shot-acts button').count();
+  assert.ok(btns >= 2, `expected shot 03 retry buttons after retry click, got ${btns}`);
+  console.log('OK');
+} finally {
+  await browser.close();
+}
+"""
+        env = os.environ.copy()
+        env.update({
+            "PW_MODULE": pw_module,
+            "CHROME_EXE": executable or "",
+            "ORIGIN": srv["origin"],
+            "COOKIE_NAME": srv["cookie_name"],
+            "COOKIE_VALUE": srv["cookie_value"],
+            "FAILED_PID": failed_proj["id"],
+        })
+        proc = subprocess.run([node, "--input-type=module", "-e", script], env=env, capture_output=True, text=True, timeout=120)
+        assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+

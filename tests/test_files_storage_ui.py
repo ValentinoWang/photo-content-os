@@ -25,7 +25,7 @@ for _p in (str(ROOT), str(SCRIPTS)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from intake import asset_library_index, project_usage  # noqa: E402
+from intake import archive_replica, asset_library_index, project_usage  # noqa: E402
 from scripts.atomic_write import write_bytes_atomic, write_json_atomic  # noqa: E402
 from scripts.media import file_sha256  # noqa: E402
 from studio.server import serve  # noqa: E402
@@ -123,6 +123,9 @@ def _live_server(state_dir: Path, media_root: Path):
 
 
 def _seed_storage_fixture(app, media_root: Path, ext_root: Path) -> dict:
+    # Stop the 5s background replica watcher before registering ext_root so it cannot
+    # replicate asset0000203 ("本地同盘 03") onto ext_root while Chromium is starting.
+    archive_replica.stop_watcher(app)
     ext_root.mkdir(parents=True, exist_ok=True)
     media_root.mkdir(parents=True, exist_ok=True)
     settings_dir = app.store.state_dir / "settings"
@@ -153,6 +156,7 @@ def _seed_storage_fixture(app, media_root: Path, ext_root: Path) -> dict:
     app.archive_roots = {ext_loc_id: ext_root}
     app.archive_volume_probe = probe
     app.resolve_archive_location = lambda loc_id: ext_root if (loc_id == ext_loc_id and ext_online["on"]) else None
+    archive_replica.stop_replicas(app)
 
     work_dir = media_root / "projects" / "2026-mountain"
     (work_dir / "road").mkdir(parents=True, exist_ok=True)

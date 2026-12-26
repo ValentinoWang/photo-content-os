@@ -3246,6 +3246,7 @@ def _commit_albums(
                 place=album.get("place") or None,
                 note=album.get("memo") or None,
                 kept_ids=kept_ids,
+                lock_wait_seconds=10.0,
             )
         except archive_batch.ArchiveBatchError as exc:
             raise DeskError(exc.status, exc.code, exc.message) from exc

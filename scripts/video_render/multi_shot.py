@@ -342,7 +342,11 @@ def render_shots(manifest: dict[str, Any], output: Path, *, transparent: bool = 
                     write_json(state_path, state)
                     if on_event:
                         on_event({'id': shot['id'], **event})
-                result = run_renderer(request_file, frames_dir, shot['timeout_seconds'] + 5, update)
+                shot_started = time.monotonic()
+                try:
+                    result = run_renderer(request_file, frames_dir, shot['timeout_seconds'] + 5, update)
+                finally:
+                    entry['elapsed_seconds'] = round(time.monotonic() - shot_started, 3)
                 entry.update(result)
                 if result['status'] == 'completed':
                     entry['frame_hashes'] = [sha256(frames_dir / f'frame-{index:06d}.png') for index in range(shot['frames'])]

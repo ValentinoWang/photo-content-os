@@ -549,6 +549,13 @@ try {
     const a = document.querySelector('[data-design-id="relay-sound"] audio');
     return a && a.readyState >= 1 && a.duration > 0 && !a.paused && a.currentTime > 0.1;
   }, {timeout: 15000});
+  const catchupStart = Date.now();
+  await page.waitForFunction(() => {
+    const curRect = document.querySelector('[data-design-id="relay-sound"] svg.rl-bars-svg rect[data-current="true"]');
+    return curRect && Number(curRect.dataset.barRect) >= 59;
+  }, {timeout: 250});
+  const catchupSec = (Date.now() - catchupStart) / 1000;
+  assert.ok(catchupSec <= 0.25, `highlight catch-up took too long: ${catchupSec}s`);
   const bar60Start = await page.evaluate(() => {
     const a = document.querySelector('[data-design-id="relay-sound"] audio');
     const curRect = document.querySelector('[data-design-id="relay-sound"] svg.rl-bars-svg rect[data-current="true"]');
@@ -1783,3 +1790,72 @@ try {
         assert len(list(out_dir.glob("relay-st-*.jpg"))) == 30
     finally:
         env["stop"]()
+
+
+def test_relay_sound_bar_boundary_timeupdate_does_not_regress_bar(tmp_path: Path, monkeypatch):
+    """Microsecond truncation right at bar 59's left boundary must not knock active highlight back to bar 58."""
+    node, module, executable = _resolve_playwright()
+    provider = _FakeProvider()
+    env = _start_studio(tmp_path, monkeypatch, provider=provider)
+    try:
+        project = _create_project(env["app"], env["project_dir"], title="边界高亮测试", platform="抖音")
+        bars = [{"h": 0.5, "cut": False} for _ in range(170)]
+        script = r"""
+import assert from 'node:assert/strict';
+const [pwModule, executable, baseUrl, cookieName, cookieValue, projectId, barsJson] = process.argv.slice(1);
+const bars = JSON.parse(barsJson);
+const {chromium} = await import(pwModule);
+const browser = await chromium.launch({executablePath: executable || undefined, headless: true});
+try {
+  const ctx = await browser.newContext({viewport: {width: 1280, height: 800}});
+  await ctx.addCookies([{name: cookieName, value: cookieValue, url: baseUrl, httpOnly: true, sameSite: 'Strict'}]);
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`, {waitUntil: 'domcontentloaded'});
+  const result = await page.evaluate(async ({pid, bars}) => {
+    const {mount} = await import('/pages/relay.js');
+    const host = document.createElement('div');
+    document.body.replaceChildren(host);
+    const data = {
+      projectId: pid, title: '边界高亮测试', group: '其他作品', line: 'desk', runId: 'r1',
+      version: 1, state: 'ready', readAt: new Date().toISOString(),
+      steps: [{key: 'first', state: 'done', note: '已剪好'}],
+      first: {no: 1, seconds: 10.0, sourceSeconds: 19.2, url: '', posterUrl: null, removed: {pauses: 0, retakes: 0}, stale: false},
+      sound: {url: '/fake-sound.m4a', seconds: 19.2, bars},
+      listen: [], cuts: [], handledCount: 0, takes: [], candidates: [],
+      script: {version: 1, changed: false}, editor: null, films: {count: 0}, desk: {canReturn: true, expired: false},
+    };
+    await mount({
+      root: host, projectId: pid, revision: 1, screen: 'relay', draft: {},
+      signal: new AbortController().signal, onDispose() {}, go() {},
+      stateBlock: () => '',
+      run: async () => ({data}),
+    });
+    const audio = host.querySelector('audio');
+    Object.defineProperty(audio, 'duration', {configurable: true, get: () => 19.2});
+    Object.defineProperty(audio, 'readyState', {configurable: true, get: () => 4});
+    let ct = 0;
+    Object.defineProperty(audio, 'currentTime', {configurable: true, get: () => ct, set: v => { ct = v; }});
+    audio.play = () => Promise.resolve();
+
+    host.querySelector('[data-bar-index="59"]').click();
+    // Simulate Chromium microsecond truncation of (59 / 170) * 19.2 = 6.6635294117647055 -> 6.663529
+    ct = 6.663529;
+    audio.dispatchEvent(new Event('timeupdate'));
+    const curRect = host.querySelector('svg.rl-bars-svg rect[data-current="true"]');
+    return {curIdx: curRect ? Number(curRect.dataset.barRect) : -1, ct};
+  }, {pid: projectId, bars});
+  assert.equal(result.curIdx, 59, `boundary microsecond truncation regressed active bar: ${JSON.stringify(result)}`);
+  console.log('OK');
+} finally {
+  await browser.close();
+}
+"""
+        _run_node(
+            node, script,
+            [module, executable or "", env["base_url"], env["cookie_name"], env["cookie_value"],
+             project["id"], json.dumps(bars)],
+            timeout=120,
+        )
+    finally:
+        env["stop"]()
+

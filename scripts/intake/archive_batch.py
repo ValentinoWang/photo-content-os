@@ -143,23 +143,35 @@ def _batch_lock_path(app: Any, batch_id: str) -> Path:
 
 
 @contextmanager
-def _batch_locked(app: Any, batch_id: str):
-    """Hold a non-blocking per-batch flock under ``journals/<batch_id>.lock``."""
+def _batch_locked(app: Any, batch_id: str, *, wait_seconds: float = 0.0):
+    """Hold a per-batch flock under ``journals/<batch_id>.lock``.
+
+    When ``wait_seconds > 0``, polls briefly for a concurrent background worker
+    to release the lock before raising 409 ``batch_busy``.
+    """
     lock_path = _batch_lock_path(app, batch_id)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     # Never unlink the lock file so every contender locks the same inode.
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    acquired = False
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise ArchiveBatchError(409, "batch_busy", "这一批正在入库。") from exc
+        deadline = time.monotonic() + max(0.0, float(wait_seconds))
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise ArchiveBatchError(409, "batch_busy", "这一批正在入库。") from exc
+                time.sleep(0.05)
         yield
     finally:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
+        if acquired:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
         os.close(fd)
 
 
@@ -1656,6 +1668,7 @@ def archive_batch(
     kept_ids: set[str] | frozenset[str] | None = None,
     best_cap_bytes: int = DEFAULT_LOCAL_BEST_CAP_BYTES,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
+    lock_wait_seconds: float = 0.0,
     _copy_hook: Callable[[str, Path], None] | None = None,
     _publish_hook: Callable[[Path, Path], None] | None = None,
     _disk_usage: Callable[[Path], Any] | None = None,
@@ -1678,7 +1691,7 @@ def archive_batch(
     batch_id = _make_batch_id(plan_id, batch_revision, list(members), rename)
     journal_file = _journal_path(app, batch_id)
     if journal_file.exists():
-        with _batch_locked(app, batch_id):
+        with _batch_locked(app, batch_id, wait_seconds=lock_wait_seconds):
             journal = json.loads(journal_file.read_text(encoding="utf-8"))
             # A fresh archive_batch call with a new key may re-archive after a prior undo;
             # resume_archive and same-key replays still fail closed with 409 batch_undone.
@@ -1698,7 +1711,7 @@ def archive_batch(
         batch_id = f"batch-{stable_json_hash([plan_id, batch_revision, sorted(members), bool(rename), key])[:16]}"
         journal_file = _journal_path(app, batch_id)
 
-    with _batch_locked(app, batch_id):
+    with _batch_locked(app, batch_id, wait_seconds=lock_wait_seconds):
         if journal_file.exists():
             journal = json.loads(journal_file.read_text(encoding="utf-8"))
             return _execute_journal_unlocked(

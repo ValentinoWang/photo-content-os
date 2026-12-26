@@ -432,6 +432,9 @@ export async function mount(ctx) {
   let activeSheet = null;
   let detailContainer = null;
   let makeDispose = null;
+  let makeOpenSeq = 0;
+  let makeActiveStep = null;
+  let makeAbort = null;
   let showingLog = false;
   let currentVideoKey = '';
   let lastSubHtml = '';
@@ -634,6 +637,12 @@ export async function mount(ctx) {
   }
 
   function disposeMake() {
+    makeActiveStep = null;
+    if (makeAbort) {
+      const ctrl = makeAbort;
+      makeAbort = null;
+      ctrl.abort();
+    }
     if (makeDispose) {
       const fn = makeDispose;
       makeDispose = null;
@@ -647,22 +656,37 @@ export async function mount(ctx) {
       switchToOutputStep();
       return;
     }
+    if (makeActiveStep === targetStep && !showingLog) {
+      step = targetStep;
+      outputView.hidden = true;
+      makeView.hidden = false;
+      saveLocalDraft();
+      renderSteps();
+      return;
+    }
+    const seq = ++makeOpenSeq;
     step = targetStep;
     showingLog = false;
     logView.hidden = true;
     saveLocalDraft();
     renderSteps();
+    disposeMake();
+    makeActiveStep = targetStep;
+    const stepAbort = new AbortController();
+    makeAbort = stepAbort;
     let mod = null;
     try {
-      mod = await probeModule('/pages/direct-make.js', signal);
+      mod = await probeModule('/pages/direct-make.js', stepAbort.signal);
     } catch {
-      if (disposed || signal.aborted) return;
+      if (disposed || signal.aborted || seq !== makeOpenSeq || stepAbort.signal.aborted) return;
+      makeActiveStep = null;
       notice = {tone: 'bad', title: '前两步页面没打开', detail: '请再试一次。当前任务数据没有动。'};
       renderNotice();
       return;
     }
-    if (disposed || signal.aborted) return;
+    if (disposed || signal.aborted || seq !== makeOpenSeq || stepAbort.signal.aborted) return;
     if (!mod) {
+      makeActiveStep = null;
       if (fromUser) {
         ctx.fallback?.();
         return;
@@ -673,20 +697,49 @@ export async function mount(ctx) {
       paint();
       return;
     }
-    disposeMake();
     outputView.hidden = true;
     stateEl.replaceChildren();
     makeView.hidden = false;
     makeView.replaceChildren();
     const mountFn = mod.mount || mod.render;
     if (typeof mountFn === 'function') {
-      const res = await mountFn({...ctx, root: makeView, step: targetStep, job, onStep: s => openMakeStep(s, {fromUser: true}), reload: () => refresh({latest: true})});
+      let res;
+      try {
+        res = await mountFn({
+          ...ctx,
+          signal: stepAbort.signal,
+          root: makeView,
+          step: targetStep,
+          job,
+          onStep: s => openMakeStep(s, {fromUser: true}),
+          reload: () => refresh({latest: true}),
+        });
+      } catch {
+        if (disposed || signal.aborted || seq !== makeOpenSeq || stepAbort.signal.aborted) return;
+        makeActiveStep = null;
+        if (makeAbort === stepAbort) makeAbort = null;
+        makeView.hidden = true;
+        makeView.replaceChildren();
+        notice = {tone: 'bad', title: '前两步页面没打开', detail: '请再试一次。当前任务数据没有动。'};
+        renderNotice();
+        return;
+      }
+      if (disposed || signal.aborted || seq !== makeOpenSeq || stepAbort.signal.aborted) {
+        if (typeof res === 'function') res();
+        else res?.dispose?.();
+        return;
+      }
       makeDispose = res;
+    }
+    if (notice?.title === '前两步页面没打开') {
+      notice = null;
+      renderNotice();
     }
     emit();
   }
 
   function switchToOutputStep() {
+    makeOpenSeq += 1;
     step = 3;
     showingLog = false;
     disposeMake();
@@ -1672,9 +1725,9 @@ export async function mount(ctx) {
     await applyReturnedMusicChoice();
     if (ctx.draft?.musicPickerOrigin === 'make') {
       const target = Number(ctx.draft?.step) === 2 ? 2 : 1;
-      await openMakeStep(target, {fromUser: false});
+      if (makeOpenSeq === 0) await openMakeStep(target, {fromUser: false});
     } else if (job && (step === 1 || step === 2)) {
-      await openMakeStep(step, {fromUser: false});
+      if (makeOpenSeq === 0) await openMakeStep(step, {fromUser: false});
     }
   }
   return {state: readError && !job ? readErrorState : !job ? 'empty' : 'ready', data: getSnapshot(), dispose};
