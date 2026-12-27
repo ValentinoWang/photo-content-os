@@ -807,18 +807,28 @@ def test_resume_without_approval_or_after_recut_requires_428(env):
         assert st == 200
         _wait_until(lambda: pause_marker.exists(), timeout=60)
 
-        prog = json.loads((ws / "ai-analysis/shots/progress.json").read_text(encoding="utf-8"))
+        progress_path = ws / "ai-analysis/shots/progress.json"
+        prog = json.loads(progress_path.read_text(encoding="utf-8"))
         saved_approved_look = prog.get("approved_look")
         assert isinstance(saved_approved_look, dict) and saved_approved_look.get("askId") == ask_body["askId"]
         os.killpg(prog["pid"], signal.SIGKILL)
         _wait_until(lambda: not _is_alive(prog["pid"]), timeout=10)
+
+        # A zombie is already dead, but the monitor may still be reaping it.
+        # Require the same round to stop before sending the one re-cut request.
+        def look_stopped():
+            current = json.loads(progress_path.read_text(encoding="utf-8"))
+            assert current["job_id"] == prog["job_id"]
+            return current["status"] == "stopped"
+
+        _wait_until(look_stopped, timeout=10)
         calls_before_recut = len(_read_model_calls(log_path))
 
         # Re-cut locally (produces new shots.json / sheets)
         spawn_env.pop("FAKE_MODEL_PAUSE_AFTER", None)
         spawn_env.pop("FAKE_MODEL_PAUSE_MARKER", None)
-        st, _ = post("shots.draft", web=True, projectId=pid, key="recut-after-kill")
-        assert st == 202
+        st, recut = post("shots.draft", web=True, projectId=pid, key="recut-after-kill")
+        assert st == 202, recut
         _wait_until(lambda: post("shots.show", projectId=pid)[1]["data"]["stage"] == "ready_to_look", timeout=90)
 
         st, body = post(
