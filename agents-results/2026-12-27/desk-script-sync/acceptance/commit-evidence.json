@@ -1,0 +1,24 @@
+{
+  "source_commit": "26b4a99380e8b02f9ef815a8319a6cfdb12bcc28",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-27/desk-script-sync/acceptance/unit/result.md",
+      "result_sha256": "620b701f9a17da0896018bbb50954bec3593a28f85a7916fee23e0ca7765b9fd",
+      "source_identity": "26b4a99380e8b02f9ef815a8319a6cfdb12bcc28",
+      "layer": "machine/unit",
+      "run_id": "desk-script-sync-01"
+    }
+  ],
+  "patch_id": "453a57c7b36d4bbcf735f4a69a7426bab7a72d78",
+  "preimage": {
+    "acceptance/requests/2026-W52/2026-12-27-Pho_R36-desk-script-sync/request.json": "",
+    "acceptance/requests/2026-W52/2026-12-27-Pho_R36-desk-script-sync/request.md": "",
+    "studio/script_sheet/ai.py": "b010bf500821a33f448d898f4454a213a1be652d",
+    "studio/script_sheet/desk_port.py": "744c1b29012377dbc346e2c1856abb3ea18e20ad",
+    "studio/script_sheet/desk_sheet.py": "537238798e8ac15c6fda30641083b6305726e14f",
+    "tests/fake_planning_desk.py": "31d9b07690418b34c850824f60bd1bd6f6ce612b",
+    "tests/test_desk_sheet.py": "d5af993584416d2692c357d94cf40a5b22c3e2e8",
+    "tests/test_planning_desk_port.py": "adfdb7240ed666287fdf71d171c0f4dc843fac82",
+    "tests/test_script_ai.py": "a1ad26edb036a6829ab8a70b5b7bb013147f1c03"
+  }
+}
