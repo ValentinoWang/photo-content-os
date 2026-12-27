@@ -1,0 +1,16 @@
+{
+  "source_commit": "3ec27306cd2d80cb0662761c934191bb8801897a",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-27/desk-resume-recheck/acceptance/unit/result.md",
+      "result_sha256": "68c064b2aa0a31730b4d85ab06a4441e887f06c03a78dc95b55d27e302fbf37e",
+      "source_identity": "3ec27306cd2d80cb0662761c934191bb8801897a",
+      "layer": "machine/unit",
+      "run_id": "desk-resume-recheck-01"
+    }
+  ],
+  "patch_id": "e3fc06f07dc4c92e1c2e99489515d6c7b268dd99",
+  "preimage": {
+    "tests/test_shots_desk_api.py": "09ba7f9e38c45d3169479653629b0c1f67d86ae5"
+  }
+}
