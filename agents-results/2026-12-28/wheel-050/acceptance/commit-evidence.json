@@ -1,0 +1,20 @@
+{
+  "source_commit": "42bbcffe9dbe635c793c561bbc85506c2e775674",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-28/wheel-050/acceptance/unit/result.md",
+      "result_sha256": "f97e0afacaff19df6cb3eb63e44793585e4801a471f90e27f1e4cf96379e25b8",
+      "source_identity": "42bbcffe9dbe635c793c561bbc85506c2e775674",
+      "layer": "machine/unit",
+      "run_id": "wheel-050-2342"
+    }
+  ],
+  "patch_id": "9c7c38ea89b501bb792e13868c9c410a102461e6",
+  "preimage": {
+    "acceptance/requests/2026-W53/2026-12-29-Pho_R38-accept-desktop-050/request.json": "",
+    "acceptance/requests/2026-W53/2026-12-29-Pho_R38-accept-desktop-050/request.md": "",
+    "scripts/constants.py": "59093839e11a0b2c5d91aa8219b40296391d90cc",
+    "tests/test_p1a_installed_watch.py": "480a2217f6303dd85327bd06f8ea3af6d425cd36",
+    "tests/test_p1a_studio_project_pick.py": "19f5e02f4d14a35357b58193fa865e88fad31817"
+  }
+}
