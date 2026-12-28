@@ -1,0 +1,17 @@
+{
+  "source_commit": "6c941c01e22af1e0ed61025cd2b99ab545d2e41f",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-28/pair-copy/acceptance/unit/result.md",
+      "result_sha256": "19ace6e0713921a8287ab4f21d091b55f67f5e663c559059b7232b2cf8cd533e",
+      "source_identity": "6c941c01e22af1e0ed61025cd2b99ab545d2e41f",
+      "layer": "machine/unit",
+      "run_id": "pair-copy-01"
+    }
+  ],
+  "patch_id": "c47f64edc09dd88cba796dd96c7b32c679ba42f1",
+  "preimage": {
+    "studio/static/pages/settings-device.js": "5f79b5da16c73f0192e72b2bb8c9956bf5f3760b",
+    "tests/test_settings_device_ui.py": "63f6635e8ed258e654db3a454643e216fa18c62d"
+  }
+}
