@@ -284,7 +284,7 @@ def _run_pytest(folder):
             problems.append(f"{test_file} 没有写出 JUnit")
             continue
         try:
-            p, s, fails = _junit(xml_path, _subtests(folder / row["log"]))
+            p, s, fails, _ = _junit(xml_path, _subtests(folder / row["log"]))
         except (ValueError, OSError, LookupError, ET.ParseError) as exc:
             problems.append(f"{test_file} JUnit 读不到：{exc}")
             continue
@@ -344,6 +344,7 @@ def _junit(path, subtests=0):
     if report.tag not in ("testsuites", "testsuite") or not cases:
         raise ValueError("JUnit 没有可用的测试记录")
     failures = {}
+    skips = []
     passed = skipped = 0
     suites = [report] if report.tag == "testsuite" else list(report.findall("testsuite"))
     extra = sum(
@@ -361,37 +362,48 @@ def _junit(path, subtests=0):
         if not case.get("name"):
             raise ValueError("JUnit 缺少测试名")
         bad = next((child for child in case if child.tag in ("failure", "error")), None)
-        if bad is None:
-            if case.find("skipped") is None:
-                passed += 1
-            else:
-                skipped += 1
+        skip = case.find("skipped") if bad is None else None
+        if bad is None and skip is None:
+            passed += 1
             continue
         file = case.get("file")
         if not file:
             match = re.fullmatch(r"(.*?\btest_[^.]+)(?:\.(.*))?", case.get("classname", ""))
-            if not match:
+            if match:
+                file = match[1].replace(".", "/") + ".py"
+                if "/" not in file:
+                    file = "tests/" + file
+            elif bad is not None:
                 raise ValueError("JUnit 失败项缺少测试文件")
-            file = match[1].replace(".", "/") + ".py"
-            if "/" not in file:
-                file = "tests/" + file
-        module = Path(file).stem
-        classes = case.get("classname", "").split(".")
-        suffix = classes[classes.index(module) + 1:] if module in classes else []
-        nodeid = "::".join([file, *suffix, case.get("name")])
+            else:
+                file = ""
+        if file:
+            module = Path(file).stem
+            classes = case.get("classname", "").split(".")
+            suffix = classes[classes.index(module) + 1:] if module in classes else []
+            nodeid = "::".join([file, *suffix, case.get("name")])
+        else:
+            nodeid = case.get("name")
+        if bad is None:
+            skipped += 1
+            reason = (skip.get("message") or "").strip()
+            if not reason:
+                reason = next((line.strip() for line in (skip.text or "").splitlines() if line.strip()), "")
+            skips.append(dict(nodeid=nodeid, file=file, reason=reason or "没写原因"))
+            continue
         message = bad.get("message") or (bad.text or "").strip() or "测试失败"
         phase = re.match(r"failed on (setup|teardown) with", message)
         failures[nodeid] = dict(nodeid=nodeid, file=file, message=message,
                                 traceback=bad.text or "", phase=phase[1] if phase else "call",
                                 kind="backend")
-    return passed, skipped, list(failures.values())
+    return passed, skipped, list(failures.values()), skips
 
 
 def result(folder, target):
     from datetime import datetime, timezone
 
     data = dict(commit=target, state="incomplete", finished_at=datetime.now(timezone.utc).isoformat(),
-                passed=0, failed=0, skipped=0, failures=[], steps=[])
+                passed=0, failed=0, skipped=0, failures=[], skips=[], steps=[])
     try:
         receipt = json.loads((folder / "steps.json").read_text())
         if receipt["commit"] != target:
@@ -454,26 +466,32 @@ def result(folder, target):
         return dict(data, reason=f"没跑完，{exc}")
     try:
         if entries is None:
-            passed, skipped, failures = _junit(folder / "junit.xml")
+            passed, skipped, failures, skips = _junit(folder / "junit.xml")
         else:
             passed = skipped = 0
             failure_map = {}
+            skips = []
             for row in entries:
                 if row["exit_code"] == 5:
                     continue
                 try:
-                    p, s, file_failures = _junit(folder / row["xml"], _subtests(folder / row["log"]))
+                    p, s, file_failures, file_skips = _junit(folder / row["xml"], _subtests(folder / row["log"]))
                     if bool(file_failures) != bool(row["exit_code"]):
                         raise ValueError("失败清单和 pytest 退出码不符")
+                    if len(file_skips) != s:
+                        raise ValueError("跳过清单和跳过数不符")
                 except (ValueError, OSError, LookupError, ET.ParseError) as exc:
                     raise ValueError(f'{row["file"]}：{exc}') from exc
                 passed += p
                 skipped += s
                 for item in file_failures:
                     failure_map[item["nodeid"]] = item
+                skips.extend(file_skips)
             failures = list(failure_map.values())
         if bool(failures) != bool(codes["pytest"]):
             raise ValueError("失败清单和 pytest 退出码不符")
+        if len(skips) != skipped:
+            raise ValueError("跳过清单和跳过数不符")
     except (ValueError, OSError, LookupError, ET.ParseError) as exc:
         return dict(data, state="collection_error", reason=f"JUnit 读不到，{exc}")
     backend = dict(passed=passed, skipped=skipped, failed=len(failures))
@@ -491,7 +509,8 @@ def result(folder, target):
     bad = len(failures) - backend["failed"]
     qa = dict(passed=len(steps) - 1 - bad, skipped=0, failed=bad)
     return dict(data, state="completed", passed=passed + qa["passed"], skipped=skipped,
-                failed=len(failures), failures=failures, counts_by_kind=dict(backend=backend, qa=qa))
+                failed=len(failures), failures=failures, skips=skips,
+                counts_by_kind=dict(backend=backend, qa=qa))
 
 
 def _main(args):

@@ -314,7 +314,7 @@ def test_junit_subtest_count_mismatch_rejected(tmp_path):
     cases = '<testcase name="ok"/>' * 3907
     xml = tmp_path / "junit.xml"
     xml.write_text(f'<testsuites><testsuite tests="6026">{cases}</testsuite></testsuites>', encoding="utf-8")
-    assert suite._junit(xml, subtests=2119) == (3907, 0, [])
+    assert suite._junit(xml, subtests=2119) == (3907, 0, [], [])
     for wrong in (0, 2118, 2120):
         with pytest.raises(ValueError, match="JUnit 测试明细不全"):
             suite._junit(xml, subtests=wrong)
@@ -354,6 +354,83 @@ def test_missing_per_file_junit_reports_incomplete_with_filename(tmp_path):
     empty = suite.result(tmp_path, SHA)
     assert empty["state"] == "completed"
     assert empty["counts_by_kind"]["backend"] == {"passed": 1, "skipped": 0, "failed": 0}
+
+
+def test_junit_skips_record_details_and_empty_list(tmp_path):
+    xml = """<testsuites><testsuite name="pytest" tests="5" errors="0" failures="0" skipped="4">
+      <testcase classname="tests.test_browser" file="tests/test_browser.py" line="10" name="test_pass" time="0.01"/>
+      <testcase classname="tests.test_browser" file="tests/test_browser.py" line="20" name="test_with_reason" time="0.00">
+        <skipped type="pytest.skip" message="缺少 Chromium">/repo/tests/test_browser.py:21: 缺少 Chromium</skipped>
+      </testcase>
+      <testcase classname="tests.test_browser" file="tests/test_browser.py" line="30" name="test_body_fallback" time="0.00">
+        <skipped type="pytest.skip">
+          正文第一行原因
+          第二行忽略
+        </skipped>
+      </testcase>
+      <testcase classname="tests.test_browser" file="tests/test_browser.py" line="40" name="test_no_reason" time="0.00">
+        <skipped/>
+      </testcase>
+      <testcase classname="tests.test_browser.DesktopCase" file="tests/test_browser.py" line="50" name="test_in_class[win]" time="0.00">
+        <skipped type="pytest.skip" message="未安装桌面浏览器">/repo/tests/test_browser.py:52: 未安装桌面浏览器</skipped>
+      </testcase>
+    </testsuite></testsuites>"""
+    _receipt(tmp_path, xml=xml)
+    res = suite.result(tmp_path, SHA)
+    assert res["state"] == "completed"
+    assert res["failed"] == 0
+    assert res["passed"] == len(suite.CHECKS) + 1
+    assert res["counts_by_kind"]["backend"] == {"passed": 1, "skipped": 4, "failed": 0}
+    assert res["skipped"] == 4
+    assert res["skips"] == [
+        dict(nodeid="tests/test_browser.py::test_with_reason", file="tests/test_browser.py", reason="缺少 Chromium"),
+        dict(nodeid="tests/test_browser.py::test_body_fallback", file="tests/test_browser.py", reason="正文第一行原因"),
+        dict(nodeid="tests/test_browser.py::test_no_reason", file="tests/test_browser.py", reason="没写原因"),
+        dict(nodeid="tests/test_browser.py::DesktopCase::test_in_class[win]", file="tests/test_browser.py", reason="未安装桌面浏览器"),
+    ]
+
+    empty_dir = tmp_path / "empty_skips"
+    empty_dir.mkdir()
+    _receipt(empty_dir, xml=GREEN)
+    empty_res = suite.result(empty_dir, SHA)
+    assert empty_res["state"] == "completed"
+    assert empty_res["skipped"] == 0
+    assert empty_res["skips"] == []
+
+
+def test_junit_skip_count_mismatch_rejected(tmp_path, monkeypatch):
+    xml = """<testsuite skipped="2">
+      <testcase classname="tests.test_browser" file="tests/test_browser.py" name="test_one">
+        <skipped message="缺少浏览器"/>
+      </testcase>
+    </testsuite>"""
+    _receipt(tmp_path, xml=xml)
+    bad_xml = suite.result(tmp_path, SHA)
+    assert bad_xml["state"] == "collection_error"
+    assert "skipped" in bad_xml["reason"]
+
+    single = tmp_path / "single_mismatch"
+    single.mkdir()
+    _receipt(single, xml=GREEN)
+    monkeypatch.setattr(suite, "_junit", lambda path, subtests=0: (1, 2, [], [
+        dict(nodeid="tests/test_browser.py::test_one", file="tests/test_browser.py", reason="缺少浏览器"),
+    ]))
+    bad_single = suite.result(single, SHA)
+    assert bad_single["state"] == "collection_error"
+    assert "跳过清单和跳过数不符" in bad_single["reason"]
+
+    per_file = tmp_path / "per_file_mismatch"
+    pytest_dir = per_file / "pytest"
+    pytest_dir.mkdir(parents=True)
+    (pytest_dir / "0000-test_browser.xml").write_text(GREEN, encoding="utf-8")
+    (pytest_dir / "0000-test_browser.log").write_text("1 passed in 0.01s\n", encoding="utf-8")
+    _receipt(per_file, xml=None)
+    files = [dict(file="tests/test_browser.py", exit_code=0,
+                  xml="pytest/0000-test_browser.xml", log="pytest/0000-test_browser.log")]
+    (per_file / suite.PYTEST_MANIFEST).write_text(json.dumps(dict(files=files)), encoding="utf-8")
+    bad_per_file = suite.result(per_file, SHA)
+    assert bad_per_file["state"] == "collection_error"
+    assert "跳过清单和跳过数不符" in bad_per_file["reason"]
 
 
 def test_scheduled_test_lists_exist_and_do_not_overlap():
