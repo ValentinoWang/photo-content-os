@@ -733,11 +733,11 @@ print('L26_RESULT ' + json.dumps({'rc': rc, 'step_calls': step_calls, 'pending_h
         assert remote.get('blocked') is not None
         # Note: StudioSelectionPort._stage raises SelectionError('video_source_unavailable', '这件要用录像，去制作台选一段');
         # mediapilot 0.3.0 ProjectSelections.stage_handoff maps codes outside its 6-code allowlist to
-        # video_studio_stage_failed, whereas mediapilot 0.4.0 and 0.4.1 pass video_source_unavailable through directly.
+        # video_studio_stage_failed, whereas mediapilot 0.4.0, 0.4.1 and 0.5.0 pass video_source_unavailable through directly.
         installed_version = installed.evidence['version']
         if installed_version == '0.3.0':
             assert remote['blocked']['failure_code'] == 'video_studio_stage_failed'
-        elif installed_version in ('0.4.0', '0.4.1'):
+        elif installed_version in ('0.4.0', '0.4.1', '0.5.0'):
             assert remote['blocked']['failure_code'] == 'video_source_unavailable'
         else:
             pytest.fail(f'unexpected installed mediapilot version: {installed_version}')

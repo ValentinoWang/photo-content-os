@@ -1,0 +1,44 @@
+{
+  "project": "photo-content-os",
+  "id": "2026-12-29-Pho_R38-accept-desktop-050",
+  "title": "装了电脑端 0.5.0，制作台照样能配对和接收视频",
+  "raw_request": "（没有用户原话）策划台下一版要发电脑端 0.5.0，发布前核对查出制作台还不认这个版本，2026-12-29 会话 bf2e9c0e 接手。",
+  "author": {
+    "agent": "claude",
+    "session": "bf2e9c0e-7388-4d1e-aabd-5964b6e3d7ca"
+  },
+  "confirmation_required": false,
+  "executors": [],
+  "understanding": [
+    "策划台下一版发电脑端 0.5.0，制作台先认得它，升级后配对和视频交接不断。（我补充的）",
+    "不认识的版本照旧拒绝，老版本照旧能用。（我补充的）"
+  ],
+  "out_of_scope": [
+    "不改电脑端",
+    "不放宽成任意版本都认",
+    "素材文字的传送和页面另外上"
+  ],
+  "criteria": [
+    {
+      "key": "H-01",
+      "steps": [
+        "在装了电脑端 0.5.0 的电脑上打开制作台，连接策划台。"
+      ],
+      "expected": "能连上，不提示电脑端版本不支持。"
+    },
+    {
+      "key": "H-02",
+      "steps": [
+        "在策划台把一件视频交给制作台。",
+        "在制作台打开这件视频。"
+      ],
+      "expected": "制作台收到这件视频，能接着做。"
+    }
+  ],
+  "schema": "request-card/v1",
+  "created_at": "2026-12-28T15:31:34.357013Z",
+  "status": "待确认",
+  "confirmation": null,
+  "revisions": [],
+  "remote_read_warnings": []
+}

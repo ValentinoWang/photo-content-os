@@ -1114,7 +1114,7 @@ PATH_KEYS = {'path', 'paths', 'file', 'files', 'frame', 'frames', 'source', 'tar
 
 # --- openclaw_product_contract.py ---
 SNAPSHOT_PATH = Path(__file__).resolve().parent.parent / "schemas" / "openclaw-media-contract-snapshot.json"
-SUPPORTED_WHEEL_VERSIONS = ("0.3.0", "0.4.0", "0.4.1")
+SUPPORTED_WHEEL_VERSIONS = ("0.3.0", "0.4.0", "0.4.1", "0.5.0")
 P1A_OPERATIONS = frozenset({
     "requestCreationVideoProjectSelection", "video_project_selection_list",
     "video_project_selection_confirm", "cancelCreationVideoProjectSelection",
