@@ -1,0 +1,25 @@
+{
+  "source_commit": "1fcd54cc284bfad124883385f5236efb88b08d4c",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-28/wheel-041/acceptance/unit/result.md",
+      "result_sha256": "14ada77abf5b32a2b8f889f6914e4520cae71f77c4b114c0af89966143e7233e",
+      "source_identity": "1fcd54cc284bfad124883385f5236efb88b08d4c",
+      "layer": "machine/unit",
+      "run_id": "wheel-041-04"
+    }
+  ],
+  "patch_id": "f8eb7545676b0cc4e1dc7601b3673138d320c793",
+  "preimage": {
+    "acceptance/requests/2026-W53/2026-12-28-Pho_R37-accept-desktop-041/request.json": "",
+    "acceptance/requests/2026-W53/2026-12-28-Pho_R37-accept-desktop-041/request.md": "",
+    "docs/tasks/2026-12-28-wheel-041/W0.md": "",
+    "docs/tasks/2026-12-28-wheel-041/verify-with-live-wheel.sh": "",
+    "scripts/constants.py": "6e2cbf20e2668ff4b0e9e765ab08e1afb46b79b7",
+    "tests/test_backend_hotspots_concat_recovery.py": "6b6540c6a69af289d79318213a1ad9286c182347",
+    "tests/test_p1a_installed_watch.py": "bbc8caa2d787108ebdf9b5e890363a2e3e7b8ab3",
+    "tests/test_p1a_studio_project_pick.py": "9984f225c193da043a76dd10b21e1be22c94c677",
+    "tests/test_pf2_agent_runtime.py": "03b70025c091da2aa608617850435755dd6ba527",
+    "tests/test_pf_agent_runtime.py": "f5f5bd62587b5c85e6f2869bf0f088caa5fe4298"
+  }
+}
