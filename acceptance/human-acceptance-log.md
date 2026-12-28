@@ -2,8 +2,8 @@
 
 本文件由验收事实确定性生成，禁止手工修改。人工验收集中在机器开发完成后的独立末端阶段；入队不会打断中间开发。
 
-- 事实时间：2026-12-28T01:13:43.510043Z
-- 来源事实 SHA-256：f91a5dd3f26553ed15c83b373481021cc8b047d0b04d36104074cc2bb22b2749
+- 事实时间：2026-12-28T02:32:32Z
+- 来源事实 SHA-256：c42d67145e4bebebcab35b68da0d5e5deefae0f8ebbf592b99bf05830af683a7
 - 生成命令：`manage_acceptance_artifacts.py log --project-root <project-root>`
 
 ## 阻塞发布项
@@ -50,7 +50,7 @@
 
 | 时间 | 任务 | 业务闭环 | 角色 | 分钟 | 清单 | 最新记录 | 历史验证 |
 | --- | --- | --- | --- | ---: | --- | --- | --- |
-| 2026-12-28T01:13:43.510043Z | 2026-12-28-Pho_R37-accept-desktop-041 | 装了最新电脑端 0.4.1，制作台照样能配对和接收视频 | 产品负责人 | 5 | acceptance/human/2026-W53/未-2026-12-28-Pho_R37-accept-desktop-041/checklist.md | - | - |
+| - | - | - | - | - | - | - | - |
 
 ### 已拒绝待修复
 
@@ -74,7 +74,8 @@
 
 | 时间 | 任务 | 业务闭环 | 角色 | 分钟 | 清单 | 最新记录 | 历史验证 |
 | --- | --- | --- | --- | ---: | --- | --- | --- |
-| - | - | - | - | - | - | - | - |
+| 2026-12-28T01:13:43.510043Z | 2026-12-28-Pho_R37-accept-desktop-041 | 装了最新电脑端 0.4.1，制作台照样能配对和接收视频 | 产品负责人 | 5 | acceptance/human/2026-W53/2026-12-28-Pho_R37-accept-desktop-041/checklist.md | acceptance/human/2026-W53/2026-12-28-Pho_R37-accept-desktop-041/runs/20261228T023231Z-human-console-a34259/result.md | - |
+| 2026-11-25T15:59:45.752476Z | 2026-11-25-Pho_R16-avatar-http-oss | 数字人结果链接是 http 时安全升级为 https 取回 | 任务委托人 | 2 | acceptance/human/2026-W48/2026-11-25-Pho_R16-avatar-http-oss/checklist.md | acceptance/human/2026-W48/2026-11-25-Pho_R16-avatar-http-oss/runs/20261223T121458Z-human-console-76e8a1/result.md | - |
 
 ### 已被替代
 

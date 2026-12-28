@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "0d13c9ea-dba1-5912-a32a-a58c00f81994",
+  "identity": {
+    "project": "photo-content-os",
+    "acceptance": "2026-12-28-Pho_R37-accept-desktop-041",
+    "item": "H-02",
+    "checklist_sha256": "3f4e2802ed7d91e14b8929cb25b50af3fdd1e820f75cc1a651b779d46e674387",
+    "build": "228ffeb9c3e83495de8e96536d1756b0651babcbaf14101765cd340547016af1",
+    "bundle": null,
+    "binding_sha256": "6b3587dd965884d4ac1b50071d48040fe0f25aba2528113ea90f7b624b7bc73e"
+  },
+  "actor": "phone-passkey",
+  "outcome": "passed",
+  "issue": "",
+  "note": "",
+  "created_at": "2026-12-28T02:32:31.455511+00:00",
+  "created_ns": 1798425151455516000,
+  "supersedes": null,
+  "repair_state": "not-requested",
+  "checklist_item": {
+    "fields": [
+      {
+        "label": "验收步骤",
+        "value": "\n  1. 在策划台把一件视频交给制作台。\n  2. 在制作台打开这件视频。"
+      },
+      {
+        "label": "预期表现",
+        "value": "制作台收到这件视频，能接着做。"
+      }
+    ],
+    "id": "H-02",
+    "needs_separate_acceptance": true,
+    "open_route": "note:在策划台把一件视频交给制作台，并在制作台打开这件视频。",
+    "open_target": {
+      "kind": "note",
+      "text": "在策划台把一件视频交给制作台，并在制作台打开这件视频。"
+    },
+    "replacement": null,
+    "replacement_status": null,
+    "text": "- 验收步骤：\n  1. 在策划台把一件视频交给制作台。\n  2. 在制作台打开这件视频。\n- 预期表现：制作台收到这件视频，能接着做。"
+  },
+  "passkey": {
+    "fingerprint": "8281bbd97a19bbfb",
+    "payload": "{\"card\":\"2026-12-28-Pho_R37-accept-desktop-041\",\"checklist_sha256\":\"3f4e2802ed7d91e14b8929cb25b50af3fdd1e820f75cc1a651b779d46e674387\",\"credential\":\"AqpbnM8HRfFAY7ciKUvz1gR9kDk\",\"expires_at\":1798425446994,\"issued_at\":1798425146994,\"items\":[{\"key\":\"H-01\",\"verdict\":\"pass\"},{\"key\":\"H-02\",\"verdict\":\"pass\"}],\"nonce\":\"c02d47e8f3fc0c1ddbb7c1983ff557c5\",\"project\":\"photo-content-os\",\"rp\":\"mediapilot.cloud\",\"v\":1}",
+    "assertion": {
+      "id": "AqpbnM8HRfFAY7ciKUvz1gR9kDk",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVThWZmF4aVZPS0VhWmhMVDY1U0dOS1doNHZGSW5UaG1qeVl4NUVrNFJDcyIsIm9yaWdpbiI6Imh0dHBzOi8vbWVkaWFwaWxvdC5jbG91ZCIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+      "authenticatorData": "k3CLGqgAm7LO2dc3AetKpcPK5WwiFgvOMjli5vRd2KodAAAAAA",
+      "signature": "MEUCIQDgVtAmuHtPHwRywC4BXJ4637O5Ei2aG3cSNa1i1D_6FgIgfD6SSkfqQU1pU-JGQhyZ4lgxh78znzFr-8iwjYkFQog",
+      "userHandle": "rdilDPQLUdUWCb6E3gaTzw"
+    },
+    "verified_at": 1798425151419
+  },
+  "attachments": []
+}

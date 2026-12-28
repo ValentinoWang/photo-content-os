@@ -1332,6 +1332,14 @@
     "agents-results/2026-11-26/Pho_R21-installed-watch-project-handoff/acceptance/shots/H-01-1.png": {
       "reason": "验收卡的参考截图，内容为测试数据、合成画面或文字摘要，无人像、无私人素材",
       "sha256": "f614975313b6af131d28d0a36e7f0ddd96b2e80756f71696b22e52eabee6a440"
+    },
+    "acceptance/human/2026-W53/2026-12-28-Pho_R37-accept-desktop-041/evidence/H-01-d640b417b32e.png": {
+      "reason": "Pho_R37 验收卡的参考示意图，只有界面文字，没有人像和私人素材",
+      "sha256": "d640b417b32e0d20b737c7fad8fc986531d369c43fe6c11c87367985654d8777"
+    },
+    "acceptance/human/2026-W53/2026-12-28-Pho_R37-accept-desktop-041/evidence/H-02-d640b417b32e.png": {
+      "reason": "Pho_R37 验收卡的参考示意图，只有界面文字，没有人像和私人素材",
+      "sha256": "d640b417b32e0d20b737c7fad8fc986531d369c43fe6c11c87367985654d8777"
     }
   }
 }

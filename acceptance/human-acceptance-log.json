@@ -1,27 +1,62 @@
 {
   "blocking_entries": [],
-  "generated_at": "2026-12-28T01:13:43.510043Z",
+  "generated_at": "2026-12-28T02:32:32Z",
   "non_blocking_entries": [
     {
       "blocking": false,
-      "checklist_path": "acceptance/human/2026-W53/未-2026-12-28-Pho_R37-accept-desktop-041/checklist.md",
+      "checklist_path": "acceptance/human/2026-W53/2026-12-28-Pho_R37-accept-desktop-041/checklist.md",
       "estimated_minutes": 5,
-      "handoff_path": "acceptance/human/2026-W53/未-2026-12-28-Pho_R37-accept-desktop-041/handoff.json",
+      "handoff_path": "acceptance/human/2026-W53/2026-12-28-Pho_R37-accept-desktop-041/handoff.json",
       "invalidation_keys": [
         "photo.bridge.desktop-version"
       ],
-      "latest_run": null,
+      "latest_run": {
+        "completed_at": "2026-12-28T02:32:32Z",
+        "result_path": "acceptance/human/2026-W53/2026-12-28-Pho_R37-accept-desktop-041/runs/20261228T023231Z-human-console-a34259/result.md",
+        "result_sha256": "642eef036fde409649c7fa3d812fcb76f03a5878de29cd5c66c0242abd17b2c7",
+        "run_id": "20261228T023231Z-human-console-a34259",
+        "source_identity": "1fcd54cc284bfad124883385f5236efb88b08d4c",
+        "started_at": "2026-12-28T02:32:31.515434Z",
+        "status": "PASS"
+      },
       "loop_name": "装了最新电脑端 0.4.1，制作台照样能配对和接收视频",
       "ready_at": "2026-12-28T01:13:43.510043Z",
       "release_slice": "wheel-041",
       "required_role": "产品负责人",
       "scope_hints": [],
-      "status": "PENDING",
+      "status": "PASSED",
       "summary": "把电脑端 0.4.1 加进制作台认得的版本，不认识的版本照旧拒绝。附开发机线上真包 126 条测试通过证据",
       "task_id": "2026-12-28-Pho_R37-accept-desktop-041",
       "workspace": "acceptance/human/2026-W53/2026-12-28-Pho_R37-accept-desktop-041"
+    },
+    {
+      "blocking": false,
+      "checklist_path": "acceptance/human/2026-W48/2026-11-25-Pho_R16-avatar-http-oss/checklist.md",
+      "estimated_minutes": 2,
+      "handoff_path": "acceptance/human/2026-W48/2026-11-25-Pho_R16-avatar-http-oss/handoff.json",
+      "invalidation_keys": [
+        "photo.avatar-http-oss"
+      ],
+      "latest_run": {
+        "completed_at": "2026-12-23T12:14:59Z",
+        "result_path": "acceptance/human/2026-W48/2026-11-25-Pho_R16-avatar-http-oss/runs/20261223T121458Z-human-console-76e8a1/result.md",
+        "result_sha256": "5dde80d705dc64c97389b34b1a75aded6a762fcaeaa4a0f6c2c15ff09b8309f9",
+        "run_id": "20261223T121458Z-human-console-76e8a1",
+        "source_identity": "9424f8c3d48f220d17ac0e9d893eb6d23793d3d3",
+        "started_at": "2026-12-23T12:14:58.397580Z",
+        "status": "PASS"
+      },
+      "loop_name": "数字人结果链接是 http 时安全升级为 https 取回",
+      "ready_at": "2026-11-25T15:59:45.752476Z",
+      "release_slice": "avatar-http-oss",
+      "required_role": "任务委托人",
+      "scope_hints": [],
+      "status": "PASSED",
+      "summary": "原任务恢复成功；31 项回归通过，视频待人工审看。",
+      "task_id": "2026-11-25-Pho_R16-avatar-http-oss",
+      "workspace": "acceptance/human/2026-W48/2026-11-25-Pho_R16-avatar-http-oss"
     }
   ],
   "schema_version": 1,
-  "source_facts_sha256": "f91a5dd3f26553ed15c83b373481021cc8b047d0b04d36104074cc2bb22b2749"
+  "source_facts_sha256": "c42d67145e4bebebcab35b68da0d5e5deefae0f8ebbf592b99bf05830af683a7"
 }
