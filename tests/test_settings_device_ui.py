@@ -406,7 +406,7 @@ try {
     await page.locator('[data-sdev-pair-form] input[name="deviceGrant"]').fill('bad-grant');
     await page.locator('[data-sdev-pair-form] button[type="submit"]').click();
     await page.locator('.sdev-banner').waitFor();
-    assert.ok((await page.locator('.sdev-banner').textContent()).includes('授权码不对或已过期'));
+    assert.ok((await page.locator('.sdev-banner').textContent()).includes('配对码不对或已过期'));
     assert.ok((await page.locator('[data-sdev-current]').textContent()).includes('mediapilot.cloud'));
 
     await page.locator('[data-sdev-pair-form] input[name="target"]').fill('https://unreachable.example.invalid');
@@ -451,6 +451,11 @@ try {
     assert.equal(await page.locator('[data-slot="device"] .sdev-row').count(), 0, 'unpaired must not render redundant 后台接稿 row');
     assert.equal(await page.locator('[data-sdev-pair-form] input[name="target"]').inputValue(), 'https://mediapilot.cloud');
     assert.equal(await page.locator('[data-sdev-pair-form] .sdev-step-label').count(), 2);
+    assert.equal(await page.locator('label[for="sdev-grant-input"]').textContent(), '配对码');
+    assert.equal(await page.locator('#sdev-grant-input').getAttribute('placeholder'), '粘贴策划台生成的配对码');
+    const pairFormText = await page.locator('[data-sdev-pair-form]').textContent();
+    assert.ok(pairFormText.includes('素材与资料') && pairFormText.includes('连接素材所在的终端') && pairFormText.includes('设备配对与历史任务') && pairFormText.includes('生成配对码'), pairFormText);
+    assert.ok(!pairFormText.includes('/media-agent') && !pairFormText.includes('授权码') && !pairFormText.includes('连接电脑'), pairFormText);
     const loginBtn = page.locator('[data-open-login]');
     assert.equal(await loginBtn.textContent(), '登录账号');
     assert.equal(await loginBtn.evaluate(el => el.classList.contains('pri')), false, '登录账号 must be secondary');

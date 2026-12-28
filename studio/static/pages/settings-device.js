@@ -66,7 +66,7 @@ const STYLES = `
 `;
 
 const DEFAULT_TARGET = 'https://mediapilot.cloud';
-const PAIR_GUIDE = '在策划台「连接电脑」页面生成一个一次性授权码，先填策划台地址，再粘贴授权码完成配对。';
+const PAIR_GUIDE = '在策划台打开「素材与资料」，点开「连接素材所在的终端」，再点「设备配对与历史任务」，生成配对码后粘到这里。';
 const AGENT_GUIDE = '用策划台帮我做内容。先读 https://mediapilot.cloud/media/agent.md 照着登录，再告诉我现在卡在哪。';
 
 function toast(message, bad = false) {
@@ -132,7 +132,7 @@ function safeDestinationLabel(destination) {
 function errorCopy(error, fallback) {
   const code = error?.code || '';
   if (error?.status === 403 || code === 'grant_required') {
-    return '授权码不对或已过期，请回策划台重新拿一个，原来的设置没有动';
+    return '配对码不对或已过期，请回策划台重新生成，原来的设置没有动';
   }
   if (['agent_unavailable', 'device_offline', 'upstream_unavailable'].includes(code) || error?.state === 'upstream') {
     return '暂时连不上策划台，原来的设置没有动。这台电脑上的功能照常';
@@ -201,8 +201,8 @@ function pairFormHtml(state) {
       <p class="sdev-help ty-note">只连接你填写的策划台，不影响这台电脑上的任何功能。</p>
     </div>
     <div class="sdev-step">
-      <div class="sdev-step-head"><span class="sdev-step-num ty-label">2</span><label class="sdev-step-label ty-field-label" data-field for="sdev-grant-input">一次性授权码</label></div>
-      <input id="sdev-grant-input" class="sdev-input ty-body" type="text" name="deviceGrant" placeholder="粘贴策划台给出的授权码" value="${esc(grantVal)}" autocomplete="off" spellcheck="false" ${busy ? 'disabled' : ''} required>
+      <div class="sdev-step-head"><span class="sdev-step-num ty-label">2</span><label class="sdev-step-label ty-field-label" data-field for="sdev-grant-input">配对码</label></div>
+      <input id="sdev-grant-input" class="sdev-input ty-body" type="text" name="deviceGrant" placeholder="粘贴策划台生成的配对码" value="${esc(grantVal)}" autocomplete="off" spellcheck="false" ${busy ? 'disabled' : ''} required>
       <p class="sdev-help ty-note">允许范围：只接收你确认过的稿子并回传成片；删除、花钱、定稿仍要你亲自点头。</p>
       <div class="sdev-guide">
         <p class="ty-note">${esc(PAIR_GUIDE)}</p>
@@ -608,7 +608,7 @@ export function mount(ctx) {
     deviceState.draftTarget = target;
     deviceState.draftGrant = deviceGrant;
     if (!target || !deviceGrant) {
-      deviceState.note = '请先填好策划台地址和授权码';
+      deviceState.note = '请先填好策划台地址和配对码';
       paintDevice();
       return;
     }
