@@ -1,0 +1,83 @@
+{
+  "baseline": {
+    "base": "578307fd39c157c0b3ebd209db454a194f739b63",
+    "branch": "HEAD",
+    "head": "1fcd54cc284bfad124883385f5236efb88b08d4c",
+    "tree": "eeeb65e5fba56f8adfb444453ee3f89878dfad09"
+  },
+  "binding_sha256": "6b3587dd965884d4ac1b50071d48040fe0f25aba2528113ea90f7b624b7bc73e",
+  "blocking": false,
+  "blocking_budget": 3,
+  "budget_exception": null,
+  "checklist_sha256": "3f4e2802ed7d91e14b8929cb25b50af3fdd1e820f75cc1a651b779d46e674387",
+  "claims": [
+    {
+      "claim_key": "photo.bridge.desktop-version.connect",
+      "item": "H-01",
+      "no_screenshot_reason": "要在装了电脑端的电脑上试，这里拍不到",
+      "open_route": "note:在装了电脑端 0.4.1 的电脑上打开制作台，连接策划台。",
+      "relations": [],
+      "screenshots": [
+        {
+          "caption": "参考画面 · 手机截图，不是真实界面",
+          "captured_at": "2026-12-28T01:13:37.713035+00:00",
+          "path": "evidence/H-01-d640b417b32e.png",
+          "sha256": "d640b417b32e0d20b737c7fad8fc986531d369c43fe6c11c87367985654d8777"
+        }
+      ],
+      "surfaces": [
+        "acceptance.artifacts",
+        "photo.documentation",
+        "photo.tests-scripts"
+      ]
+    },
+    {
+      "claim_key": "photo.bridge.desktop-version.handoff",
+      "item": "H-02",
+      "no_screenshot_reason": "要在装了电脑端的电脑上试，这里拍不到",
+      "open_route": "note:在策划台把一件视频交给制作台，并在制作台打开这件视频。",
+      "relations": [],
+      "screenshots": [
+        {
+          "caption": "参考画面 · 手机截图，不是真实界面",
+          "captured_at": "2026-12-28T01:13:37.844407+00:00",
+          "path": "evidence/H-02-d640b417b32e.png",
+          "sha256": "d640b417b32e0d20b737c7fad8fc986531d369c43fe6c11c87367985654d8777"
+        }
+      ],
+      "surfaces": [
+        "acceptance.artifacts",
+        "photo.documentation",
+        "photo.tests-scripts"
+      ]
+    }
+  ],
+  "contract_path": "agents-results/2026-12-28/accept-desktop-041/acceptance-contract.md",
+  "contract_sha256": "52ea706a95e739d8acc8fc3b1cd46e2516bfb92c74b18594b15443b5746ed198",
+  "contract_version": "1",
+  "estimated_minutes": 5,
+  "execution_policy": "terminal-after-machine-green",
+  "invalidation_keys": [
+    "photo.bridge.desktop-version"
+  ],
+  "loop_name": "装了最新电脑端 0.4.1，制作台照样能配对和接收视频",
+  "machine_evidence": [
+    {
+      "layer": "machine/unit",
+      "result_path": "agents-results/2026-12-28/accept-desktop-041/acceptance/machine/unit/runs/20261228T004713Z-rbox-1fcd54/result.md",
+      "result_sha256": "e2b9621a9770da3cb05b7a1951533d2f738fc52a06fa0c8d374acf697f66b2cb",
+      "run_id": "20261228T004713Z-rbox-1fcd54",
+      "source_identity": "1fcd54cc284bfad124883385f5236efb88b08d4c"
+    }
+  ],
+  "open_route": null,
+  "ready_at": "2026-12-28T01:13:43.510043Z",
+  "release_slice": "wheel-041",
+  "request_id": "2026-12-28-Pho_R37-accept-desktop-041",
+  "required_role": "产品负责人",
+  "schema_version": 2,
+  "scope_hints": [],
+  "source_commit": "1fcd54cc284bfad124883385f5236efb88b08d4c",
+  "summary": "把电脑端 0.4.1 加进制作台认得的版本，不认识的版本照旧拒绝。附开发机线上真包 126 条测试通过证据",
+  "task_id": "2026-12-28-Pho_R37-accept-desktop-041"
+}

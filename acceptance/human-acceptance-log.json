@@ -1,7 +1,27 @@
 {
   "blocking_entries": [],
-  "generated_at": null,
-  "non_blocking_entries": [],
+  "generated_at": "2026-12-28T01:13:43.510043Z",
+  "non_blocking_entries": [
+    {
+      "blocking": false,
+      "checklist_path": "acceptance/human/2026-W53/未-2026-12-28-Pho_R37-accept-desktop-041/checklist.md",
+      "estimated_minutes": 5,
+      "handoff_path": "acceptance/human/2026-W53/未-2026-12-28-Pho_R37-accept-desktop-041/handoff.json",
+      "invalidation_keys": [
+        "photo.bridge.desktop-version"
+      ],
+      "latest_run": null,
+      "loop_name": "装了最新电脑端 0.4.1，制作台照样能配对和接收视频",
+      "ready_at": "2026-12-28T01:13:43.510043Z",
+      "release_slice": "wheel-041",
+      "required_role": "产品负责人",
+      "scope_hints": [],
+      "status": "PENDING",
+      "summary": "把电脑端 0.4.1 加进制作台认得的版本，不认识的版本照旧拒绝。附开发机线上真包 126 条测试通过证据",
+      "task_id": "2026-12-28-Pho_R37-accept-desktop-041",
+      "workspace": "acceptance/human/2026-W53/2026-12-28-Pho_R37-accept-desktop-041"
+    }
+  ],
   "schema_version": 1,
-  "source_facts_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  "source_facts_sha256": "f91a5dd3f26553ed15c83b373481021cc8b047d0b04d36104074cc2bb22b2749"
 }
