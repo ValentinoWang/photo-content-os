@@ -1,0 +1,43 @@
+{
+  "id": "2026-12-28-Pho_R37-accept-desktop-041",
+  "project": "photo-content-os",
+  "title": "装了最新电脑端 0.4.1，制作台照样能配对和接收视频",
+  "raw_request": "（没有用户原话）12-28 06:00 定时全量失败，会话 b9efae8a 查出根因后转交修复。",
+  "author": {
+    "agent": "claude",
+    "session": "b54a8573-8a90-4ee1-81e6-a7eeb850b20d"
+  },
+  "confirmation_required": false,
+  "executors": [],
+  "understanding": [
+    "现在对外只发电脑端 0.4.1，制作台却只认 0.3.0 和 0.4.0，新装的人配对和视频交接会被拒。（我补充的）",
+    "把 0.4.1 加进认得的版本，不认识的版本照旧拒绝。（我补充的）"
+  ],
+  "out_of_scope": [
+    "不改电脑端",
+    "不放宽成任意版本都认"
+  ],
+  "criteria": [
+    {
+      "key": "H-01",
+      "steps": [
+        "在装了电脑端 0.4.1 的电脑上打开制作台，连接策划台。"
+      ],
+      "expected": "能连上，不提示电脑端版本不支持。"
+    },
+    {
+      "key": "H-02",
+      "steps": [
+        "在策划台把一件视频交给制作台。",
+        "在制作台打开这件视频。"
+      ],
+      "expected": "制作台收到这件视频，能接着做。"
+    }
+  ],
+  "schema": "request-card/v1",
+  "created_at": "2026-12-28T00:29:16.344910Z",
+  "status": "待确认",
+  "confirmation": null,
+  "revisions": [],
+  "remote_read_warnings": []
+}

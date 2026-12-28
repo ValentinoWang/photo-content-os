@@ -14,7 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from media_ops.media_project_selection import RefineRun, SelectionError, StudioSelectionPort
-from bridge.openclaw_product_contract import ProductContractError
+from bridge.openclaw_product_contract import ProductContractError, SUPPORTED_WHEEL_VERSIONS
 from bridge.openclaw_video_execution import PhotoNodeRegistry, file_sha256
 from test_p1a_installed_concat_return import (Media, WAITING, concat_double, installed, job_identity,
                                               stage_fixture, watch, world)
@@ -203,11 +203,11 @@ def test_lost_open_record_and_project_with_prior_journal_are_blocked(recovery, m
 
 
 def test_interrupted_open_is_distinct_from_explicit_open_failure(run, monkeypatch, tmp_path):
-    # Do not silently skip when the mediapilot 0.3.0 或 0.4.0 wheel is absent.
+    # Do not silently skip when the supported mediapilot wheel is absent.
     try:
         from mediapilot.remote_client import RemoteError
     except ModuleNotFoundError as exc:
-        pytest.fail(f"mediapilot 0.3.0 或 0.4.0 is required (run with WHEEL=1): {exc}")
+        pytest.fail(f"mediapilot ({', '.join(SUPPORTED_WHEEL_VERSIONS)}) is required (run with WHEEL=1): {exc}")
 
     port = StudioSelectionPort.__new__(StudioSelectionPort)
     port.root = tmp_path

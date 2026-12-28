@@ -1,6 +1,6 @@
 """Installed Agent ``watch`` lands every formal handoff in the project the operator confirmed.
 
-The MediaPilot 0.3.0 or 0.4.0 wheel (``P1A_AGENT_WHEEL``) is installed non-editable into an isolated venv; the shared
+The MediaPilot 0.3.0, 0.4.0 or 0.4.1 wheel (``P1A_AGENT_WHEEL``) is installed non-editable into an isolated venv; the shared
 ``.venv`` is only read for third-party dependencies. Media's server, Studio's confirmation UI and
 rendering are doubles. No hand-written binding, ``PHOTO_STUDIO_VIDEO_BINDING`` or root ``video.json``
 takes part in the delivered path.
@@ -258,11 +258,12 @@ def _wheel_metadata_version(wheel: Path) -> str:
 
 
 _PROBE = r'''
-import importlib.metadata as m, json
+import importlib.metadata as m, json, re
 from importlib import import_module
 package = import_module("mediapilot")
 Agent = import_module("mediapilot.agent").Agent
-names = [r.split(";")[0].split("=")[0].strip() for r in (m.requires("mediapilot") or [])]
+# 0.4.1 marks OpenTimelineIO/litellm as extra == "production"; keep verifying every required dep.
+names = [r.split(";")[0].split("=")[0].strip() for r in (m.requires("mediapilot") or []) if not re.search(r"\bextra\s*==", r.partition(";")[2])]
 print(json.dumps({"file": package.__file__, "version": m.version("mediapilot"),
     "studio_port": "studio_port" in Agent.__dataclass_fields__,
     "runtime_factory": "runtime_factory" in Agent.__dataclass_fields__,
