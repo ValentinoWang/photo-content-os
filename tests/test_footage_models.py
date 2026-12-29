@@ -13,6 +13,7 @@ import tempfile
 import textwrap
 import time
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from threading import Thread
 
@@ -26,6 +27,7 @@ for p in (str(ROOT), str(SCRIPTS)):
         sys.path.insert(0, p)
 
 import llm  # noqa: E402
+from media_ops import footage_models  # noqa: E402
 from media_ops.footage_models import FootageModelError, FootageText, FootageVision, vision_timeout_sec  # noqa: E402
 from scripts.atomic_write import write_bytes_atomic, write_json_atomic, write_text_atomic  # noqa: E402
 from scripts.media import file_sha256, stable_json_hash  # noqa: E402
@@ -38,6 +40,37 @@ from studio.settings.active_model import (  # noqa: E402
     read_choice,
     save_choice,
 )
+
+
+_FIXED_NOW = datetime(2026, 12, 29, 12, 0)
+
+
+def _freeze_footage_now(monkeypatch, fixed_now: datetime) -> None:
+    class _FrozenDatetimeMeta(type):
+        def __instancecheck__(cls, instance):
+            return isinstance(instance, datetime)
+
+        def __subclasscheck__(cls, subclass):
+            return issubclass(subclass, datetime)
+
+    class _FrozenDatetime(datetime, metaclass=_FrozenDatetimeMeta):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now if tz is None else fixed_now.astimezone(tz)
+
+        @classmethod
+        def today(cls):
+            return fixed_now
+
+    monkeypatch.setattr(footage_models, "datetime", _FrozenDatetime)
+    alt = sys.modules.get("scripts.media_ops.footage_models")
+    if alt is not None and alt is not footage_models:
+        monkeypatch.setattr(alt, "datetime", _FrozenDatetime)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_quota_clock(monkeypatch):
+    _freeze_footage_now(monkeypatch, _FIXED_NOW)
 
 
 def _make_exec(path: Path, body: str) -> Path:
@@ -515,8 +548,7 @@ def test_classify_cli_error_avoids_false_positives_and_splits_rate_limit():
     assert llm.classify_cli_error("Error: insufficient_quota / usage limit reached") == "quota_exhausted"
 
 
-def test_quota_retry_time_parsing_and_formatting():
-    from datetime import datetime
+def test_quota_retry_time_parsing_and_formatting(monkeypatch):
     from media_ops.footage_models import _friendly_error
 
     real_codex = (
@@ -531,10 +563,9 @@ def test_quota_retry_time_parsing_and_formatting():
     for forbidden in ("今天的", "明天再来", "chatgpt.com", "ERROR:", "You\u2019ve"):
         assert forbidden not in err.message
 
-    # Same-day recovery time
-    now = datetime.now()
-    today_dt = now.replace(hour=3, minute=51, second=0, microsecond=0)
-    today_err = _friendly_error("quota_exhausted", "codex_cli", retry_at=today_dt)
+    # Same-day recovery time (fixed "now" on the same day, independent of wall clock)
+    _freeze_footage_now(monkeypatch, datetime(2026, 12, 30, 0, 1))
+    today_err = _friendly_error("quota_exhausted", "codex_cli", retry_at=parsed)
     assert today_err.message == "Codex 的额度用完了，今天 03:51 恢复。先换成 Claude Code 也行"
 
     # Missing time
