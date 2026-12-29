@@ -894,15 +894,18 @@ await ctx.close();
                 ctrl = {
                     "label_delay": 0.0,
                     "mark_delay": 0.0,
+                    "fix_delay": 0.0,
+                    "show_delay": 0.0,
                     "fix_fail": False,
                     "fix_conflict_once": False,
                     "send_delay": 0.0,
                 }
 
-                # Wrap label, mark, fix, send to inject deterministic timings/errors.
+                # Wrap label, mark, fix, show, send to inject deterministic timings/errors.
                 orig_label = app.registry._commands["trip_text.label"]
                 orig_mark = app.registry._commands["trip_text.mark"]
                 orig_fix = app.registry._commands["trip_text.fix"]
+                orig_show = app.registry._commands["trip_text.show"]
                 orig_send = app.registry._commands["trip_text.send"]
 
                 def label_wrap(ctx_req, op, val):
@@ -916,6 +919,8 @@ await ctx.close();
                     return orig_mark.handler(ctx_req, op, val)
 
                 def fix_wrap(ctx_req, op, val):
+                    if ctrl["fix_delay"] > 0:
+                        time.sleep(ctrl["fix_delay"])
                     if ctrl["fix_fail"]:
                         return 503, {"ok": False, "error": {"code": "index_unreadable", "message": "暂时写不进去"}}
                     if ctrl["fix_conflict_once"]:
@@ -925,6 +930,11 @@ await ctx.close();
                         return 409, {"ok": False, "error": {"code": "row_changed", "message": "这一行文字刚刚变过了"}}
                     return orig_fix.handler(ctx_req, op, val)
 
+                def show_wrap(ctx_req, op, val):
+                    if ctrl["show_delay"] > 0:
+                        time.sleep(ctrl["show_delay"])
+                    return orig_show.handler(ctx_req, op, val)
+
                 def send_wrap(ctx_req, op, val):
                     if ctrl["send_delay"] > 0:
                         time.sleep(ctrl["send_delay"])
@@ -933,6 +943,7 @@ await ctx.close();
                 app.registry._commands["trip_text.label"] = dataclasses.replace(orig_label, handler=label_wrap)
                 app.registry._commands["trip_text.mark"] = dataclasses.replace(orig_mark, handler=mark_wrap)
                 app.registry._commands["trip_text.fix"] = dataclasses.replace(orig_fix, handler=fix_wrap)
+                app.registry._commands["trip_text.show"] = dataclasses.replace(orig_show, handler=show_wrap)
                 app.registry._commands["trip_text.send"] = dataclasses.replace(orig_send, handler=send_wrap)
 
                 # Provide fake vision so assets.look triggers real 428 approval modal.
@@ -1069,6 +1080,119 @@ await p.waitForFunction(() => !document.querySelector('dialog.desk-signoff[open]
 await p.waitForTimeout(150);
 const lookNoteAfterCancel = (await p.locator('.ftr-ai-note').allTextContents()).join(' ').trim();
 
+// (9) Slow trip_text.fix (r1) + slow quiet trip_text.show while user is editing r2 in the same card:
+// r2's textarea DOM node, typed text, caret selection, and active IME composition must survive untouched
+// without firing focusout/commit for r2, while r1 still reflects its saved state.
+await setCtrl({fix_delay: 0.35, show_delay: 0.25});
+const step9FixRows = [];
+let step9ShowDone = 0;
+let step9FixR1Done = 0;
+const onReq = req => {
+  if (req.url().includes('/api/desk/run/trip_text.fix')) {
+    try { step9FixRows.push(JSON.parse(req.postData() || '{}').rowId || ''); } catch { step9FixRows.push('?'); }
+  }
+};
+const onResp = resp => {
+  if (resp.url().includes('/api/desk/run/trip_text.fix') && resp.status() === 200) step9FixR1Done += 1;
+  if (resp.url().includes('/api/desk/run/trip_text.show') && resp.status() === 200) step9ShowDone += 1;
+};
+p.on('request', onReq);
+p.on('response', onResp);
+
+await p.click(`[data-text="${r1}"]`);
+await p.locator(`[data-edit="${r1}"]`).fill('第一行慢保存的新句子');
+await p.locator(`[data-edit="${r1}"]`).press('Enter');
+
+// Immediately click r2 while r1's trip_text.fix is still in flight.
+await p.click(`[data-text="${r2}"]`);
+const step9Ta2 = p.locator(`[data-edit="${r2}"]`);
+await step9Ta2.waitFor();
+await step9Ta2.fill('正在打的半句话');
+await p.evaluate(id => {
+  const ta = document.querySelector(`[data-edit="${id}"]`);
+  window.__step9Ta2 = ta;
+  window.__step9Events = [];
+  ta.setSelectionRange(3, 5);
+  ta.addEventListener('blur', () => window.__step9Events.push('blur'));
+  ta.addEventListener('focusout', () => window.__step9Events.push('focusout'));
+  ta.addEventListener('compositionstart', () => window.__step9Events.push('compositionstart'));
+  ta.addEventListener('compositionend', () => window.__step9Events.push('compositionend'));
+}, r2);
+const cdp = await ctx.newCDPSession(p);
+await cdp.send('Input.imeSetComposition', {text: 'pingyin', selectionStart: 7, selectionEnd: 7});
+
+// Wait for BOTH r1's trip_text.fix AND the subsequent quiet trip_text.show to complete.
+const step9Deadline = Date.now() + 5000;
+while ((step9FixR1Done < 1 || step9ShowDone < 1) && Date.now() < step9Deadline) {
+  await p.waitForTimeout(30);
+}
+await p.waitForTimeout(150);
+
+const step9After = await p.evaluate(id => {
+  const live = document.querySelector(`[data-edit="${id}"]`);
+  return {
+    stillOpen: Boolean(live),
+    sameNode: live === window.__step9Ta2,
+    connected: Boolean(window.__step9Ta2?.isConnected),
+    activeIsSame: document.activeElement === window.__step9Ta2,
+    value: live ? live.value : '',
+    selStart: live ? live.selectionStart : -1,
+    selEnd: live ? live.selectionEnd : -1,
+    events: window.__step9Events || [],
+    r1UndoVisible: Boolean(document.querySelector('[data-undo]')),
+  };
+}, r2);
+
+// Finish IME composition cleanly and verify Escape still exits edit without saving r2.
+await cdp.send('Input.imeSetComposition', {text: '', selectionStart: 0, selectionEnd: 0});
+if (step9After.stillOpen) await p.locator(`[data-edit="${r2}"]`).press('Escape');
+await cdp.detach();
+const step9SuccessFixRows = [...step9FixRows];
+
+// Also verify: slow failing trip_text.fix on r1 while editing r2 stashes r1's draft & error
+// without closing or disturbing r2's live textarea, and clicking r1 afterward restores its draft for retry.
+await setCtrl({fix_delay: 0.25, show_delay: 0, fix_fail: true});
+let step9FailDone = 0;
+const onFailResp = resp => {
+  if (resp.url().includes('/api/desk/run/trip_text.fix') && resp.status() === 503) step9FailDone += 1;
+};
+p.on('response', onFailResp);
+await p.click(`[data-text="${r1}"]`);
+await p.locator(`[data-edit="${r1}"]`).fill('失败后要留住的草稿');
+await p.locator(`[data-edit="${r1}"]`).press('Enter');
+await p.click(`[data-text="${r2}"]`);
+await p.locator(`[data-edit="${r2}"]`).waitFor();
+await p.locator(`[data-edit="${r2}"]`).fill('第二行照常打字');
+await p.evaluate(id => {
+  const ta = document.querySelector(`[data-edit="${id}"]`);
+  window.__step9FailTa2 = ta;
+  ta.setSelectionRange(2, 4);
+}, r2);
+const failDeadline = Date.now() + 4000;
+while (step9FailDone < 1 && Date.now() < failDeadline) await p.waitForTimeout(30);
+await p.waitForTimeout(120);
+const step9FailAfter = await p.evaluate(({id1, id2}) => {
+  const live = document.querySelector(`[data-edit="${id2}"]`);
+  const r1Err = document.querySelector(`[data-row="${id1}"] .ftr-row-err`)?.textContent?.trim() || '';
+  return {
+    sameNode: live === window.__step9FailTa2,
+    activeIsSame: document.activeElement === window.__step9FailTa2,
+    value: live ? live.value : '',
+    selStart: live ? live.selectionStart : -1,
+    selEnd: live ? live.selectionEnd : -1,
+    r1Err,
+  };
+}, {id1: r1, id2: r2});
+if (step9FailAfter.sameNode) await p.locator(`[data-edit="${r2}"]`).press('Escape');
+await setCtrl({fix_delay: 0, fix_fail: false});
+await p.click(`[data-text="${r1}"]`);
+const r1StashedDraft = await p.locator(`[data-edit="${r1}"]`).inputValue();
+await p.locator(`[data-edit="${r1}"]`).press('Enter');
+await p.waitForFunction(id => !document.querySelector(`[data-edit="${id}"]`), r1, {timeout: 3000});
+p.off('response', onFailResp);
+p.off('request', onReq);
+p.off('response', onResp);
+
 console.log('RESULT_JSON:' + JSON.stringify({
   r0CheckedAfterLabel, r0InRightAfterLabel, r0CheckedAfterReload,
   r1CheckedAfterSwitch, r2CheckedAfterLeave,
@@ -1076,6 +1200,8 @@ console.log('RESULT_JSON:' + JSON.stringify({
   conflictMsg, r1AfterRetry,
   imeEscStillOpen, imeEscVal,
   lookNoteAfterCancel,
+  r1, step9After, step9SuccessFixRows, step9FixRows, step9FixR1Done, step9ShowDone,
+  step9FailAfter, r1StashedDraft,
 }));
 await ctx.close();
 """,
@@ -1102,6 +1228,41 @@ await ctx.close();
                         failures.append(f"7_ime_esc_cancelled={res['imeEscStillOpen']},{res['imeEscVal']!r}")
                     if "正在逐段看一遍" in res["lookNoteAfterCancel"]:
                         failures.append(f"8_cancel_look_left_note={res['lookNoteAfterCancel']!r}")
+                    s9 = res["step9After"]
+                    s9_fix_rows = res["step9SuccessFixRows"]
+                    s9_all_fix_rows = res["step9FixRows"]
+                    s9_fail = res["step9FailAfter"]
+                    if not (
+                        res["step9FixR1Done"] >= 1
+                        and res["step9ShowDone"] >= 1
+                        and s9["stillOpen"]
+                        and s9["sameNode"]
+                        and s9["connected"]
+                        and s9["activeIsSame"]
+                        and s9["value"] == "正在打pingyin句话"
+                        and s9["selStart"] == 10
+                        and s9["selEnd"] == 10
+                        and "blur" not in s9["events"]
+                        and "focusout" not in s9["events"]
+                        and "compositionend" not in s9["events"]
+                        and s9["r1UndoVisible"]
+                        and s9_fix_rows == [res["r1"]]
+                        and all(rid == res["r1"] for rid in s9_all_fix_rows)
+                    ):
+                        failures.append(
+                            f"9_slow_fix_show_broke_edit={s9!r},fix_rows={s9_fix_rows!r},"
+                            f"fix_done={res['step9FixR1Done']},show_done={res['step9ShowDone']}"
+                        )
+                    if not (
+                        s9_fail["sameNode"]
+                        and s9_fail["activeIsSame"]
+                        and s9_fail["value"] == "第二行照常打字"
+                        and s9_fail["selStart"] == 2
+                        and s9_fail["selEnd"] == 4
+                        and "没存上" in s9_fail["r1Err"]
+                        and res["r1StashedDraft"] == "失败后要留住的草稿"
+                    ):
+                        failures.append(f"9b_slow_fix_fail_broke_edit={s9_fail!r},draft={res['r1StashedDraft']!r}")
                     self.assertEqual(failures, [], f"Regressions failed: {failures}")
                 finally:
                     server.shutdown()

@@ -813,6 +813,167 @@ export function mount(ctx) {
     }
   }
 
+  function sameSiblingsAfter(nodeA, nodeB) {
+    let a = nodeA?.nextSibling || null;
+    let b = nodeB?.nextSibling || null;
+    while (a && b) {
+      if (!sameDom(a, b)) return false;
+      a = a.nextSibling;
+      b = b.nextSibling;
+    }
+    return !a && !b;
+  }
+
+  function syncSiblingsAfter(nodeA, nodeB, focusScope, cardKey) {
+    if (sameSiblingsAfter(nodeA, nodeB)) return;
+    const active = document.activeElement;
+    const saved = active && active !== nodeA && focusScope?.contains(active) ? captureFocus(focusScope, cardKey) : null;
+    while (nodeA.nextSibling) nodeA.nextSibling.remove();
+    const frag = document.createDocumentFragment();
+    while (nodeB.nextSibling) frag.append(nodeB.nextSibling);
+    nodeA.parentNode.append(frag);
+    if (saved) restoreFocus(wrap, saved);
+  }
+
+  function patchEditingRow(oldRow, freshRow, key) {
+    oldRow.classList.toggle('is-on', freshRow.classList.contains('is-on'));
+    oldRow.classList.toggle('is-editing', freshRow.classList.contains('is-editing'));
+    const nextTab = freshRow.getAttribute('tabindex');
+    if (oldRow.getAttribute('tabindex') !== nextTab) oldRow.setAttribute('tabindex', nextTab);
+    const oldCk = oldRow.querySelector('[data-ck]'), freshCk = freshRow.querySelector('[data-ck]');
+    if (oldCk && freshCk) {
+      if (oldCk.checked !== freshCk.checked) oldCk.checked = freshCk.checked;
+      if (oldCk.disabled !== freshCk.disabled) oldCk.disabled = freshCk.disabled;
+    }
+    const oldT = oldRow.querySelector('.ftr-t'), freshT = freshRow.querySelector('.ftr-t');
+    if (oldT && freshT) {
+      if (oldT.textContent !== freshT.textContent) oldT.textContent = freshT.textContent;
+      if (oldT.tabIndex !== freshT.tabIndex) oldT.tabIndex = freshT.tabIndex;
+    }
+    const oldTx = oldRow.querySelector('.ftr-tx'), freshTx = freshRow.querySelector('.ftr-tx');
+    if (oldTx && freshTx) {
+      oldTx.classList.toggle('is-noscale', freshTx.classList.contains('is-noscale'));
+      const oldScale = oldTx.querySelector('.ftr-scale'), freshScale = freshTx.querySelector('.ftr-scale');
+      if (oldScale && freshScale) {
+        if (oldScale.textContent !== freshScale.textContent) oldScale.textContent = freshScale.textContent;
+      } else if (oldScale && !freshScale) {
+        oldScale.remove();
+      } else if (!oldScale && freshScale) {
+        oldTx.insertBefore(freshScale, oldTx.firstChild);
+      }
+      const oldTa = oldTx.querySelector('[data-edit]'), freshTa = freshTx.querySelector('[data-edit]');
+      if (oldTa && freshTa) syncSiblingsAfter(oldTa, freshTa, oldTx, key);
+    }
+    const oldErr = oldRow.querySelector('.ftr-row-err'), freshErr = freshRow.querySelector('.ftr-row-err');
+    if (oldErr && freshErr) {
+      if (oldErr.textContent !== freshErr.textContent) oldErr.textContent = freshErr.textContent;
+    } else if (oldErr && !freshErr) {
+      oldErr.remove();
+    } else if (!oldErr && freshErr) {
+      oldRow.append(freshErr);
+    }
+  }
+
+  function syncRowsInPlace(oldRowsEl, freshRowsEl, key) {
+    const oldRowMap = new Map();
+    for (const el of oldRowsEl.children) {
+      if (el.dataset?.row) oldRowMap.set(el.dataset.row, el);
+    }
+    const freshRows = [...freshRowsEl.children];
+    const freshIds = new Set(freshRows.map(el => el.dataset.row));
+    let saved = null;
+    for (const [rid, oldRow] of oldRowMap) {
+      if (!freshIds.has(rid)) {
+        if (!saved && oldRow.contains(document.activeElement)) saved = captureFocus(oldRow, key);
+        oldRow.remove();
+      }
+    }
+    const editRowCandidate = st.editingRowId && freshIds.has(st.editingRowId) ? oldRowMap.get(st.editingRowId) : null;
+    const editLi = editRowCandidate?.querySelector('[data-edit]') ? editRowCandidate : null;
+    let prevNode = null;
+    for (let i = 0; i < freshRows.length; i += 1) {
+      const freshRow = freshRows[i];
+      const rid = freshRow.dataset.row;
+      const oldRow = oldRowMap.get(rid);
+      let liveNode;
+      if (oldRow && oldRow === editLi) {
+        patchEditingRow(oldRow, freshRow, key);
+        liveNode = oldRow;
+      } else if (oldRow) {
+        if (!sameDom(oldRow, freshRow)) {
+          if (!saved && oldRow.contains(document.activeElement)) saved = captureFocus(oldRow, key);
+          oldRow.replaceWith(freshRow);
+          liveNode = freshRow;
+        } else {
+          liveNode = oldRow;
+        }
+      } else {
+        liveNode = freshRow;
+      }
+      if (liveNode !== editLi) {
+        if (i === 0) {
+          if (oldRowsEl.firstElementChild !== liveNode) oldRowsEl.insertBefore(liveNode, oldRowsEl.firstElementChild);
+        } else if (prevNode && prevNode.nextElementSibling !== liveNode) {
+          prevNode.after(liveNode);
+        }
+      }
+      prevNode = liveNode;
+    }
+    if (saved) restoreFocus(wrap, saved);
+  }
+
+  function patchCardBody(oldBody, freshBody, key) {
+    const oldHead = oldBody.querySelector('.ftr-chead');
+    const freshHead = freshBody.querySelector('.ftr-chead');
+    if (oldHead && freshHead) {
+      const oldNameInp = st.editingNameKey === key ? oldHead.querySelector('[data-name-input]') : null;
+      const freshNameInp = freshHead.querySelector('[data-name-input]');
+      if (oldNameInp && freshNameInp) {
+        syncSiblingsAfter(oldNameInp, freshNameInp, oldHead, key);
+      } else if (!sameDom(oldHead, freshHead)) {
+        const saved = captureFocus(oldHead, key);
+        oldHead.replaceWith(freshHead);
+        restoreFocus(wrap, saved);
+      }
+    }
+
+    const oldWho = oldBody.querySelector('.ftr-who');
+    const freshWho = freshBody.querySelector('.ftr-who');
+    if (oldWho && freshWho) {
+      const oldWhoInp = st.editingWhoKey === key ? oldWho.querySelector('[data-who-input]') : null;
+      const freshWhoInp = freshWho.querySelector('[data-who-input]');
+      if (oldWhoInp && freshWhoInp) {
+        syncSiblingsAfter(oldWhoInp, freshWhoInp, oldWho, key);
+      } else if (!sameDom(oldWho, freshWho)) {
+        const saved = captureFocus(oldWho, key);
+        oldWho.replaceWith(freshWho);
+        restoreFocus(wrap, saved);
+      }
+    } else if (oldWho && !freshWho) {
+      const saved = captureFocus(oldWho, key);
+      oldWho.remove();
+      restoreFocus(wrap, saved);
+    } else if (!oldWho && freshWho) {
+      const liveHead = oldBody.querySelector('.ftr-chead');
+      if (liveHead) liveHead.after(freshWho);
+      else oldBody.prepend(freshWho);
+    }
+
+    const oldRowsEl = oldBody.querySelector('.ftr-rows');
+    const freshRowsEl = freshBody.querySelector('.ftr-rows');
+    if (oldRowsEl && freshRowsEl) syncRowsInPlace(oldRowsEl, freshRowsEl, key);
+
+    const oldFoot = oldBody.querySelector('.ftr-foot-note');
+    const freshFoot = freshBody.querySelector('.ftr-foot-note');
+    if (oldFoot && freshFoot) {
+      if (!sameDom(oldFoot, freshFoot)) oldFoot.replaceWith(freshFoot);
+    } else if (oldFoot && !freshFoot) {
+      oldFoot.remove();
+    } else if (!oldFoot && freshFoot) {
+      oldBody.append(freshFoot);
+    }
+  }
+
   function refreshCard(key, {keepFrame = true} = {}) {
     if (disposed || st.view !== 'list') return;
     const clip = findClip(key), old = wrap.querySelector(`[data-card="${CSS.escape(key)}"]`);
@@ -827,18 +988,21 @@ export function mount(ctx) {
     const fs = frameState.get(key);
     const reuseOldFrame = Boolean(keepFrame && oldFrame && !fs?.gone && !oldFrame.classList.contains('is-gone'));
     const frameSame = reuseOldFrame || Boolean(oldFrame && freshFrame && sameDom(oldFrame, freshFrame));
-    const bodySame = Boolean(oldBody && freshBody && sameDom(oldBody, freshBody));
-    if (frameSame && bodySame) return;
-    if (!frameSame && bodySame && oldFrame && freshFrame) {
+    if (!frameSame && oldFrame && freshFrame) {
       oldFrame.replaceWith(freshFrame);
       bindFrameListeners(old);
-      return;
     }
-    const saved = captureFocus(old, key);
-    if (reuseOldFrame && freshFrame) fresh.replaceChild(oldFrame, freshFrame);
-    old.replaceWith(fresh);
-    if (!reuseOldFrame) bindFrameListeners(fresh);
-    restoreFocus(wrap, saved);
+    if (oldBody && freshBody) patchCardBody(oldBody, freshBody, key);
+  }
+
+  function findEditingCardKey() {
+    if (st.editingNameKey) return st.editingNameKey;
+    if (st.editingWhoKey) return st.editingWhoKey;
+    if (st.editingRowId) {
+      const found = findRow(st.editingRowId);
+      if (found) return clipKey(found.clip);
+    }
+    return '';
   }
 
   function refreshListQuiet() {
@@ -851,38 +1015,76 @@ export function mount(ctx) {
     if (st.topBanner && !curBanner) listEl.insertAdjacentHTML('afterbegin', `<p class="ftr-fail ty-body" role="alert" data-top-banner>${esc(st.topBanner)}</p>`);
     else if (st.topBanner && curBanner) { if (curBanner.textContent !== st.topBanner) curBanner.textContent = st.topBanner; }
     else if (!st.topBanner && curBanner) curBanner.remove();
-    const curKeys = [...listEl.querySelectorAll('[data-card]')].map(el => el.dataset.card);
-    const nextKeys = vis.map(c => clipKey(c));
-    if (curKeys.length === nextKeys.length && curKeys.every((k, i) => k === nextKeys[i]) && !listEl.querySelector('.desk-state')) {
-      for (const clip of vis) {
-        const key = clipKey(clip);
-        const editingHere = st.editingNameKey === key || st.editingWhoKey === key || (st.editingRowId && clip.rows.some(r => r.rowId === st.editingRowId));
-        if (!editingHere) refreshCard(key, {keepFrame: true});
-      }
-      const syncTail = (sel, markup, beforeSel) => {
-        const old = listEl.querySelector(sel);
-        if (old && markup) {
-          const t = document.createElement('div');
-          t.innerHTML = markup;
-          const fresh = t.firstElementChild;
-          if (fresh && !sameDom(old, fresh)) {
-            const saved = captureFocus(old);
-            old.replaceWith(fresh);
-            restoreFocus(fresh, saved);
-          }
-        } else if (old && !markup) old.remove();
-        else if (!old && markup) { const ref = beforeSel && listEl.querySelector(beforeSel); if (ref) ref.insertAdjacentHTML('beforebegin', markup); else listEl.insertAdjacentHTML('beforeend', markup); }
-      };
-      syncTail('[data-design-id="ftr-unseen"]', unseenHtml(), '[data-design-id="ftr-list-end"]');
-      syncTail('[data-design-id="ftr-list-end"]', endsHtml(), null);
+
+    const filteredEmpty = !vis.length && st.filter !== 'all';
+    if (filteredEmpty || listEl.querySelector('.desk-state')) {
+      const saved = captureFocus(listEl);
+      const y = window.scrollY;
+      listEl.innerHTML = listHtml();
+      bindFrameListeners(listEl);
+      window.scrollTo(0, y);
+      restoreFocus(listEl, saved);
       return;
     }
-    const saved = captureFocus(listEl);
-    const y = window.scrollY;
-    listEl.innerHTML = listHtml();
-    bindFrameListeners(listEl);
-    window.scrollTo(0, y);
-    restoreFocus(listEl, saved);
+
+    const existingCards = new Map();
+    for (const el of listEl.querySelectorAll(':scope > [data-card]')) {
+      existingCards.set(el.dataset.card, el);
+    }
+    const nextKeys = vis.map(c => clipKey(c));
+    const nextSet = new Set(nextKeys);
+    let saved = null;
+    for (const [k, cardEl] of existingCards) {
+      if (!nextSet.has(k)) {
+        if (!saved && cardEl.contains(document.activeElement)) saved = captureFocus(cardEl, k);
+        cardEl.remove();
+      }
+    }
+    const editCardKey = findEditingCardKey();
+    const editCardEl = editCardKey && nextSet.has(editCardKey) ? existingCards.get(editCardKey) || null : null;
+    const topBannerEl = listEl.querySelector(':scope > [data-top-banner]');
+    let prevNode = topBannerEl || null;
+    for (let i = 0; i < vis.length; i += 1) {
+      const clip = vis[i];
+      const key = nextKeys[i];
+      let cardEl = existingCards.get(key);
+      let isNew = false;
+      if (cardEl) {
+        refreshCard(key, {keepFrame: true});
+      } else {
+        const t = document.createElement('div');
+        t.innerHTML = cardHtml(clip);
+        cardEl = t.firstElementChild;
+        isNew = true;
+      }
+      if (cardEl !== editCardEl) {
+        if (!prevNode) {
+          if (listEl.firstElementChild !== cardEl) listEl.insertBefore(cardEl, listEl.firstElementChild);
+        } else if (prevNode.nextElementSibling !== cardEl) {
+          prevNode.after(cardEl);
+        }
+      }
+      if (isNew) bindFrameListeners(cardEl);
+      prevNode = cardEl;
+    }
+    if (saved) restoreFocus(wrap, saved);
+
+    const syncTail = (sel, markup, beforeSel) => {
+      const old = listEl.querySelector(sel);
+      if (old && markup) {
+        const t = document.createElement('div');
+        t.innerHTML = markup;
+        const fresh = t.firstElementChild;
+        if (fresh && !sameDom(old, fresh)) {
+          const tailSaved = captureFocus(old);
+          old.replaceWith(fresh);
+          restoreFocus(fresh, tailSaved);
+        }
+      } else if (old && !markup) old.remove();
+      else if (!old && markup) { const ref = beforeSel && listEl.querySelector(beforeSel); if (ref) ref.insertAdjacentHTML('beforebegin', markup); else listEl.insertAdjacentHTML('beforeend', markup); }
+    };
+    syncTail('[data-design-id="ftr-unseen"]', unseenHtml(), '[data-design-id="ftr-list-end"]');
+    syncTail('[data-design-id="ftr-list-end"]', endsHtml(), null);
   }
 
   async function diagnoseFrameError(src) {
@@ -977,6 +1179,7 @@ export function mount(ctx) {
   }
 
   function applyShowData(data, {preserveLocalSent = false} = {}) {
+    const liveEditTa = st.editingRowId ? wrap.querySelector(`[data-edit="${CSS.escape(st.editingRowId)}"]`) : null;
     st.trip = data.trip || null;
     st.tripId = data.trip?.tripId || st.tripId;
     st.name = typeof data.name === 'string' ? data.name : '';
@@ -986,6 +1189,13 @@ export function mount(ctx) {
     st.unseen = data.unseen || {count: 0, assetVersions: []};
     if ('sent' in data) st.sent = data.sent ?? null;
     else if (!preserveLocalSent) st.sent = null;
+    if (st.editingRowId && !findRow(st.editingRowId)) {
+      const lost = (liveEditTa ? liveEditTa.value : st.editingDraftText).replace(/\s*\r?\n\s*/g, ' ').trim();
+      st.editingRowId = ''; st.editingDraftText = '';
+      if (lost) st.topBanner = `刚改的那一行不在了，你写的是「${lost}」`;
+    }
+    if (st.editingNameKey && !findClip(st.editingNameKey)) st.editingNameKey = '';
+    if (st.editingWhoKey && !findClip(st.editingWhoKey)) st.editingWhoKey = '';
     const idx = st.trips.findIndex(t => t.tripId === st.tripId);
     if (idx >= 0 && st.trip) st.trips[idx] = st.trip;
     if (st.tripId) draft.tripTextTripId = st.tripId;
@@ -1031,6 +1241,7 @@ export function mount(ctx) {
     const seq = ++loadSeq;
     st.view = 'loading'; st.sendError = ''; st.topBanner = ''; st.titleError = '';
     st.lookStatus = ''; st.lookTone = ''; st.lookBusy = false;
+    st.editingRowId = ''; st.editingDraftText = ''; st.editingNameKey = ''; st.editingWhoKey = '';
     rowErrors.clear(); failedRowDrafts.clear(); nameErrors.clear(); whoErrors.clear();
     skippedClips.clear(); frameState.clear(); activeFrameRow.clear();
     renderAll();
@@ -1195,7 +1406,7 @@ export function mount(ctx) {
         if (disposed) return;
         if (st.tripId !== reqTrip) { notifyPageFailure(error); return; }
         const reopenOrStash = (msg) => {
-          if (!st.editingRowId) {
+          if (!st.editingRowId && !st.editingNameKey && !st.editingWhoKey) {
             st.editingRowId = rowId;
             st.editingDraftText = cleaned;
             rowErrors.set(rowId, msg);
