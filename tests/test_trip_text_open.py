@@ -704,6 +704,11 @@ try {
   await dlg.waitFor({state: 'detached'});
 
   // 3) Error states: never sent, withdrawn, missing file, drive offline + retry, index unreadable.
+  // 加载中和出错共用同一个文字元素，要等加载文字换掉再核对结果。
+  const waitLocateDone = () => page.waitForFunction(() => {
+    const el = document.querySelector('body > dialog.clipd[open] [data-stage-message]');
+    return el && el.textContent.trim() && el.textContent.trim() !== '正在找那几秒';
+  });
   for (const [label, fp, expectedMsg] of [
     ['not_sent', cfg.unsentFp, '这条没从这台电脑传过，或者已经撤回了'],
     ['withdrawn', cfg.withdrawnFp, '这条没从这台电脑传过，或者已经撤回了'],
@@ -711,7 +716,7 @@ try {
   ]) {
     await page.goto(`${cfg.origin}/?clip=${fp}&from=0&to=1000`);
     await dlg.waitFor();
-    await dlg.locator('[data-stage-message]').waitFor();
+    await waitLocateDone();
     assert.equal((await dlg.locator('[data-stage-message]').innerText()).trim(), expectedMsg, label);
     assert.equal(await dlg.locator('[data-stage-retry]').count(), 0, `${label} must not show retry`);
     await dlg.locator('[data-close]').click();
@@ -741,7 +746,7 @@ try {
   );
   await page.goto(`${cfg.origin}/?clip=${cfg.mainFp}&from=0&to=1000`);
   await dlg.waitFor();
-  await dlg.locator('[data-stage-message]').waitFor();
+  await waitLocateDone();
   assert.equal((await dlg.locator('[data-stage-message]').innerText()).trim(), '素材清单读不出来');
   await dlg.locator('[data-close]').click();
   await dlg.waitFor({state: 'detached'});
