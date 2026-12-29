@@ -172,20 +172,6 @@ def _release_lock_file(handle) -> None:
             logger.warning("film_drive.lock_close_failed")
 
 
-def _is_lock_held(lock_path: Path) -> bool:
-    if not lock_path.exists():
-        return False
-    try:
-        handle = _try_lock_file(lock_path)
-    except OSError as exc:
-        logger.warning("film_drive.lock_probe_failed error=%s", type(exc).__name__)
-        return False
-    if handle is None:
-        return True
-    _release_lock_file(handle)
-    return False
-
-
 def _read_state_doc(base_dir: Path, project_id: str) -> tuple[str, dict[str, Any]]:
     """Read `<films>/<hash>/phone-drive.json`; returns ('ok'|'absent'|'unreadable', doc)."""
     path = _state_path(base_dir, project_id)
@@ -306,19 +292,42 @@ def _recover_if_interrupted(
         active = _ACTIVE_UPLOADS.get(key)
     if active is not None and active.version_id == version_id and not active.done_event.is_set():
         return record
-    if _is_lock_held(_lock_path(base_dir, project_id)):
+    try:
+        lock_handle = _try_lock_file(_lock_path(base_dir, project_id))
+    except OSError as exc:
+        logger.warning("film_drive.lock_probe_failed error=%s", type(exc).__name__)
+        return record
+    if lock_handle is None:
         return record
 
-    recovered = dict(record)
-    recovered["state"] = "failed"
-    recovered["finishedAt"] = _now_iso()
-    recovered["errorCode"] = "interrupted"
-    recovered["errorMessage"] = "上次没传完"
     try:
-        _update_version_record(base_dir, project_id, version_id, recovered)
-    except OSError as exc:
-        logger.warning("film_drive.recover_write_failed error=%s", type(exc).__name__)
-    return recovered
+        # Re-read under lock so a worker that finished before lock acquisition
+        # is never overwritten with 'interrupted'.
+        read_status, doc = _read_state_doc(base_dir, project_id)
+        if read_status != "ok":
+            return record
+        latest = (doc.get("versions") or {}).get(version_id)
+        if not isinstance(latest, dict):
+            return record
+        if latest.get("state") != "uploading" or latest.get("runId") != record.get("runId"):
+            return latest
+        with _ACTIVE_LOCK:
+            active = _ACTIVE_UPLOADS.get(key)
+        if active is not None and active.version_id == version_id and not active.done_event.is_set():
+            return latest
+
+        recovered = dict(latest)
+        recovered["state"] = "failed"
+        recovered["finishedAt"] = _now_iso()
+        recovered["errorCode"] = "interrupted"
+        recovered["errorMessage"] = "上次没传完"
+        try:
+            _update_version_record(base_dir, project_id, version_id, recovered)
+        except OSError as exc:
+            logger.warning("film_drive.recover_write_failed error=%s", type(exc).__name__)
+        return recovered
+    finally:
+        _release_lock_file(lock_handle)
 
 
 def drive_state(

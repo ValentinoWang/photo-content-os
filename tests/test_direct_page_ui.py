@@ -1348,6 +1348,24 @@ try {
     }
   };
 
+  const waitForDecodedVideoFrame = async (page, expectedW, expectedH) => {
+    await page.waitForFunction(({w, h}) => {
+      const v = document.querySelector('[data-design-id="direct-player"] video');
+      return v && v.readyState >= 2 && v.videoWidth === w && v.videoHeight === h;
+    }, {w: expectedW, h: expectedH}, {timeout: 15000});
+    await page.evaluate(async () => {
+      const v = document.querySelector('[data-design-id="direct-player"] video');
+      v.muted = true;
+      await v.play();
+      await new Promise(resolve => {
+        if (typeof v.requestVideoFrameCallback === 'function') v.requestVideoFrameCallback(() => resolve());
+        else setTimeout(resolve, 200);
+      });
+      v.pause();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+  };
+
   const landBytes = fs.readFileSync(LANDSCAPE_PATH);
   await sPage.route(`**/api/projects/${TALK_PID}/direct/jobs/**`, async route => {
     const urlPath = new URL(route.request().url()).pathname;
@@ -1367,11 +1385,7 @@ try {
     await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify(json)});
   });
   await sPage.reload();
-  await sPage.waitForFunction(() => {
-    const v = document.querySelector('[data-design-id="direct-player"] video');
-    return v && v.readyState >= 2;
-  }, undefined, {timeout: 15000});
-  await sPage.waitForTimeout(150);
+  await waitForDecodedVideoFrame(sPage, 480, 270);
   await checkContainFourCorners(sPage, [0xE9, 0x8E, 0x7C], 'landscape-in-portrait');
   await sPage.unroute(`**/api/projects/${TALK_PID}/direct/jobs/**`);
 
@@ -1385,21 +1399,7 @@ try {
     await route.continue();
   });
   await sPage.goto(`${ORIGIN}/#view=direct&projectId=${PROMO_PID}`);
-  await sPage.waitForFunction(() => {
-    const v = document.querySelector('[data-design-id="direct-player"] video');
-    return v && v.readyState >= 2 && v.videoWidth === 270 && v.videoHeight === 480;
-  }, undefined, {timeout: 15000});
-  await sPage.evaluate(async () => {
-    const v = document.querySelector('[data-design-id="direct-player"] video');
-    v.muted = true;
-    await v.play();
-    await new Promise(resolve => {
-      if (typeof v.requestVideoFrameCallback === 'function') v.requestVideoFrameCallback(() => resolve());
-      else setTimeout(resolve, 200);
-    });
-    v.pause();
-  });
-  await sPage.waitForTimeout(100);
+  await waitForDecodedVideoFrame(sPage, 270, 480);
   await checkContainFourCorners(sPage, [0x6F, 0xD0, 0xD8], 'portrait-in-landscape');
   await sPage.unroute(`**/api/projects/${PROMO_PID}/direct/jobs/**`);
 

@@ -916,3 +916,58 @@ def test_save_authorization_approval_and_op_label(tmp_path, monkeypatch):
         lambda: _dispatch(app, "film.drive.show", {"projectId": project["id"]})[1]["data"]["state"] == "done",
         timeout=10.0,
     )
+
+
+def test_stale_poll_does_not_overwrite_finished_upload_with_interrupted(tmp_path, monkeypatch):
+    for mode, expected_state, expected_code in (
+        ("wrong_size", "failed", "verify_mismatch"),
+        ("ok", "done", None),
+    ):
+        case_dir = tmp_path / mode
+        app, project, v1, state_dir = _seed_project_with_film(case_dir, monkeypatch)
+        fake = _create_fake_drive(case_dir, upload_mode=mode, upload_delay=0.15)
+        _write_drive_config(state_dir, [str(fake["script"])])
+        pid = project["id"]
+
+        st, _ = _dispatch(app, "film.drive.save", {"projectId": pid, "versionId": v1["versionId"]})
+        assert st == 200
+
+        orig_read = film_drive._read_state_doc
+        read_uploading = threading.Event()
+        release_poller = threading.Event()
+
+        def paused_read(base_dir, project_id):
+            res = orig_read(base_dir, project_id)
+            if threading.current_thread().name == "stale-poller" and not read_uploading.is_set():
+                read_uploading.set()
+                release_poller.wait(5.0)
+            return res
+
+        monkeypatch.setattr(film_drive, "_read_state_doc", paused_read)
+        poller_result: dict[str, dict] = {}
+
+        def poll() -> None:
+            poller_result["data"] = _dispatch(app, "film.drive.show", {"projectId": pid})[1]["data"]
+
+        poller = threading.Thread(target=poll, name="stale-poller")
+        poller.start()
+        assert read_uploading.wait(3.0)
+
+        key = film_drive._active_key(Path(app.store.state_dir), pid)
+        assert _wait_until(
+            lambda: key not in film_drive._ACTIVE_UPLOADS,
+            timeout=5.0,
+            step=0.01,
+        )
+        time.sleep(0.05)
+        release_poller.set()
+        poller.join(timeout=5.0)
+        monkeypatch.setattr(film_drive, "_read_state_doc", orig_read)
+
+        polled = poller_result["data"]
+        assert polled["state"] == expected_state
+        assert polled["errorCode"] == expected_code
+
+        persisted = _dispatch(app, "film.drive.show", {"projectId": pid})[1]["data"]
+        assert persisted["state"] == expected_state
+        assert persisted["errorCode"] == expected_code

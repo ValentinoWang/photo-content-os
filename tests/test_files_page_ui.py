@@ -747,7 +747,7 @@ try {
     revealBodies = [];
     await page.click('[data-more-menu] summary');
     await page.click('[data-act="reveal"]');
-    await page.waitForTimeout(150);
+    await page.locator('#toast.show').waitFor({state: 'visible', timeout: 5000});
     assert.equal(revealBodies.length, 1);
     assert.deepEqual(revealBodies[0].rowIds, ['r3', 'r5']);
 
@@ -766,10 +766,10 @@ try {
 
     // Rename stub checks (names + original)
     await page.click('[data-act="rename-plan"]');
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => (window.__renameCalls || []).length === 1, undefined, {timeout: 5000});
     await page.click('[data-more-menu] summary');
     await page.click('[data-act="rename-restore"]');
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => (window.__renameCalls || []).length === 2, undefined, {timeout: 5000});
     const renameCalls = await page.evaluate(() => window.__renameCalls || []);
     assert.equal(renameCalls.length, 2, `expected 2 rename calls, got ${renameCalls.length}`);
     assert.equal(renameCalls[0].mode, 'names');
@@ -804,7 +804,10 @@ try {
     await page.locator('[data-pick="r3"]').check();
     await page.locator('[data-pick="u-old001"]').check();
     await page.click('[data-act="rename-plan"]');
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => {
+      const note = document.querySelector('[data-picked-note]')?.textContent || '';
+      return note.includes('没归档的 1 个改不了名') && (window.__renameCalls || []).length === 1;
+    }, undefined, {timeout: 5000});
     const noteText = await page.locator('[data-picked-note]').textContent();
     assert.ok(noteText.includes('没归档的 1 个改不了名'), `expected unregistered warning: ${noteText}`);
     const calls = await page.evaluate(() => window.__renameCalls || []);
@@ -816,7 +819,7 @@ try {
     const page2 = await ctx2.newPage();
     await mountScreen(page2, 'normal', {pickDefaults: true, renameStub: 'missing_export'});
     await page2.click('[data-act="rename-plan"]');
-    await page2.waitForTimeout(150);
+    await page2.waitForFunction(() => (document.querySelector('[data-picked-note]')?.textContent || '').includes('改名窗口没打开'), undefined, {timeout: 5000});
     const missingNote = await page2.locator('[data-picked-note]').textContent();
     assert.ok(missingNote.includes('改名窗口没打开'), `expected missing export error: ${missingNote}`);
     await ctx2.close();
@@ -904,7 +907,7 @@ try {
     await mountScreen(page, 'save_error', {pickDefaults: true});
     await page.click('[data-more-menu] summary');
     await page.click('[data-act="star"]');
-    await page.waitForTimeout(250);
+    await page.waitForFunction(() => (document.querySelector('[data-picked-note]')?.textContent || '').includes('收藏没存上'), undefined, {timeout: 5000});
     const saveErrText = await page.locator('[data-picked-note]').textContent();
     assert.ok(saveErrText.includes('收藏没存上'), `expected save error in dock note: ${saveErrText}`);
     assert.equal(await page.locator('[data-feedback]').isVisible(), false, 'top feedback banner should stay hidden');
