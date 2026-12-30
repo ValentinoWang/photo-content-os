@@ -1396,6 +1396,10 @@
     "acceptance/human/2026-W53/未-2026-12-31-Pho_R40-compare-fixes/evidence/H-03-b76cc1dad31e.png": {
       "reason": "Pho_R40 实拍界面，仅测试色块和样例数据，无个人素材",
       "sha256": "b76cc1dad31e454dac6ec6243338b06c6e4e7f98e6f91ebc81316746e39243b1"
+    },
+    "acceptance/human/2026-W53/未-2026-12-31-Pho_R41-cli-0-7-0/evidence/H-01-1dbccc898fad.png": {
+      "reason": "开发机制作台连接弹窗，合成样本和示例数字，不含私人素材",
+      "sha256": "1dbccc898fadd8aaff19625ed7588915807a7d6ba7b4019f45cd065e225fe3df"
     }
   }
 }

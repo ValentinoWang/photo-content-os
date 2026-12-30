@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-31-Pho_R41-cli-0-7-0",
+  "project": "photo-content-os",
+  "title": "制作台认得电脑端命令行 0.7.0",
+  "raw_request": "[手机回复] 把这个资产和数目放到我这个项目全局管理员的模式下面 然后记得cli功能直接写在mediapilot的开头",
+  "author": {
+    "agent": "claude",
+    "session": "92730dbf-3237-49eb-a8c7-a74666ed69da"
+  },
+  "confirmation_required": false,
+  "executors": [],
+  "understanding": [
+    "策划台新加的命令都用 mediapilot 开头，随电脑端 0.7.0 发出。",
+    "制作台要先认得 0.7.0，电脑装上新版后照常配对、收稿、传照片。（我补充的）"
+  ],
+  "out_of_scope": [
+    "不改制作台任何页面和操作",
+    "0.3.0 到 0.6.0 照常能用"
+  ],
+  "criteria": [
+    {
+      "key": "H-01",
+      "steps": [
+        "把电脑上的 mediapilot 升到 0.7.0。",
+        "打开制作台，看右上角和策划台的连接。"
+      ],
+      "expected": "写着连上了，没有版本不支持的提示；策划台交来的稿子照常进制作台。"
+    }
+  ]
+}
