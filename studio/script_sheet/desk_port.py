@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -64,6 +65,7 @@ CLI_CONTRACT: dict[str, Any] = {
         "add_image_ref": ("works", "add"),
         "create": ("works", "new"),
         "handoff": ("handoff", "show"),
+        "writeBackCreationShotFootage": ("handoff", "draft"),
         "footage_list": ("footage", "list"),
         "footage_send": ("footage", "send"),
         "footage_show": ("footage", "show"),
@@ -147,6 +149,34 @@ _EXT_TO_MIME = {
     ".png": "image/png",
     ".webp": "image/webp",
 }
+_HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
+_TRIP_PUBLIC_REF_RE = re.compile(r"^ftg_[0-9a-f]{32}$")
+_PUBLIC_SOURCE_ID_RE = re.compile(r"^ftg_[0-9a-f]{32}_[0-9a-f]{32}$")
+_FOOTAGE_BINDING_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+_FINGERPRINT_PREFIX_LEN = 32
+_WRITEBACK_MAX_REF_LEN = 160
+_WRITEBACK_ITEM_KEYS = frozenset({
+    "planItemRef",
+    "baseBindingId",
+    "publicSourceId",
+    "startMs",
+    "endMs",
+    "source",
+})
+_WRITEBACK_SIDE_KEYS = frozenset({
+    "publicSourceId",
+    "title",
+    "startMs",
+    "endMs",
+    "thumbUrl",
+    "decidedBy",
+    "decidedOn",
+    "updatedAt",
+})
+_WRITEBACK_WEB_OPTIONAL_KEYS = frozenset({"footageBindingId"})
+_WRITEBACK_DECIDED_BY = frozenset({"ai", "person"})
+_WRITEBACK_DECIDED_ON = frozenset({"web", "desk"})
+_MISSING_PUBLIC_SOURCE_ID_SAY = "还没拿到这段素材的编号"
 _CMDS = CLI_CONTRACT["commands"]
 
 
@@ -539,6 +569,12 @@ def _validate_footage_show(data: dict[str, Any], *, expected_trip_id: str) -> di
     raw_clips = data.get("clips")
     if not isinstance(raw_clips, list):
         raise DeskUnreadable("策划台返回的视频列表不合法", code="invalid_clips")
+    trip_public_ref: str | None = None
+    if "publicRef" in data and data["publicRef"] is not None:
+        raw_pub_ref = _validate_nonempty_str(data["publicRef"], field="publicRef")
+        if _TRIP_PUBLIC_REF_RE.fullmatch(raw_pub_ref) is None:
+            raise DeskUnreadable("策划台返回的趟次公开编号不合法", code="invalid_public_ref")
+        trip_public_ref = raw_pub_ref
     clips: list[dict[str, Any]] = []
     total_lines = 0
     for item in raw_clips:
@@ -592,12 +628,35 @@ def _validate_footage_show(data: dict[str, Any], *, expected_trip_id: str) -> di
                 line_out["hasThumb"] = line["hasThumb"]
             lines.append(line_out)
             total_lines += 1
-        clips.append({
+        clip_out: dict[str, Any] = {
             "fingerprint": fp,
             "displayName": display_name,
             "people": people,
             "lines": lines,
-        })
+        }
+        pub_source_id: str | None = None
+        if "publicSourceId" in item and item["publicSourceId"] is not None:
+            raw_psid = _validate_nonempty_str(item["publicSourceId"], field="clips[].publicSourceId")
+            if _PUBLIC_SOURCE_ID_RE.fullmatch(raw_psid) is None:
+                raise DeskUnreadable("策划台返回的素材公开编号不合法", code="invalid_public_source_id")
+            if trip_public_ref is not None and not raw_psid.startswith(f"{trip_public_ref}_"):
+                raise DeskUnreadable("策划台返回的素材公开编号与趟次不一致", code="mismatched_public_source_id")
+            if len(fp) >= _FINGERPRINT_PREFIX_LEN and not raw_psid.endswith(f"_{fp[:_FINGERPRINT_PREFIX_LEN]}"):
+                raise DeskUnreadable("策划台返回的素材公开编号与指纹不一致", code="mismatched_public_source_id")
+            pub_source_id = raw_psid
+        elif (
+            trip_public_ref is not None
+            and len(fp) >= _FINGERPRINT_PREFIX_LEN
+            and _HEX32_RE.fullmatch(fp[:_FINGERPRINT_PREFIX_LEN]) is not None
+        ):
+            pub_source_id = f"{trip_public_ref}_{fp[:_FINGERPRINT_PREFIX_LEN]}"
+        if pub_source_id is not None:
+            clip_out["publicSourceId"] = pub_source_id
+        if "live" in item and item["live"] is not None:
+            if type(item["live"]) is not bool:
+                raise DeskUnreadable("策划台返回的素材状态不合法", code="invalid_clips")
+            clip_out["live"] = item["live"]
+        clips.append(clip_out)
 
     top_digest: str | None = None
     if "payloadDigest" in data and data["payloadDigest"] is not None:
@@ -639,6 +698,8 @@ def _validate_footage_show(data: dict[str, Any], *, expected_trip_id: str) -> di
     }
     if top_digest is not None:
         out_show["payloadDigest"] = top_digest
+    if trip_public_ref is not None:
+        out_show["publicRef"] = trip_public_ref
     return out_show
 
 
@@ -1194,6 +1255,141 @@ def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
             proc.kill()
         except OSError:
             pass
+
+
+def _validate_writeback_side(
+    raw: Any,
+    *,
+    side: str,
+    allow_binding_id: bool,
+) -> dict[str, Any]:
+    err_code = f"invalid_writeback_{side}"
+    if not isinstance(raw, dict):
+        raise DeskUnreadable("策划台返回的冲突详情不合法", code=err_code)
+    keys = set(raw.keys())
+    allowed = _WRITEBACK_SIDE_KEYS | _WRITEBACK_WEB_OPTIONAL_KEYS if allow_binding_id else _WRITEBACK_SIDE_KEYS
+    if not _WRITEBACK_SIDE_KEYS.issubset(keys) or not keys.issubset(allowed):
+        raise DeskUnreadable("策划台返回的冲突详情字段不完整或有多余字段", code=err_code)
+
+    pub_source_id = raw["publicSourceId"]
+    if pub_source_id is not None and (
+        not isinstance(pub_source_id, str) or _PUBLIC_SOURCE_ID_RE.fullmatch(pub_source_id) is None
+    ):
+        raise DeskUnreadable("策划台返回的冲突素材编号不合法", code=err_code)
+
+    title = raw["title"]
+    if title is not None and not isinstance(title, str):
+        raise DeskUnreadable("策划台返回的冲突素材标题不合法", code=err_code)
+
+    start_ms = raw["startMs"]
+    end_ms = raw["endMs"]
+    if start_ms is not None and (type(start_ms) is not int or start_ms < 0):
+        raise DeskUnreadable("策划台返回的冲突起止时间不合法", code=err_code)
+    if end_ms is not None and (type(end_ms) is not int or end_ms <= 0):
+        raise DeskUnreadable("策划台返回的冲突起止时间不合法", code=err_code)
+    if (start_ms is None) != (end_ms is None):
+        raise DeskUnreadable("策划台返回的冲突起止时间不完整", code=err_code)
+    if start_ms is not None and end_ms is not None and end_ms <= start_ms:
+        raise DeskUnreadable("策划台返回的冲突起止时间不合法", code=err_code)
+    if (pub_source_id is None) != (start_ms is None):
+        raise DeskUnreadable("策划台返回的冲突选段不完整", code=err_code)
+
+    thumb_url = raw["thumbUrl"]
+    if thumb_url is not None and (not isinstance(thumb_url, str) or not thumb_url.strip()):
+        raise DeskUnreadable("策划台返回的冲突缩略图地址不合法", code=err_code)
+
+    decided_by = raw["decidedBy"]
+    if not isinstance(decided_by, str) or decided_by not in _WRITEBACK_DECIDED_BY:
+        raise DeskUnreadable("策划台返回的冲突决定人不合法", code=err_code)
+    decided_on = raw["decidedOn"]
+    if not isinstance(decided_on, str) or decided_on not in _WRITEBACK_DECIDED_ON:
+        raise DeskUnreadable("策划台返回的冲突决定端不合法", code=err_code)
+
+    updated_at = raw["updatedAt"]
+    if updated_at is not None and (not isinstance(updated_at, str) or not updated_at.strip()):
+        raise DeskUnreadable("策划台返回的冲突时间不合法", code=err_code)
+
+    if side == "desk":
+        if pub_source_id is None or title is None or start_ms is None or end_ms is None or updated_at is None:
+            raise DeskUnreadable("策划台返回的电脑选段不完整", code=err_code)
+        if decided_by != "person" or decided_on != "desk":
+            raise DeskUnreadable("策划台返回的电脑选段来源不合法", code=err_code)
+
+    out: dict[str, Any] = {
+        "publicSourceId": pub_source_id,
+        "title": title,
+        "startMs": start_ms,
+        "endMs": end_ms,
+        "thumbUrl": thumb_url,
+        "decidedBy": decided_by,
+        "decidedOn": decided_on,
+        "updatedAt": updated_at,
+    }
+    if allow_binding_id and "footageBindingId" in raw:
+        binding_id = raw["footageBindingId"]
+        if binding_id is not None and (
+            not isinstance(binding_id, str) or _FOOTAGE_BINDING_ID_RE.fullmatch(binding_id) is None
+        ):
+            raise DeskUnreadable("策划台返回的冲突绑定号不合法", code=err_code)
+        out["footageBindingId"] = binding_id
+    return out
+
+
+def _validate_writeback_result(data: dict[str, Any], *, expected_refs: set[str]) -> dict[str, Any]:
+    if set(data.keys()) != {"applied", "skipped", "conflicts"}:
+        raise DeskUnreadable("策划台写回结果字段不合法", code="invalid_writeback_result")
+    raw_applied = data["applied"]
+    raw_skipped = data["skipped"]
+    raw_conflicts = data["conflicts"]
+    if not isinstance(raw_applied, list) or not isinstance(raw_skipped, list) or not isinstance(raw_conflicts, list):
+        raise DeskUnreadable("策划台写回结果分组不是数组", code="invalid_writeback_result")
+
+    seen_refs: set[str] = set()
+
+    def _claim_ref(raw_ref: Any, err_code: str) -> str:
+        if not isinstance(raw_ref, str) or not raw_ref.strip() or raw_ref.strip() != raw_ref:
+            raise DeskUnreadable("策划台写回结果里的镜头行号不合法", code=err_code)
+        if raw_ref not in expected_refs:
+            raise DeskUnreadable("策划台写回结果包含未送出的镜头", code="unexpected_writeback_ref")
+        if raw_ref in seen_refs:
+            raise DeskUnreadable("策划台写回结果里镜头重复或互斥失败", code="duplicate_writeback_ref")
+        seen_refs.add(raw_ref)
+        return raw_ref
+
+    applied: list[dict[str, str]] = []
+    for entry in raw_applied:
+        if not isinstance(entry, dict) or set(entry.keys()) != {"planItemRef", "footageBindingId"}:
+            raise DeskUnreadable("策划台返回的 applied 条目不合法", code="invalid_writeback_applied")
+        ref = _claim_ref(entry["planItemRef"], "invalid_writeback_applied")
+        binding_id = entry["footageBindingId"]
+        if not isinstance(binding_id, str) or _FOOTAGE_BINDING_ID_RE.fullmatch(binding_id) is None:
+            raise DeskUnreadable("策划台返回的绑定号不合法", code="invalid_writeback_applied")
+        applied.append({"planItemRef": ref, "footageBindingId": binding_id})
+
+    skipped: list[dict[str, str]] = []
+    for entry in raw_skipped:
+        if not isinstance(entry, dict) or set(entry.keys()) != {"planItemRef", "reason"}:
+            raise DeskUnreadable("策划台返回的 skipped 条目不合法", code="invalid_writeback_skipped")
+        ref = _claim_ref(entry["planItemRef"], "invalid_writeback_skipped")
+        reason = entry["reason"]
+        if not isinstance(reason, str) or not reason.strip():
+            raise DeskUnreadable("策划台返回的跳过原因不合法", code="invalid_writeback_skipped")
+        skipped.append({"planItemRef": ref, "reason": reason})
+
+    conflicts: list[dict[str, Any]] = []
+    for entry in raw_conflicts:
+        if not isinstance(entry, dict) or set(entry.keys()) != {"planItemRef", "web", "desk"}:
+            raise DeskUnreadable("策划台返回的 conflicts 条目不合法", code="invalid_writeback_conflicts")
+        ref = _claim_ref(entry["planItemRef"], "invalid_writeback_conflicts")
+        conflicts.append({
+            "planItemRef": ref,
+            "web": _validate_writeback_side(entry["web"], side="web", allow_binding_id=True),
+            "desk": _validate_writeback_side(entry["desk"], side="desk", allow_binding_id=False),
+        })
+
+    if seen_refs != expected_refs:
+        raise DeskUnreadable("策划台写回结果缺少部分镜头", code="incomplete_writeback_result")
+    return {"applied": applied, "skipped": skipped, "conflicts": conflicts}
 
 
 class DeskPort:
@@ -1810,6 +2006,150 @@ class DeskPort:
         if "segments" in data and data["segments"] is not None:
             result["segments"] = _validate_segments(data["segments"])
         return result
+
+    # -----------------------------------------------------------------------
+    # 分镜选段写回（writeBackCreationShotFootage）
+    # -----------------------------------------------------------------------
+
+    def write_back_shot_footage(
+        self,
+        work: str,
+        handoff_job_id: str,
+        items: Sequence[Mapping[str, Any]],
+        *,
+        account_id: str | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Write manual shot-footage edits back to a delivered work via handoff draft."""
+        work_id = _validate_nonempty_str(work, field="work")
+        if not isinstance(handoff_job_id, str) or not handoff_job_id.strip() or handoff_job_id.strip() != handoff_job_id:
+            raise DeskUnreadable("缺少交接任务号", code="invalid_handoff_job_id")
+        if isinstance(items, (str, bytes, bytearray)) or not isinstance(items, Sequence):
+            raise DeskUnreadable("写回镜头清单必须是数组", code="invalid_writeback_items")
+        acct: str | None = None
+        if account_id is not None:
+            if not isinstance(account_id, str) or not account_id.strip() or account_id.strip() != account_id:
+                raise DeskUnreadable("账号编号不合法", code="invalid_account_id")
+            acct = account_id
+        if not items:
+            return {"applied": [], "skipped": [], "conflicts": []}
+
+        outbound_items: list[dict[str, Any]] = []
+        sent_refs: set[str] = set()
+        for entry in items:
+            if not isinstance(entry, Mapping):
+                raise DeskUnreadable("每条写回镜头必须是对象", code="invalid_writeback_item")
+            keys = set(entry.keys())
+            if keys != _WRITEBACK_ITEM_KEYS:
+                if "source" not in keys:
+                    raise DeskRefused("只允许写回手动改过的镜头", code="manual_source_required")
+                raise DeskUnreadable("写回镜头字段不完整或有多余字段", code="invalid_writeback_item")
+            source = entry["source"]
+            if source != "manual":
+                raise DeskRefused("只允许写回手动改过的镜头", code="manual_source_required")
+            plan_item_ref = entry["planItemRef"]
+            if (
+                not isinstance(plan_item_ref, str)
+                or not (1 <= len(plan_item_ref) <= _WRITEBACK_MAX_REF_LEN)
+                or plan_item_ref.strip() != plan_item_ref
+            ):
+                raise DeskUnreadable("镜头行号不合法", code="invalid_plan_item_ref")
+            if plan_item_ref in sent_refs:
+                raise DeskUnreadable("写回清单里镜头行号重复", code="duplicate_plan_item_ref")
+            base_binding_id = entry["baseBindingId"]
+            if base_binding_id is not None and (
+                not isinstance(base_binding_id, str)
+                or _FOOTAGE_BINDING_ID_RE.fullmatch(base_binding_id) is None
+            ):
+                raise DeskUnreadable("基线绑定号不合法", code="invalid_base_binding_id")
+            public_source_id = entry["publicSourceId"]
+            if public_source_id is None or (isinstance(public_source_id, str) and not public_source_id.strip()):
+                raise DeskUnreadable(_MISSING_PUBLIC_SOURCE_ID_SAY, code="missing_public_source_id")
+            if not isinstance(public_source_id, str) or _PUBLIC_SOURCE_ID_RE.fullmatch(public_source_id) is None:
+                raise DeskUnreadable("素材公开编号格式不合法", code="invalid_public_source_id")
+            start_ms = entry["startMs"]
+            end_ms = entry["endMs"]
+            if type(start_ms) is not int or start_ms < 0 or type(end_ms) is not int or end_ms <= start_ms:
+                raise DeskUnreadable("镜头起止毫秒不合法", code="invalid_writeback_span")
+            sent_refs.add(plan_item_ref)
+            outbound_items.append({
+                "planItemRef": plan_item_ref,
+                "baseBindingId": base_binding_id,
+                "publicSourceId": public_source_id,
+                "startMs": start_ms,
+                "endMs": end_ms,
+                "source": "manual",
+            })
+
+        args = [*_CMDS["writeBackCreationShotFootage"], work_id]
+        if acct is not None:
+            args.extend([CLI_CONTRACT["account_flag"], acct])
+        payload: dict[str, Any] = {
+            "handoffJobId": handoff_job_id,
+            "items": outbound_items,
+        }
+        envelope, returncode = self._run(args, payload=payload, timeout=timeout)
+        data = self._require_data(envelope, returncode)
+        return _validate_writeback_result(data, expected_refs=sent_refs)
+
+    def resolve_public_source_id(
+        self,
+        trip_id: str,
+        fingerprint: str,
+        *,
+        shown: Mapping[str, Any] | None = None,
+        expected_revision: int | None = None,
+        timeout: float | None = None,
+    ) -> str:
+        """Return the unique server-issued publicSourceId for one trip clip."""
+        tid = _validate_nonempty_str(trip_id, field="tripId")
+        fp = _validate_nonempty_str(fingerprint, field="fingerprint").lower()
+        if shown is None:
+            shown = self.footage_show(tid, timeout=timeout)
+        if not isinstance(shown, Mapping) or str(shown.get("tripId") or "") != tid:
+            raise DeskUnreadable(_MISSING_PUBLIC_SOURCE_ID_SAY, code="missing_public_source_id")
+        if expected_revision is not None and shown.get("revision") != expected_revision:
+            raise DeskUnreadable(_MISSING_PUBLIC_SOURCE_ID_SAY, code="missing_public_source_id")
+        raw_clips = shown.get("clips")
+        if not isinstance(raw_clips, list):
+            raise DeskUnreadable(_MISSING_PUBLIC_SOURCE_ID_SAY, code="missing_public_source_id")
+        raw_pub_ref = shown.get("publicRef")
+        trip_pub_ref = (
+            raw_pub_ref
+            if isinstance(raw_pub_ref, str) and _TRIP_PUBLIC_REF_RE.fullmatch(raw_pub_ref) is not None
+            else None
+        )
+        matches: list[Mapping[str, Any]] = []
+        for clip in raw_clips:
+            if not isinstance(clip, Mapping):
+                continue
+            if str(clip.get("fingerprint") or "").lower() != fp:
+                continue
+            if "live" in clip and clip["live"] is not True:
+                continue
+            matches.append(clip)
+        if len(matches) != 1:
+            raise DeskUnreadable(_MISSING_PUBLIC_SOURCE_ID_SAY, code="missing_public_source_id")
+        clip = matches[0]
+        raw_psid = clip.get("publicSourceId")
+        candidate: str | None = None
+        if raw_psid is not None:
+            if not isinstance(raw_psid, str) or _PUBLIC_SOURCE_ID_RE.fullmatch(raw_psid) is None:
+                raise DeskUnreadable("策划台返回的素材公开编号不合法", code="invalid_public_source_id")
+            if trip_pub_ref is not None and not raw_psid.startswith(f"{trip_pub_ref}_"):
+                raise DeskUnreadable("策划台返回的素材公开编号与趟次不一致", code="mismatched_public_source_id")
+            if len(fp) >= _FINGERPRINT_PREFIX_LEN and not raw_psid.endswith(f"_{fp[:_FINGERPRINT_PREFIX_LEN]}"):
+                raise DeskUnreadable("策划台返回的素材公开编号与指纹不一致", code="mismatched_public_source_id")
+            candidate = raw_psid
+        elif (
+            trip_pub_ref is not None
+            and len(fp) >= _FINGERPRINT_PREFIX_LEN
+            and _HEX32_RE.fullmatch(fp[:_FINGERPRINT_PREFIX_LEN]) is not None
+        ):
+            candidate = f"{trip_pub_ref}_{fp[:_FINGERPRINT_PREFIX_LEN]}"
+        if candidate is None:
+            raise DeskUnreadable(_MISSING_PUBLIC_SOURCE_ID_SAY, code="missing_public_source_id")
+        return candidate
 
     def _probe_cli_capabilities(
         self,

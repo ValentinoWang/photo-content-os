@@ -1564,3 +1564,521 @@ def test_w1_revise_backfills_open_url_from_initial_show_when_missing(tmp_path: P
     assert res_fail["reply"] == "AI 改好了，正文暂时没读回来。候选留在策划台，打开就能看。"
     assert res_fail["openUrl"] == "https://desk.example/works/w_demo"
     assert res_fail["actualCny"] == "0.02"
+
+
+# ---------------------------------------------------------------------------
+# C1: writeBackCreationShotFootage & publicSourceId validation
+# ---------------------------------------------------------------------------
+
+_WB_PUB_REF = "ftg_" + "a" * 32
+_WB_FP1 = "1" * 64
+_WB_FP2 = "2" * 64
+_WB_SRC1 = f"{_WB_PUB_REF}_{_WB_FP1[:32]}"
+_WB_SRC2 = f"{_WB_PUB_REF}_{_WB_FP2[:32]}"
+_WB_BIND1 = "bind_shot_0000000001"
+_WB_BIND2 = "bind_shot_0000000002"
+_WB_TRIP_ID = "0123456789abcdef"
+
+
+def _make_recording_port(tmp_path: Path, responses: list[tuple[int, dict]]) -> tuple[DeskPort, Path]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    queue_path = tmp_path / "rec_queue.json"
+    calls_path = tmp_path / "rec_calls.json"
+    queue_path.write_text(
+        json.dumps([{"rc": rc, "env": env} for rc, env in responses], ensure_ascii=False),
+        encoding="utf-8",
+    )
+    calls_path.write_text("[]", encoding="utf-8")
+    script_path = tmp_path / "rec_cli.py"
+    script_path.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "qpath = Path(sys.argv[1])\n"
+        "cpath = Path(sys.argv[2])\n"
+        "argv = sys.argv[3:]\n"
+        "raw_stdin = sys.stdin.read() if '--input' in argv else None\n"
+        "calls = json.loads(cpath.read_text(encoding='utf-8'))\n"
+        "calls.append({'argv': argv, 'stdin': raw_stdin})\n"
+        "cpath.write_text(json.dumps(calls, ensure_ascii=False), encoding='utf-8')\n"
+        "items = json.loads(qpath.read_text(encoding='utf-8'))\n"
+        "item = items.pop(0)\n"
+        "qpath.write_text(json.dumps(items, ensure_ascii=False), encoding='utf-8')\n"
+        "print(json.dumps(item['env'], ensure_ascii=False))\n"
+        "sys.exit(int(item['rc']))\n",
+        encoding="utf-8",
+    )
+    return DeskPort([sys.executable, str(script_path), str(queue_path), str(calls_path)]), calls_path
+
+
+def _read_calls(calls_path: Path) -> list[dict]:
+    return json.loads(calls_path.read_text(encoding="utf-8"))
+
+
+def _wb_item(
+    ref: str = "plan_ref_1",
+    *,
+    base_binding_id: str | None = _WB_BIND1,
+    public_source_id: str | None = _WB_SRC1,
+    start_ms: int = 1000,
+    end_ms: int = 3500,
+    source: str = "manual",
+) -> dict:
+    return {
+        "planItemRef": ref,
+        "baseBindingId": base_binding_id,
+        "publicSourceId": public_source_id,
+        "startMs": start_ms,
+        "endMs": end_ms,
+        "source": source,
+    }
+
+
+def _wb_side(
+    *,
+    public_source_id: str | None = _WB_SRC2,
+    title: str | None = "咖啡拉花",
+    start_ms: int | None = 500,
+    end_ms: int | None = 2500,
+    thumb_url: str | None = "/media/api/thumb/1",
+    decided_by: str = "person",
+    decided_on: str = "web",
+    updated_at: str | None = "2026-12-29T10:00:00Z",
+) -> dict:
+    return {
+        "publicSourceId": public_source_id,
+        "title": title,
+        "startMs": start_ms,
+        "endMs": end_ms,
+        "thumbUrl": thumb_url,
+        "decidedBy": decided_by,
+        "decidedOn": decided_on,
+        "updatedAt": updated_at,
+    }
+
+
+def _version_ok_env() -> tuple[int, dict]:
+    return (
+        0,
+        {
+            "version": "0.5.0",
+            "capabilities": ["footage_text_v1"],
+        },
+    )
+
+
+def test_writeback_manual_payload_and_replay(tmp_path: Path):
+    assert CLI_CONTRACT["commands"]["writeBackCreationShotFootage"] == ("handoff", "draft")
+    reply_env = (
+        0,
+        {
+            "ok": True,
+            "data": {
+                "applied": [{"planItemRef": "plan_ref_1", "footageBindingId": _WB_BIND2}],
+                "skipped": [],
+                "conflicts": [],
+            },
+        },
+    )
+    port, calls_path = _make_recording_port(tmp_path, [reply_env, reply_env])
+
+    items = [_wb_item("plan_ref_1", base_binding_id=None)]
+    first = port.write_back_shot_footage("w_demo", "job_123", items, account_id="acct_1")
+    second = port.write_back_shot_footage("w_demo", "job_123", items, account_id="acct_1")
+    assert first == second == {
+        "applied": [{"planItemRef": "plan_ref_1", "footageBindingId": _WB_BIND2}],
+        "skipped": [],
+        "conflicts": [],
+    }
+
+    calls = _read_calls(calls_path)
+    assert len(calls) == 2
+    for call in calls:
+        assert call["argv"] == ["handoff", "draft", "w_demo", "--account", "acct_1", "--input", "-"]
+        assert "plan_ref_1" not in " ".join(call["argv"])
+        assert _WB_SRC1 not in " ".join(call["argv"])
+        parsed = json.loads(call["stdin"])
+        assert set(parsed.keys()) == {"handoffJobId", "items"}
+        assert parsed["handoffJobId"] == "job_123"
+        assert parsed["items"] == items
+    # Byte-identical replay payload preserves deterministic idempotency key in mediapilot.
+    assert calls[0]["stdin"] == calls[1]["stdin"]
+
+    # Client-side guards must reject auto/mixed/invalid inputs without invoking CLI.
+    guard_port, guard_calls_path = _make_recording_port(tmp_path / "guard", [])
+    with pytest.raises(DeskRefused) as exc_auto:
+        guard_port.write_back_shot_footage("w_demo", "job_123", [_wb_item(source="auto")])
+    assert exc_auto.value.code == "manual_source_required"
+
+    with pytest.raises(DeskRefused) as exc_mixed:
+        guard_port.write_back_shot_footage(
+            "w_demo",
+            "job_123",
+            [_wb_item("r1", source="manual"), _wb_item("r2", source="auto")],
+        )
+    assert exc_mixed.value.code == "manual_source_required"
+
+    no_source = _wb_item("r1")
+    del no_source["source"]
+    with pytest.raises(DeskRefused) as exc_missing_src:
+        guard_port.write_back_shot_footage("w_demo", "job_123", [no_source])
+    assert exc_missing_src.value.code == "manual_source_required"
+
+    no_base = _wb_item("r1")
+    del no_base["baseBindingId"]
+    with pytest.raises(DeskUnreadable):
+        guard_port.write_back_shot_footage("w_demo", "job_123", [no_base])
+
+    extra_key = _wb_item("r1")
+    extra_key["decidedBy"] = "person"
+    with pytest.raises(DeskUnreadable):
+        guard_port.write_back_shot_footage("w_demo", "job_123", [extra_key])
+
+    with pytest.raises(DeskUnreadable) as exc_dup:
+        guard_port.write_back_shot_footage(
+            "w_demo",
+            "job_123",
+            [_wb_item("dup_ref"), _wb_item("dup_ref", start_ms=2000, end_ms=4000)],
+        )
+    assert exc_dup.value.code == "duplicate_plan_item_ref"
+
+    with pytest.raises(DeskUnreadable) as exc_no_psid:
+        guard_port.write_back_shot_footage("w_demo", "job_123", [_wb_item(public_source_id=None)])
+    assert exc_no_psid.value.code == "missing_public_source_id"
+    assert exc_no_psid.value.say == "还没拿到这段素材的编号"
+
+    with pytest.raises(DeskUnreadable):
+        guard_port.write_back_shot_footage("w_demo", "job_123", [_wb_item(start_ms=True, end_ms=2000)])  # type: ignore[arg-type]
+    with pytest.raises(DeskUnreadable):
+        guard_port.write_back_shot_footage("w_demo", "job_123", [_wb_item(start_ms=2000, end_ms=2000)])
+
+    assert _read_calls(guard_calls_path) == []
+
+
+def test_writeback_mixed_applied_skipped_conflicts(tmp_path: Path):
+    web_with_binding = _wb_side(decided_by="person", decided_on="web")
+    web_with_binding["footageBindingId"] = _WB_BIND1
+    web_cleared = _wb_side(
+        public_source_id=None,
+        title=None,
+        start_ms=None,
+        end_ms=None,
+        thumb_url=None,
+        decided_by="person",
+        decided_on="web",
+        updated_at="2026-12-29T10:05:00Z",
+    )
+    desk_cand = _wb_side(
+        public_source_id=_WB_SRC1,
+        title="山顶日出",
+        start_ms=1000,
+        end_ms=3500,
+        thumb_url=None,
+        decided_by="person",
+        decided_on="desk",
+        updated_at="2026-12-29T10:06:00Z",
+    )
+    web_eight_keys = _wb_side(decided_by="ai", decided_on="web")
+
+    mixed_env = (
+        0,
+        {
+            "ok": True,
+            "data": {
+                "applied": [{"planItemRef": "shot_1", "footageBindingId": _WB_BIND2}],
+                "skipped": [{"planItemRef": "shot_2", "reason": "out_of_range"}],
+                "conflicts": [
+                    {"planItemRef": "shot_3", "web": web_with_binding, "desk": desk_cand},
+                    {"planItemRef": "shot_4", "web": web_cleared, "desk": desk_cand},
+                ],
+            },
+        },
+    )
+    eight_key_env = (
+        0,
+        {
+            "ok": True,
+            "data": {
+                "applied": [],
+                "skipped": [],
+                "conflicts": [
+                    {"planItemRef": "shot_5", "web": web_eight_keys, "desk": desk_cand},
+                ],
+            },
+        },
+    )
+    port = _make_scripted_port(tmp_path, [mixed_env, eight_key_env])
+    res = port.write_back_shot_footage(
+        "w_demo",
+        "job_123",
+        [
+            _wb_item("shot_1"),
+            _wb_item("shot_2"),
+            _wb_item("shot_3"),
+            _wb_item("shot_4", base_binding_id=None),
+        ],
+    )
+    assert res["applied"] == [{"planItemRef": "shot_1", "footageBindingId": _WB_BIND2}]
+    assert res["skipped"] == [{"planItemRef": "shot_2", "reason": "out_of_range"}]
+    assert len(res["conflicts"]) == 2
+    assert res["conflicts"][0]["web"]["footageBindingId"] == _WB_BIND1
+    assert res["conflicts"][1]["web"]["publicSourceId"] is None
+    assert res["conflicts"][1]["desk"]["thumbUrl"] is None
+    assert set(res["conflicts"][1]["desk"].keys()) == {
+        "publicSourceId",
+        "title",
+        "startMs",
+        "endMs",
+        "thumbUrl",
+        "decidedBy",
+        "decidedOn",
+        "updatedAt",
+    }
+
+    res_eight = port.write_back_shot_footage("w_demo", "job_123", [_wb_item("shot_5")])
+    assert set(res_eight["conflicts"][0]["web"].keys()) == {
+        "publicSourceId",
+        "title",
+        "startMs",
+        "endMs",
+        "thumbUrl",
+        "decidedBy",
+        "decidedOn",
+        "updatedAt",
+    }
+
+
+def test_writeback_denied_or_malformed(tmp_path: Path):
+    valid_desk = _wb_side(
+        public_source_id=_WB_SRC1,
+        title="山顶日出",
+        start_ms=1000,
+        end_ms=3500,
+        thumb_url=None,
+        decided_by="person",
+        decided_on="desk",
+        updated_at="2026-12-29T10:06:00Z",
+    )
+    valid_web = _wb_side()
+
+    cases: list[tuple[tuple[int, dict], type[Exception]]] = [
+        ((3, {"ok": False, "error": {"code": "forbidden", "say": "权限已收回"}}), DeskDenied),
+        ((5, {"ok": False, "error": {"code": "retry_later", "say": "稍后重试", "retry": "later"}}), DeskAway),
+        ((5, {"ok": False, "error": {"code": "result_unknown", "say": "结果待确认", "retry": "reread"}}), DeskUnreadable),
+        ((5, {"ok": False, "error": {"code": "foreign_work", "say": "这篇没有交到这台电脑"}}), DeskForeign),
+        # Missing top-level key
+        ((0, {"ok": True, "data": {"applied": [], "skipped": []}}), DeskUnreadable),
+        # Extra top-level key
+        ((0, {"ok": True, "data": {"applied": [], "skipped": [], "conflicts": [], "extra": 1}}), DeskUnreadable),
+        # Overlapping ref across applied and skipped
+        (
+            (
+                0,
+                {
+                    "ok": True,
+                    "data": {
+                        "applied": [{"planItemRef": "s1", "footageBindingId": _WB_BIND1}],
+                        "skipped": [{"planItemRef": "s1", "reason": "out_of_range"}],
+                        "conflicts": [],
+                    },
+                },
+            ),
+            DeskUnreadable,
+        ),
+        # Missing sent ref
+        ((0, {"ok": True, "data": {"applied": [], "skipped": [], "conflicts": []}}), DeskUnreadable),
+        # Unexpected ref
+        (
+            (
+                0,
+                {
+                    "ok": True,
+                    "data": {
+                        "applied": [{"planItemRef": "other_ref", "footageBindingId": _WB_BIND1}],
+                        "skipped": [],
+                        "conflicts": [],
+                    },
+                },
+            ),
+            DeskUnreadable,
+        ),
+        # Invalid binding id
+        (
+            (
+                0,
+                {
+                    "ok": True,
+                    "data": {
+                        "applied": [{"planItemRef": "s1", "footageBindingId": "bad"}],
+                        "skipped": [],
+                        "conflicts": [],
+                    },
+                },
+            ),
+            DeskUnreadable,
+        ),
+        # Empty skip reason
+        (
+            (
+                0,
+                {
+                    "ok": True,
+                    "data": {
+                        "applied": [],
+                        "skipped": [{"planItemRef": "s1", "reason": "  "}],
+                        "conflicts": [],
+                    },
+                },
+            ),
+            DeskUnreadable,
+        ),
+        # Desk side extra key
+        (
+            (
+                0,
+                {
+                    "ok": True,
+                    "data": {
+                        "applied": [],
+                        "skipped": [],
+                        "conflicts": [{"planItemRef": "s1", "web": valid_web, "desk": {**valid_desk, "extra": 1}}],
+                    },
+                },
+            ),
+            DeskUnreadable,
+        ),
+        # Desk side wrong decidedOn
+        (
+            (
+                0,
+                {
+                    "ok": True,
+                    "data": {
+                        "applied": [],
+                        "skipped": [],
+                        "conflicts": [{"planItemRef": "s1", "web": valid_web, "desk": {**valid_desk, "decidedOn": "web"}}],
+                    },
+                },
+            ),
+            DeskUnreadable,
+        ),
+        # Web side half-null span
+        (
+            (
+                0,
+                {
+                    "ok": True,
+                    "data": {
+                        "applied": [],
+                        "skipped": [],
+                        "conflicts": [{"planItemRef": "s1", "web": {**valid_web, "startMs": 100, "endMs": None}, "desk": valid_desk}],
+                    },
+                },
+            ),
+            DeskUnreadable,
+        ),
+        # Web side missing key
+        (
+            (
+                0,
+                {
+                    "ok": True,
+                    "data": {
+                        "applied": [],
+                        "skipped": [],
+                        "conflicts": [
+                            {
+                                "planItemRef": "s1",
+                                "web": {k: v for k, v in valid_web.items() if k != "updatedAt"},
+                                "desk": valid_desk,
+                            }
+                        ],
+                    },
+                },
+            ),
+            DeskUnreadable,
+        ),
+    ]
+
+    port = _make_scripted_port(tmp_path, [env for env, _ in cases])
+    for _, expected_exc in cases:
+        with pytest.raises(expected_exc):
+            port.write_back_shot_footage("w_demo", "job_123", [_wb_item("s1")])
+
+
+def test_writeback_empty_result(tmp_path: Path):
+    port, calls_path = _make_recording_port(tmp_path, [])
+    result = port.write_back_shot_footage("w_demo", "job_123", [])
+    assert result == {"applied": [], "skipped": [], "conflicts": []}
+    assert _read_calls(calls_path) == []
+
+
+def test_public_source_id_requires_unique_trip_and_version(tmp_path: Path):
+    dp.clear_footage_caches()
+
+    def _clip(fp: str, *, pub_id: str | None = None, live: bool | None = None) -> dict:
+        out: dict = {
+            "fingerprint": fp,
+            "displayName": "素材",
+            "people": None,
+            "lines": [],
+        }
+        if pub_id is not None:
+            out["publicSourceId"] = pub_id
+        if live is not None:
+            out["live"] = live
+        return out
+
+    def _show_env(clips: list[dict], *, public_ref: str | None = None, revision: int = 2) -> tuple[int, dict]:
+        data: dict = {
+            "tripId": _WB_TRIP_ID,
+            "title": "海边日落",
+            "clips": clips,
+            "revision": revision,
+            "receivedAt": "2026-12-29T09:00:00Z",
+        }
+        if public_ref is not None:
+            data["publicRef"] = public_ref
+        return (0, {"ok": True, "data": data})
+
+    responses = [
+        _version_ok_env(),
+        _show_env([_clip(_WB_FP1, pub_id=_WB_SRC1, live=True)], revision=2),
+        _show_env([_clip(_WB_FP1)], public_ref=_WB_PUB_REF, revision=3),
+        _show_env([_clip(_WB_FP1)], revision=2),
+        _show_env([_clip(_WB_FP1, pub_id=_WB_SRC1, live=True), _clip(_WB_FP1, pub_id=_WB_SRC1, live=True)], revision=2),
+        _show_env([_clip(_WB_FP1, pub_id=_WB_SRC1, live=False), _clip(_WB_FP1, pub_id=_WB_SRC1, live=True)], revision=2),
+        _show_env([_clip(_WB_FP1, pub_id=_WB_SRC1, live=True)], revision=1),
+        _show_env([_clip(_WB_FP1, pub_id=_WB_SRC2, live=True)], revision=2),
+        _show_env([_clip(_WB_FP1, pub_id="ftg_bad")], revision=2),
+    ]
+    port = _make_scripted_port(tmp_path, responses)
+
+    # 1. Explicit publicSourceId preserved and returned.
+    assert port.resolve_public_source_id(_WB_TRIP_ID, _WB_FP1, expected_revision=2) == _WB_SRC1
+    # 2. Combined from server-issued 32-hex publicRef + fingerprint[:32].
+    assert port.resolve_public_source_id(_WB_TRIP_ID, _WB_FP1, expected_revision=3) == _WB_SRC1
+    # 3. Missing both publicSourceId and publicRef -> never fabricate from 16-hex tripId.
+    with pytest.raises(DeskUnreadable) as exc_missing:
+        port.resolve_public_source_id(_WB_TRIP_ID, _WB_FP1)
+    assert exc_missing.value.code == "missing_public_source_id"
+    assert exc_missing.value.say == "还没拿到这段素材的编号"
+    # 4. Two matching live clips -> ambiguous -> refuse to guess.
+    with pytest.raises(DeskUnreadable) as exc_ambig:
+        port.resolve_public_source_id(_WB_TRIP_ID, _WB_FP1)
+    assert exc_ambig.value.code == "missing_public_source_id"
+    assert exc_ambig.value.say == "还没拿到这段素材的编号"
+    # 5. Retired copy ignored when exactly one live copy matches.
+    assert port.resolve_public_source_id(_WB_TRIP_ID, _WB_FP1) == _WB_SRC1
+    # 6. Revision mismatch rejected.
+    with pytest.raises(DeskUnreadable) as exc_rev:
+        port.resolve_public_source_id(_WB_TRIP_ID, _WB_FP1, expected_revision=2)
+    assert exc_rev.value.code == "missing_public_source_id"
+    assert exc_rev.value.say == "还没拿到这段素材的编号"
+    # 7. publicSourceId fingerprint suffix mismatch rejected in _validate_footage_show.
+    with pytest.raises(DeskUnreadable) as exc_mismatch:
+        port.resolve_public_source_id(_WB_TRIP_ID, _WB_FP1)
+    assert exc_mismatch.value.code == "mismatched_public_source_id"
+    # 8. Malformed publicSourceId rejected in _validate_footage_show.
+    with pytest.raises(DeskUnreadable) as exc_bad:
+        port.resolve_public_source_id(_WB_TRIP_ID, _WB_FP1)
+    assert exc_bad.value.code == "invalid_public_source_id"
