@@ -1,0 +1,22 @@
+{
+  "source_commit": "fa2f512f114ba5111a70584698230d093eb33173",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-30/desk-phone-connect/acceptance/unit/result.md",
+      "result_sha256": "bf89020e66531b7e217f09c07842506fb4ca6874db74d0caf3c9a2c2a1de1ed0",
+      "source_identity": "fa2f512f114ba5111a70584698230d093eb33173",
+      "layer": "machine/unit",
+      "run_id": "desk-phone-connect-1230a"
+    }
+  ],
+  "patch_id": "bc809bd5f2722e9d46cf37bb5ec911ee6e82cfc7",
+  "preimage": {
+    "docs/icloud-photos.md": "f03324e1a8731e04d9599fd02e63faa2e1a023e8",
+    "scripts/intake/phone_desk.py": "0a56342d1f12204eb2a34dada019feab17c4431b",
+    "scripts/intake/phone_port.py": "1375215f7dd154aea83b36d4ff92862fbcf91e78",
+    "tests/test_phone_desk.py": "403300dfb5c3747e0727657aa8df38e85a92719b",
+    "tests/test_phone_replay.py": "83f47dec480f59470c1da64800f6cfe5398a06ca",
+    "tests/test_phone_sync.py": "28308c07392a901fcffcb9a8e84799f59d05d2be",
+    "tests/test_phone_transfer.py": "42fff0bfa71f3f09003edd755b7f62c732a00274"
+  }
+}
