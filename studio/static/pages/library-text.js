@@ -26,6 +26,8 @@ const STYLES = `
 .ftr [hidden]{display:none!important}
 .ftr .ftr-ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 .ftr button:not(.btn){font:inherit;color:inherit}
+.ftr .btn.btn--pri{background:var(--ac-soft);border-color:var(--ac-soft);color:var(--on-ac)}
+.ftr .btn.btn--pri:hover{background:var(--ac-hover);border-color:var(--ac-hover)}
 .ftr .wf-crumb button{color:var(--ac-soft)}
 .ftr-ph{display:inline-block}
 .ftr-sub{margin-top:4px;color:var(--ink-3)}
@@ -656,7 +658,7 @@ export function mount(ctx) {
     const active = Boolean(bf.active || st.backfillBusy);
     const count = active ? Math.max(eligible, bfPending, st.lastBackfillCount, 1) : eligible;
     if (!active && count <= 0) return '';
-    const showBtn = !active && hasBackfillOp && st.linkState === 'ready';
+    const showBtn = st.summary?.autoSend !== false && !active && hasBackfillOp && st.linkState === 'ready';
     const activeText = st.linkState === 'ready'
       ? `以前拍的 <span data-design-data>${count}</span> 趟，正在传`
       : `以前拍的 <span data-design-data>${count}</span> 趟，连上就传`;
@@ -754,8 +756,9 @@ export function mount(ctx) {
       return `<div class="ftr-head" data-design-id="D4"><div><h2 class="sec-title ty-secondary-page-title" data-design-data>${esc(tripName)}</h2></div></div>
         <div class="ftr-none" data-trip-unreadable="true" role="alert">
           ${ICON.no}
-          <b class="ty-row-title">这一趟读不到，再试一次</b>
-          <button type="button" class="btn ty-body" data-retry-trip>再试一次</button>
+          <b class="ty-row-title">这一趟没读出来</b>
+          <p class="ty-body">已经传过去的不受影响。</p>
+          <button type="button" class="btn ty-body" data-retry-trip>再读一次</button>
         </div>`;
     }
 
@@ -888,7 +891,8 @@ export function mount(ctx) {
     }
 
     if (st.view === 'error') {
-      wrap.innerHTML = headHtml() + `<div class="ftr-none" role="alert" data-design-state="error">${ICON.no}<b class="ty-row-title">这一趟读不到，再试一次</b><button type="button" class="btn ty-body" data-state-action="retry">再试一次</button></div>`;
+      wrap.innerHTML = headHtml() + `<div class="ftr-none" role="alert" data-design-state="error">${ICON.no}<b class="ty-row-title">这一趟没读出来</b>
+          <p class="ty-body">已经传过去的不受影响。</p><button type="button" class="btn ty-body" data-state-action="retry">再试一次</button></div>`;
       wrap.append(toastEl);
       return;
     }
@@ -1352,7 +1356,7 @@ export function mount(ctx) {
   }
 
   async function triggerBackfill() {
-    if (st.backfillBusy || !hasBackfillOp || st.linkState !== 'ready') return;
+    if (st.summary?.autoSend === false || st.backfillBusy || !hasBackfillOp || st.linkState !== 'ready') return;
     const prevEligible = Math.max(0, Number(st.summary?.eligibleLegacyCount) || 0);
     st.backfillBusy = true;
     st.backfillError = '';

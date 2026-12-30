@@ -34,7 +34,7 @@ def _safe_connect_reason(raw: object, fallback: str) -> str:
         return fallback
     if not _CONNECT_HAS_HAN_RE.search(cleaned) or _CONNECT_UNSAFE_REASON_RE.search(cleaned):
         return fallback
-    return cleaned
+    return cleaned.replace("稍后再跑", "等一会儿再试")
 
 
 def _desk_connect(app):
@@ -81,14 +81,17 @@ def _desk_connect(app):
         if code in _DESK_CONNECT_EXPIRED_CODES:
             return 200, {
                 "ok": True,
-                "data": {"state": "expired", "message": "这组数字过期了。"},
+                "data": {"state": "expired", "message": "过了时间，这组数字不能用了。"},
             }
+        message = _safe_connect_reason(result.get("message"), "暂时连不上策划台，等一会儿再试。")
+        if code in {"retry_later", "service_unavailable", "upstream_unavailable", "desk_away"}:
+            message = "暂时连不上策划台，等一会儿再试。"
         return 200, {
             "ok": True,
             "data": {
                 "state": "error",
                 "code": code or "connect_failed",
-                "message": _safe_connect_reason(result.get("message"), "暂时连不上策划台，稍后再试。"),
+                "message": message,
             },
         }
     finally:

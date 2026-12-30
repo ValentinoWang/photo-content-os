@@ -406,7 +406,7 @@ def test_desk_connect_all_six_scenarios_cache_clear_auth_and_no_secret_logs(
         st3, b3 = _raw_http(port, "POST", "/api/desk/run/desk.connect", body={}, headers=web_headers)
         assert st3 == 200 and b3["ok"] is True
         assert b3["data"]["state"] == "expired"
-        assert b3["data"]["message"] == "这组数字过期了。"
+        assert b3["data"]["message"] == "过了时间，这组数字不能用了。"
         assert "phone_desk" not in b3["data"]["message"]
 
         # 4. Offline / network error.
@@ -414,7 +414,7 @@ def test_desk_connect_all_six_scenarios_cache_clear_auth_and_no_secret_logs(
         st4, b4 = _raw_http(port, "POST", "/api/desk/run/desk.connect", body={}, headers=web_headers)
         assert st4 == 200 and b4["ok"] is True
         assert b4["data"]["state"] == "error"
-        assert "连不上" in b4["data"]["message"]
+        assert b4["data"]["message"] == "暂时连不上策划台，等一会儿再试。"
         assert "retry_later" not in b4["data"]["message"]
 
         # 5. Outdated desktop CLI (missing capability and unrecognized --studio).

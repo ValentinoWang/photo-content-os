@@ -724,7 +724,7 @@ export async function mountFrame(ctx, opts = {}) {
   let current = null;
   let lastReadAt = null;
   let lastReadStartedAt = null;
-  let auxOpen = page !== 'plan';
+  let auxOpen = page !== 'plan' && page !== 'board';
   let auxTab = 'ai';
   let draftText = '';
   let lastTalkKey = null;

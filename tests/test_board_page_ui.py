@@ -2568,6 +2568,10 @@ try {
   assert.ok((await page.locator('.bd-dock').innerText()).includes('第 2、5 镜等你选一个'));
   // Wait for broken thumb fallback to settle -> 0 broken images.
   await page.waitForTimeout(250);
+  assert.equal(await page.locator('[data-aux]').getAttribute('aria-expanded'), 'false');
+  await checkLayoutAndCapture(page, '1440-board-pick', 1440, 900);
+  await page.locator('[data-aux]').click();
+  await page.waitForTimeout(150);
   const layOpen = await measurePickLayout();
   assert.equal(layOpen.cards.length, 2);
   assert.ok(layOpen.cards[1].top >= layOpen.cards[0].bottom - 1, `1440 aux-open pick cards must stack vertically: ${JSON.stringify(layOpen.cards)}`);
@@ -2575,7 +2579,6 @@ try {
     assert.equal(sp.lineRects, 1, `1440 aux-open time span wrapped: ${JSON.stringify(sp)}`);
     assert.ok(sp.height <= sp.lineHeight * 1.35, `1440 aux-open time span too tall: ${JSON.stringify(sp)}`);
   }
-  await checkLayoutAndCapture(page, '1440-board-pick', 1440, 900);
 
   // Collapse right aux rail -> pick cards sit side by side & time span still 1 line!
   await page.locator('[data-aux]').click();
@@ -2587,8 +2590,7 @@ try {
   }
   await checkLayoutAndCapture(page, '1440-board-pick-wide', 1440, 900);
 
-  // Re-open aux rail and capture mobile 390 (time span still 1 line).
-  await page.locator('[data-aux]').click();
+  // Capture mobile with the default collapsed rail.
   await page.waitForTimeout(150);
   await checkLayoutAndCapture(page, '390-board-pick', 390, 844, {checkMobile44: true});
   const layMob = await measurePickLayout();
@@ -2645,7 +2647,7 @@ try {
   // Click connect with desk.connect in catalog -> opens openDeskConnect modal, polls -> connected -> refreshes board!
   await page.locator('[data-shot-id="hs_4"] [data-bd-sent-act="connect"]').click();
   await page.waitForSelector('dialog[data-desk-connect="true"][open] [data-dconn-code]');
-  assert.equal((await page.locator('[data-dconn-code]').innerText()).trim(), '123 456');
+  assert.equal((await page.locator('[data-dconn-code]').textContent()).trim(), '123456');
   // Wait for 5s poll in openDeskConnect to receive 'connected' and refresh board.
   await page.waitForSelector('dialog[data-desk-connect="true"][open]', {state: 'detached', timeout: 8000});
   await page.waitForTimeout(250);

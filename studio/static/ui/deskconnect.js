@@ -7,10 +7,18 @@ const CONNECT_TIMEOUT_MS = 35000;
 
 const CONNECT_CSS = `
 .dconn{max-width:calc(100vw - 32px);overflow-wrap:anywhere}
-.dconn .dconn-p{margin:12px 0 16px;color:var(--ink-2)}
-.dconn .dconn-code{margin:0 0 18px;padding:14px 16px;border-radius:var(--r-md);background:var(--raise);color:var(--ink);
-  text-align:center;font-family:var(--f-mo);font-size:var(--ty-page-title-size);font-weight:var(--ty-page-title-weight);
-  line-height:var(--ty-page-title-lh);font-variant-numeric:tabular-nums;letter-spacing:.14em;user-select:all}
+.dconn .dconn-p{line-height:var(--ty-body-lh);min-height:3.2em;margin:0 0 14px;color:var(--ink-2)}
+.dconn .dconn-code{display:grid;grid-template-columns:repeat(3,1fr) 14px repeat(3,1fr);gap:8px;
+  margin:18px 0 14px;font-family:var(--f-mo);font-variant-numeric:tabular-nums;user-select:all}
+.dconn-code b{display:grid;place-items:center;height:60px;border-radius:var(--r-md);background:var(--panel-2);box-shadow:inset 0 0 0 1px var(--rule)}
+.dconn-code i{align-self:center;height:3px;background:var(--rule)}
+.dconn[data-design-state=expired] b{background:none;color:var(--ink-3);text-decoration:line-through}
+.dconn[data-design-state=error] b{background:none;box-shadow:none;border:1.5px dashed var(--ink-3);opacity:.7}
+.dconn:is([data-design-state=expired],[data-design-state=error]) .dconn-p{color:var(--warn-ink)}
+@keyframes dconnWait{to{opacity:.45}}
+@media (prefers-reduced-motion:no-preference){
+  .dconn[data-design-state=loading] b{animation:dconnWait 1.1s ease-in-out infinite alternate}
+}
 .dconn .acts .btn{min-height:44px}
 `;
 
@@ -59,9 +67,7 @@ function cleanReason(raw) {
 }
 
 function buildErrorLine(rawReason) {
-  const reason = cleanReason(rawReason) || '暂时连不上策划台，稍后再试。';
-  if (reason.startsWith('没连成')) return reason;
-  return `没连成，${reason}`;
+  return cleanReason(rawReason) || '暂时连不上策划台，等一会儿再试。';
 }
 
 export function openDeskConnect({
@@ -125,35 +131,31 @@ export function openDeskConnect({
     lastRenderKey = renderKey;
     dialog.dataset.designState = mode;
 
-    let bodyHtml = '';
-    let actionsHtml = '';
-    let focusSelector = '[data-dconn-close]';
-
-    if (mode === 'loading') {
-      bodyHtml = '<p class="dconn-p ty-body">正在拿核对码</p>';
-      actionsHtml = '<button type="button" class="btn ty-body" data-dconn-close>先不连</button>';
-      focusSelector = '[data-dconn-close]';
-    } else if (mode === 'waiting') {
-      bodyHtml = `<p class="dconn-p ty-body">在打开的网页里核对这六位数字，一样就点「允许」。</p>
-        <p class="dconn-code ty-page-title" data-dconn-code>${esc(userCode)}</p>`;
-      actionsHtml = `<button type="button" class="btn ty-body" data-dconn-close>先不连</button>
-        <button type="button" class="btn btn--pri ty-body" data-dconn-open>打开网页</button>`;
-      focusSelector = '[data-dconn-open]';
-    } else if (mode === 'expired') {
-      bodyHtml = '<p class="dconn-p ty-body">这组数字过期了。</p>';
-      actionsHtml = `<button type="button" class="btn ty-body" data-dconn-close>先不连</button>
-        <button type="button" class="btn btn--pri ty-body" data-dconn-retry>换一组</button>`;
-      focusSelector = '[data-dconn-retry]';
-    } else {
-      bodyHtml = `<p class="dconn-p ty-body" role="alert">${esc(errorText)}</p>`;
-      actionsHtml = `<button type="button" class="btn ty-body" data-dconn-close>先不连</button>
-        <button type="button" class="btn btn--pri ty-body" data-dconn-retry>再试一次</button>`;
-      focusSelector = '[data-dconn-retry]';
+    const message = {
+      loading: '正在取六位数字',
+      waiting: '网页里也有六位数字，和这里一样就点「允许」。',
+      expired: '过了时间，这组数字不能用了。',
+      error: errorText,
+    }[mode];
+    const digits = userCode.replace(' ', '').padEnd(6);
+    const cells = [...digits].map((digit, index) =>
+      (index === 3 ? '<i></i>' : '') + '<b>' + esc(digit.trim()) + '</b>');
+    const codeLabel = userCode ? digits.split('').join(' ') : '空';
+    let actionsHtml = '<button type="button" class="btn ty-body" data-dconn-close>先不连</button>';
+    if (mode === 'waiting') {
+      actionsHtml += '<button type="button" class="btn btn--pri ty-body" data-dconn-open>打开网页</button>';
+    } else if (mode !== 'loading') {
+      actionsHtml += `<button type="button" class="btn btn--pri ty-body" data-dconn-retry>${mode === 'expired' ? '换一组' : '再试一次'}</button>`;
     }
 
-    dialog.innerHTML = `<h2 class="sec-title ty-secondary-page-title" id="dconn-t">连上策划台</h2>
-      ${bodyHtml}
-      <div class="acts">${actionsHtml}</div>`;
+    if (!dialog.firstChild) {
+      dialog.innerHTML = `<h2 class="sec-title ty-secondary-page-title" id="dconn-t">连上策划台</h2>
+        <div role="status" aria-atomic="true"></div><div class="acts"></div>`;
+    }
+    dialog.querySelector('[role=status]').innerHTML = `
+      <div class="dconn-code ty-page-title" data-dconn-code role="img" aria-label="六位数字 ${esc(codeLabel)}">${cells.join('')}</div>
+      <p class="dconn-p ty-body">${esc(message)}</p>`;
+    dialog.querySelector('.acts').innerHTML = actionsHtml;
 
     const closeBtn = dialog.querySelector('[data-dconn-close]');
     if (closeBtn) closeBtn.onclick = () => closeDialog();
@@ -172,7 +174,7 @@ export function openDeskConnect({
       };
     }
 
-    dialog.querySelector(focusSelector)?.focus({preventScroll: true});
+    (openBtn || retryBtn || closeBtn).focus({preventScroll: true});
   }
 
   function schedulePoll() {
@@ -272,7 +274,6 @@ export function openDeskConnect({
       if (state === 'expired') {
         mode = 'expired';
         url = '';
-        userCode = '';
         errorText = '';
         paint();
         return;

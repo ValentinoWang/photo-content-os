@@ -248,13 +248,13 @@ class LibraryTextStaticTests(unittest.TestCase):
         self.assertIn("tabular-nums", conn_js)
         for required_copy in (
             "连上策划台",
-            "正在拿核对码",
-            "在打开的网页里核对这六位数字，一样就点「允许」。",
+            "正在取六位数字",
+            "网页里也有六位数字，和这里一样就点「允许」。",
             "打开网页",
             "先不连",
-            "这组数字过期了。",
+            "过了时间，这组数字不能用了。",
             "换一组",
-            "没连成",
+            "暂时连不上策划台，等一会儿再试。",
             "再试一次",
         ):
             self.assertIn(required_copy, conn_js)
@@ -272,6 +272,7 @@ class LibraryTextBrowserTests(unittest.TestCase):
         browser_bin = os.environ.get("VIDEO_RENDER_BROWSER") or os.environ.get("VIDEO_RENDER_TEST_BROWSER") or ""
         node_script = f"""
 const cfg = {json.dumps(cfg, ensure_ascii=False)};
+import assert from "node:assert/strict";
 const pw = await import({json.dumps(pw_mod)});
 const launchOpts = {json.dumps({"executablePath": browser_bin} if browser_bin else {})};
 const browser = await pw.chromium.launch(launchOpts);
@@ -569,11 +570,11 @@ const snap = async (p, name) => {
   await p.setViewportSize({width: 1440, height: 900});
   await waitImgs(p);
   await p.waitForTimeout(160);
-  await p.screenshot({path: cfg.shotDir + '/desktop-' + name + '.png'});
+  await p.screenshot({fullPage: !(await p.locator('dialog[open]').count()), path: cfg.shotDir + '/desktop-' + name + '.png'});
   await p.setViewportSize({width: 390, height: 844});
   await waitImgs(p);
   await p.waitForTimeout(160);
-  await p.screenshot({path: cfg.shotDir + '/mobile-' + name + '.png'});
+  await p.screenshot({fullPage: !(await p.locator('dialog[open]').count()), path: cfg.shotDir + '/mobile-' + name + '.png'});
   await p.setViewportSize({width: 1440, height: 900});
   await p.waitForTimeout(80);
 };
@@ -768,9 +769,10 @@ await p.reload();
 await p.waitForSelector('[data-admin-disabled]');
 const disabledTip = (await p.locator('[data-admin-disabled]').textContent()).trim();
 const disabledHasSendNow = await p.locator('[data-send-now]').count();
+assert.equal(await p.locator('[data-backfill]').count(), 0);
 await snap(p, 'disabled');
 
-// 12. sent_detail unreadable -> shows "这一趟读不到，再试一次", NEVER falls back to local show, retry recovers.
+// 12. sent_detail unreadable -> shows "这一趟没读出来", NEVER falls back to local show, retry recovers.
 await ctrl({action: 'set_sent_again'});
 await ctrl({action: 'set_detail_fail'});
 await p.reload();
@@ -870,7 +872,9 @@ await ctx.close();
                     self.assertIn("自动传关着，由管理员开。", res["disabledTip"])
                     self.assertEqual(res["disabledHasSendNow"], 0)
 
-                    self.assertIn("这一趟读不到，再试一次", res["unreadableMsg"])
+                    self.assertIn("这一趟没读出来", res["unreadableMsg"])
+                    self.assertIn("已经传过去的不受影响。", res["unreadableMsg"])
+                    self.assertIn("再读一次", res["unreadableMsg"])
                     self.assertEqual(res["unreadableClipsCount"], 0)
                     self.assertGreaterEqual(res["recoveredClipsCount"], 2)
 
@@ -929,11 +933,11 @@ await p.goto(cfg.base + '/#view=library&tab=text');
 await p.waitForSelector('[data-design-id="D11"]');
 const d11Text = (await p.locator('[data-design-id="D11"]').textContent()).trim();
 const d1440 = await p.evaluate(() => ({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth}));
-if (cfg.shotDir) await p.screenshot({path: cfg.shotDir + '/desktop-empty.png'});
+if (cfg.shotDir) await p.screenshot({fullPage: !(await p.locator('dialog[open]').count()), path: cfg.shotDir + '/desktop-empty.png'});
 await p.setViewportSize({width: 390, height: 844});
 await p.waitForTimeout(80);
 const m390 = await p.evaluate(() => ({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth}));
-if (cfg.shotDir) await p.screenshot({path: cfg.shotDir + '/mobile-empty.png'});
+if (cfg.shotDir) await p.screenshot({fullPage: !(await p.locator('dialog[open]').count()), path: cfg.shotDir + '/mobile-empty.png'});
 console.log('RESULT_JSON:' + JSON.stringify({entryWhenUnsupported, d11Text, d1440, m390}));
 await ctx.close();
 """,
@@ -962,7 +966,7 @@ await ctx.close();
 """,
                         {"base": base, "cname": cname, "cval": cval},
                     )
-                    self.assertIn("这一趟读不到，再试一次", res_err["errText"])
+                    self.assertIn("这一趟没读出来", res_err["errText"])
                     self.assertEqual(res_err["hasD11"], 0)
                     index_path.write_text(orig_index_text, encoding="utf-8")
 
@@ -1304,10 +1308,10 @@ const snap = async (p, name) => {
   if (!cfg.shotDir) return;
   await p.setViewportSize({width: 1440, height: 900});
   await p.waitForTimeout(100);
-  await p.screenshot({path: cfg.shotDir + '/desktop-' + name + '.png'});
+  await p.screenshot({fullPage: !(await p.locator('dialog[open]').count()), path: cfg.shotDir + '/desktop-' + name + '.png'});
   await p.setViewportSize({width: 390, height: 844});
   await p.waitForTimeout(100);
-  await p.screenshot({path: cfg.shotDir + '/mobile-' + name + '.png'});
+  await p.screenshot({fullPage: !(await p.locator('dialog[open]').count()), path: cfg.shotDir + '/mobile-' + name + '.png'});
   await p.setViewportSize({width: 1440, height: 900});
   await p.waitForTimeout(60);
 };
@@ -1358,11 +1362,18 @@ await ctrl({action: 'pair_device'});
 await p.goto(cfg.base + '/#view=library&tab=text');
 await p.waitForSelector('[data-design-id="D10"] [data-link]');
 
-// 2. Loading state ("正在拿核对码") + closing during slow request ignores stale response.
+// 2. Loading state ("正在取六位数字") + closing during slow request ignores stale response.
 await ctrl({action: 'set_cli', patch: {loginMode: 'waiting', loginDelay: 2.2, userCode: '123456'}});
 await p.click('[data-link]');
 await p.waitForSelector('dialog.dconn[open][data-design-state="loading"]');
 const loadingText = (await p.locator('dialog.dconn[open]').textContent()).trim();
+const checkDialog = async () => {
+  const dlg = p.locator('dialog.dconn[open]');
+  assert.equal(await dlg.locator('[data-dconn-code] b').count(), 6);
+  assert.ok(await dlg.evaluate(d => document.activeElement === (d.querySelector('.btn--pri') || d.querySelector('[data-dconn-close]'))));
+  return (await dlg.boundingBox()).height;
+};
+const loadingHeight = await checkDialog();
 await snap(p, 'loading');
 // Close while request still in flight -> stale response must NOT re-open modal.
 await p.click('dialog.dconn [data-dconn-close]');
@@ -1376,6 +1387,7 @@ await p.waitForSelector('dialog.dconn[open][data-design-state="waiting"]');
 const waitingText = (await p.locator('dialog.dconn[open]').textContent()).trim();
 const waitingCode = (await p.locator('[data-dconn-code]').textContent()).trim();
 const mobileMetrics = await measureDialogMobile(p);
+assert.equal(await checkDialog(), loadingHeight);
 await snap(p, 'waiting');
 
 // Intercept window.open to verify new-tab URL without hitting real external host.
@@ -1410,10 +1422,14 @@ await p.waitForTimeout(5400);
 const callsAfterClose = connectCalls - callsAtClose;
 
 // 5. Expired state -> "换一组" gets a fresh waiting code.
-await ctrl({action: 'set_cli', patch: {loginMode: 'expired'}});
 await p.click('[data-link]');
+await p.waitForSelector('dialog.dconn[open][data-design-state="waiting"]');
+const originalDigits = await p.locator('[data-dconn-code]').textContent();
+await ctrl({action: 'set_cli', patch: {loginMode: 'expired'}});
 await p.waitForSelector('dialog.dconn[open][data-design-state="expired"]');
 const expiredText = (await p.locator('dialog.dconn[open]').textContent()).trim();
+assert.equal(await checkDialog(), loadingHeight);
+assert.equal(await p.locator('[data-dconn-code]').textContent(), originalDigits);
 await snap(p, 'expired');
 await ctrl({action: 'set_cli', patch: {loginMode: 'waiting', userCode: '654321'}});
 await p.click('dialog.dconn [data-dconn-retry]');
@@ -1426,6 +1442,7 @@ await ctrl({action: 'set_cli', patch: {loginMode: 'offline'}});
 await p.click('[data-link]');
 await p.waitForSelector('dialog.dconn[open][data-design-state="error"]');
 const offlineErrorText = (await p.locator('dialog.dconn[open]').textContent()).trim();
+assert.equal(await checkDialog(), loadingHeight);
 await snap(p, 'error');
 await ctrl({action: 'set_cli', patch: {loginMode: 'waiting', userCode: '246810'}});
 await p.click('dialog.dconn [data-dconn-retry]');
@@ -1482,14 +1499,14 @@ await ctx.close();
                     self.assertIn("view=settings", res["hashAfterNotPaired"])
                     self.assertEqual(res["dialogOpenAfterNotPaired"], 0)
                     self.assertIn("连上策划台", res["loadingText"])
-                    self.assertIn("正在拿核对码", res["loadingText"])
+                    self.assertIn("正在取六位数字", res["loadingText"])
                     self.assertIn("先不连", res["loadingText"])
                     self.assertEqual(res["reopenedAfterCancel"], 0)
 
-                    self.assertIn("在打开的网页里核对这六位数字，一样就点「允许」。", res["waitingText"])
+                    self.assertIn("网页里也有六位数字，和这里一样就点「允许」。", res["waitingText"])
                     self.assertIn("打开网页", res["waitingText"])
                     self.assertIn("先不连", res["waitingText"])
-                    self.assertEqual(res["waitingCode"], "123 456")
+                    self.assertEqual(res["waitingCode"], "123456")
                     self.assertEqual(res["openedUrls"][0]["u"], "https://desk.example/pair?code=verify-ui-1")
                     self.assertEqual(res["openedUrls"][0]["target"], "_blank")
                     self.assertGreaterEqual(res["mobileMetrics"]["left"], 0)
@@ -1501,15 +1518,15 @@ await ctx.close();
                     self.assertGreaterEqual(res["callsAfterVisible"], 1)
                     self.assertEqual(res["callsAfterClose"], 0)
 
-                    self.assertIn("这组数字过期了。", res["expiredText"])
+                    self.assertIn("过了时间，这组数字不能用了。", res["expiredText"])
                     self.assertIn("换一组", res["expiredText"])
-                    self.assertEqual(res["refreshedCode"], "654 321")
+                    self.assertEqual(res["refreshedCode"], "654321")
 
-                    self.assertIn("没连成", res["offlineErrorText"])
+                    self.assertIn("暂时连不上策划台，等一会儿再试。", res["offlineErrorText"])
                     self.assertIn("再试一次", res["offlineErrorText"])
                     self.assertNotIn("retry_later", res["offlineErrorText"])
 
-                    self.assertIn("没连成", res["outdatedErrorText"])
+                    self.assertNotIn("稍后再跑", res["outdatedErrorText"])
                     self.assertIn("电脑端版本旧了", res["outdatedErrorText"])
                     self.assertNotIn("desktop_outdated", res["outdatedErrorText"])
 

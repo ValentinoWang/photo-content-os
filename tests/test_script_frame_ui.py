@@ -558,9 +558,10 @@ try {
       const c2 = makeCtx(pg);
       currentSheet = {...structuredClone(fx.scriptPage), page: pg, canEdit: {script: false, board: false, plan: false}};
       const f2 = await mountFrame(c2, {page: pg});
-      if (pg === 'plan') {
+      if (pg === 'plan' || pg === 'board') {
         const defaultOff = host.querySelector('.sb').classList.contains('off');
-        readOnlyTexts.planDefaultCollapsed = defaultOff;
+        if (pg === 'plan') readOnlyTexts.planDefaultCollapsed = defaultOff;
+        else readOnlyTexts.boardDefaultCollapsed = defaultOff;
         host.querySelector('[data-aux]').click();
       }
       readOnlyTexts[pg] = {
@@ -715,6 +716,7 @@ try {
   assert.equal(checks.aibRadius, '10px');
   assert.equal(checks.aiTabWhenOff, false);
   assert.equal(checks.readOnlyTexts.planDefaultCollapsed, true);
+  assert.equal(checks.readOnlyTexts.boardDefaultCollapsed, true);
   assert.equal(checks.readOnlyTexts.board.hasEdge, false);
   assert.ok(checks.readOnlyTexts.board.text.includes('文字在策划台改，这里能换素材'));
   assert.equal(checks.readOnlyTexts.plan.hasEdge, false);
@@ -990,7 +992,7 @@ try {
       }, {page: sc.page});
       frame.body.innerHTML = '<div class="mock-body ty-body">正文区（本单用灰块占位）</div>';
       frame.dock.innerHTML = '<div class="mock-dock"><div><strong class="ty-row-title">有 2 处改法等你定</strong><p class="ty-note">用了以后，分镜第 2、3 镜也要跟着换</p></div><button type="button" class="btn">去看看</button></div>';
-      if (sc.page === 'plan') {
+      if (sc.page === 'plan' || sc.page === 'board') {
         const toggle = host.querySelector('[data-aux]');
         if (toggle && host.querySelector('.sb')?.classList.contains('off')) toggle.click();
       }
@@ -1418,6 +1420,8 @@ try {
           signal: opts?.signal ? AbortSignal.any([ctrl.signal, opts.signal]) : ctrl.signal,
         }),
       }, {page: 'board'});
+      // These measurements exercise the expanded board rail.
+      host.querySelector('[data-aux]').click();
       window.__u1Frame = frame;
       frame.body.innerHTML = '<div class="mock-body ty-body" style="min-height:2400px;align-content:start">长分镜页占位</div>';
       if (withDock) {
