@@ -18,8 +18,36 @@ if _SCRIPTS_ROOT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 
 from media_ops.first_cut_gate import FirstCutPending, GateUnreadableError, merge_gate_steps, read_gate  # noqa: E402
+from . import constants as _bridge_constants  # noqa: E402
 
 FIRST_CUT_LEASE_SECONDS = 3600
+
+
+def _ensure_launchd_path(extra_dirs: tuple[str, ...] | None = None) -> str:
+    """Append existing standard tool directories missing from PATH without reordering."""
+    dirs = _bridge_constants.LAUNCHD_EXTRA_PATH_DIRS if extra_dirs is None else extra_dirs
+    current = os.environ.get("PATH", "")
+    entries = [entry for entry in current.split(os.pathsep) if entry] if current else []
+    normalized = {os.path.normpath(entry) for entry in entries}
+    added = []
+    for raw in dirs:
+        if not raw:
+            continue
+        norm = os.path.normpath(raw)
+        if norm in normalized:
+            continue
+        try:
+            exists = Path(raw).is_dir()
+        except OSError:
+            exists = False
+        if exists:
+            added.append(raw)
+            normalized.add(norm)
+    if added:
+        updated = os.pathsep.join([*entries, *added]) if entries else os.pathsep.join(added)
+        os.environ["PATH"] = updated
+        return updated
+    return current
 
 
 class _PackageError(Exception):
@@ -245,6 +273,7 @@ def _run_bound(opts, stop):
 
 
 def main():
+    _ensure_launchd_path()
     parser = argparse.ArgumentParser()
     parser.add_argument("verb", choices=("pair", "status", "watch", "revoke"))
     for name in ("agent-dir", "state-dir", "workspace", "target", "device-id"):

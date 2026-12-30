@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
@@ -274,3 +275,199 @@ def test_installed_agent_attaches_default_provider_and_respects_env_override(tmp
     agent_override, _ = port._installed_agent(opts, store=object(), confirmation_provider=None)
     assert callable(agent_override.video_tools_provider)
     assert agent_override.video_tools_provider() == custom_data
+
+
+def test_studio_agent_launchd_minimal_path_subprocess_finds_extra_dir_and_reports_online(tmp_path):
+    extra_dir = tmp_path / "homebrew-bin"
+    extra_dir.mkdir()
+    _, ffmpeg_log = _write_probe_stub(extra_dir, "ffmpeg", exit_code=0)
+    _, ffprobe_log = _write_probe_stub(extra_dir, "ffprobe", exit_code=0)
+
+    state_dir = tmp_path / "state"
+    agent_dir = tmp_path / "agent"
+    workspace = tmp_path / "ws"
+    media_root = tmp_path / "media"
+    for folder in (state_dir / "device", agent_dir, workspace, media_root):
+        folder.mkdir(parents=True, exist_ok=True)
+    device_id = "dev_fixture"
+    target = "https://fixture.invalid"
+    (state_dir / "device" / "binding.json").write_text(
+        json.dumps(
+            {
+                "enabled": True,
+                "agentDir": str(agent_dir),
+                "workspace": str(workspace),
+                "destination": target,
+                "deviceId": device_id,
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_file = tmp_path / "observed.json"
+
+    driver = r"""
+import json, os, signal, sys
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+
+repo, scripts_dir, extra_dir, state_dir, agent_dir, workspace, target, device_id, out_file = sys.argv[1:10]
+sys.path[:0] = [repo, scripts_dir]
+
+import scripts.bridge.constants as bridge_constants
+import scripts.bridge.openclaw_product_contract as contract
+import scripts.bridge.studio_agent as studio_agent
+import bridge.mediapilot_port as mport
+
+bridge_constants.LAUNCHD_EXTRA_PATH_DIRS = (extra_dir,)
+contract.assert_compatible = lambda **kw: None
+mport.assert_compatible = lambda **kw: None
+mport.installed_port = lambda *a, **k: {"selectionPort": SimpleNamespace(root=None), "runtime": object()}
+
+@dataclass
+class FakeState:
+    device_id: str = device_id
+    remote_base_url: str = target
+    workspace: str = workspace
+    revision: int = 1
+    active_job: object = None
+    status: str = "stopped"
+
+class FakeRemote:
+    def heartbeat(self, **request):
+        Path(out_file).write_text(
+            json.dumps({"path": os.environ.get("PATH", ""), "video_tools": request.get("video_tools")}),
+            encoding="utf-8",
+        )
+        return {
+            "device_id": device_id,
+            "state": "online",
+            "api_compatible": True,
+            "catalog_compatible": True,
+            "revision": 2,
+            "claimable_job": None,
+        }
+    def video_project_selection_list(self, dev):
+        return {"requests": []}
+    def close(self):
+        pass
+
+class FakeAgent:
+    def __init__(self, remote, state_store, credentials, ws, *, provider, studio_port, runtime_factory):
+        self.remote = remote
+        self.studio_port = studio_port
+        self.video_tools_provider = None
+    def run_once(self):
+        vt = self.video_tools_provider() if self.video_tools_provider else None
+        self.remote.heartbeat(device_id=device_id, capabilities=["video_project_selection_v1"], video_tools=vt)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return SimpleNamespace(status="stopped", active_job=None, last_code=None)
+
+def cli_main(argv):
+    print(json.dumps({
+        "remote_base_url": target,
+        "device_id": device_id,
+        "workspace": workspace,
+        "revision": 1,
+        "active_job": None,
+        "status": "stopped",
+    }))
+    return 0
+
+sys.modules["mediapilot"] = SimpleNamespace()
+sys.modules["mediapilot.cli"] = SimpleNamespace(
+    main=cli_main,
+    _agent_store=lambda directory: SimpleNamespace(load=FakeState),
+    _workspace=lambda explicit, saved: Path(saved),
+    _provider=lambda: None,
+    DeviceCredentialStore=object,
+    RemoteClient=lambda *a, **k: FakeRemote(),
+)
+sys.modules["mediapilot.agent"] = SimpleNamespace(Agent=FakeAgent)
+
+sys.argv = [
+    "studio_agent", "watch",
+    "--state-dir", state_dir,
+    "--agent-dir", agent_dir,
+    "--workspace", workspace,
+    "--target", target,
+    "--device-id", device_id,
+]
+raise SystemExit(studio_agent.main())
+"""
+    minimal_path = "/usr/bin:/bin:/usr/sbin:/sbin"
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"PATH", "MEDIAPILOT_VIDEO_TOOLS_REPORT", "PYTHONPATH"}
+    }
+    env["PATH"] = minimal_path
+    env["LOCAL_MEDIA_ROOT"] = str(media_root)
+
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            driver,
+            str(ROOT),
+            str(ROOT / "scripts"),
+            str(extra_dir),
+            str(state_dir),
+            str(agent_dir),
+            str(workspace),
+            target,
+            device_id,
+            str(out_file),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    observed = json.loads(out_file.read_text(encoding="utf-8"))
+    assert observed["path"] == f"{minimal_path}:{extra_dir}"
+    report = observed["video_tools"]
+    _assert_contract_shape(report, expected_device_id=device_id)
+    assert report["connection"] == "online"
+    assert report["blockerCode"] is None
+    assert report["tools"][0]["status"] == "online"
+    assert report["tools"][0]["reasonCode"] == "probe_ok"
+    assert report["tools"][0]["evidenceKind"] == "command_probe"
+    system_has_ffmpeg = any((Path(d) / "ffmpeg").is_file() for d in minimal_path.split(os.pathsep))
+    if not system_has_ffmpeg:
+        assert len(ffmpeg_log.read_text(encoding="utf-8").splitlines()) == 1
+    system_has_ffprobe = any((Path(d) / "ffprobe").is_file() for d in minimal_path.split(os.pathsep))
+    if not system_has_ffprobe:
+        assert len(ffprobe_log.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_ensure_launchd_path_skips_missing_and_existing_dirs_without_mutating_path(tmp_path, monkeypatch):
+    from scripts.bridge import studio_agent
+
+    existing_a = tmp_path / "existing-a"
+    existing_b = tmp_path / "existing-b"
+    existing_a.mkdir()
+    existing_b.mkdir()
+    not_a_dir = tmp_path / "plain-file"
+    not_a_dir.write_text("x", encoding="utf-8")
+    missing_dir = tmp_path / "does-not-exist"
+
+    original = f"/usr/bin:{existing_a}/:/bin"
+    monkeypatch.setenv("PATH", original)
+    # Missing dir, non-directory file, and already-present dir (ignoring trailing slash) leave PATH untouched.
+    result = studio_agent._ensure_launchd_path((str(missing_dir), str(not_a_dir), str(existing_a)))
+    assert result == original
+    assert os.environ["PATH"] == original
+
+    # Only genuinely new existing dir is appended at the end; existing order stays intact and no duplicates are added.
+    updated = studio_agent._ensure_launchd_path((str(existing_a), str(missing_dir), str(existing_b), str(existing_b)))
+    assert updated == f"/usr/bin:{existing_a}/:/bin:{existing_b}"
+    assert os.environ["PATH"] == updated
+
+    # Unset PATH stays unset when no candidate dir exists.
+    monkeypatch.delenv("PATH", raising=False)
+    assert studio_agent._ensure_launchd_path((str(missing_dir),)) == ""
+    assert "PATH" not in os.environ
+
