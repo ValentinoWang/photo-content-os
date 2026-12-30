@@ -2258,8 +2258,10 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
             assert (evidence_dir / name).is_file(), f"missing screenshot {name}"
 
 
-def test_cut_mode_switch_and_gap_positions():
+def test_cut_mode_switch_and_gap_positions(tmp_path):
     node, module, executable = _resolve_playwright()
+    preview_mp4 = tmp_path / "c4_preview.mp4"
+    _make_synth_video(preview_mp4, duration_sec=32.0, color="0x2d4a5c", fps=5)
     js = r"""
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -2270,6 +2272,7 @@ import {createRequire} from 'node:module';
 const require = createRequire(import.meta.url);
 const {chromium} = require(process.argv[2]);
 const execPath = process.argv[3] || undefined;
+const PREVIEW_MP4 = fs.readFileSync(process.argv[4]);
 
 const STATIC = path.resolve('studio/static');
 const TY_TOKENS = path.resolve('design/generated/typography-tokens.css');
@@ -2284,24 +2287,26 @@ const MIME = {
   '.json': 'application/json',
 };
 
-function makeThumb(bg, fg, label) {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270">` +
+function makeThumbSvg(bg, fg, label) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270">` +
     `<rect width="480" height="270" fill="${bg}"/>` +
     `<rect x="20" y="20" width="440" height="230" rx="14" fill="${fg}" fill-opacity="0.22"/>` +
     `<text x="240" y="148" font-family="sans-serif" font-size="30" fill="${fg}" text-anchor="middle">${label}</text>` +
     `</svg>`;
-  return 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
 }
 
-const THUMBS = {
-  'c-1': makeThumb('#3c4f44', '#f3ead9', '沿山脊往上走'),
-  'c-2': makeThumb('#2d4a5c', '#e6f2fa', '山谷和河'),
-  'c-3': makeThumb('#344e5e', '#e7f4fb', '湖边推车'),
-  'c-4': makeThumb('#2a555e', '#dff5f8', '湖上划船'),
-  'c-5': makeThumb('#8a4b2c', '#ffe6c2', '码头日落'),
-  'c-6': makeThumb('#36523a', '#e4f4de', '林间路'),
-  'c-7': makeThumb('#43546b', '#ebf2fa', '云从山口过'),
+const THUMB_SVGS = {
+  'c-1': makeThumbSvg('#3c4f44', '#f3ead9', '沿山脊往上走'),
+  'c-2': makeThumbSvg('#2d4a5c', '#e6f2fa', '山谷和河'),
+  'c-3': makeThumbSvg('#344e5e', '#e7f4fb', '湖边推车'),
+  'c-4': makeThumbSvg('#2a555e', '#dff5f8', '湖上划船'),
+  'c-5': makeThumbSvg('#8a4b2c', '#ffe6c2', '码头日落'),
+  'c-6': makeThumbSvg('#36523a', '#e4f4de', '林间路'),
+  'c-7': makeThumbSvg('#43546b', '#ebf2fa', '云从山口过'),
 };
+const THUMBS = Object.fromEntries(
+  Object.entries(THUMB_SVGS).map(([k, svg]) => [k, 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64')])
+);
 
 const RAW_INDEX = fs.readFileSync(path.join(STATIC, 'index.html'), 'utf-8');
 const SHELL_HTML = RAW_INDEX.replace(/<script\s+type="module"\s+src="\/app\.js"><\/script>\s*/i, '');
@@ -2317,6 +2322,40 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, {'Content-Type': MIME['.css']});
     res.end(fs.readFileSync(TY_TOKENS));
     return;
+  }
+  if (urlPath === '/__test_preview.mp4') {
+    const total = PREVIEW_MP4.length;
+    const range = req.headers.range;
+    if (range) {
+      const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+      if (m) {
+        const start = Number(m[1]);
+        const end = m[2] ? Math.min(total - 1, Number(m[2])) : total - 1;
+        res.writeHead(206, {
+          'Content-Type': 'video/mp4',
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes ${start}-${end}/${total}`,
+          'Content-Length': String(end - start + 1),
+        });
+        res.end(PREVIEW_MP4.subarray(start, end + 1));
+        return;
+      }
+    }
+    res.writeHead(200, {
+      'Content-Type': 'video/mp4',
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(total),
+    });
+    res.end(PREVIEW_MP4);
+    return;
+  }
+  if (urlPath.startsWith('/__test_thumb/') && urlPath.endsWith('.svg')) {
+    const id = urlPath.slice('/__test_thumb/'.length, -4);
+    if (THUMB_SVGS[id]) {
+      res.writeHead(200, {'Content-Type': MIME['.svg']});
+      res.end(THUMB_SVGS[id]);
+      return;
+    }
   }
   if (urlPath === '/favicon.ico') {
     res.writeHead(204);
@@ -2395,6 +2434,23 @@ function makeBoardShow({status = 'ready', planRevision = 2, gapMap = {}, allMiss
     gaps,
     metrics: {total_duration_ms: cursor, duration_sec: cursor / 1000, shot_count: slots.length, clip_count: clips.length, gap_count: gaps.length, song_count: 0},
   };
+  const isReady = status === 'ready' && !board.allMissing && planRevision != null;
+  const doneNote = gaps.length === 0 ? `${clips.length} 镜` : `${clips.length} 镜，缺 ${gaps.length} 镜`;
+  let cutNote = '按分镜待排';
+  let cutState = 'now';
+  let editState = 'todo';
+  if (status === 'arranging') {
+    cutNote = '正在排';
+  } else if (board.allMissing) {
+    cutNote = '缺素材';
+  } else if (isReady) {
+    cutNote = '按分镜排好了';
+    cutState = 'done';
+    editState = 'now';
+  }
+  const cutStep = {id: 'cut', title: '按分镜摆', note: cutNote, state: cutState};
+  if (!board.allMissing && status !== 'arranging') cutStep.doneNote = doneNote;
+
   return {
     desk: {
       projectId: 'proj-cut-c4',
@@ -2402,11 +2458,11 @@ function makeBoardShow({status = 'ready', planRevision = 2, gapMap = {}, allMiss
       workspaceLabel: '周末去山里',
       sourceMode: 'workspace',
       steps: [
-        {id: 'assets', title: '素材', note: '12 段视频', state: 'done'},
-        {id: 'shots', title: '挑镜头', note: '分镜里选好了', state: 'done'},
-        {id: 'cut', title: '按分镜摆', note: gaps.length ? `7 镜，空 ${gaps.length} 镜` : '7 镜都有画面', state: 'now'},
-        {id: 'edit', title: '精修', note: '还没开始', state: 'todo'},
-        {id: 'film', title: '成片', note: '还没出片', state: 'todo'},
+        {id: 'assets', title: '素材', note: '12 段视频', state: 'done', thumb: '/__test_thumb/c-1.svg'},
+        {id: 'shots', title: '挑镜头', note: '分镜已选', state: 'done', thumb: '/__test_thumb/c-3.svg'},
+        cutStep,
+        {id: 'edit', title: '精修', note: '还没开始', state: editState},
+        {id: 'film', title: '成片', note: '还没有', state: 'todo'},
       ],
     },
     mode: 'board',
@@ -2422,8 +2478,8 @@ function makeBoardShow({status = 'ready', planRevision = 2, gapMap = {}, allMiss
       plan_revision: planRevision,
       source_summary: {selection_digest: 'a'.repeat(64), selection_confirmed: true, selected_shot_count: 7},
       plan: {schema_version: 'roughcut_board_plan_v1', mode: 'board', ...board},
-      playback: {status: 'unavailable', preview_artifact_id: null},
-      artifacts: [],
+      playback: isReady ? {status: 'ready', preview_artifact_id: 'art-c4-pv'} : {status: 'unavailable', preview_artifact_id: null},
+      artifacts: isReady ? [{id: 'art-c4-pv', kind: 'preview', url: '/__test_preview.mp4'}] : [],
       display: {draft_allowed: clips.length > 0 && planRevision != null, draft_blockers: []},
     },
     presets: null,
@@ -2533,6 +2589,9 @@ try {
     await page.evaluate(async ({catalog}) => {
       const {configureDesk, run} = await import('/ui/desk.js');
       configureDesk('tok-cut', catalog);
+      for (const b of document.querySelectorAll('.nav [data-nav]')) {
+        b.setAttribute('aria-current', b.dataset.nav === 'projects' ? 'page' : 'false');
+      }
       document.querySelector('.topbar')?.setAttribute('hidden', '');
       document.querySelector('#review-screen')?.setAttribute('hidden', '');
       const deskPage = document.querySelector('#desk-page');
@@ -2553,11 +2612,16 @@ try {
       });
       window.__ctDispose = () => { ac.abort(); h?.dispose?.(); };
     }, {catalog: CATALOG});
-    await page.waitForTimeout(250);
+    await page.waitForTimeout(350);
   }
 
   // 1. State: gaps & onegap
   await mountCut();
+  assert.equal(await page.locator('.nav [data-nav="projects"]').getAttribute('aria-current'), 'page');
+  const cutStepsText = await page.locator('.wf-steps li').allInnerTexts();
+  assert.ok(cutStepsText[0].includes('素材') && cutStepsText[1].includes('挑镜头') && cutStepsText[2].includes('按分镜摆'), `cut steps missing names: ${JSON.stringify(cutStepsText)}`);
+  assert.equal(await page.locator('[data-ct-play]').isDisabled(), false, 'ready board cut play button must be enabled');
+  assert.equal(await page.locator('[data-wf-action="play-start"]').isDisabled(), false, 'ready board cut 从头播一遍 must be enabled');
   const subTxt = await page.locator('[data-design-id="cut-sub"]').innerText();
   assert.ok(subTxt.includes('按分镜摆好了，一共 0:32'));
   assert.ok(subTxt.includes('7 镜，3 镜先空着，时间给它留着。'));
@@ -2631,6 +2695,8 @@ try {
   await mountCut();
   assert.equal(await page.locator('.ct-board-gaps').count(), 0, 'ok state must hide gap list');
   assert.equal(await page.locator('.ct-two.ct-full').count(), 1, 'ok state must expand player');
+  assert.equal(await page.locator('[data-ct-play]').isDisabled(), false, 'ok state play button must be enabled');
+  assert.equal(await page.locator('[data-wf-action="play-start"]').isDisabled(), false, 'ok state 从头播一遍 must be enabled');
   assert.ok((await page.locator('[data-design-id="cut-sub"]').innerText()).includes('7 镜都有画面，起止和分镜里选的一样。'));
   await checkLayoutAndCapture(page, '1440-cut-ok', 1440, 900);
   await checkLayoutAndCapture(page, '390-cut-ok', 390, 844, {checkMobile44: true});
@@ -2661,6 +2727,7 @@ try {
   await page.locator('[data-ct-mode="music"]').click();
   await page.waitForTimeout(150);
   assert.equal(await page.locator('[data-ct-mode="music"]').getAttribute('aria-pressed'), 'true');
+  assert.ok((await page.locator('.wf-steps li').nth(2).innerText()).includes('配乐卡点'), 'music mode step 3 title must be 配乐卡点');
   assert.ok((await page.locator('#desk-page').innerText()).includes('先选一首歌'));
   await checkLayoutAndCapture(page, '1440-cut-music', 1440, 900);
   await checkLayoutAndCapture(page, '390-cut-music', 390, 844, {checkMobile44: true});
@@ -2672,7 +2739,9 @@ try {
   curData.roughcut.mode = 'music';
   curData.roughcut.plan = null;
   curData.board = null;
+  curData.desk.steps = curData.desk.steps.map(s => s.id === 'cut' ? {id: 'cut', title: '配乐卡点', note: '还没选歌', state: 'now'} : (s.id === 'edit' ? {id: 'edit', title: '精修', note: '还没开始', state: 'todo'} : s));
   await mountCut();
+  assert.ok((await page.locator('.wf-steps li').nth(2).innerText()).includes('配乐卡点'));
   failDraftStale = true;
   await page.locator('[data-ct-mode="board"]').click();
   await page.waitForTimeout(250);
@@ -2686,7 +2755,7 @@ try {
 }
 """
     proc = subprocess.run(
-        [node, "--input-type=module", "-", module, executable],
+        [node, "--input-type=module", "-", module, executable, str(preview_mp4)],
         input=js,
         text=True,
         capture_output=True,

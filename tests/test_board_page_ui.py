@@ -2315,7 +2315,7 @@ const CATALOG = [
   'shell.context', 'script.show', 'script.shot', 'script.follow',
   'script.ask', 'script.use', 'script.stop', 'script.put', 'script.ref',
   'script.compare', 'script.settle', 'assets.list', 'assets.segments',
-  'assets.show', 'assets.thumbnail',
+  'assets.show', 'assets.thumbnail', 'desk.connect',
 ].map(op => ({op, authorization: 'browser', cost: false, stoppable: false, resumable: false}));
 
 function clone(x) { return JSON.parse(JSON.stringify(x)); }
@@ -2338,11 +2338,11 @@ function baseRefSheet() {
     canEdit: {script: false, board: false, plan: false},
     link: {state: 'same', pending: 0, clashes: [], why: null, openUrl: null},
     steps: [
-      {id: 'script', title: '稿子', note: '口播稿第 3 版', state: 'now'},
-      {id: 'assets', title: '放原片', note: '录好了放进来', state: 'todo'},
-      {id: 'cut', title: '出初版', note: '放好就自动剪', state: 'todo'},
-      {id: 'edit', title: '精修', note: '还没开始', state: 'todo'},
-      {id: 'film', title: '成片', note: '还没出片', state: 'todo'},
+      {key: 'script', state: 'cur', note: '口播稿第 3 版'},
+      {key: 'takes', state: 'todo', note: '录好了放进来'},
+      {key: 'first', state: 'todo', note: '放好就自动剪'},
+      {key: 'edit', state: 'todo', note: '还没开始'},
+      {key: 'film', state: 'todo', note: '还没出片'},
     ],
     tabs: {script: {version: 3}, board: {shots: 7, missing: 0, due: 0}, plan: {seconds: 32.1}},
     board: {
@@ -2417,6 +2417,7 @@ try {
   let curSheet = baseRefSheet();
   const shotCalls = [];
   let deskConflictOnce = true;
+  let connectCallCount = 0;
 
   function setupPickState() {
     curSheet = baseRefSheet();
@@ -2433,6 +2434,7 @@ try {
       web: {publicSourceId: null, title: null, startMs: null, endMs: null, thumbUrl: null, decidedBy: 'auto', decidedOn: 'web', updatedAt: '2026-12-29T22:05:00Z'},
       desk: {publicSourceId: 'ftg_desk_5', title: '码头日落', startMs: 0, endMs: 4600, thumbUrl: null, decidedBy: 'auto', decidedOn: 'desk', updatedAt: '2026-12-29T21:40:00Z'},
     };
+    curSheet.tabs.board.missing = 2;
   }
 
   await page.route('**/api/desk/run/*', async route => {
@@ -2443,6 +2445,17 @@ try {
     }
     if (op === 'script.show') {
       return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: curSheet})});
+    }
+    if (op === 'desk.connect') {
+      connectCallCount += 1;
+      if (connectCallCount === 1) {
+        return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: {state: 'waiting', url: 'https://desk.example/pair', userCode: '123456'}})});
+      }
+      // Once connected, shot 4 clears its error so board refresh reflects connected state.
+      curSheet.board.shots[3].syncStatus = 'synced';
+      curSheet.board.shots[3].syncError = null;
+      curSheet.board.version += 1;
+      return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: {state: 'connected'}})});
     }
     if (op === 'assets.thumbnail') {
       const imgs = (body.assetVersions || []).map(r => ({assetId: r.assetId, version: r.version, state: THUMBS[r.assetId] ? 'ready' : 'missing', src: THUMBS[r.assetId]}));
@@ -2487,10 +2500,13 @@ try {
 
   await page.goto(BASE_URL, {waitUntil: 'networkidle'});
 
-  async function mountBoard() {
+  async function mountBoard({catalog = CATALOG} = {}) {
     await page.evaluate(async ({catalog}) => {
       const {configureDesk, run} = await import('/ui/desk.js');
       configureDesk('tok-c4', catalog);
+      for (const b of document.querySelectorAll('.nav [data-nav]')) {
+        b.setAttribute('aria-current', b.dataset.nav === 'projects' ? 'page' : 'false');
+      }
       document.querySelector('.topbar')?.setAttribute('hidden', '');
       document.querySelector('#review-screen')?.setAttribute('hidden', '');
       const deskPage = document.querySelector('#desk-page');
@@ -2504,19 +2520,44 @@ try {
       const h = await mod.mount({
         root: deskPage,
         projectId: 'proj-c4',
+        catalog,
         signal: ac.signal,
         draft: {},
         run,
         go: (target, params) => { window.__bdNav.push({target, params}); },
       });
       window.__bdDispose = () => { ac.abort(); h?.dispose?.(); };
-    }, {catalog: CATALOG});
+    }, {catalog});
     await page.waitForTimeout(250);
   }
 
-  // 1. State: pick (desktop 1440 & mobile 390)
+  async function measurePickLayout() {
+    return page.evaluate(() => {
+      const cards = [...document.querySelectorAll('[data-shot-id="hs_2"] .bd-pick .bd-opt')].map(el => {
+        const r = el.getBoundingClientRect();
+        return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width};
+      });
+      const spans = [...document.querySelectorAll('.bd-pick .bd-opt-span')].map(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const rects = [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0);
+        const r = el.getBoundingClientRect();
+        const lh = parseFloat(getComputedStyle(el).lineHeight) || 21;
+        return {text: el.textContent, lineRects: rects.length, height: r.height, lineHeight: lh};
+      });
+      return {cards, spans};
+    });
+  }
+
+  // 1. State: pick (desktop 1440 aux-open, desktop 1440 aux-collapsed, & mobile 390)
   setupPickState();
   await mountBoard();
+  // Verify real step names + active step + left nav active item + board tab missing count.
+  const stepTexts = await page.locator('.sf-root .steps li').allInnerTexts();
+  assert.ok(stepTexts[0].includes('稿子') && stepTexts[1].includes('放原片') && stepTexts[2].includes('出初版'), `step names missing: ${JSON.stringify(stepTexts)}`);
+  assert.equal(await page.locator('.nav [data-nav="projects"]').getAttribute('aria-current'), 'page');
+  assert.equal((await page.locator('[data-design-id="board-tabs"] button[aria-current="page"] .ty-note').innerText()).trim(), '7 镜，缺 2 镜');
+
   const s2Text = await page.locator('[data-shot-id="hs_2"]').innerText();
   assert.ok(s2Text.includes('网页和这台电脑都改了这一镜，选一个。'));
   assert.ok(s2Text.includes('山谷和河') && s2Text.includes('0:03.0 到 0:09.0'));
@@ -2527,10 +2568,35 @@ try {
   assert.ok((await page.locator('.bd-dock').innerText()).includes('第 2、5 镜等你选一个'));
   // Wait for broken thumb fallback to settle -> 0 broken images.
   await page.waitForTimeout(250);
+  const layOpen = await measurePickLayout();
+  assert.equal(layOpen.cards.length, 2);
+  assert.ok(layOpen.cards[1].top >= layOpen.cards[0].bottom - 1, `1440 aux-open pick cards must stack vertically: ${JSON.stringify(layOpen.cards)}`);
+  for (const sp of layOpen.spans) {
+    assert.equal(sp.lineRects, 1, `1440 aux-open time span wrapped: ${JSON.stringify(sp)}`);
+    assert.ok(sp.height <= sp.lineHeight * 1.35, `1440 aux-open time span too tall: ${JSON.stringify(sp)}`);
+  }
   await checkLayoutAndCapture(page, '1440-board-pick', 1440, 900);
-  await checkLayoutAndCapture(page, '390-board-pick', 390, 844, {checkMobile44: true});
 
-  // 2. Click 用网页这段 on hs_2 -> verify request, reload keeps web selection.
+  // Collapse right aux rail -> pick cards sit side by side & time span still 1 line!
+  await page.locator('[data-aux]').click();
+  await page.waitForTimeout(150);
+  const layWide = await measurePickLayout();
+  assert.ok(Math.abs(layWide.cards[0].top - layWide.cards[1].top) < 4 && layWide.cards[1].left >= layWide.cards[0].right - 1, `1440 aux-collapsed pick cards must be side-by-side: ${JSON.stringify(layWide.cards)}`);
+  for (const sp of layWide.spans) {
+    assert.equal(sp.lineRects, 1, `1440 wide time span wrapped: ${JSON.stringify(sp)}`);
+  }
+  await checkLayoutAndCapture(page, '1440-board-pick-wide', 1440, 900);
+
+  // Re-open aux rail and capture mobile 390 (time span still 1 line).
+  await page.locator('[data-aux]').click();
+  await page.waitForTimeout(150);
+  await checkLayoutAndCapture(page, '390-board-pick', 390, 844, {checkMobile44: true});
+  const layMob = await measurePickLayout();
+  for (const sp of layMob.spans) {
+    assert.equal(sp.lineRects, 1, `390 mobile time span wrapped: ${JSON.stringify(sp)}`);
+  }
+
+  // 2. Click 用网页这段 on hs_2 -> verify request, tab count updates to 7 镜，缺 1 镜, reload keeps web selection.
   await page.setViewportSize({width: 1440, height: 900});
   await page.locator('[data-shot-id="hs_2"] [data-bd-use-side="web"]').click();
   await page.waitForTimeout(200);
@@ -2538,10 +2604,11 @@ try {
   assert.equal(shotCalls.at(-1).handoffJobId, 'job-c4-1');
   assert.equal(shotCalls.at(-1).planItemRef, 'pi_2');
   assert.equal(await page.locator('[data-shot-id="hs_2"] .bd-pick').count(), 0);
+  assert.equal((await page.locator('[data-design-id="board-tabs"] button[aria-current="page"] .ty-note').innerText()).trim(), '7 镜，缺 1 镜');
   await mountBoard();
   assert.equal(await page.locator('[data-shot-id="hs_2"] .bd-pick').count(), 0, 'reload must keep web choice');
 
-  // 3. Click 用电脑这段 on hs_5 -> first time hits re-conflict, second time resolves & syncs!
+  // 3. Click 用电脑这段 on hs_5 -> first time hits re-conflict, second time resolves & syncs, tab becomes 7 镜!
   await page.locator('[data-shot-id="hs_5"] [data-bd-use-side="desk"]').click();
   await page.waitForTimeout(200);
   assert.equal(shotCalls.at(-1).action, 'choose_desk');
@@ -2551,8 +2618,9 @@ try {
   await page.waitForTimeout(200);
   assert.equal(await page.locator('[data-shot-id="hs_5"] .bd-pick').count(), 0);
   assert.ok((await page.locator('[data-shot-id="hs_5"]').innerText()).includes('策划台也换好了'));
+  assert.equal((await page.locator('[data-design-id="board-tabs"] button[aria-current="page"] .ty-note').innerText()).trim(), '7 镜');
 
-  // 4. State: sent (all 4 writeback statuses + clicks!)
+  // 4. State: sent (all 4 writeback statuses + clicks, including openDeskConnect & old-service fallback!)
   curSheet = baseRefSheet();
   curSheet.board.shots[0].syncStatus = 'synced';
   curSheet.board.shots[2].syncStatus = 'pending';
@@ -2569,12 +2637,30 @@ try {
   assert.equal(shotCalls.at(-1).action, 'retry');
   assert.equal(shotCalls.at(-1).planItemRef, 'pi_3');
   assert.ok((await page.locator('[data-shot-id="hs_3"]').innerText()).includes('策划台也换好了'));
-  await page.locator('[data-shot-id="hs_4"] [data-bd-sent-act="connect"]').click();
+  // Click upload -> library text tab
   await page.locator('[data-shot-id="hs_6"] [data-bd-sent-act="upload"]').click();
-  const navLog = await page.evaluate(() => window.__bdNav);
-  assert.equal(navLog[0].target, 'settings');
-  assert.equal(navLog[1].target, 'library');
-  assert.equal(navLog[1].params.tab, 'text');
+  const navUpload = await page.evaluate(() => window.__bdNav);
+  assert.equal(navUpload.at(-1).target, 'library');
+  assert.equal(navUpload.at(-1).params.tab, 'text');
+  // Click connect with desk.connect in catalog -> opens openDeskConnect modal, polls -> connected -> refreshes board!
+  await page.locator('[data-shot-id="hs_4"] [data-bd-sent-act="connect"]').click();
+  await page.waitForSelector('dialog[data-desk-connect="true"][open] [data-dconn-code]');
+  assert.equal((await page.locator('[data-dconn-code]').innerText()).trim(), '123 456');
+  // Wait for 5s poll in openDeskConnect to receive 'connected' and refresh board.
+  await page.waitForSelector('dialog[data-desk-connect="true"][open]', {state: 'detached', timeout: 8000});
+  await page.waitForTimeout(250);
+  assert.ok(connectCallCount >= 2, 'desk.connect must be polled until connected');
+  assert.ok((await page.locator('[data-shot-id="hs_4"]').innerText()).includes('策划台也换好了'), 'board must refresh after deskconnect succeeds');
+
+  // Old service without desk.connect in catalog -> falls back to settings page!
+  curSheet.board.shots[3].syncStatus = 'error';
+  curSheet.board.shots[3].syncError = {code: 'unpaired', message: '未配对'};
+  await mountBoard({catalog: CATALOG.filter(c => c.op !== 'desk.connect')});
+  await page.locator('[data-shot-id="hs_4"] [data-bd-sent-act="connect"]').click();
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('dialog[data-desk-connect="true"]').count(), 0);
+  const navOldSrv = await page.evaluate(() => window.__bdNav);
+  assert.equal(navOldSrv.at(-1).target, 'settings');
 
   // 5. State: old & oldlist (unmatched banner + reassign + dismiss)
   curSheet = baseRefSheet();
@@ -2630,7 +2716,7 @@ try {
 """
     res = _run_c4_board_node(body)
     expected = {
-        "1440-board-pick", "390-board-pick",
+        "1440-board-pick", "1440-board-pick-wide", "390-board-pick",
         "1440-board-sent", "390-board-sent",
         "1440-board-old", "390-board-old",
         "1440-board-oldlist", "390-board-oldlist",
@@ -2702,6 +2788,9 @@ try {
   await page.evaluate(async ({catalog}) => {
     const {configureDesk, run} = await import('/ui/desk.js');
     configureDesk('tok-c4', catalog);
+    for (const b of document.querySelectorAll('.nav [data-nav]')) {
+      b.setAttribute('aria-current', b.dataset.nav === 'projects' ? 'page' : 'false');
+    }
     document.querySelector('.topbar')?.setAttribute('hidden', '');
     document.querySelector('#review-screen')?.setAttribute('hidden', '');
     const deskPage = document.querySelector('#desk-page');
@@ -2709,7 +2798,7 @@ try {
     deskPage.replaceChildren();
     const mod = await import('/pages/board.js');
     const ac = new AbortController();
-    await mod.mount({root: deskPage, projectId: 'proj-c4', signal: ac.signal, draft: {}, run, go: () => {}});
+    await mod.mount({root: deskPage, projectId: 'proj-c4', catalog, signal: ac.signal, draft: {}, run, go: () => {}});
   }, {catalog: CATALOG});
   await page.waitForTimeout(250);
 
@@ -2805,7 +2894,11 @@ try {
     curSheet.board.shots[idx].footageReason = code;
     curSheet.board.shots[idx].note = text;
   });
+  // Shot 3 (out_of_range) carries footageTrim with durationMs=6200 and over-long selectedSpan (1000..9500)
+  curSheet.board.shots[2].selectedSpan = {startMs: 1000, endMs: 9500};
+  curSheet.board.shots[2].footageTrim = {assetId: 'c-3', version: 1, label: '湖边推车', durationMs: 6200};
   curSheet.board.missing = [1, 2, 3, 4, 5, 6];
+  curSheet.tabs.board.missing = 6;
   // Shot 7 has healthy asset (assetMissing=false) AND non-empty note -> must render note once alongside 换一段/改起止!
   curSheet.board.shots[6].assetMissing = false;
   curSheet.board.shots[6].note = '这是台词里刚对上的一段';
@@ -2826,12 +2919,27 @@ try {
       const imgs = (body.assetVersions || []).map(r => ({assetId: r.assetId, version: r.version, state: THUMBS[r.assetId] ? 'ready' : 'missing', src: THUMBS[r.assetId]}));
       return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: {images: imgs}})});
     }
+    if (op === 'assets.show') {
+      return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: {asset: {assetId: body.assetId, version: 1, title: '湖边推车', durationMs: 6200, frame: THUMBS[body.assetId] || THUMBS['c-3'], clipUrl: null}, segments: []}})});
+    }
     if (op === 'assets.list') {
       return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: {hits: []}})});
     }
     if (op === 'script.shot') {
       shotCalls.push(body);
-      return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: curSheet.board})});
+      const next = clone(curSheet.board);
+      const target = next.shots.find(x => x.id === body.shotId);
+      if (target && body.change?.asset) {
+        target.asset = body.change.asset;
+        target.selectedSpan = {startMs: body.change.asset.startMs, endMs: body.change.asset.endMs};
+        target.footageReason = null;
+        delete target.footageTrim;
+        delete target.note;
+        next.missing = next.missing.filter(n => n !== target.no);
+      }
+      next.version += 1;
+      curSheet.board = next;
+      return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: next})});
     }
     return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: {}})});
   });
@@ -2841,6 +2949,9 @@ try {
     await page.evaluate(async ({catalog}) => {
       const {configureDesk, run} = await import('/ui/desk.js');
       configureDesk('tok-c4', catalog);
+      for (const b of document.querySelectorAll('.nav [data-nav]')) {
+        b.setAttribute('aria-current', b.dataset.nav === 'projects' ? 'page' : 'false');
+      }
       document.querySelector('.topbar')?.setAttribute('hidden', '');
       document.querySelector('#review-screen')?.setAttribute('hidden', '');
       const deskPage = document.querySelector('#desk-page');
@@ -2854,6 +2965,7 @@ try {
       const h = await mod.mount({
         root: deskPage,
         projectId: 'proj-c4',
+        catalog,
         signal: ac.signal,
         draft: {},
         run,
@@ -2865,6 +2977,7 @@ try {
   }
 
   await mountBoard();
+  assert.equal((await page.locator('[data-design-id="board-tabs"] button[aria-current="page"] .ty-note').innerText()).trim(), '7 镜，缺 6 镜');
   for (let i = 0; i < reasons.length; i++) {
     const txt = await page.locator(`[data-shot-id="hs_${i + 1}"]`).innerText();
     assert.ok(txt.includes(reasons[i][1]), `shot ${i + 1} missing reason copy: ${txt}`);
@@ -2885,6 +2998,22 @@ try {
   await page.waitForTimeout(200);
   assert.ok(showCount > showsBefore, '插好了 must re-read script.show');
   assert.equal(shotCalls.length, 0, '插好了 must not write');
+
+  // Click 改起止 on out_of_range shot 3 -> opens trim dialog (NOT swap), clamps end to durationMs (6.2s), saves & recovers!
+  await page.locator('[data-shot-id="hs_3"] [data-bd-trim]').click();
+  await page.waitForSelector('dialog[open] .bd-trim-n');
+  assert.equal((await page.locator('[data-bd-trim-out="a"]').innerText()).trim(), '0:01.0');
+  assert.equal((await page.locator('[data-bd-trim-out="b"]').innerText()).trim(), '0:06.2', 'out_of_range end must clamp to footageTrim.durationMs');
+  await page.locator('[data-bd-trim-save]').click();
+  await page.waitForTimeout(250);
+  assert.equal(shotCalls.length, 1);
+  assert.equal(shotCalls[0].shotId, 'hs_3');
+  assert.equal(shotCalls[0].planItemRef, 'pi_3');
+  assert.equal(shotCalls[0].handoffJobId, 'job-c4-1');
+  assert.deepEqual(shotCalls[0].change.asset, {assetId: 'c-3', version: 1, label: '湖边推车', startMs: 1000, endMs: 6200});
+  const s3After = await page.locator('[data-shot-id="hs_3"]').innerText();
+  assert.ok(s3After.includes('湖边推车') && s3After.includes('0:01.0 到 0:06.2') && !s3After.includes('选的这段超出片长'));
+  assert.equal((await page.locator('[data-design-id="board-tabs"] button[aria-current="page"] .ty-note').innerText()).trim(), '7 镜，缺 5 镜');
 
   // Verify archive_config_unreadable & location_unregistered show 去设置 and navigate to settings
   curSheet.board.shots[0].footageReason = 'archive_config_unreadable';

@@ -2,6 +2,7 @@
 import {run as deskRun, sheet as openSheet} from '/ui/desk.js';
 import {createCellSave} from '/ui/cellsave.js';
 import {openClipView} from '/ui/clipview.js';
+import {openDeskConnect} from '/ui/deskconnect.js';
 import {mountFrame} from '/ui/scriptframe.js';
 
 const PHOTO_SVG =
@@ -154,15 +155,22 @@ dialog.desk-sheet:has(.bd-swap-body) button.bd-link{display:inline-flex;align-it
 .sf-root .bd-asset .bd-links .btn,.sf-root .bd-asset>.bd-sent+.btn{margin:0;padding-left:0;padding-right:0}
 .sf-root .bd-sent{display:block;margin-top:2px;color:var(--ink-3)}
 .sf-root .bd-sent.is-warn{color:var(--warn-ink)}
-.sf-root .bd-pick{grid-column:2/-1;margin-top:12px;display:grid;gap:10px}
+.sf-root .bd-pick{grid-column:2/-1;margin-top:12px;display:grid;gap:10px;container-type:inline-size;container-name:bd-pick}
 .sf-root .bd-pick>p{margin:0;color:var(--warn-ink)}
-.sf-root .bd-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.sf-root .bd-two{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+@container bd-pick (min-width:860px){.sf-root .bd-two{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .sf-root .bd-opt{display:grid;grid-template-columns:104px minmax(0,1fr) auto;gap:4px 12px;align-items:center;padding:10px;border-radius:12px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--rule-2)}
 .sf-root .bd-opt .bd-opt-im{width:104px;height:65px;border-radius:9px;overflow:hidden;background:var(--raise);display:grid;place-items:center;color:var(--ink-3)}
 .sf-root .bd-opt .bd-opt-im img{width:100%;height:100%;object-fit:cover;display:block}
 .sf-root .bd-opt .bd-opt-tx{display:grid;gap:1px;min-width:0}
 .sf-root .bd-opt .bd-opt-tx b{color:var(--ink);word-break:break-word}
 .sf-root .bd-opt .bd-opt-tx small{color:var(--ink-3);word-break:break-word}
+.sf-root .bd-opt .bd-opt-span{white-space:nowrap;font-variant-numeric:tabular-nums}
+@container bd-pick (max-width:460px){
+  .sf-root .bd-opt{grid-template-columns:86px minmax(0,1fr)}
+  .sf-root .bd-opt .bd-opt-im{width:86px;height:58px}
+  .sf-root .bd-opt .btn.sm{width:100%;margin-top:4px;grid-column:1/-1;justify-self:stretch}
+}
 .sf-root .bd-row-pick{background:var(--warn-bg)}
 .sf-root .bd-pic-pick{background:var(--panel);border:1.5px dashed var(--warn-line);color:var(--warn-ink)}
 .sf-root .bd-old{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;margin:0 20px 14px;padding:10px 10px 10px 14px;border-radius:12px;background:var(--panel-2);color:var(--ink-2)}
@@ -201,7 +209,6 @@ dialog.desk-sheet:has(.bd-c4-body) .btn:disabled{background:var(--panel-2);borde
 .bd-oldl li small{display:block;color:var(--ink-3);word-break:break-word}
 .bd-oldl select{min-height:40px;padding:6px 10px;border:1px solid var(--rule-2);border-radius:var(--r-md);background:var(--panel);color:var(--ink);font:inherit;max-width:100%}
 .bd-oldl .btn{min-height:40px}
-@media (max-width:1180px){.sf-root .bd-two{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:860px){
   .sf-root .bd-card .bd-seg button::after{content:"";position:absolute;inset:-6px 0}
   .sf-root .bd-card .bd-head-acts .btn.sm{min-height:44px}
@@ -508,6 +515,7 @@ function shotSignature(shot, viewMode, canEditBoard, showOrig, handoffJobId) {
     shot.footageBindingId || null,
     shot.footageReason || null,
     shot.footageInvalidReason || null,
+    shot.footageTrim || null,
     shot.syncStatus || null,
     shot.syncError || null,
     shot.conflict || null,
@@ -566,6 +574,8 @@ export async function mount(ctx) {
   const shownWas = new Set();
   const cellMeta = new Map(); // cellKey -> {handoffJobId, planItemRef}
   const busyShotActions = new Set();
+  const hasConnectOp = Array.isArray(ctx.catalog) && ctx.catalog.some(i => i?.op === 'desk.connect');
+  let connectModal = null;
   let activeTrimAbort = null;
   let activeUnmatchedDialog = null;
   let reloadSeq = 0;
@@ -812,10 +822,25 @@ export async function mount(ctx) {
   fullBtn.addEventListener('click', () => setViewMode('full'));
   updateViewButtons();
 
+  function boardGapSummary(b) {
+    const shots = Array.isArray(b?.shots) ? b.shots : [];
+    const pickNos = isRefBoard(b)
+      ? shots.filter(s => hasDualPick(b, s)).map(s => s.no)
+      : [];
+    const missingSet = new Set(Array.isArray(b?.missing) ? b.missing : []);
+    for (const s of shots) {
+      if (!s.asset || s.assetMissing || (isRefBoard(b) && hasDualPick(b, s))) {
+        missingSet.add(s.no);
+      }
+    }
+    const missingNos = shots.map(s => s.no).filter(n => missingSet.has(n));
+    const dueIds = shots.filter(s => s.due).map(s => s.id);
+    return {shots, pickNos, missingNos, dueIds};
+  }
+
   function updateHeaderAndDock() {
     if (!board) return;
-    const shots = Array.isArray(board.shots) ? board.shots : [];
-    const dueIds = shots.filter(s => s.due).map(s => s.id);
+    const {shots, pickNos, missingNos, dueIds} = boardGapSummary(board);
     const followsVer = board.followsScript;
     if (dueIds.length > 0) {
       headSub.textContent = followsVer != null
@@ -832,6 +857,17 @@ export async function mount(ctx) {
       followBtn.dataset.followMode = 'all';
     }
 
+    const boardTabNote = ctx.root.querySelector('[data-design-id="board-tabs"] button[aria-current="page"] > .ty-note');
+    if (boardTabNote) {
+      boardTabNote.replaceChildren();
+      if (dueIds.length > 0) {
+        boardTabNote.append(el('span', 'due', `${dueIds.length} 镜要换`));
+      } else {
+        const parts = `${shots.length} 镜${missingNos.length > 0 ? `，缺 ${missingNos.length} 镜` : ''}`;
+        boardTabNote.append(el('span', 'fine', parts));
+      }
+    }
+
     const unmatched = isRefBoard(board) && Array.isArray(board.unmatched) ? board.unmatched : [];
     if (unmatched.length > 0) {
       unmatchedBar.hidden = false;
@@ -841,15 +877,11 @@ export async function mount(ctx) {
       unmatchedBar.hidden = true;
     }
 
-    const pickNos = isRefBoard(board)
-      ? shots.filter(s => hasDualPick(board, s)).map(s => s.no)
-      : [];
-    const missing = Array.isArray(board.missing) ? board.missing : [];
     if (pickNos.length > 0) {
       dockStrong.textContent = `第 ${pickNos.join('、')} 镜等你选一个`;
       dockNote.textContent = '没选的先空着，别的镜头照样能剪';
-    } else if (missing.length > 0) {
-      dockStrong.textContent = `还缺第 ${missing.join('、')} 镜的画面`;
+    } else if (missingNos.length > 0) {
+      dockStrong.textContent = `还缺第 ${missingNos.join('、')} 镜的画面`;
       dockNote.textContent = '缺着也能往下走，粗剪里会留出这一镜的时间';
     } else {
       dockStrong.textContent = '画面都齐了';
@@ -1423,7 +1455,7 @@ export async function mount(ctx) {
       if (!empty) {
         const sp = spanOf(opt);
         if (sp) {
-          tx.append(el('small', 'ty-body', `${formatTenths(sp.startMs)} 到 ${formatTenths(sp.endMs)}，${formatSeconds((sp.endMs - sp.startMs) / 1000)}`));
+          tx.append(el('small', 'bd-opt-span ty-body', `${formatTenths(sp.startMs)} 到 ${formatTenths(sp.endMs)}，${formatSeconds((sp.endMs - sp.startMs) / 1000)}`));
         }
       }
       tx.append(el('small', 'ty-body', formatSideWho(opt, side, empty)));
@@ -1561,7 +1593,7 @@ export async function mount(ctx) {
           } else if (act.kind === 'trim') {
             btn.dataset.bdTrim = '';
             btn.addEventListener('click', () => {
-              if (shot.asset?.assetId) openTrimDialog(shot, btn);
+              if (shot.asset?.assetId || shot.footageTrim?.assetId) openTrimDialog(shot, btn);
               else openSwapDialog(shot, btn);
             });
           } else if (act.kind === 'refresh') {
@@ -1644,8 +1676,33 @@ export async function mount(ctx) {
               if (snap.planItemRef) req.planItemRef = snap.planItemRef;
               void runShotAction(req, {lockKey: `retry:${snap.shotId}`, controls: [actBtn]});
             } else if (sent.action.kind === 'connect') {
-              // Parallel line builds studio/static/ui/deskconnect.js; route to settings until merged.
-              ctx.go?.('settings');
+              if (!hasConnectOp) {
+                ctx.go?.('settings');
+                return;
+              }
+              if (connectModal && !connectModal.isClosed()) return;
+              connectModal = openDeskConnect({
+                signal: ctx.signal,
+                trigger: actBtn,
+                onNotPaired() {
+                  connectModal = null;
+                  ctx.go?.('settings');
+                },
+                async onConnected() {
+                  connectModal = null;
+                  if (disposed || ctx.signal?.aborted) return;
+                  await frame?.refresh({silent: true});
+                },
+                onFailure(error) {
+                  connectModal = null;
+                  if (error?.state === 'offline' || error?.state === 'expired') {
+                    ctx.onFailure?.(error);
+                  }
+                },
+                onClose() {
+                  connectModal = null;
+                },
+              });
             } else if (sent.action.kind === 'upload') {
               ctx.go?.('library', {tab: 'text'});
             }
@@ -1779,9 +1836,14 @@ export async function mount(ctx) {
     updateHeaderAndDock();
 
     // FE-01: table renders FIRST; thumbnails load asynchronously in batches.
-    const refs = shots
-      .filter(s => s.asset && !s.assetMissing && (!safeImageUrl(s.image) || hasDualPick(data, s)))
-      .map(s => ({assetId: s.asset.assetId, version: Number(s.asset.version ?? 1)}));
+    const refs = [];
+    for (const s of shots) {
+      if (s.asset && !s.assetMissing && (!safeImageUrl(s.image) || hasDualPick(data, s))) {
+        refs.push({assetId: s.asset.assetId, version: Number(s.asset.version ?? 1)});
+      } else if (!s.asset && s.footageTrim?.assetId) {
+        refs.push({assetId: s.footageTrim.assetId, version: Number(s.footageTrim.version ?? 1)});
+      }
+    }
     if (refs.length) {
       void loadThumbsBatched(refs, refreshAllThumbs);
     }
@@ -1839,24 +1901,31 @@ export async function mount(ctx) {
   }
 
   function openTrimDialog(shot, trigger) {
-    if (disposed || !shot?.asset?.assetId) return;
+    const src = shot?.asset?.assetId ? shot.asset : shot?.footageTrim?.assetId ? shot.footageTrim : null;
+    if (disposed || !src) return;
     const snap = snapshotShotMeta(shot);
-    const asset = shot.asset;
-    const assetId = String(asset.assetId);
-    const version = Number(asset.version ?? 1);
-    const label = String(asset.label || asset.title || '已选素材');
+    const assetId = String(src.assetId);
+    const version = Number(src.version ?? 1);
+    const label = String(src.label || src.title || '已选素材');
     const scriptMs = Math.max(0, Math.round(Number(shot.seconds || 0) * 1000));
-    const initSpan = spanOf(asset, shot.selectedSpan);
-    let totalMs = Math.max(
-      initSpan ? initSpan.endMs : 0,
-      scriptMs > 0 ? scriptMs * 2 : 0,
-      10000
-    );
+    const initSpan = spanOf(shot.asset, shot.selectedSpan);
+    const knownDur = Number(src.durationMs);
+    const hasKnownDur = Number.isFinite(knownDur) && knownDur > 0;
+    let totalMs = hasKnownDur
+      ? Math.round(knownDur)
+      : Math.max(
+        initSpan ? initSpan.endMs : 0,
+        scriptMs > 0 ? scriptMs * 2 : 0,
+        10000
+      );
     let minSpan = Math.min(300, totalMs);
-    const stateTrim = {
-      a: initSpan ? initSpan.startMs : 0,
-      b: initSpan ? initSpan.endMs : Math.min(totalMs, Math.max(minSpan, scriptMs || 3000)),
-    };
+    const initB = initSpan
+      ? (hasKnownDur ? Math.min(initSpan.endMs, totalMs) : initSpan.endMs)
+      : Math.min(totalMs, Math.max(minSpan, scriptMs || 3000));
+    const initA = initSpan
+      ? Math.min(initSpan.startMs, Math.max(0, initB - minSpan))
+      : 0;
+    const stateTrim = {a: initA, b: initB};
     let activeHandle = 'a';
 
     const body = el('div', 'bd-c4-body');
@@ -1864,7 +1933,9 @@ export async function mount(ctx) {
     const tcBadge = el('span', 'ty-note', '');
     let previewImg = null;
     let previewVideo = null;
-    const initialThumb = shotThumbUrl(shot);
+    const trimCachedThumb = thumbs.get(thumbKey({assetId, version}));
+    const initialThumb = shotThumbUrl(shot)
+      || (trimCachedThumb?.state === 'ready' ? safeImageUrl(trimCachedThumb.src) || '' : '');
     if (initialThumb) {
       previewImg = new Image();
       previewImg.alt = label;
@@ -1966,8 +2037,8 @@ export async function mount(ctx) {
 
     function clampValues() {
       minSpan = Math.min(300, totalMs);
-      stateTrim.a = Math.max(0, Math.min(stateTrim.a, Math.max(0, totalMs - minSpan)));
-      stateTrim.b = Math.min(totalMs, Math.max(stateTrim.b, stateTrim.a + minSpan));
+      stateTrim.b = Math.max(minSpan, Math.min(stateTrim.b, totalMs));
+      stateTrim.a = Math.max(0, Math.min(stateTrim.a, stateTrim.b - minSpan));
     }
 
     function seekPreview(ms) {
@@ -2525,6 +2596,8 @@ export async function mount(ctx) {
     activeTrimAbort = null;
     if (activeUnmatchedDialog?.dialog?.open) activeUnmatchedDialog.dialog.close();
     activeUnmatchedDialog = null;
+    connectModal?.close?.();
+    connectModal = null;
     closeActiveClipView();
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('pagehide', onPageHide);

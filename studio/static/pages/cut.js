@@ -1598,14 +1598,19 @@ export async function mount(ctx) {
     if (cur && cur.status === 'clip') {
       const src = boardThumbOf(cur);
       const stage = pageEl.querySelector('[data-ct-stage]');
-      if (src && stage && !stage.querySelector('video')) {
-        const poster = stage.querySelector('[data-ct-board-poster]');
-        if (poster && poster.tagName !== 'IMG') {
-          const img = document.createElement('img');
-          img.src = src;
-          img.alt = cur.label || cur.title || '当前镜头';
-          img.dataset.ctBoardPoster = '';
-          poster.replaceWith(img);
+      if (src && stage) {
+        const video = stage.querySelector('video');
+        if (video) {
+          if (!video.poster && !hasPlayed) video.poster = src;
+        } else {
+          const poster = stage.querySelector('[data-ct-board-poster]');
+          if (poster && poster.tagName !== 'IMG') {
+            const img = document.createElement('img');
+            img.src = src;
+            img.alt = cur.label || cur.title || '当前镜头';
+            img.dataset.ctBoardPoster = '';
+            poster.replaceWith(img);
+          }
         }
       }
     }
@@ -2112,8 +2117,17 @@ export async function mount(ctx) {
         renderSpeechHtml();
     }
 
+    const stepsDesk = viewModeOverride === 'music' && Array.isArray(desk.steps)
+      ? {
+          ...desk,
+          steps: desk.steps.map(s => (s?.id === 'cut'
+            ? {...s, title: '配乐卡点', note: '还没选歌', state: 'now'}
+            : s)),
+        }
+      : desk;
+
     pageEl.innerHTML = workHead(desk, {screen: 'cut'}) +
-      workSteps(desk, {screen: 'cut'}) +
+      workSteps(stepsDesk, {screen: 'cut'}) +
       '<div data-ct-notice-host></div>' +
       bodyHtml +
       renderDockHtml();

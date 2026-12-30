@@ -369,6 +369,39 @@ def _resolve_asset(asset_raw: Any, index: dict[str, Any] | None) -> tuple[dict[s
     return asset, False, None
 
 
+def _extract_out_of_range_trim(
+    raw: Any,
+    index: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    if index is None or not isinstance(raw, Mapping):
+        return None
+    fp = raw.get("fingerprint")
+    if not isinstance(fp, str) or not TRIP_TEXT_OPEN_FINGERPRINT_PATTERN.fullmatch(fp):
+        return None
+    matched = _match_version_by_fingerprint(index, fp)
+    if matched is None:
+        return None
+    asset_entry, ver_num, ver_obj, _ = matched
+    aid = str(asset_entry.get("assetId") or asset_entry.get("asset_id") or "").strip()
+    if not aid:
+        return None
+    dur_ms = _duration_ms_of(asset_entry, ver_obj)
+    if dur_ms is None or dur_ms <= 0:
+        return None
+    raw_title = raw.get("title")
+    label = (
+        raw_title.strip()
+        if isinstance(raw_title, str) and raw_title.strip()
+        else str(asset_entry.get("title") or "").strip()
+    )
+    return {
+        "assetId": aid,
+        "version": ver_num,
+        "label": label,
+        "durationMs": dur_ms,
+    }
+
+
 def _resolve_desk_own_footage(
     raw: Any,
     index: dict[str, Any] | None,
@@ -377,49 +410,50 @@ def _resolve_desk_own_footage(
     app: Any = None,
     media_roots: tuple[dict[str, Path], list[Path], list[Path]] | None = None,
     invalid_reason: Any = None,
-) -> tuple[dict[str, Any] | None, str | None, str | None]:
+) -> tuple[dict[str, Any] | None, str | None, str | None, dict[str, Any] | None]:
     """Validate and resolve a handoff shot's ownFootage against the local asset index without writes.
 
-    Returns (public_asset, note, reason_code).
+    Returns (public_asset, note, reason_code, footage_trim).
     """
     if invalid_reason is not None:
         if isinstance(invalid_reason, str) and invalid_reason in _FOOTAGE_INVALID_REASON_MESSAGES:
-            return None, _FOOTAGE_INVALID_REASON_MESSAGES[invalid_reason], invalid_reason
+            trim_ref = _extract_out_of_range_trim(raw, index) if invalid_reason == "out_of_range" else None
+            return None, _FOOTAGE_INVALID_REASON_MESSAGES[invalid_reason], invalid_reason, trim_ref
         logger.warning("storyboard.desk_own_footage_invalid shot_id=%s reason=invalid_reason_value", shot_id)
-        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid"
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid", None
 
     if raw is ...:
-        return None, None, None
+        return None, None, None, None
 
     if not isinstance(raw, dict):
         logger.warning("storyboard.desk_own_footage_invalid shot_id=%s reason=not_object", shot_id)
-        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid"
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid", None
     if raw.keys() != DESK_OWN_FOOTAGE_KEYS:
         logger.warning("storyboard.desk_own_footage_invalid shot_id=%s reason=keys_mismatch", shot_id)
-        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid"
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid", None
 
     fingerprint = raw["fingerprint"]
     if not isinstance(fingerprint, str) or not TRIP_TEXT_OPEN_FINGERPRINT_PATTERN.fullmatch(fingerprint):
         logger.warning("storyboard.desk_own_footage_invalid shot_id=%s reason=invalid_fingerprint", shot_id)
-        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid"
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid", None
 
     start_ms = raw["startMs"]
     end_ms = raw["endMs"]
     if type(start_ms) is not int or type(end_ms) is not int or start_ms < 0 or end_ms <= start_ms:
         logger.warning("storyboard.desk_own_footage_invalid shot_id=%s reason=invalid_span", shot_id)
-        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid"
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid", None
 
     title = raw["title"]
     if not isinstance(title, str) or not title.strip():
         logger.warning("storyboard.desk_own_footage_invalid shot_id=%s reason=invalid_title", shot_id)
-        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid"
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid", None
 
     if index is None:
-        return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE, "missing"
+        return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE, "missing", None
 
     matched = _match_version_by_fingerprint(index, fingerprint)
     if matched is None:
-        return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE, "missing"
+        return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE, "missing", None
 
     asset_entry, ver_num, ver_obj, _ = matched
     aid = str(asset_entry.get("assetId") or asset_entry.get("asset_id") or "").strip()
@@ -429,7 +463,17 @@ def _resolve_desk_own_footage(
     dur_ms = _duration_ms_of(asset_entry, ver_obj)
     if dur_ms is not None and end_ms > dur_ms:
         logger.warning("storyboard.desk_own_footage_invalid shot_id=%s reason=exceeds_duration", shot_id)
-        return None, DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE, "out_of_range"
+        return (
+            None,
+            DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE,
+            "out_of_range",
+            {
+                "assetId": aid,
+                "version": ver_num,
+                "label": title.strip(),
+                "durationMs": dur_ms,
+            },
+        )
 
     if app is not None and media_roots is not None:
         roots_by_name, project_roots, fallback_roots = media_roots
@@ -442,13 +486,13 @@ def _resolve_desk_own_footage(
             fallback_roots=fallback_roots,
         )
         if media_state == "archive_config_unreadable":
-            return None, DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE, "archive_config_unreadable"
+            return None, DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE, "archive_config_unreadable", None
         if media_state == "offline":
-            return None, DESK_OWN_FOOTAGE_OFFLINE_MESSAGE, "offline"
+            return None, DESK_OWN_FOOTAGE_OFFLINE_MESSAGE, "offline", None
         if media_state == "location_unregistered":
-            return None, DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE, "location_unregistered"
+            return None, DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE, "location_unregistered", None
         if media_state != "ready":
-            return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE, "missing"
+            return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE, "missing", None
 
     return (
         {
@@ -459,6 +503,7 @@ def _resolve_desk_own_footage(
             "endMs": end_ms,
             "by": "desk",
         },
+        None,
         None,
         None,
     )
@@ -520,18 +565,18 @@ def _resolve_adopted_web_side(
     *,
     app: Any,
     media_roots: tuple[dict[str, Path], list[Path], list[Path]] | None,
-) -> tuple[dict[str, Any] | None, str | None, str | None, dict[str, int] | None]:
-    """Resolve an adopted conflict web side into (asset, note, reason, selected_span)."""
+) -> tuple[dict[str, Any] | None, str | None, str | None, dict[str, int] | None, dict[str, Any] | None]:
+    """Resolve an adopted conflict web side into (asset, note, reason, selected_span, footage_trim)."""
     side = adopted.get("side")
     if not isinstance(side, Mapping):
-        return None, None, None, None
+        return None, None, None, None, None
     psid = side.get("publicSourceId")
     fp_hint = adopted.get("fingerprint")
     span = _valid_span_dict(side)
     if psid is None and not (isinstance(fp_hint, str) and TRIP_TEXT_OPEN_FINGERPRINT_PATTERN.fullmatch(fp_hint)):
-        return None, None, None, None
+        return None, None, None, None, None
     if span is None:
-        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid", None
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid", None, None
 
     matched: tuple[dict[str, Any], int, dict[str, Any]] | None = None
     if index is not None:
@@ -542,16 +587,28 @@ def _resolve_adopted_web_side(
         if matched is None and isinstance(psid, str):
             matched = _match_version_by_public_source_id(index, psid)
     if matched is None:
-        return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE, "missing", span
+        return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE, "missing", span, None
 
     asset_entry, ver_num, ver_obj = matched
     aid = str(asset_entry.get("assetId") or asset_entry.get("asset_id") or "").strip()
     if not aid:
         raise ScriptSheetError(503, "asset_library_unavailable", "素材索引读不出来，请稍后再试。")
 
+    label = str(side.get("title") or "").strip() or str(asset_entry.get("title") or "").strip()
     dur_ms = _duration_ms_of(asset_entry, ver_obj)
     if dur_ms is not None and span["endMs"] > dur_ms:
-        return None, DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE, "out_of_range", span
+        return (
+            None,
+            DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE,
+            "out_of_range",
+            span,
+            {
+                "assetId": aid,
+                "version": ver_num,
+                "label": label,
+                "durationMs": dur_ms,
+            },
+        )
 
     if app is not None and media_roots is not None:
         roots_by_name, project_roots, fallback_roots = media_roots
@@ -564,15 +621,14 @@ def _resolve_adopted_web_side(
             fallback_roots=fallback_roots,
         )
         if media_state == "archive_config_unreadable":
-            return None, DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE, "archive_config_unreadable", span
+            return None, DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE, "archive_config_unreadable", span, None
         if media_state == "offline":
-            return None, DESK_OWN_FOOTAGE_OFFLINE_MESSAGE, "offline", span
+            return None, DESK_OWN_FOOTAGE_OFFLINE_MESSAGE, "offline", span, None
         if media_state == "location_unregistered":
-            return None, DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE, "location_unregistered", span
+            return None, DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE, "location_unregistered", span, None
         if media_state != "ready":
-            return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE, "missing", span
+            return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE, "missing", span, None
 
-    label = str(side.get("title") or "").strip() or str(asset_entry.get("title") or "").strip()
     return (
         {
             "assetId": aid,
@@ -585,6 +641,7 @@ def _resolve_adopted_web_side(
         None,
         None,
         span,
+        None,
     )
 
 
@@ -2118,7 +2175,7 @@ def _read_upstream_board(
         )
 
         # Always resolve web selection first (no unconditional local-wins).
-        web_asset, web_note, web_reason = _resolve_desk_own_footage(
+        web_asset, web_note, web_reason, web_trim = _resolve_desk_own_footage(
             meta["ownFootage"],
             asset_index,
             shot_id=sid,
@@ -2133,6 +2190,7 @@ def _read_upstream_board(
         asset_note: str | None = None
         desk_note: str | None = None
         footage_reason: str | None = None
+        footage_trim: dict[str, Any] | None = None
         sync_status: str | None = None
         sync_note: str | None = None
         conflict_view: dict[str, Any] | None = None
@@ -2195,7 +2253,7 @@ def _read_upstream_board(
                         sync_status = "pending"
         elif uses_refs and isinstance(ov.get("adoptedWeb"), Mapping):
             adopted = ov["adoptedWeb"]
-            asset, desk_note, footage_reason, selected_span = _resolve_adopted_web_side(
+            asset, desk_note, footage_reason, selected_span, footage_trim = _resolve_adopted_web_side(
                 adopted,
                 asset_index,
                 app=app,
@@ -2216,6 +2274,7 @@ def _read_upstream_board(
             asset = web_asset
             desk_note = web_note
             footage_reason = web_reason
+            footage_trim = web_trim
             if web_reason != "invalid":
                 selected_span = _valid_span_dict(web_asset) or _valid_span_dict(meta["ownFootage"])
 
@@ -2250,6 +2309,8 @@ def _read_upstream_board(
             "conflict": conflict_view,
             "syncError": sync_error,
         }
+        if footage_reason == "out_of_range" and footage_trim is not None:
+            shot["footageTrim"] = footage_trim
         if asset_lost:
             shot["assetMissing"] = True
             shot["note"] = asset_note
@@ -3192,9 +3253,15 @@ def add_part(app: Any, project: dict[str, Any], page: str, sheet: dict[str, Any]
     else:
         board = read_shots(app, project["id"], project=project, script_sheet=sheet)
     tabs = sheet.setdefault("tabs", {})
+    missing_or_conflict = set(board["missing"]) | {
+        s["no"]
+        for s in board["shots"]
+        if s.get("assetMissing")
+        or (s.get("syncStatus") == "conflict" and isinstance(s.get("conflict"), Mapping))
+    }
     tabs["board"] = {
         "shots": len(board["shots"]),
-        "missing": len(board["missing"]),
+        "missing": len(missing_or_conflict),
         "due": len(board["due"]),
     }
     if board["shots"]:

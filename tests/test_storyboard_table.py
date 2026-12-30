@@ -2014,6 +2014,11 @@ def test_conflict_keeps_local_and_other_shot_applies(tmp_path, monkeypatch):
     assert s3["syncStatus"] == "skipped"
     assert s3["asset"]["assetId"] == "c-3"
     assert s3["syncError"]["code"] == "shot_deleted"
+    # Fresh read without _just_applied has s2 as stale_handoff (asset=None -> 1 missing) plus s1 conflict -> tab reports 2.
+    fresh_board = sb.read_shots(app, pid)
+    assert len(fresh_board["missing"]) == 1
+    tab_sheet = sb.add_part(app, store.get_project(pid), "board", {})
+    assert tab_sheet["tabs"]["board"] == {"shots": 3, "missing": 2, "due": 0}
 
 
 def test_choose_web_clears_without_writeback(tmp_path, monkeypatch):
@@ -2527,9 +2532,43 @@ def test_g7_out_of_range_note(tmp_path, monkeypatch):
     assert board["shots"][0]["asset"] is None
     assert board["shots"][0]["note"] == "选的这段超出片长"
     assert board["shots"][0]["footageReason"] == "out_of_range"
+    assert "footageTrim" not in board["shots"][0]
     assert board["shots"][1]["asset"] is None
     assert board["shots"][1]["note"] == "选的这段超出片长"
     assert board["shots"][1]["footageReason"] == "out_of_range"
+    assert board["shots"][1]["footageTrim"] == {
+        "assetId": "clip-oor",
+        "version": 1,
+        "label": "超长原片",
+        "durationMs": 5000,
+    }
+
+    # Saving a trimmed span within duration restores the shot to normal and removes footageTrim.
+    updated = sb.write_shot(
+        app,
+        project["id"],
+        "hs_2",
+        {
+            "asset": {
+                "assetId": "clip-oor",
+                "version": 1,
+                "label": "超长原片",
+                "startMs": 1000,
+                "endMs": 5000,
+            }
+        },
+        base_version=board["version"],
+        handoff_job_id=board["handoffJobId"],
+        plan_item_ref="pi_oor2",
+    )
+    assert updated["shots"][1]["asset"]["assetId"] == "clip-oor"
+    assert updated["shots"][1]["asset"]["endMs"] == 5000
+    assert updated["shots"][1]["footageReason"] is None
+    assert "footageTrim" not in updated["shots"][1]
+
+    # add_part tab missing count includes both asset-missing and unresolved conflict shots.
+    sheet_out = sb.add_part(app, project, "board", {})
+    assert sheet_out["tabs"]["board"] == {"shots": 2, "missing": 1, "due": 0}
 
 
 def test_g7_offline_missing_malformed_and_duration_are_distinct(tmp_path, monkeypatch):
@@ -2610,11 +2649,11 @@ def test_g7_offline_missing_malformed_and_duration_are_distinct(tmp_path, monkey
 
     assert board["shots"][0]["asset"]["assetId"] == "clip-multi"
     assert board["shots"][0].get("note") is None
-    assert board["shots"][1]["asset"] is None and board["shots"][1]["note"] == "素材盘没插上" and board["shots"][1]["footageReason"] == "offline"
-    assert board["shots"][2]["asset"] is None and board["shots"][2]["note"] == "原片不在这台电脑" and board["shots"][2]["footageReason"] == "missing"
-    assert board["shots"][3]["asset"] is None and board["shots"][3]["note"] == "原片不在这台电脑" and board["shots"][3]["footageReason"] == "missing"
-    assert board["shots"][4]["asset"] is None and board["shots"][4]["note"] == "选的这段超出片长" and board["shots"][4]["footageReason"] == "out_of_range"
-    assert board["shots"][5]["asset"] is None and board["shots"][5]["note"] == "选的这段读不出来" and board["shots"][5]["footageReason"] == "invalid"
+    assert board["shots"][1]["asset"] is None and board["shots"][1]["note"] == "素材盘没插上" and board["shots"][1]["footageReason"] == "offline" and "footageTrim" not in board["shots"][1]
+    assert board["shots"][2]["asset"] is None and board["shots"][2]["note"] == "原片不在这台电脑" and board["shots"][2]["footageReason"] == "missing" and "footageTrim" not in board["shots"][2]
+    assert board["shots"][3]["asset"] is None and board["shots"][3]["note"] == "原片不在这台电脑" and board["shots"][3]["footageReason"] == "missing" and "footageTrim" not in board["shots"][3]
+    assert board["shots"][4]["asset"] is None and board["shots"][4]["note"] == "选的这段超出片长" and board["shots"][4]["footageReason"] == "out_of_range" and board["shots"][4]["footageTrim"] == {"assetId": "clip-short", "version": 1, "label": "超长", "durationMs": 3000}
+    assert board["shots"][5]["asset"] is None and board["shots"][5]["note"] == "选的这段读不出来" and board["shots"][5]["footageReason"] == "invalid" and "footageTrim" not in board["shots"][5]
 
     # Distinctness across all 6 G7 reasons
     all_notes = {
