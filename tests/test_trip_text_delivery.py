@@ -1735,12 +1735,12 @@ def test_deliver_withdrawn_trip_succeeds_and_failure_preserves_truthful_state(tm
         listed_after_ref = {t["tripId"]: t for t in trip_text_board.list_trips(env["app"])["trips"]}
         assert listed_after_ref[tid]["step"] == "withdrawn"
 
-        # 3. Busy op returns existing 409 desk_refused "正在传".
+        # 3. A send already in flight says so with its own code, so the page can wait and deliver again.
         assert desk_port_mod.try_begin_footage_op(env["state_dir"], tid, "deliver") is None
         try:
             with pytest.raises(trip_text.TripTextError) as err_busy:
                 trip_text_board.deliver_trip_now(env["app"], tid)
-            assert err_busy.value.status == 409 and err_busy.value.code == "desk_refused"
+            assert err_busy.value.status == 409 and err_busy.value.code == "trip_sending"
             assert "正在传" in err_busy.value.message
         finally:
             desk_port_mod.end_footage_op(env["state_dir"], tid)

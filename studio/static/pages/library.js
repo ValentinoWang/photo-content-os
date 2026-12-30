@@ -292,7 +292,7 @@ export function mount(ctx) {
     return import('/pages/library-text.js').then(m => m.mount(ctx));
   }
   const {root, draft, signal, run, stateBlock} = ctx;
-  const canSendText = Array.isArray(ctx.catalog) && ctx.catalog.some(item => item?.op === 'trip_text.send');
+  const canSendText = Array.isArray(ctx.catalog) && ctx.catalog.some(item => item?.op === 'trip_text.deliver' || item?.op === 'trip_text.send');
   const hasLinkOp = Array.isArray(ctx.catalog) && ctx.catalog.some(item => item?.op === 'trip_text.link');
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, styles];
   root.innerHTML = `<div class="lib10 ty-body">
@@ -1398,7 +1398,7 @@ export function mount(ctx) {
       btn.className = 'btn ty-body lib-add';
       btn.dataset.ftrEntry = '';
       btn.dataset.designId = 'library-ftr-entry';
-      btn.innerHTML = `${SEND_SVG}<span>传文字到策划台</span>`;
+      btn.innerHTML = `${SEND_SVG}<span>传到策划台</span>`;
       btn.onclick = () => ctx.go('library', {tab: 'text'});
       acts.prepend(btn);
     } catch {

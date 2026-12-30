@@ -270,8 +270,9 @@ def _raise_delivery_failure(result: dict[str, Any]) -> None:
     msg = str(result.get("message") or "").strip()
 
     if status == "busy":
-        busy_msg = "正在撤回，等这一次撤完。" if result.get("activeOp") == "withdraw" else "正在传，等这一次传完。"
-        raise trip_text.TripTextError(409, "desk_refused", busy_msg)
+        if result.get("activeOp") == "withdraw":
+            raise trip_text.TripTextError(409, "desk_refused", "正在撤回，等这一次撤完。")
+        raise trip_text.TripTextError(409, "trip_sending", "正在传，等这一次传完。")
     if status == "skipped":
         if reason == "all_rows_skipped":
             raise trip_text.TripTextError(422, "nothing_to_send", msg or "这一趟没有能传的内容。")
