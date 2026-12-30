@@ -1,138 +1,113 @@
 # 素材文字传到策划台：制作台这一半怎么做的
 
-拍的视频太大，也不该离开电脑。所以先在本机看成一段段文字，本人逐行勾过，才把勾了的字传给策划台。策划台写稿时知道你拍了什么；从稿子点回来，本机打开原片，停在那几秒。
+拍的视频太大，也不该离开电脑。制作台先在本机把视频看成一段段文字，给每段画面行截一张小图，看图和转写齐备后默认自动传到策划台；策划台写稿并交接回来时，分镜直接预选选好的那段画面，点链接可回本机打开原片停在那几秒。
 
-策划台那一半写在它仓库的 `docs/development/footage-text.md`。两边的约定见第 5、7 节，改任何一处都要两边一起改。
+策划台那一半写在策划台仓库的同类技术文档里。两边共同的约定是命令行输入输出、出片交接里的 `ownFootage` 和回看链接，改任何一处都要两边一起改。
 
 ## 1. 数据怎么走
 
 ```text
-原片 ──看图、转写──▶ 素材索引（每段：起止、画面说明、景别、最清楚那一刻、说的话）
-                         │ scripts/intake/trip_text.py：按一趟拍摄排好，读的时候现算编号
+原片 ──看图、转写──▶ 素材索引（起止、画面说明、景别、最清楚时刻、说话内容）
+                         │ scripts/intake/trip_text_board.py：列表汇总、撤回、补传操作入口
+                         │ scripts/intake/trip_text_jobs.py：每 60 秒看索引，每 10 分钟查管理员开关
+                         │ scripts/intake/trip_text_defaults.py：传前读五项默认（离线用本账号缓存）
                          ▼
-        素材库「传文字到策划台」：逐行勾、改字、起名、写画面里的人是谁
-                         │ 右栏显示的就是会传出去的全部
-                         ▼
-        scripts/intake/trip_text_send.py：和右栏逐项比，一样才传
+        scripts/intake/trip_text.py（合并跳过词、算待传行）+ trip_text_thumb.py（画面行截 480×360 小图）
+                         │ scripts/intake/trip_text_send.py：先记账、按趟加锁、整趟发送与对账
                          │ mediapilot footage send（标准输入一整趟 JSON）
                          ▼
-                      策划台
-                         │ 稿子里的一镜：用哪条、第几秒
-                         ▼
-        /?clip=<原片指纹>&from=<起>&to=<止> ──▶ scripts/intake/trip_text_open.py 找到那一段 ──▶ 弹窗停在那几秒
+                      策划台（写稿默认用上本人素材，出片交接带 ownFootage）
+                         │
+        ┌────────────────┴────────────────┐
+        ▼                                 ▼
+studio/script_tables/storyboard.py   /?clip=<指纹>&from=<起>&to=<止>
+按指纹预选策划台定好的那几秒          scripts/intake/trip_text_open.py 弹窗停在那几秒
 ```
 
-## 2. 什么会传，什么不传
+## 2. 什么会传、跳过词与小图怎么截
 
 | 会传 | 不传 |
 |---|---|
-| 勾了的行：起止时间、正文、景别、最清楚那一刻 | 画面、声音、缩略图 |
-| 视频的显示名、时长、横竖、画面里的人（本人写的） | 文件名、目录、盘符、拍摄地点 |
-| 这一趟的名字、趟号 | 没勾的行、标了「先别公开」的视频、照片 |
+| 通过筛选的行：起止毫秒、正文、景别、最清楚时刻 | 原视频、声音、本地文件名、目录、盘符、拍摄地点 |
+| 画面行可选的 480×360 JPEG 小图（≤61,440 字节，单趟 ≤100 张） | 说话行小图、照片 EXIF/GPS 元数据、标了私密的视频、照片 |
+| 视频显示名、时长、横竖、人物、趟名、趟号 | 命中跳过词的行、未勾选（手勾模式）的行 |
 
-- 默认一行都不勾，也没有「全部勾上」。「整条勾上」会跳过提到孩子、写了长相、写了地点的行。提醒词在 `scripts/intake/trip_text_terms.json`，只提醒，不拦。
-- 显示名默认从素材标题里去掉视频后缀、日期、相机编号、地点和目录名，最多 30 字；全去掉后为空就写「第 N 条」。
-- 勾的是当时那句话。看图重跑、或助手改了字，这一行的勾自动掉；本人自己改的，勾留着。
+- **跳过词取并集**：本地 `scripts/intake/trip_text_terms.json`（孩子、长相、地点词与模式）与策划台管理员 `skipWords` 归一化后取并集，命中即跳过该行及附图，不改本地词表；趟名、片名或人物命中时改中性名或清空人物。显示名去掉后缀、日期、编号和目录，最多 30 字，全去掉写「第 N 条」。
+- **小图怎么截**（`scripts/intake/trip_text_thumb.py`）：仅当管理员 `withThumb` 为开且是画面行时截。优先用看图给的 `bestMs`，没给或越界取段中点，在段内做片尾防越界回退（绝不越出 `[startMs, endMs]`）；按方向转正后居中裁 4:3 缩到 480×360，清元数据，按质量档（85、72、60、48、35）压到 ≤61,440 字节并解码复核。源片不存在报 `source_missing`，无权限或读盘出错另报 `source_unreadable`。先保全部文字，超 100 张或超整趟 8 MiB 只省图不截字；截不到或压不下也只省图，文字照传。
 
-## 3. 编号：按内容算，不用随机号
+## 3. 自动传、新旧边界、补传与手勾趟
 
-一开始想过给每段配一个 UUID（随机唯一编号）。没有用，因为随机号要两边各存一张对照表，表丢了就对不上，重传还会变成两份。现在的编号都由内容算出来：
+- **传前先读默认**（`scripts/intake/trip_text_defaults.py`）：启动与每次发送前调 `mediapilot footage defaults --json` 读五项默认，按服务地址和账号隔离缓存在状态目录。断网、超时、限流时沿用本账号上次有效缓存；从未读到过、缓存损坏、换号或身份不明时不猜测、暂不自动传，明确拒绝或未登录照常拦截。
+- **自动传怎么触发**（`scripts/intake/trip_text_jobs.py`）：服务启动时拉起后台巡检（退出时停止），每 60 秒看一眼素材索引是否变化，每 10 分钟重读一次管理员开关（不管索引变没变）；索引未变且无到期重试时不调命令行。一趟里每条可见视频都看过图且转完字（含明确无声 `no_voice`）才入队，转字失败停下写原因；一次只传一趟，断网或限流按退避时间重试，重启接着做。
+- **「以前的」怎么圈**：首次读到 `autoSend` 为开，或由关变开那一刻，在收新素材前立刻把索引里已有的全部趟号和原片指纹写入状态目录的 `legacy-boundary.json`；关闭期新增、旧片改名或重建索引都算「以前的」，不自动传。名单丢失或读坏立即暂停自动传，防把旧素材全传上去。
+- **补传**：本人点「把以前的也传上去」（`trip_text.backfill`，由 `scripts/intake/trip_text_board.py` 接入口调 `trip_text_jobs.backfill`）才把当前未传、未撤回、未在传的旧趟固定成一批，走同一套筛选、截图、发送流程；重复点击合并进同一批，不打开 `autoSend`，也不改新旧边界。
+- **补进来的新视频再传一次**：自动传过的趟（`selectionMode` 为 `auto`）若归档目录里补进新视频，待新片看完图、转完字后对比已传指纹与已尝试记录，自动整趟再传一次；只改了字不自动重传。
+- **本人自己勾着传的趟不自动传**：已有旧状态文件且 `selectionMode` 为 `manual`（或无字段的历史手勾文件）的趟，后台不自动重传，也不擅自扩大范围；补传时仍只发本人勾选且摘要未失效的行，本人改过的字照旧保留并标 `human`。
+
+## 4. 编号与剪开、修过的片怎么对上
+
+编号全由内容算，本机不存对照表，算法和策划台逐字一致：
 
 | 编号 | 怎么算 | 用来做什么 |
 |---|---|---|
-| 原片指纹 | 整个文件的 sha256，64 位 | 找回原片。改名、挪目录都不变；内容动过就变 |
-| 行号 `rowId` | `sha256("{原片指纹}:{起毫秒}:{止毫秒}:{类别}")` 前 32 位 | 认出同一段。哪台电脑算都一样，重传不会重复 |
-| 内容指纹 `digest` | 正文、景别、最清楚那一刻排好键再 sha256，前 32 位；说话行只算正文 | 看字有没有变：变了勾要掉，或者显示「改过，还没重传」 |
-| 趟号 `tripId` | 归档目录的 sha256 前 16 位 | 整趟替换、整趟撤回。策划台看不到目录名 |
+| 原片指纹 | 整个文件的 sha256，64 位 | 找回原片；改名、挪目录不变，改内容才变 |
+| 行号 `rowId` | `sha256("{原片指纹}:{起毫秒}:{止毫秒}:{类别}")` 前 32 位 | 认出同一段，重传不重复 |
+| 内容指纹 `digest` | 画面行 `{bestMs, shot, text}`、说话行 `{text}` 排序后 sha256 前 32 位 | 判字有没有变；看图重跑或助手改字掉勾，人改不掉 |
+| 趟号 `tripId` | 归档目录 sha256 前 16 位 | 整趟替换、整趟撤回，不泄露目录名 |
 
-原片在本机，编号能随时重算，所以本机不存对照表。算法和策划台逐字一致，用写死的样例核对，改一边必须改另一边。
+修过或切出来的小段指纹会变，传时把原片指纹写进 `derivedFrom`，策划台自动让旧版退出；回看时若原片已切段，按切段记录换算到对应小段，跨切点连着放，切掉的跳过。
 
-## 4. 剪开的、修过的怎么对上
+## 5. 命令行、发送、看已传内容与撤回
 
-- **传的时候：** 修过的文件、从长视频切出来的小段，内容指纹都会变。这时在 `derivedFrom` 里写上原来那条的指纹，策划台就知道是同一段画面，不会让新旧两份同时给人挑。查不到原来那条就写 `null`，记一条警告。
-- **点回来的时候：** 原片已经切成小段，就按切的时候记下的起止换算到小段上。跨切点给两段，连着放；切掉没留的那一截跳过；整段都没留，回「这一版的画面找不到了」。
-
-## 5. 传和撤回
-
-命令行约定（`mediapilot` 0.5.0 起，能力标记 `footage_text_v1`）：
+命令行约定（`mediapilot` 0.5.0 起，能力标记 `footage_text_v1` 与 `footage_defaults_v1` 分开判断）：
 
 | 命令 | 时限 | 成功时 `data` |
 |---|---|---|
-| `mediapilot --version --json` | 10 秒 | 顶层 `{name, version, capabilities}`，没有外壳 |
-| `mediapilot footage list --json` | 10 秒 | `{items: […]}`，只用来看连得上连不上 |
+| `mediapilot --version --json` | 10 秒 | 顶层 `{name, version, capabilities}`，无外壳 |
+| `mediapilot whoami --json` | 10 秒 | 当前空间与账号身份，用来隔离缓存和回执 |
+| `mediapilot footage defaults --json` | 10 秒 | 五项默认：`autoSend`、`withThumb`、`autoPick`、`creatorsMayEdit`、`skipWords` |
+| `mediapilot footage list --json` | 10 秒 | `{items: […]}`，核对连通与已传清单 |
 | `mediapilot footage send --json --input -` | 110 秒 | `{state: "done", receipt: {tripId, result, revision, clipCount, lineCount, retiredClips, arrivedRetired, receivedAt}}` |
-| `mediapilot footage show <趟号> --json` | 20 秒，对账时 8 秒 | 这一趟现在的全部内容；撤回了的 `state` 是 `withdrawn` |
-| `mediapilot footage withdraw <趟号> --json` | 60 秒 | `alreadyWithdrawn` 真或假，都算撤掉了 |
+| `mediapilot footage show <趟号> --json` | 20 秒（对账 8 秒） | 策划台这一趟现在的全部内容；已撤回时 `state` 为 `withdrawn` |
+| `mediapilot footage withdraw <趟号> --json` | 60 秒 | `alreadyWithdrawn` 真假都算撤掉 |
 
-传一次的步骤（`scripts/intake/trip_text_send.py`）：
+- **发送与对账**（`scripts/intake/trip_text_send.py`）：按趟加锁，同一趟同一内容整包摘要未变直接跳过（幂等）。发前先在本机记 `sending`，成功落 `sent` 清 `sending`；超时或结果不明先用 `footage show`（8 秒）对账，查清为止不盲目重发，仍不明回 `send_unsure` 留待下次核对（60 秒冷却）。新增错误码须登记 `studio/script_sheet/constants.py` 的 `FOOTAGE_*_CODES`，漏了会按退出码猜成未连接。
+- **看已传内容**：素材列表（`trip_text.list`，由 `scripts/intake/trip_text_board.py` 汇总）只读本机任务与回执摘要（停在哪一步、为什么、传了几条几段几张图、何时传的），首屏不轮询策划台。点开一趟走 `trip_text.sent_detail`（`scripts/intake/trip_text_send.py`）调 `footage show` 取策划台真实收到的那一版，本机后来改的字不冒充已传；本机还有原片时按段补本地帧预览地址，离线、未登录、返回损坏、明确不存在或已撤回分开提示。
+- **撤回**（`trip_text.withdraw`，入口在 `scripts/intake/trip_text_board.py`，先调 `trip_text_send.withdraw_trip` 再调 `trip_text_jobs.note_trip_withdrawn`）：文字和小图一起撤，本机原片不动；原片不在本机也能撤。撤回前落标记并取消待发或重试，成功或明确已撤后移除回执、记 `withdrawnByUser`，重启、自动传和补传都不再重发。
 
-1. 页面把右栏显示的内容交过来，服务端拿自己算的逐项比。有一处不同就回 `content_changed`，一个字都不传。
-2. 先在本机记一笔 `sending`，再调命令。中途断电、超时，这一笔还在。
-3. 有确定结果就清掉这一笔：成功记 `sent`，确定没成保留上一次的。
-4. **超时不等于没传。** 当场先用 `footage show` 看一眼，内容一样就算成功（撤回也这样，看不到了就算撤掉）。还是不清楚就回 `send_unsure`，留着 `sending` 那一笔；下次打开这一趟时再用 `footage show`（8 秒时限）对一遍，本机记录以策划台的现状为准。没问到的话，60 秒内不重复问。
-5. 整趟替换：每次都传完整的一趟，不传差别。再传一次不会重复。
+## 6. 回看原片与分镜带上策划台选的画面
 
-错误怎么说给人听：
+- **从策划台点回来**：链接 `<制作台地址>/?clip=<64位小写指纹>&from=<起毫秒>&to=<止毫秒>`，含起不含止。只有传给过策划台且未撤回的才打得开，停在起点、播到终点停，只弹一次。错误码：`clip_not_sent` 404、`version_not_found` 404、`drive_offline` 409、`index_unreadable` 503。画面地址带 `&ms=` 按 100 ms 取整，指定版本不在不悄悄换新版。
+- **分镜怎么带上策划台选的画面**（`studio/script_tables/storyboard.py`）：策划台出片交接给已确认的镜带上 `ownFootage: {fingerprint, startMs, endMs, title}`。制作台读分镜时现算（不复制素材、不写覆盖文件）：按指纹匹配本机素材索引里的片和版本，预选那几秒给分镜表和剪辑方案用，标记来源为 `desk`；本人换过或清掉的镜以本人为准，重新交接也不会冲掉；本机找不到那条片报「策划台选的那段，这台电脑上没找到」，字段无效或超片长报「策划台选的那段读不懂」，均不拦出片。
 
-| 情况 | 错误码 | 说法 |
-|---|---|---|
-| 没装、版本太旧 | `desk_unsupported` 409 | 策划台还收不了，勾好的都在 |
-| 没登录、配对解除 | `desk_unlinked` 409 | 还没连策划台，勾好的都在 |
-| 连不上、太频繁 | `upstream_unavailable` 503 | 策划台连不上，勾好的都在，连上再传 |
-| 对方拒收 | `desk_refused` 409 | 原样转述对方那句 |
-| 确定没成 | `send_failed` 502 | 没传完，策划台里还是上一次的 |
-| 不知道成没成 | `send_unsure` 502 | 不确定传完没有，再传一次不会重复 |
+## 7. 本机存了什么
 
-命令行多一个新错误码时，要登记进 `studio/script_sheet/constants.py` 的 `FOOTAGE_*_CODES`。漏了会按退出码猜：退出码 3 一律当成没连上。
+全放在状态目录下，权限 0600，先写临时文件再替换，带文件锁，读坏报错不冒充空状态：
 
-## 6. 本机存了什么
-
-`<制作台状态目录>/trip-text/<趟号>.json`，一趟一份，权限 600，先写临时文件再换名，带文件锁：起的名字、画面里的人、勾了哪几行（连当时的 `digest`）、上次传出去的（`sent`）、正在传的（`sending`）。
-
-- 读坏了报 `trip_text_unreadable`，不当成「一行没勾」。
-- 找某条视频时要翻所有的趟。一份坏了先记下、接着找；全都没有、中间又有坏的，才报读不到。
-- 改的字写回素材索引，标明是人改的，重新看图、重新转写都不会盖掉。
-
-## 7. 从策划台点回来
-
-链接：`<制作台地址>/?clip=<原片指纹 64 位小写>&from=<起毫秒>&to=<止毫秒>`，含起不含止。三样缺一样就当普通打开。
-
-- **只有传给过策划台、现在没撤回的才打得开。** 别的网站拼一个链接，弹不出没传过的私人画面。
-- 打开时停在起点那一刻，不自动播。点播放放到终点停，再点就接着往下放。
-- 只弹一次，关掉、后退、刷新都不再弹。
-
-| 错误码 | 什么时候 |
-|---|---|
-| `clip_not_sent` 404 | 没传过、撤回了、不是这台电脑传的 |
-| `version_not_found` 404 | 那一版的文件不在了 |
-| `drive_offline` 409 | 文件在没插的盘上 |
-| `index_unreadable` 503 | 素材索引读不到 |
-
-画面地址带 `&ms=` 可以取任意一刻，按 100 毫秒取整。指定的那一版不在了就说找不到，不悄悄换成最新版。
+- `trip-text` 目录每趟一份 `<趟号>.json`：趟名、人物、选法（`selectionMode`）、手勾与摘要、最近回执（`sent`）、在途标记（`sending`）、重试时间与 `withdrawnByUser`。
+- `trip-text-defaults` 目录：按服务与账号隔离缓存的五项默认和最近活跃身份。
+- `trip-text-jobs` 目录：`legacy-boundary.json`（新旧边界）与 `jobs-state.json`（补传批次、暂停原因、每趟进度与已尝试指纹）。
 
 ## 8. 代码和测试在哪
 
 | 管什么 | 代码 | 测试 |
 |---|---|---|
-| 排出一趟的文字、勾、改字、起名 | `scripts/intake/trip_text.py`、`scripts/intake/trip_text_terms.json` | `tests/test_trip_text.py` |
-| 传、撤回、对账 | `scripts/intake/trip_text_send.py` | `tests/test_trip_text_send.py` |
-| 调命令行、错误归类 | `studio/script_sheet/desk_port.py`、`studio/script_sheet/constants.py` | `tests/test_planning_desk_port.py` |
-| 点回来找那一段 | `scripts/intake/trip_text_open.py` | `tests/test_trip_text_open.py` |
-| 某一刻的画面 | `scripts/intake/inbox_frame.py` | `tests/test_inbox_frame.py` |
-| 看图时多要景别、最清楚那一刻、有没有人 | `scripts/media_ops/footage_models.py`、`scripts/prompt-templates/file-rename-prompt.md` | `tests/test_footage_models.py` |
-| 页面 | `studio/static/pages/library-text.js`、`studio/static/ui/clipview.js` | `tests/test_library_text_page_ui.py`、`tests/test_clipview_ui.py` |
+| 排趟、筛选、合并跳过词、改字 | `scripts/intake/trip_text.py`、`scripts/intake/trip_text_terms.json` | `tests/test_trip_text.py`、`tests/test_trip_text_selection.py` |
+| 截段内 480×360 小图 | `scripts/intake/trip_text_thumb.py` | `tests/test_trip_text_thumb.py` |
+| 传前读默认与按账号缓存 | `scripts/intake/trip_text_defaults.py` | `tests/test_trip_text_defaults.py` |
+| 自动传、新旧边界、补传、补片重传 | `scripts/intake/trip_text_jobs.py`、`studio/server.py` | `tests/test_trip_text_jobs.py` |
+| 传、撤回底层、对账、看已传内容 | `scripts/intake/trip_text_send.py` | `tests/test_trip_text_send.py`、`tests/test_trip_text_delivery.py`、`tests/test_trip_text_history.py` |
+| 列表汇总与 `list`/`withdraw`/`backfill` 入口 | `scripts/intake/trip_text_board.py`、`studio/routes/footage.py` | `tests/test_trip_text.py`、`tests/test_trip_text_history.py`、`tests/test_trip_text_jobs.py`、`tests/test_trip_text_send.py` |
+| 调命令行、超时与错误归类 | `studio/script_sheet/desk_port.py`、`studio/script_sheet/constants.py` | `tests/test_planning_desk_port.py` |
+| 点回来找那一段、取任意帧 | `scripts/intake/trip_text_open.py`、`scripts/intake/inbox_frame.py` | `tests/test_trip_text_open.py`、`tests/test_inbox_frame.py` |
+| 分镜预选策划台 `ownFootage` | `studio/script_tables/storyboard.py` | `tests/test_storyboard_table.py` |
+| 看图字段与页面 | `scripts/media_ops/footage_models.py`、`studio/static/pages/library-text.js`、`studio/static/ui/clipview.js` | `tests/test_footage_models.py`、`tests/test_library_text_page_ui.py`、`tests/test_clipview_ui.py` |
 
-依赖方向：`scripts/intake/trip_text.py` 只读本机，不引用 `scripts/intake/trip_text_send.py`；后者引用前者。反过来会成环，推送检查会拦。
-
-定稿的界面：`docs/design-drafts/page-library--footage-text-to-planning--2026-12-26/`。需求卡：`Pho_R35`。
+依赖方向：单向四层 `trip_text.py` → `trip_text_send.py` → `trip_text_jobs.py` → `trip_text_board.py`（底层不向上引用，即 `trip_text.py` 不引用 send、jobs、board，`trip_text_send.py` 不引用 jobs、board，`trip_text_jobs.py` 不引用 board），反过来成环会被 `tests/test_import_direction.py` 与推送检查拦住。
 
 ## 9. 踩过的坑
 
-- **两边各用假的对方测，全过，接起来是错的。** 制作台用假命令测，命令行用假制作台测，两边都绿。拿真回答对着读才发现：回执少包一层，太旧时的错误码这边不认识。以后改约定，要拿对方真实吐出来的几份原文读一遍。
-- **「没传完」和「不知道」不能混。** 超时当成失败，人会以为策划台里没有，其实已经收下了。
-- **先调命令再记账会丢。** 进程中途没了，本机说没传，策划台说有。所以先记一笔再调。
-- **一份坏文件连累全部。** 循环里碰到读不了的就抛，别的趟也打不开。
-
-## 10. 现在到哪了
-
-制作台这一半都在 `dev`。策划台发布 0.5.0 命令行以前，`trip_text.link` 回 `unsupported`，页面照常能勾、能改，传的按钮不能点。
+- **两边各用假的对方测，全过，接起来是错的。** 改约定时拿真实输出原文给对方读一遍，防回执少包层或漏错误码。
+- **「没传完」和「不知道」不能混，先记账再调命令。** 先落 `sending` 再发，超时用 `footage show` 对账，防重复上传或账实不符。
+- **一份坏文件连累全部、边界文件丢了绝不能放行。** 翻多趟找片时坏一份先记下继续找；但 `legacy-boundary.json` 丢了或坏了必须立刻暂停自动传，防把历史素材全传上去。
+- **源片缺和读不到要分开报。** 截小图时只有文件真不存在才报 `source_missing`，没权限或盘读错另报 `source_unreadable`，不把硬盘故障当成删片。
