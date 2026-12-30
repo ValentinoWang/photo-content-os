@@ -7,6 +7,36 @@ from scripts.constants import ALLOWED_SHOTS
 from scripts.intake import asset_library_index, trip_text, trip_text_jobs, trip_text_send
 
 
+def _first_visual_frame(card: dict[str, Any], row: dict[str, Any]) -> str | None:
+    """Return the first valid visual segment frame URL using the same formula as show (no media I/O)."""
+    raw_segments = row.get("segments")
+    if not isinstance(raw_segments, list):
+        return None
+    best_key: tuple[int, int] | None = None
+    best_seg: dict[str, Any] | None = None
+    for seg in raw_segments:
+        if not isinstance(seg, dict):
+            continue
+        start_ms = seg.get("startMs")
+        end_ms = seg.get("endMs")
+        if type(start_ms) is not int or type(end_ms) is not int or start_ms < 0 or end_ms <= start_ms:
+            continue
+        raw_text = seg.get("visual") if "visual" in seg and seg.get("visual") is not None else seg.get("text")
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            continue
+        key = (start_ms, end_ms)
+        if best_key is None or key < best_key:
+            best_key = key
+            best_seg = seg
+    if best_seg is None:
+        return None
+    seg_frame = best_seg.get("frame")
+    if isinstance(seg_frame, str) and seg_frame:
+        return seg_frame
+    card_frame = card.get("frame")
+    return card_frame if isinstance(card_frame, str) and card_frame else None
+
+
 def _clip_has_visual(row: dict[str, Any]) -> bool:
     raw_segments = row.get("segments")
     if not isinstance(raw_segments, list):
@@ -135,7 +165,12 @@ def list_trips(app: Any) -> dict[str, Any]:
         unseen_count = 0
         picked_rows = 0
         latest_date = ""
-        for card, row in group["entries"]:
+        trip_frame: str | None = None
+        sorted_entries = sorted(
+            group["entries"],
+            key=lambda pair: (str(pair[0].get("capturedAt") or ""), pair[0]["assetId"], pair[0]["version"]),
+        )
+        for card, row in sorted_entries:
             version = row.get("version")
             file_sha = row.get("sha256") or row.get("source_sha256")
             if type(version) is not int or version < 1 or not isinstance(file_sha, str) or not file_sha.strip():
@@ -144,8 +179,11 @@ def list_trips(app: Any) -> dict[str, Any]:
             clip_date = trip_text._extract_date(card.get("capturedAt") or "")
             if clip_date and clip_date > latest_date:
                 latest_date = clip_date
-            if not _clip_has_visual(row):
+            visual_frame = _first_visual_frame(card, row)
+            if visual_frame is None:
                 unseen_count += 1
+            elif trip_frame is None:
+                trip_frame = visual_frame
             if picks:
                 picked_rows += _count_picked_rows(row, file_sha.strip(), picks)
         sent_summary = _summarize_sent_record(state.get("sent"))
@@ -163,6 +201,7 @@ def list_trips(app: Any) -> dict[str, Any]:
             "tripId": trip_id,
             "label": label,
             "date": latest_date,
+            "frame": trip_frame,
             "clips": clips_count,
             "unseen": unseen_count,
             "pickedRows": picked_rows,
@@ -192,6 +231,7 @@ def list_trips(app: Any) -> dict[str, Any]:
             "tripId": trip_id,
             "label": label,
             "date": date_str,
+            "frame": None,
             "clips": 0,
             "unseen": 0,
             "pickedRows": 0,
@@ -223,6 +263,62 @@ def list_trips(app: Any) -> dict[str, Any]:
     }
 
 
+def _raise_delivery_failure(result: dict[str, Any]) -> None:
+    status = str(result.get("status") or "")
+    reason = str(result.get("reason") or "")
+    code = str(result.get("code") or reason or "send_failed")
+    msg = str(result.get("message") or "").strip()
+
+    if status == "busy":
+        busy_msg = "正在撤回，等这一次撤完。" if result.get("activeOp") == "withdraw" else "正在传，等这一次传完。"
+        raise trip_text.TripTextError(409, "desk_refused", busy_msg)
+    if status == "skipped":
+        if reason == "all_rows_skipped":
+            raise trip_text.TripTextError(422, "nothing_to_send", msg or "这一趟没有能传的内容。")
+        raise trip_text.TripTextError(409, "desk_refused", msg or "这一趟暂时没有传。")
+    if status == "retry":
+        if reason == "send_unsure":
+            raise trip_text.TripTextError(502, "send_unsure", msg or "不确定传完没有，再传一次不会重复。")
+        if reason == "trip_text_unreadable":
+            raise trip_text.TripTextError(503, "trip_text_unreadable", msg or "本地记录写不进去，先没有传。")
+        if reason == "local_write_failed":
+            raise trip_text.TripTextError(503, "trip_text_unreadable", msg or "传上去了，这台电脑没记住，下次打开会自动补上。")
+        if reason == "content_changed":
+            raise trip_text.TripTextError(409, "content_changed", msg or "内容刚变过，请再试一次。")
+        raise trip_text.TripTextError(503, "upstream_unavailable", msg or "策划台连不上，稍后再试。")
+    if reason in ("desk_unlinked", "unlinked", "denied"):
+        raise trip_text.TripTextError(409, "desk_unlinked", msg or "还没连策划台，先连上再传。")
+    if reason in ("desk_unsupported", "unsupported"):
+        raise trip_text.TripTextError(409, "desk_unsupported", msg or "当前策划台版本还收不了这一趟。")
+    if reason == "footage_too_large":
+        raise trip_text.TripTextError(409, "footage_too_large", msg or "这一趟文字本身超过上限，无法发送。")
+    if reason in ("never_fetched", "cache_corrupted", "account_changed", "identity_unknown", "defaults_unavailable"):
+        raise trip_text.TripTextError(503, "upstream_unavailable", msg or "策划台默认设置读不到，先没有传。")
+    if reason == "send_failed":
+        raise trip_text.TripTextError(502, "send_failed", msg or "没传完，请再试一次。")
+    raise trip_text.TripTextError(409, "desk_refused" if code != "send_failed" else "send_failed", msg or "策划台没收下这一趟，请检查后再试。")
+
+
+def deliver_trip_now(app: Any, trip_id: str) -> dict[str, Any]:
+    """Immediately deliver one trip using admin defaults (with thumbnails and keeps)."""
+    result = trip_text_send.deliver_trip(app, trip_id, origin="manual")
+    if result.get("status") == "busy":
+        _raise_delivery_failure(result)
+    trip_text_jobs.note_trip_delivery_result(app, trip_id, result)
+    if result.get("status") in ("sent", "unchanged"):
+        return {
+            "tripId": trip_id,
+            "status": result["status"],
+            "sent": bool(result.get("sent")),
+            "receipt": result.get("receipt"),
+            "thumbCount": int(result.get("thumbCount") or 0),
+            "failedThumbCount": int(result.get("failedThumbCount") or 0),
+            "omittedThumbCount": int(result.get("omittedThumbCount") or 0),
+        }
+    _raise_delivery_failure(result)
+    raise AssertionError("unreachable")
+
+
 def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     try:
         if op == "trip_text.list":
@@ -233,6 +329,11 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, An
             return 200, {"ok": True, "data": data}
         if op == "trip_text.backfill":
             return 200, {"ok": True, "data": trip_text_jobs.backfill(ctx.app)}
+        if op == "trip_text.keep":
+            data = trip_text.keep_row(ctx.app, value["tripId"], value["rowId"], value["digest"], value["on"])
+            return 200, {"ok": True, "data": data}
+        if op == "trip_text.deliver":
+            return 200, {"ok": True, "data": deliver_trip_now(ctx.app, value["tripId"])}
         return 404, {"ok": False, "error": {"code": "route_not_found", "message": "接口不存在。"}}
     except trip_text.TripTextError as exc:
         return exc.status, {"ok": False, "error": {"code": exc.code, "message": exc.message}}
@@ -310,8 +411,48 @@ def footage_bindings():
         "responses": {"200": ok("batchId", "active", "tripIds", "counts", "trips"), **err_responses},
     }, _handle
 
+    yield {
+        "op": "trip_text.keep",
+        "authorization": "browser",
+        "cost": False,
+        "stoppable": False,
+        "resumable": False,
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["tripId", "rowId", "digest", "on"],
+            "properties": {
+                **common,
+                "tripId": nonempty,
+                "rowId": nonempty,
+                "digest": nonempty,
+                "on": {"type": "boolean"},
+            },
+        },
+        "responses": {"200": ok("tripId", "rowId", "kept", "digest"), **list_err_responses},
+    }, _handle
+
+    yield {
+        "op": "trip_text.deliver",
+        "authorization": "browser",
+        "cost": False,
+        "stoppable": False,
+        "resumable": False,
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["tripId"],
+            "properties": {
+                **common,
+                "tripId": nonempty,
+            },
+        },
+        "responses": {"200": ok("tripId", "status", "sent"), **err_responses},
+    }, _handle
+
 
 __all__ = [
+    "deliver_trip_now",
     "footage_bindings",
     "list_trips",
 ]

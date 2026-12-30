@@ -1682,3 +1682,118 @@ def test_old_sent_without_new_thumb_meta_falls_back_cleanly(tmp_path: Path, monk
         assert extract_calls[0] == 0
     finally:
         dp.clear_footage_caches()
+
+
+def test_deliver_withdrawn_trip_succeeds_and_failure_preserves_truthful_state(tmp_path: Path, monkeypatch):
+    """Manual trip_text.deliver can re-send a withdrawn trip; failures keep truthful state without fake ready/sent."""
+    from scripts.intake import trip_text_board, trip_text_jobs
+    from studio.script_sheet import desk_port as desk_port_mod
+
+    thumb_ok = _make_jpeg_bytes((30, 120, 110))
+    monkeypatch.setattr(
+        trip_text_thumb,
+        "extract_segment_thumbnail",
+        lambda *a, **kw: trip_text_thumb.ThumbResult(data=thumb_ok, reason=None, picked_ms=1000),
+    )
+
+    archive = "archive/2026-12-26_撤回重传"
+    tid = trip_text._trip_id_for(archive)
+    env = _make_delivery_env(
+        tmp_path,
+        [
+            _make_asset(
+                f"{archive}/c1.mp4",
+                title="海边长椅",
+                sha=_sha("wd-resend-c1"),
+                segments=[{"startMs": 0, "endMs": 4000, "visual": "长椅对着海面", "shot": "远景", "bestMs": 2000, "by": "ai"}],
+            )
+        ],
+        defaultsData={**DEFAULT_POLICY, "withThumb": True},
+    )
+    try:
+        # 1. Send, then withdraw.
+        r0 = trip_text_board.deliver_trip_now(env["app"], tid)
+        assert r0["status"] == "sent" and r0["thumbCount"] == 1
+        trip_text_send.withdraw_trip(env["app"], tid)
+        trip_text_jobs.note_trip_withdrawn(env["app"], tid)
+        listed_wd = {t["tripId"]: t for t in trip_text_board.list_trips(env["app"])["trips"]}
+        assert listed_wd[tid]["step"] == "withdrawn"
+
+        # 2. Re-deliver fails (offline, then refused) -> raises TripTextError AND list stays withdrawn (never fake ready/sent).
+        _update_cli(env["cli_state"], sendMode="offline")
+        with pytest.raises(trip_text.TripTextError) as err_off:
+            trip_text_board.deliver_trip_now(env["app"], tid)
+        assert err_off.value.status == 503
+        listed_after_off = {t["tripId"]: t for t in trip_text_board.list_trips(env["app"])["trips"]}
+        assert listed_after_off[tid]["step"] == "withdrawn"
+        assert trip_text._read_trip_state(env["app"], tid)["sent"] is None
+
+        _update_cli(env["cli_state"], sendMode="refused_other_computer")
+        with pytest.raises(trip_text.TripTextError) as err_ref:
+            trip_text_board.deliver_trip_now(env["app"], tid)
+        assert err_ref.value.status == 409 and err_ref.value.code == "desk_refused"
+        listed_after_ref = {t["tripId"]: t for t in trip_text_board.list_trips(env["app"])["trips"]}
+        assert listed_after_ref[tid]["step"] == "withdrawn"
+
+        # 3. Busy op returns existing 409 desk_refused "正在传".
+        assert desk_port_mod.try_begin_footage_op(env["state_dir"], tid, "deliver") is None
+        try:
+            with pytest.raises(trip_text.TripTextError) as err_busy:
+                trip_text_board.deliver_trip_now(env["app"], tid)
+            assert err_busy.value.status == 409 and err_busy.value.code == "desk_refused"
+            assert "正在传" in err_busy.value.message
+        finally:
+            desk_port_mod.end_footage_op(env["state_dir"], tid)
+
+        # 4. Re-deliver succeeds when CLI recovers -> clears withdrawnByUser and preserves thumbnails.
+        _update_cli(env["cli_state"], sendMode="ok")
+        r_ok = trip_text_board.deliver_trip_now(env["app"], tid)
+        assert r_ok["status"] == "sent" and r_ok["thumbCount"] == 1
+        assert trip_text._read_trip_state(env["app"], tid).get("withdrawnByUser") is False
+        listed_ok = {t["tripId"]: t for t in trip_text_board.list_trips(env["app"])["trips"]}
+        assert listed_ok[tid]["step"] == "sent"
+    finally:
+        dp.clear_footage_caches()
+
+
+def test_fix_then_deliver_preserves_thumbnails(tmp_path: Path, monkeypatch):
+    """Editing a sent row via trip_text.fix and re-delivering via trip_text.deliver keeps thumbnails intact."""
+    from scripts.intake import trip_text_board
+
+    thumb_ok = _make_jpeg_bytes((80, 150, 90))
+    monkeypatch.setattr(
+        trip_text_thumb,
+        "extract_segment_thumbnail",
+        lambda *a, **kw: trip_text_thumb.ThumbResult(data=thumb_ok, reason=None, picked_ms=1500),
+    )
+
+    archive = "archive/2026-12-26_改字保图"
+    tid = trip_text._trip_id_for(archive)
+    env = _make_delivery_env(
+        tmp_path,
+        [
+            _make_asset(
+                f"{archive}/c1.mp4",
+                title="山谷公路",
+                sha=_sha("fix-thumb-c1"),
+                segments=[{"startMs": 0, "endMs": 5000, "visual": "公路绕过山脚", "shot": "远景", "bestMs": 2000, "by": "ai"}],
+            )
+        ],
+        defaultsData={**DEFAULT_POLICY, "withThumb": True},
+    )
+    try:
+        r1 = trip_text_board.deliver_trip_now(env["app"], tid)
+        assert r1["status"] == "sent" and r1["thumbCount"] == 1
+
+        view = trip_text.show_trip(env["app"], tid)
+        row0 = view["clips"][0]["rows"][0]
+        trip_text.fix_row(env["app"], tid, row0["rowId"], row0["digest"], "公路贴着山脚慢慢转弯", is_agent=False)
+
+        r2 = trip_text_board.deliver_trip_now(env["app"], tid)
+        assert r2["status"] == "sent" and r2["thumbCount"] == 1
+        last_payload = _send_calls(env["cli_state"])[-1]["payload"]
+        line0 = last_payload["clips"][0]["lines"][0]
+        assert line0["text"] == "公路贴着山脚慢慢转弯"
+        assert line0.get("thumbJpegBase64")
+    finally:
+        dp.clear_footage_caches()

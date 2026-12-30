@@ -825,6 +825,66 @@ def note_trip_withdrawn(app: Any, trip_id: str, *, now: datetime | None = None) 
         LOGGER.warning("trip_text_jobs note_trip_withdrawn failed trip=%s", trip_id)
 
 
+def note_trip_delivery_result(
+    app: Any,
+    trip_id: str,
+    result: Mapping[str, Any],
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Best-effort sync of jobs-state and idle cache after a direct manual deliver_trip call."""
+    try:
+        state_dir = trip_text._state_dir(app)
+        _, _, spath = _paths(state_dir)
+        now_str = _now_utc(app, now).isoformat()
+        withdrawn_now = False
+        try:
+            tstate, _ = trip_text._read_trip_state_with_meta(app, trip_id)
+            withdrawn_now = bool(tstate.get("withdrawnByUser") is True)
+        except trip_text.TripTextError:
+            pass
+        attempted_fps: set[str] | None = None
+        if not withdrawn_now:
+            try:
+                idx = trip_text._load_index(app)
+                grp = trip_text._group_trips(idx).get(trip_id)
+                if grp is not None:
+                    attempted_fps = _current_trip_fingerprints(grp)
+            except (trip_text.TripTextError, OSError):
+                attempted_fps = None
+        with _state_lock(state_dir):
+            try:
+                jobs_state = _load_jobs_state(state_dir)
+            except _JobsStateCorruptedError:
+                jobs_state = None
+            if jobs_state is not None:
+                if withdrawn_now:
+                    jobs_state.setdefault("trips", {})[trip_id] = {
+                        **(jobs_state.get("trips") or {}).get(trip_id, {}),
+                        "step": "withdrawn",
+                        "reason": "withdrawn_by_user",
+                        "message": _msg("withdrawn"),
+                        "nextRetryAt": None,
+                        "retryCount": 0,
+                        "updatedAt": now_str,
+                    }
+                else:
+                    _apply_delivery_outcome(
+                        jobs_state,
+                        tid=trip_id,
+                        origin=str(result.get("origin") or "manual"),
+                        result=result,
+                        content_sig="",
+                        now_str=now_str,
+                        attempted_fps=attempted_fps,
+                    )
+                trip_text_defaults._write_private_json(spath, jobs_state)
+        with _WATCHERS_LOCK:
+            _IDLE_CACHE.pop(state_dir, None)
+    except Exception:
+        LOGGER.warning("trip_text_jobs note_trip_delivery_result failed trip=%s", trip_id)
+
+
 def _resolve_trip_status(
     state_dir: Path, tid: str, scope: str, tstate: Mapping[str, Any], readiness: tuple[bool, str, str | None] | None,
     jrec: Mapping[str, Any] | None, b_item: Mapping[str, Any] | None, *, in_backfill: bool, paused: bool,
@@ -1061,6 +1121,7 @@ __all__ = [
     "backfill",
     "footage_boot",
     "jobs_status",
+    "note_trip_delivery_result",
     "note_trip_withdrawn",
     "run_once",
     "stop_watcher",

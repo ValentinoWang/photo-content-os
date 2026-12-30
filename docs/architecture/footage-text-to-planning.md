@@ -72,7 +72,10 @@ studio/script_tables/storyboard.py   /?clip=<指纹>&from=<起>&to=<止>
 | `mediapilot footage withdraw <趟号> --json` | 60 秒 | `alreadyWithdrawn` 真假都算撤掉 |
 
 - **发送与对账**（`scripts/intake/trip_text_send.py`）：按趟加锁，同一趟同一内容整包摘要未变直接跳过（幂等）。发前先在本机记 `sending`，成功落 `sent` 清 `sending`；超时或结果不明先用 `footage show`（8 秒）对账，查清为止不盲目重发，仍不明回 `send_unsure` 留待下次核对（60 秒冷却）。新增错误码须登记 `studio/script_sheet/constants.py` 的 `FOOTAGE_*_CODES`，漏了会按退出码猜成未连接。
-- **看已传内容**：素材列表（`trip_text.list`，由 `scripts/intake/trip_text_board.py` 汇总）只读本机任务与回执摘要（停在哪一步、为什么、传了几条几段几张图、何时传的），首屏不轮询策划台。点开一趟走 `trip_text.sent_detail`（`scripts/intake/trip_text_send.py`）调 `footage show` 取策划台真实收到的那一版，本机后来改的字不冒充已传；本机还有原片时按段补本地帧预览地址，离线、未登录、返回损坏、明确不存在或已撤回分开提示。
+- **看已传内容**：素材列表（`trip_text.list`，由 `scripts/intake/trip_text_board.py` 汇总）只读本机任务与回执摘要（停在哪一步、为什么、传了几条几段几张图、何时传的，以及该趟第一条有画面视频的帧地址 `frame`，没有则为 `null`，不读视频文件），首屏不轮询策划台。点开一趟走 `trip_text.sent_detail`（`scripts/intake/trip_text_send.py`）调 `footage show` 取策划台真实收到的那一版，本机后来改的字不冒充已传；本机还有原片时按段补本地帧预览地址，离线、未登录、返回损坏、明确不存在或已撤回分开提示。
+- **单行放行与立即发送**（`trip_text.keep`、`trip_text.deliver`，均在 `scripts/intake/trip_text_board.py`，仅允许浏览器调用）：
+  - `trip_text.keep`（`{tripId, rowId, digest, on}`）经 `trip_text.keep_row` 把带提醒的行写入或移出 `state["keeps"]`，行摘要变化回 `409 row_changed`；后续自动重传或补传都会按 `keeps` 放行，不会冲掉。
+  - `trip_text.deliver`（`{tripId}`）直接走 `trip_text_send.deliver_trip(..., origin="manual")` 按管理员默认（含小图、跳过词与 `keeps`）发送并幂等去重；允许重传已撤回的趟（发送前清 `withdrawnByUser`，若明确发送失败则恢复为已撤回、不落假状态），手勾趟（`manual`）保持只传勾选行，已在传或撤回中回 `409 desk_refused`。
 - **撤回**（`trip_text.withdraw`，入口在 `scripts/intake/trip_text_board.py`，先调 `trip_text_send.withdraw_trip` 再调 `trip_text_jobs.note_trip_withdrawn`）：文字和小图一起撤，本机原片不动；原片不在本机也能撤。撤回前落标记并取消待发或重试，成功或明确已撤后移除回执、记 `withdrawnByUser`，重启、自动传和补传都不再重发。
 
 ## 6. 回看原片与分镜带上策划台选的画面
@@ -97,7 +100,7 @@ studio/script_tables/storyboard.py   /?clip=<指纹>&from=<起>&to=<止>
 | 传前读默认与按账号缓存 | `scripts/intake/trip_text_defaults.py` | `tests/test_trip_text_defaults.py` |
 | 自动传、新旧边界、补传、补片重传 | `scripts/intake/trip_text_jobs.py`、`studio/server.py` | `tests/test_trip_text_jobs.py` |
 | 传、撤回底层、对账、看已传内容 | `scripts/intake/trip_text_send.py` | `tests/test_trip_text_send.py`、`tests/test_trip_text_delivery.py`、`tests/test_trip_text_history.py` |
-| 列表汇总与 `list`/`withdraw`/`backfill` 入口 | `scripts/intake/trip_text_board.py`、`studio/routes/footage.py` | `tests/test_trip_text.py`、`tests/test_trip_text_history.py`、`tests/test_trip_text_jobs.py`、`tests/test_trip_text_send.py` |
+| 列表汇总与 `list`/`withdraw`/`backfill`/`keep`/`deliver` 入口 | `scripts/intake/trip_text_board.py`、`studio/routes/footage.py` | `tests/test_trip_text.py`、`tests/test_trip_text_history.py`、`tests/test_trip_text_jobs.py`、`tests/test_trip_text_send.py`、`tests/test_trip_text_delivery.py` |
 | 调命令行、超时与错误归类 | `studio/script_sheet/desk_port.py`、`studio/script_sheet/constants.py` | `tests/test_planning_desk_port.py` |
 | 点回来找那一段、取任意帧 | `scripts/intake/trip_text_open.py`、`scripts/intake/inbox_frame.py` | `tests/test_trip_text_open.py`、`tests/test_inbox_frame.py` |
 | 分镜预选策划台 `ownFootage` | `studio/script_tables/storyboard.py` | `tests/test_storyboard_table.py` |

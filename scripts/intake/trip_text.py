@@ -706,6 +706,7 @@ def _build_clip_rows(
     row: dict[str, Any],
     *,
     picks: dict[str, dict[str, Any]],
+    keeps: dict[str, dict[str, Any]] | None = None,
     edits: dict[str, dict[str, Any]],
     terms: dict[str, tuple[str, ...]],
     sent_rows: dict[str, str] | None = None,
@@ -813,6 +814,7 @@ def _build_clip_rows(
                 original = edits[row_id]["original"]
         frame = seg.get("frame") if isinstance(seg.get("frame"), str) and seg.get("frame") else card["frame"]
         picked = row_id in picks and picks[row_id].get("digest") == digest
+        kept = bool(keeps and row_id in keeps and keeps[row_id].get("digest") == digest)
         if sent_rows and row_id in sent_rows:
             sent_status = "yes" if sent_rows[row_id] == digest else "changed"
         else:
@@ -831,6 +833,7 @@ def _build_clip_rows(
             "edited": edited,
             "original": original,
             "picked": picked,
+            "kept": kept,
             "sent": sent_status,
         }
         built_rows.append(out_row)
@@ -856,6 +859,7 @@ def _build_clip_rows(
             elif row_id in edits:
                 original = edits[row_id]["original"]
         picked = row_id in picks and picks[row_id].get("digest") == digest
+        kept = bool(keeps and row_id in keeps and keeps[row_id].get("digest") == digest)
         if sent_rows and row_id in sent_rows:
             sent_status = "yes" if sent_rows[row_id] == digest else "changed"
         else:
@@ -874,6 +878,7 @@ def _build_clip_rows(
             "edited": edited,
             "original": original,
             "picked": picked,
+            "kept": kept,
             "sent": sent_status,
         }
         built_rows.append(out_row)
@@ -901,6 +906,7 @@ def _assemble_trip(
     archive_dir = group["archiveDir"]
     trip_id = group["tripId"]
     picks = state["picks"]
+    keeps = state.get("keeps") or {}
     clip_overrides = state["clips"]
     edits = state["edits"]
     sent_rec = state.get("sent")
@@ -928,7 +934,7 @@ def _assemble_trip(
         version = row.get("version")
         file_sha = row.get("sha256") or row.get("source_sha256")
         built_rows, has_visual, has_people, unreadable, meta_map = _build_clip_rows(
-            card, row, picks=picks, edits=edits, terms=terms, sent_rows=sent_rows,
+            card, row, picks=picks, keeps=keeps, edits=edits, terms=terms, sent_rows=sent_rows,
         )
         unreadable_total += unreadable
         if type(version) is not int or version < 1 or not isinstance(file_sha, str) or not file_sha.strip():
@@ -1320,6 +1326,37 @@ def mark_rows(app: Any, trip_id: str, rows_req: list[dict[str, Any]], on: bool) 
         return {"pickedRows": picked_rows, "stale": stale}
 
 
+def keep_row(app: Any, trip_id: str, row_id: str, digest: str, on: bool) -> dict[str, Any]:
+    """Add or remove a flagged row in state['keeps'] so auto/manual delivery includes or skips it."""
+    _trip_state_path(app, trip_id)
+    if not isinstance(row_id, str) or not row_id or not isinstance(digest, str) or not digest or type(on) is not bool:
+        raise TripTextError(422, "invalid_parameters", "请检查要保留的行和状态。")
+    terms = _load_terms()
+    with _trip_lock(app, trip_id):
+        index = _load_index(app)
+        groups = _group_trips(index)
+        group = groups.get(trip_id)
+        if group is None:
+            raise TripTextError(404, "trip_missing", "没找到这一趟拍摄，请刷新后再试。")
+        state, state_existed = _read_trip_state_with_meta(app, trip_id)
+        _, row_index, _ = _assemble_trip(group, state, terms, int(index.get("revision") or 0))
+        meta = row_index.get(row_id)
+        if meta is None:
+            raise TripTextError(404, "row_missing", "没找到这一行文字，请刷新后再试。")
+        current_digest = meta["row"]["digest"]
+        if digest != current_digest:
+            raise TripTextError(409, "row_changed", "这一行文字刚刚变过了，请重新读取后再操作。")
+        if not state_existed and "selectionMode" not in state:
+            state["selectionMode"] = "auto"
+        keeps = state.setdefault("keeps", {})
+        if on:
+            keeps[row_id] = {"digest": current_digest, "at": now_iso()}
+        else:
+            keeps.pop(row_id, None)
+        _write_trip_state(app, trip_id, state)
+        return {"tripId": trip_id, "rowId": row_id, "kept": on, "digest": current_digest}
+
+
 def label_trip(
     app: Any,
     *,
@@ -1629,6 +1666,13 @@ def fix_row(
                 state["picks"][row_id] = {"digest": new_digest, "at": now_iso()}
         elif row_id in state["picks"]:
             state["picks"].pop(row_id, None)
+
+        keeps = state.get("keeps")
+        if isinstance(keeps, dict) and row_id in keeps:
+            if not is_agent and keeps[row_id].get("digest") == digest:
+                keeps[row_id] = {"digest": new_digest, "at": now_iso()}
+            elif is_agent:
+                keeps.pop(row_id, None)
 
         _write_trip_state(app, trip_id, state)
 

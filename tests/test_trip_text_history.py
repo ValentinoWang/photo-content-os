@@ -517,3 +517,34 @@ def test_withdraw_succeeds_without_local_source_and_stays_withdrawn_across_resta
     trip_text_jobs.run_once(restarted_app, force=True)
     assert len(_send_calls(env["cli_state"])) == sends_before
     assert trip_text_jobs.jobs_status(restarted_app)["trips"][tid]["step"] == "withdrawn"
+
+
+def test_list_trip_frame_visual_and_unseen_without_reading_media(tmp_path: Path):
+    """trip_text.list returns show-compatible frame URL for visual trips and None for unseen trips without media I/O."""
+    media_root = tmp_path / "media"
+    a_visual, f_visual = _make_asset(
+        media_root,
+        "archive/2026-12-26_有画面/v1.mp4",
+        title="山顶风车",
+        segments=[{"startMs": 0, "endMs": 4000, "visual": "风车在山顶慢慢转", "shot": "远景", "bestMs": 2000, "by": "ai"}],
+    )
+    a_unseen, f_unseen = _make_asset(
+        media_root,
+        "archive/2026-12-25_没画面/v2.mp4",
+        title="还没看图",
+        segments=[],
+        speech=[],
+    )
+    env = _make_env(tmp_path, [a_visual, a_unseen], defaults_override={"withThumb": False})
+    tid_vis = trip_text._trip_id_for("archive/2026-12-26_有画面")
+    tid_unseen = trip_text._trip_id_for("archive/2026-12-25_没画面")
+
+    # Remove actual video files on disk so list_trips proves zero media file reads.
+    f_visual.unlink()
+    f_unseen.unlink()
+
+    listed = {t["tripId"]: t for t in trip_text_board.list_trips(env["app"])["trips"]}
+    shown_vis = trip_text.show_trip(env["app"], tid_vis)
+    assert listed[tid_vis]["frame"] == shown_vis["clips"][0]["rows"][0]["frame"]
+    assert listed[tid_vis]["frame"] is not None
+    assert listed[tid_unseen]["frame"] is None

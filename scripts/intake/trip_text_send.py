@@ -752,6 +752,7 @@ def _persist_delivery_failure_best_effort(
     last_error: str | None,
     origin: str,
     identity: dict[str, str] | None,
+    restore_withdrawn: bool = False,
 ) -> tuple[int, str | None]:
     """Update delivery retry/terminal fields without clobbering a concurrent withdraw or newer op."""
     try:
@@ -774,15 +775,20 @@ def _persist_delivery_failure_best_effort(
                 fresh["sending"] = None
             fresh["origin"] = origin
             fresh["pendingDigest"] = pending_digest
-            prev_retries = int(fresh.get("retryCount") or 0)
-            new_retries = prev_retries + 1 if increment_retry else prev_retries
-            fresh["retryCount"] = new_retries if next_retry_at is not None else 0
-            fresh["nextRetryAt"] = next_retry_at
+            if restore_withdrawn and clear_sending:
+                fresh["withdrawnByUser"] = True
+                fresh["retryCount"] = 0
+                fresh["nextRetryAt"] = None
+            else:
+                prev_retries = int(fresh.get("retryCount") or 0)
+                new_retries = prev_retries + 1 if increment_retry else prev_retries
+                fresh["retryCount"] = new_retries if next_retry_at is not None else 0
+                fresh["nextRetryAt"] = next_retry_at
             fresh["lastError"] = last_error
             if identity is not None:
                 fresh["deliveryIdentity"] = dict(identity)
             trip_text._write_trip_state(app, trip_id, fresh)
-            return fresh["retryCount"], next_retry_at
+            return fresh["retryCount"], fresh.get("nextRetryAt")
     except (trip_text.TripTextError, OSError):
         _log.warning("trip_text_send failure state write failed trip=%s", trip_id)
         return 0, next_retry_at
@@ -1041,7 +1047,7 @@ def deliver_trip(
     state_dir = trip_text._state_dir(app)
     running = try_begin_footage_op(state_dir, trip_id, "deliver")
     if running is not None:
-        if running == "withdraw":
+        if running == "withdraw" and origin != "manual":
             return {
                 "status": "skipped",
                 "reason": "withdrawn_by_user",
@@ -1435,6 +1441,9 @@ def deliver_trip(
                     else:
                         if not fresh_existed and "selectionMode" not in fresh_state:
                             fresh_state["selectionMode"] = "auto"
+                        was_withdrawn = bool(fresh_state.get("withdrawnByUser") is True)
+                        if effective_origin == "manual" and was_withdrawn:
+                            fresh_state["withdrawnByUser"] = False
                         sending_marker: dict[str, Any] = {
                             "op": "send",
                             "at": now_iso(),
@@ -1483,6 +1492,7 @@ def deliver_trip(
                             "identity": identity_snapshot,
                             "effective_origin": effective_origin,
                             "prev_retries": int(fresh_state.get("retryCount") or 0),
+                            "was_withdrawn": was_withdrawn,
                         }
             if not need_reprepare:
                 break
@@ -1547,6 +1557,7 @@ def deliver_trip(
                     last_error=exc.code or reason,
                     origin=eff_origin,
                     identity=prepared["identity"],
+                    restore_withdrawn=bool(prepared.get("was_withdrawn")),
                 )
                 return {
                     "status": "retry",
@@ -1572,6 +1583,7 @@ def deliver_trip(
                 last_error=exc.code or blocked_reason,
                 origin=eff_origin,
                 identity=prepared["identity"],
+                restore_withdrawn=bool(prepared.get("was_withdrawn")),
             )
             return {
                 "status": "blocked",

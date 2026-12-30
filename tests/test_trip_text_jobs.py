@@ -902,6 +902,43 @@ def test_real_http_backfill_rejects_agent_and_extra_params_and_allows_browser(tm
         assert data["batchId"]
         assert data["tripIds"] == [tid_old]
         assert data["counts"] == {"sent": 0, "skipped": 0, "retry": 0, "waiting": 1}
+
+        # trip_text.keep and trip_text.deliver also reject agent (403) and allow browser (200).
+        view_old = trip_text.show_trip(env["app"], tid_old)
+        r0 = view_old["clips"][0]["rows"][0]
+        st_ka, body_ka = _raw_http(
+            port,
+            "POST",
+            "/api/desk/run/trip_text.keep",
+            body={"tripId": tid_old, "rowId": r0["rowId"], "digest": r0["digest"], "on": True},
+            headers=agent_headers,
+        )
+        assert st_ka == 403 and body_ka["error"]["code"] == "denied"
+        st_da, body_da = _raw_http(
+            port,
+            "POST",
+            "/api/desk/run/trip_text.deliver",
+            body={"tripId": tid_old},
+            headers=agent_headers,
+        )
+        assert st_da == 403 and body_da["error"]["code"] == "denied"
+
+        st_kw, body_kw = _raw_http(
+            port,
+            "POST",
+            "/api/desk/run/trip_text.keep",
+            body={"tripId": tid_old, "rowId": r0["rowId"], "digest": r0["digest"], "on": True},
+            headers=web_headers,
+        )
+        assert st_kw == 200 and body_kw["ok"] is True and body_kw["data"]["kept"] is True
+        st_dw, body_dw = _raw_http(
+            port,
+            "POST",
+            "/api/desk/run/trip_text.deliver",
+            body={"tripId": tid_old},
+            headers=web_headers,
+        )
+        assert st_dw == 200 and body_dw["ok"] is True and body_dw["data"]["status"] == "sent"
     finally:
         server.shutdown()
         server.server_close()
@@ -1145,5 +1182,86 @@ def test_manual_picked_trip_never_auto_resends_on_unpicked_edits_or_added_video(
         assert len(_send_calls(env["cli_state"])) == sends_after_manual
         assert _read_cli(env["cli_state"])["trips"][tid] == desk_snapshot
         assert trip_text_jobs.jobs_status(env["app"])["trips"][tid]["step"] == "sent"
+    finally:
+        _cleanup_env(env)
+
+
+def test_keep_survives_new_video_auto_resend_with_thumbnails(tmp_path: Path, monkeypatch):
+    """After trip_text.keep + trip_text.deliver, adding a new video and auto-resending preserves the kept row and thumbnails."""
+    from scripts.intake import trip_text_thumb
+    from tests.test_trip_text_delivery import _make_jpeg_bytes
+
+    thumb_bytes = _make_jpeg_bytes((40, 130, 120))
+    monkeypatch.setattr(
+        trip_text_thumb,
+        "extract_segment_thumbnail",
+        lambda *a, **kw: trip_text_thumb.ThumbResult(data=thumb_bytes, reason=None, picked_ms=1000),
+    )
+
+    env = _make_env(
+        tmp_path,
+        [_ready_video("archive/2026-12-01_keep_anc", "a.mp4", "keep-anc")],
+        defaults_override={"withThumb": True},
+    )
+    try:
+        trip_text_jobs.run_once(env["app"])
+
+        archive = "archive/2026-12-26_照样传保图"
+        tid = trip_text._trip_id_for(archive)
+        clip1 = _make_video(
+            f"{archive}/c1.mp4",
+            title="片段_keep-c1",
+            sha=_sha("keep-c1"),
+            segments=[
+                {"startMs": 0, "endMs": 4000, "visual": "山脊晴朗风景", "shot": "远景", "bestMs": 2000, "by": "ai"},
+                {"startMs": 4000, "endMs": 8000, "visual": "小朋友在山坡上挥手", "shot": "中景", "bestMs": 6000, "by": "ai"},
+            ],
+            speech=[],
+            speech_state="no_voice",
+        )
+        _add_assets(env["index_path"], [clip1])
+
+        # Initial auto-send skips the flagged row ("小朋友") and attaches thumbnail for the normal visual row.
+        r1 = trip_text_jobs.run_once(env["app"])
+        assert r1["action"] == "delivered" and r1["delivery"]["status"] == "sent"
+        first_payload = _send_calls(env["cli_state"])[-1]["payload"]
+        first_lines = [ln for c in first_payload["clips"] for ln in c["lines"]]
+        assert len(first_lines) == 1
+        assert first_lines[0].get("thumbJpegBase64")
+
+        # Stale digest on trip_text.keep -> 409 row_changed.
+        view = trip_text.show_trip(env["app"], tid)
+        flagged = next(r for r in view["clips"][0]["rows"] if r["flags"])
+        with pytest.raises(trip_text.TripTextError) as stale_exc:
+            trip_text.keep_row(env["app"], tid, flagged["rowId"], "0" * 32, True)
+        assert stale_exc.value.status == 409 and stale_exc.value.code == "row_changed"
+
+        # Keep the flagged row and deliver via trip_text_board.deliver_trip_now.
+        kept_res = trip_text.keep_row(env["app"], tid, flagged["rowId"], flagged["digest"], True)
+        assert kept_res["kept"] is True
+        deliv = trip_text_board.deliver_trip_now(env["app"], tid)
+        assert deliv["status"] == "sent" and deliv["thumbCount"] == 2
+        second_payload = _send_calls(env["cli_state"])[-1]["payload"]
+        second_lines = {ln["lineId"]: ln for c in second_payload["clips"] for ln in c["lines"]}
+        assert flagged["rowId"] in second_lines
+        assert second_lines[flagged["rowId"]].get("thumbJpegBase64")
+
+        # Append a new video to the same trip and let auto-send re-deliver the trip.
+        clip2 = _make_video(
+            f"{archive}/c2.mp4",
+            title="片段_keep-c2",
+            sha=_sha("keep-c2"),
+            segments=[{"startMs": 0, "endMs": 4000, "visual": "山路拐弯处云海", "shot": "远景", "bestMs": 2000, "by": "ai"}],
+            speech=[],
+            speech_state="no_voice",
+        )
+        _add_assets(env["index_path"], [clip2])
+        r2 = trip_text_jobs.run_once(env["app"])
+        assert r2["action"] == "delivered" and r2["delivery"]["status"] == "sent"
+        third_payload = _send_calls(env["cli_state"])[-1]["payload"]
+        third_lines = {ln["lineId"]: ln for c in third_payload["clips"] for ln in c["lines"]}
+        assert flagged["rowId"] in third_lines
+        assert third_lines[flagged["rowId"]].get("thumbJpegBase64")
+        assert sum(1 for ln in third_lines.values() if ln.get("thumbJpegBase64")) == 3
     finally:
         _cleanup_env(env)
