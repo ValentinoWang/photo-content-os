@@ -1,0 +1,1655 @@
+"""P05 tests: DeskPort photo adapter, transfer receipts, restart recovery, and M contract mirror verification."""
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import io
+import json
+import logging
+import os
+import re
+import stat
+import struct
+import subprocess
+import sys
+import textwrap
+import traceback
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PIL import Image, ImageDraw
+from PIL.TiffImagePlugin import IFDRational
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from intake import footage_tiers, phone_pack, phone_port, phone_transfer, photos_triage
+from studio.script_sheet.desk_port import (
+    DeskAway,
+    DeskChanged,
+    DeskDenied,
+    DeskNotFound,
+    DeskPortError,
+    DeskRefused,
+    DeskUnreadable,
+    DeskUnsupported,
+)
+
+MIRROR_JSON_PATH = REPO_ROOT / "tests" / "fixtures" / "desk-phone.json"
+MIRROR_SHA_PATH = REPO_ROOT / "tests" / "fixtures" / "desk-phone.source.sha256"
+CONTRACT_SOURCE_ENV = "DESK_PHONE_CONTRACT_SOURCE"
+
+
+def _parse_sha_manifest(sha_text: str) -> tuple[str, str]:
+    lines = [line.strip() for line in sha_text.splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise AssertionError("desk-phone.source.sha256 must contain exactly one entry")
+    parts = re.split(r"\s+", lines[0], maxsplit=1)
+    if len(parts) != 2:
+        raise AssertionError("desk-phone.source.sha256 format invalid")
+    expected_sha, recorded_source = parts[0].lower(), parts[1].strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        raise AssertionError("desk-phone.source.sha256 digest invalid")
+    if not recorded_source or recorded_source.startswith("/"):
+        raise AssertionError("desk-phone.source.sha256 source path invalid")
+    return expected_sha, recorded_source
+
+
+def _verify_mirror_sha(mirror_bytes: bytes, sha_text: str) -> dict[str, Any]:
+    """Always verify local mirror bytes against recorded sha256 without echoing content."""
+    expected_sha, recorded_source = _parse_sha_manifest(sha_text)
+    mirror_sha = hashlib.sha256(mirror_bytes).hexdigest()
+    if mirror_sha != expected_sha:
+        raise AssertionError(
+            f"Local mirror sha256 drift: expected={expected_sha} actual={mirror_sha} len={len(mirror_bytes)}"
+        )
+    try:
+        parsed = json.loads(mirror_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AssertionError(f"Contract JSON decode failed: {type(exc).__name__}") from None
+    if not isinstance(parsed, dict) or parsed.get("source") != recorded_source:
+        raise AssertionError("Contract source field does not match recorded source path")
+    return parsed
+
+
+def _verify_contract_source_bytes(
+    source_bytes: bytes,
+    mirror_bytes: bytes,
+    sha_text: str,
+) -> dict[str, Any]:
+    """Compare M original source bytes, local mirror bytes, and fixed sha256 without echoing content."""
+    if not source_bytes:
+        raise AssertionError("M contract original source file is empty")
+    expected_sha, _ = _parse_sha_manifest(sha_text)
+    source_sha = hashlib.sha256(source_bytes).hexdigest()
+    if source_sha != expected_sha:
+        raise AssertionError(
+            f"M original source sha256 drift: expected={expected_sha} actual={source_sha} len={len(source_bytes)}"
+        )
+    parsed = _verify_mirror_sha(mirror_bytes, sha_text)
+    if source_bytes != mirror_bytes:
+        raise AssertionError(
+            f"Local mirror bytes differ from source original: source_len={len(source_bytes)} mirror_len={len(mirror_bytes)}"
+        )
+    return parsed
+
+
+def _load_source_bytes_from_env(env_value: str) -> bytes:
+    source_path = Path(env_value).expanduser()
+    if not source_path.is_file():
+        raise AssertionError(f"{CONTRACT_SOURCE_ENV} points to missing or unreadable file")
+    try:
+        return source_path.read_bytes()
+    except OSError as exc:
+        raise AssertionError(f"{CONTRACT_SOURCE_ENV} read failed: {type(exc).__name__}") from None
+
+
+def _load_verified_contract() -> dict[str, Any]:
+    assert MIRROR_JSON_PATH.is_file(), "tests/fixtures/desk-phone.json missing"
+    assert MIRROR_SHA_PATH.is_file(), "tests/fixtures/desk-phone.source.sha256 missing"
+    return _verify_mirror_sha(
+        MIRROR_JSON_PATH.read_bytes(),
+        MIRROR_SHA_PATH.read_text(encoding="utf-8"),
+    )
+
+
+FAKE_PHOTOS_CLI_SOURCE = textwrap.dedent(
+    '''\
+    #!/usr/bin/env python3
+    """Fake mediapilot CLI for P05: implements whoami and the 4 frozen photos commands."""
+    from __future__ import annotations
+
+    import base64
+    import fcntl
+    import hashlib
+    import json
+    import os
+    import re
+    import sys
+    import time
+    from contextlib import contextmanager
+    from pathlib import Path
+    from typing import Any
+
+    HEX32 = re.compile(r"^[0-9a-f]{32}$")
+    EXIT_CODES = {
+        "invalid_arguments": 2,
+        "unauthenticated": 3,
+        "expired": 3,
+        "revoked": 3,
+        "scope_denied": 3,
+        "forbidden": 3,
+        "operation_not_allowed": 3,
+        "unsupported_operation": 3,
+        "handler_missing": 3,
+        "not_found": 5,
+        "desk_photo_stale": 5,
+        "desk_photo_confirmed": 5,
+        "desk_photo_running": 5,
+        "idempotency_conflict": 5,
+        "desk_photo_digest_mismatch": 5,
+        "desk_photo_storage_full": 5,
+        "desk_photo_image_gone": 5,
+        "result_unknown": 5,
+        "retry_later": 5,
+    }
+
+
+    def _canonical_json_bytes(value: Any) -> bytes:
+        return json.dumps(
+            value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+
+
+    def _batch_digest(payload: dict[str, Any]) -> str:
+        items = sorted(payload["items"], key=lambda row: row["ordinal"])
+        digest_items = []
+        for row in items:
+            tb = row["thumbJpeg"]
+            lb = row["largeJpeg"]
+            digest_items.append({
+                "itemId": row["itemId"],
+                "ordinal": row["ordinal"],
+                "kind": row["kind"],
+                "tier": row["tier"],
+                "group": row["group"],
+                "groupKey": row["groupKey"],
+                "keepItemId": row["keepItemId"],
+                "reasonText": row["reasonText"],
+                "judge": row["judge"],
+                "thumbSha256": None if tb is None else hashlib.sha256(base64.b64decode(tb, validate=True)).hexdigest(),
+                "largeSha256": None if lb is None else hashlib.sha256(base64.b64decode(lb, validate=True)).hexdigest(),
+            })
+        return hashlib.sha256(
+            _canonical_json_bytes({
+                "title": payload["title"],
+                "shotFrom": payload["shotFrom"],
+                "shotTo": payload["shotTo"],
+                "itemCount": len(items),
+                "items": digest_items,
+            })
+        ).hexdigest()
+
+
+    @contextmanager
+    def _lock(state_path: Path):
+        lock_path = state_path.with_suffix(".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+", encoding="utf-8") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+    def _read_state(path: Path) -> dict[str, Any]:
+        return json.loads(path.read_text(encoding="utf-8"))
+
+
+    def _write_state(path: Path, data: dict[str, Any]) -> None:
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+
+
+    def _emit(obj: dict[str, Any], rc: int = 0) -> int:
+        sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+        sys.stdout.flush()
+        return rc
+
+
+    def _emit_ok(data: dict[str, Any]) -> int:
+        return _emit({"ok": True, "data": data, "next": [], "waiting": None, "cost": None}, 0)
+
+
+    def _emit_err(
+        code: str,
+        say: str,
+        *,
+        retry: str | None = None,
+        data: dict[str, Any] | None = None,
+        extra_err: dict[str, Any] | None = None,
+    ) -> int:
+        err: dict[str, Any] = {"code": code, "say": say, "message": say, "retry": retry}
+        if extra_err:
+            err.update(extra_err)
+        env: dict[str, Any] = {"ok": False, "error": err, "next": [], "waiting": None, "cost": None}
+        if data is not None:
+            env["data"] = data
+        return _emit(env, EXIT_CODES.get(code, 5))
+
+
+    def _consume_fault(state: dict[str, Any], key: str) -> dict[str, Any] | None:
+        faults = state.setdefault("faults", {})
+        queue = faults.get(key)
+        if isinstance(queue, list) and queue:
+            return queue.pop(0)
+        return None
+
+
+    def _apply_fault(fault: dict[str, Any], state_path: Path, state: dict[str, Any]) -> int | None:
+        kind = fault.get("kind")
+        if kind == "sleep":
+            pid_file = fault.get("pidFile")
+            if pid_file:
+                Path(pid_file).write_text(str(os.getpid()), encoding="utf-8")
+            time.sleep(float(fault.get("seconds", 5.0)))
+            return None
+        if kind == "raw_stdout":
+            sys.stdout.write(str(fault.get("text", "")))
+            sys.stdout.flush()
+            return int(fault.get("rc", 0))
+        if kind == "stderr_unsupported":
+            sys.stderr.write("error: invalid choice: 'photos'\\n")
+            sys.stderr.flush()
+            return 2
+        if kind == "error":
+            return _emit_err(
+                str(fault["code"]),
+                str(fault.get("say", "模拟失败")),
+                retry=fault.get("retry"),
+                data=fault.get("data"),
+                extra_err=fault.get("extraErr"),
+            )
+        if kind == "ok_override":
+            return _emit_ok(fault["data"])
+        return None
+
+
+    def main(argv: list[str]) -> int:
+        if len(argv) < 2:
+            return _emit_err("invalid_arguments", "缺少状态文件")
+        state_path = Path(argv[0])
+        raw_args = argv[1:]
+
+        with _lock(state_path):
+            state = _read_state(state_path)
+            calls = state.setdefault("calls", [])
+            calls.append({"argv": list(raw_args)})
+            _write_state(state_path, state)
+
+        # Hard-forbid footage commands in P05!
+        if raw_args and raw_args[0] == "footage":
+            return _emit_err("operation_not_allowed", "禁止使用素材文字命令冒充照片通道")
+
+        args = [a for a in raw_args if a != "--json"]
+        if not args:
+            return _emit_err("invalid_arguments", "缺少命令")
+
+        if args[0] == "whoami":
+            with _lock(state_path):
+                state = _read_state(state_path)
+                fault = _consume_fault(state, "whoami")
+                _write_state(state_path, state)
+                account = state.get("activeAccount")
+            if fault is not None:
+                rc = _apply_fault(fault, state_path, state)
+                if rc is not None:
+                    return rc
+            if not isinstance(account, dict):
+                return _emit_err("unauthenticated", "请先连接简序衍化")
+            return _emit_ok(account)
+
+        if len(args) < 2 or args[0] != "photos":
+            return _emit_err("unsupported_operation", "未知命令")
+
+        sub = args[1]
+        if sub == "send":
+            rest = args[2:]
+            if rest not in ([], ["--input", "-"]):
+                return _emit_err("invalid_arguments", "照片批次只能从标准输入传入")
+            raw_stdin = sys.stdin.read()
+            if not raw_stdin.strip():
+                return _emit_err("invalid_arguments", "标准输入为空")
+            payload = json.loads(raw_stdin)
+            with _lock(state_path):
+                state = _read_state(state_path)
+                fault = _consume_fault(state, "send")
+                account = state.get("activeAccount")
+                _write_state(state_path, state)
+            if not isinstance(account, dict):
+                return _emit_err("unauthenticated", "请先连接简序衍化")
+            acct_key = f"{account['tenant_id']}:{account['user_id']}"
+            if fault is not None and not fault.get("afterCommit"):
+                rc = _apply_fault(fault, state_path, state)
+                if rc is not None:
+                    return rc
+
+            batch_id = payload["batchId"]
+            digest = _batch_digest(payload)
+            with _lock(state_path):
+                state = _read_state(state_path)
+                withdrawn = state.setdefault("withdrawn", {})
+                if batch_id in withdrawn:
+                    return _emit_err("not_found", "找不到这条内容")
+                batches = state.setdefault("batches", {})
+                existing = batches.get(batch_id)
+                if existing is not None:
+                    if existing["accountKey"] != acct_key:
+                        return _emit_err("not_found", "找不到这条内容")
+                    if existing["digest"] == digest:
+                        receipt = {
+                            "batchId": batch_id,
+                            "revision": existing["revision"],
+                            "state": existing["state"],
+                        }
+                    else:
+                        if existing["state"] in ("confirmed", "running", "done", "partial", "failed"):
+                            return _emit_err("desk_photo_confirmed", "这一趟已确认，不能再改档或换批")
+                        existing["revision"] = int(existing["revision"]) + 1
+                        existing["digest"] = digest
+                        existing["payload"] = payload
+                        receipt = {
+                            "batchId": batch_id,
+                            "revision": existing["revision"],
+                            "state": existing["state"],
+                        }
+                else:
+                    batches[batch_id] = {
+                        "accountKey": acct_key,
+                        "digest": digest,
+                        "revision": 1,
+                        "state": "ready",
+                        "payload": payload,
+                    }
+                    receipt = {"batchId": batch_id, "revision": 1, "state": "ready"}
+                _write_state(state_path, state)
+
+            if fault is not None and fault.get("afterCommit"):
+                rc = _apply_fault(fault, state_path, state)
+                if rc is not None:
+                    return rc
+            return _emit_ok(receipt)
+
+        if sub == "decisions":
+            if len(args) != 2:
+                return _emit_err("invalid_arguments", "取决定不接受额外参数")
+            with _lock(state_path):
+                state = _read_state(state_path)
+                fault = _consume_fault(state, "decisions")
+                account = state.get("activeAccount")
+                _write_state(state_path, state)
+            if not isinstance(account, dict):
+                return _emit_err("unauthenticated", "请先连接简序衍化")
+            if fault is not None:
+                rc = _apply_fault(fault, state_path, state)
+                if rc is not None:
+                    return rc
+            acct_key = f"{account['tenant_id']}:{account['user_id']}"
+            decisions_by_acct = state.get("decisionsByAccount", {})
+            batches_out = list(decisions_by_acct.get(acct_key, []))
+            return _emit_ok({"batches": batches_out})
+
+        if sub == "rules":
+            if len(args) != 2:
+                return _emit_err("invalid_arguments", "取判法不接受额外参数")
+            with _lock(state_path):
+                state = _read_state(state_path)
+                fault = _consume_fault(state, "rules")
+                account = state.get("activeAccount")
+                _write_state(state_path, state)
+            if not isinstance(account, dict):
+                return _emit_err("unauthenticated", "请先连接简序衍化")
+            if fault is not None:
+                rc = _apply_fault(fault, state_path, state)
+                if rc is not None:
+                    return rc
+            acct_key = f"{account['tenant_id']}:{account['user_id']}"
+            rules_by_acct = state.get("rulesByAccount", {})
+            rules_out = list(rules_by_acct.get(acct_key, []))
+            return _emit_ok({"rules": rules_out})
+
+        if sub == "result":
+            rest = args[2:]
+            if rest not in ([], ["--input", "-"]):
+                return _emit_err("invalid_arguments", "执行结果只能从标准输入传入")
+            raw_stdin = sys.stdin.read()
+            payload = json.loads(raw_stdin)
+            with _lock(state_path):
+                state = _read_state(state_path)
+                fault = _consume_fault(state, "result")
+                account = state.get("activeAccount")
+                _write_state(state_path, state)
+            if not isinstance(account, dict):
+                return _emit_err("unauthenticated", "请先连接简序衍化")
+            acct_key = f"{account['tenant_id']}:{account['user_id']}"
+            if fault is not None and not fault.get("afterCommit"):
+                rc = _apply_fault(fault, state_path, state)
+                if rc is not None:
+                    return rc
+
+            batch_id = payload["batchId"]
+            decision_id = payload["decisionId"]
+            with _lock(state_path):
+                state = _read_state(state_path)
+                if batch_id in state.get("withdrawn", {}):
+                    return _emit_err("not_found", "找不到这条内容")
+                batch = state.get("batches", {}).get(batch_id)
+                if batch is None or batch["accountKey"] != acct_key:
+                    return _emit_err("not_found", "找不到这条内容")
+                results = state.setdefault("results", {})
+                prev = results.get(decision_id)
+                # 补充裁定：同一决定报过 done 之后，迟到的进度不改结果。
+                if prev is None or prev.get("status") != "done":
+                    results[decision_id] = payload
+                    batch["state"] = payload["status"]
+                _write_state(state_path, state)
+
+            if fault is not None and fault.get("afterCommit"):
+                rc = _apply_fault(fault, state_path, state)
+                if rc is not None:
+                    return rc
+            return _emit_ok({"ok": True})
+
+        if sub == "withdraw":
+            rest = args[2:]
+            if len(rest) != 1 or not HEX32.fullmatch(rest[0]):
+                return _emit_err("invalid_arguments", "撤回需要 32 位十六进制批次编号")
+            batch_id = rest[0]
+            with _lock(state_path):
+                state = _read_state(state_path)
+                fault = _consume_fault(state, "withdraw")
+                account = state.get("activeAccount")
+                _write_state(state_path, state)
+            if not isinstance(account, dict):
+                return _emit_err("unauthenticated", "请先连接简序衍化")
+            acct_key = f"{account['tenant_id']}:{account['user_id']}"
+            if fault is not None and not fault.get("afterCommit"):
+                rc = _apply_fault(fault, state_path, state)
+                if rc is not None:
+                    return rc
+
+            with _lock(state_path):
+                state = _read_state(state_path)
+                batches = state.setdefault("batches", {})
+                withdrawn = state.setdefault("withdrawn", {})
+                if batch_id in withdrawn:
+                    if withdrawn[batch_id] != acct_key:
+                        return _emit_err("not_found", "找不到这条内容")
+                    if state.get("repeatWithdraw404"):
+                        return _emit_err("not_found", "找不到这条内容")
+                    return _emit_ok({"ok": True})
+                batch = batches.get(batch_id)
+                if batch is None or batch["accountKey"] != acct_key:
+                    return _emit_err("not_found", "找不到这条内容")
+                if batch.get("state") == "running":
+                    return _emit_err("desk_photo_running", "正在执行，不能撤回")
+                batches.pop(batch_id, None)
+                withdrawn[batch_id] = acct_key
+                _write_state(state_path, state)
+
+            if fault is not None and fault.get("afterCommit"):
+                rc = _apply_fault(fault, state_path, state)
+                if rc is not None:
+                    return rc
+            return _emit_ok({"ok": True})
+
+        return _emit_err("unsupported_operation", "未知命令")
+
+
+    if __name__ == "__main__":
+        raise SystemExit(main(sys.argv[1:]))
+    '''
+)
+
+
+ACCOUNT_A = {
+    "grant_id": "grant-aaa-0001",
+    "device_name": "Synthetic-Mac-A",
+    "scopes": ["draft", "read", "submit"],
+    "expires_at": "2027-01-30T00:00:00Z",
+    "user_id": "user-alpha-01",
+    "tenant_id": "tenant-alpha-01",
+    "username": "alpha",
+    "workspace_mode": "personal",
+    "member_role": "owner",
+}
+
+ACCOUNT_B = {
+    "grant_id": "grant-bbb-0002",
+    "device_name": "Synthetic-Mac-B",
+    "scopes": ["draft", "read", "submit"],
+    "expires_at": "2027-01-30T00:00:00Z",
+    "user_id": "user-beta-02",
+    "tenant_id": "tenant-beta-02",
+    "username": "beta",
+    "workspace_mode": "personal",
+    "member_role": "owner",
+}
+
+SECRET_ALBUM_NAME = "私密家庭相册Sentinel99"
+SECRET_ASSET_ID = "AABBCCDD-1122-3344-5566-778899001122/L0/001"
+SECRET_ASSET_ID_2 = "FFEEDDCC-9988-7766-5544-33221100AABB/L0/001"
+
+
+def _make_fake_cli(tmp_path: Path, *, active_account: dict[str, Any] | None = None) -> tuple[list[str], Path]:
+    script = tmp_path / "fake_mediapilot.py"
+    script.write_text(FAKE_PHOTOS_CLI_SOURCE, encoding="utf-8")
+    script.chmod(0o755)
+    state_path = tmp_path / "fake_server_state.json"
+    state = {
+        "activeAccount": copy.deepcopy(ACCOUNT_A if active_account is None else active_account),
+        "batches": {},
+        "withdrawn": {},
+        "results": {},
+        "decisionsByAccount": {},
+        "rulesByAccount": {},
+        "faults": {},
+        "calls": [],
+    }
+    state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    return [sys.executable, str(script), str(state_path)], state_path
+
+
+def _read_fake_state(state_path: Path) -> dict[str, Any]:
+    return json.loads(state_path.read_text(encoding="utf-8"))
+
+
+def _update_fake_state(state_path: Path, fn) -> dict[str, Any]:
+    data = _read_fake_state(state_path)
+    fn(data)
+    state_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return data
+
+
+def _make_synthetic_preview(seed: int = 0) -> bytes:
+    img = Image.new("RGB", (640, 480), color=(40 + seed * 30, 80, 140))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([30, 30, 300, 240], fill=(220, 190, 50))
+    exif = Image.Exif()
+    exif[271] = "Apple"
+    exif[272] = "iPhone SecretModel"
+    exif[34853] = {
+        1: "N",
+        2: (IFDRational(39, 1), IFDRational(54, 1), IFDRational(12, 1)),
+        3: "E",
+        4: (IFDRational(116, 1), IFDRational(23, 1), IFDRational(45, 1)),
+    }
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85, exif=exif.tobytes())
+    raw = buf.getvalue()
+    comment = b"SecretPhotoContentSentinelXYZ"
+    return raw[:2] + b"\xFF\xFE" + struct.pack(">H", len(comment) + 2) + comment + raw[2:]
+
+
+def _write_synthetic_triage_batch(media_root: Path, triage_batch_id: str = "triage-20261229-01") -> str:
+    batch_dir = media_root / ".desk-state" / "photos-triage" / triage_batch_id
+    batch_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (batch_dir / "preview_0001.jpg").write_bytes(_make_synthetic_preview(1))
+    (batch_dir / "preview_0002.jpg").write_bytes(_make_synthetic_preview(2))
+    items = [
+        {
+            "localIdentifier": SECRET_ASSET_ID,
+            "creationDate": "2026-12-28T09:00:00+08:00",
+            "modificationDate": "2026-12-28T09:05:00+08:00",
+            "mediaType": "image",
+            "isLivePhoto": False,
+            "isScreenshot": False,
+            "albumsReadable": True,
+            "albums": ["公开相册测试"],
+            "modelAllowed": True,
+            "hasLocation": True,
+            "latitude": 39.9042,
+            "longitude": 116.4074,
+            "pixelWidth": 4032,
+            "pixelHeight": 3024,
+            "previewWidth": 640,
+            "previewHeight": 480,
+            "judgedImageWidth": 640,
+            "judgedImageHeight": 480,
+            "judgedImageLongEdge": 640,
+            "durationSec": None,
+            "burstIdentifier": None,
+            "previewOk": True,
+            "previewCode": "ok",
+            "previewMessage": "",
+            "previewFilename": "preview_0001.jpg",
+            "tripId": "trip-20261228-01",
+            "suggestedTier": footage_tiers.TIER_MAYBE,
+            "reasonCode": "",
+            "reasonLabel": "",
+            "detail": "",
+            "keepAssetId": None,
+            "duplicateAdvisory": False,
+        },
+        {
+            "localIdentifier": SECRET_ASSET_ID_2,
+            "creationDate": "2026-12-28T10:00:00+08:00",
+            "modificationDate": "2026-12-28T10:05:00+08:00",
+            "mediaType": "image",
+            "isLivePhoto": False,
+            "isScreenshot": False,
+            "albumsReadable": True,
+            "albums": ["公开相册测试"],
+            "modelAllowed": True,
+            "hasLocation": False,
+            "latitude": None,
+            "longitude": None,
+            "pixelWidth": 4032,
+            "pixelHeight": 3024,
+            "previewWidth": 640,
+            "previewHeight": 480,
+            "judgedImageWidth": 640,
+            "judgedImageHeight": 480,
+            "judgedImageLongEdge": 640,
+            "durationSec": None,
+            "burstIdentifier": None,
+            "previewOk": True,
+            "previewCode": "ok",
+            "previewMessage": "",
+            "previewFilename": "preview_0002.jpg",
+            "tripId": "trip-20261228-01",
+            "suggestedTier": footage_tiers.TIER_CUT,
+            "reasonCode": "blur",
+            "reasonLabel": "模糊",
+            "detail": "模糊",
+            "keepAssetId": None,
+            "duplicateAdvisory": False,
+        },
+        {
+            "localIdentifier": "EXCLUDED-9999-0000-0000-000000000000/L0/001",
+            "creationDate": "2026-12-28T11:00:00+08:00",
+            "modificationDate": "2026-12-28T11:05:00+08:00",
+            "mediaType": "image",
+            "isLivePhoto": False,
+            "isScreenshot": False,
+            "albumsReadable": True,
+            "albums": [SECRET_ALBUM_NAME],
+            "inExcludedAlbum": True,
+            "modelAllowed": False,
+            "hasLocation": False,
+            "latitude": None,
+            "longitude": None,
+            "pixelWidth": 4032,
+            "pixelHeight": 3024,
+            "previewWidth": 640,
+            "previewHeight": 480,
+            "judgedImageWidth": 640,
+            "judgedImageHeight": 480,
+            "judgedImageLongEdge": 640,
+            "durationSec": None,
+            "burstIdentifier": None,
+            "previewOk": True,
+            "previewCode": "ok",
+            "previewMessage": "",
+            "previewFilename": "preview_0001.jpg",
+            "tripId": "trip-20261228-01",
+            "suggestedTier": footage_tiers.TIER_MAYBE,
+            "reasonCode": "",
+            "reasonLabel": "",
+            "detail": "",
+            "keepAssetId": None,
+            "duplicateAdvisory": False,
+        },
+    ]
+    payload = {
+        "schema_version": photos_triage.BATCH_SCHEMA_VERSION,
+        "batch_id": triage_batch_id,
+        "created_at": "2026-12-28T20:00:00+08:00",
+        "since": "2026-12-28T00:00:00+00:00",
+        "until": "2026-12-28T23:59:59+00:00",
+        "limit": 200,
+        "exclude_albums": [SECRET_ALBUM_NAME],
+        "excluded_count": 1,
+        "model_name": "local",
+        "previews_cleaned_at": None,
+        "trips": [{"tripId": "trip-20261228-01", "count": 3}],
+        "items": items,
+    }
+    (batch_dir / "batch.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return triage_batch_id
+
+
+def _assert_no_privacy_leak(text: str, *, extra_sentinels: tuple[str, ...] = ()) -> None:
+    forbidden = (
+        SECRET_ALBUM_NAME,
+        SECRET_ASSET_ID,
+        SECRET_ASSET_ID_2,
+        "EXCLUDED-9999-0000-0000-000000000000",
+        "PHAsset",
+        "localIdentifier",
+        "/L0/001",
+        "SecretPhotoContentSentinelXYZ",
+        "特别好",
+        "建议删",
+        *extra_sentinels,
+    )
+    for token in forbidden:
+        assert token not in text, f"privacy sentinel leaked: {token!r}"
+    assert not re.search(r"/(?:Users|Volumes|private)/", text), "local filesystem path leaked"
+    assert not re.search(r"/9j/[A-Za-z0-9+/]{24,}", text), "JPEG base64 content leaked"
+
+
+def _snapshot_tree(root: Path) -> dict[str, tuple[int, int]]:
+    if not root.exists():
+        return {}
+    snap: dict[str, tuple[int, int]] = {}
+    for p in sorted(root.rglob("*")):
+        if p.is_file():
+            st = p.stat()
+            snap[str(p.relative_to(root))] = (st.st_size, st.st_mtime_ns)
+    return snap
+
+
+# ---------------------------------------------------------------------------
+# 1. M Contract Mirror, Stdin Verification & Negative Drift Tests
+# ---------------------------------------------------------------------------
+
+def test_contract_mirror_matches_fixed_sha256():
+    contract = _load_verified_contract()
+    assert contract["schemaVersion"] == "desk-phone-v1"
+    ops = contract["agentOperations"]
+    assert ops["sendPhotoBatch"]["command"] == "photos send"
+    assert ops["listPhotoDecisions"]["command"] == "photos decisions"
+    assert ops["reportPhotoResult"]["command"] == "photos result"
+    assert ops["withdrawPhotoBatch"]["command"] == "photos withdraw"
+
+
+def test_contract_mirror_matches_source_file_when_configured():
+    raw_source = os.environ.get(CONTRACT_SOURCE_ENV, "").strip()
+    if not raw_source:
+        pytest.skip(f"未设置 {CONTRACT_SOURCE_ENV}，跳过与策划台原件的逐字节比对（本地镜像与摘要仍已核对）")
+    source_bytes = _load_source_bytes_from_env(raw_source)
+    parsed = _verify_contract_source_bytes(
+        source_bytes,
+        MIRROR_JSON_PATH.read_bytes(),
+        MIRROR_SHA_PATH.read_text(encoding="utf-8"),
+    )
+    assert parsed["schemaVersion"] == "desk-phone-v1"
+
+
+def test_contract_mirror_rejects_missing_source_and_drift_without_echo(tmp_path: Path):
+    mirror_bytes = MIRROR_JSON_PATH.read_bytes()
+    sha_text = MIRROR_SHA_PATH.read_text(encoding="utf-8")
+    # Secret content token from contract JSON that must NEVER be echoed in errors
+    sample_thumb = json.loads(mirror_bytes)["fixtures"]["thumbJpeg"]["base64"][:40]
+
+    # Missing source file specified in env fails
+    missing_source = tmp_path / "does-not-exist.json"
+    with pytest.raises(AssertionError) as missing_exc:
+        _load_source_bytes_from_env(str(missing_source))
+    assert CONTRACT_SOURCE_ENV in str(missing_exc.value)
+    assert sample_thumb not in str(missing_exc.value)
+
+    # Empty source bytes fails
+    with pytest.raises(AssertionError) as empty_exc:
+        _verify_contract_source_bytes(b"", mirror_bytes, sha_text)
+    assert "empty" in str(empty_exc.value).lower()
+    assert sample_thumb not in str(empty_exc.value)
+
+    # 1-byte drift in source fails without echo
+    drifted_source = mirror_bytes[:-1] + (b" " if mirror_bytes[-1:] != b" " else b"\n")
+    with pytest.raises(AssertionError) as source_drift_exc:
+        _verify_contract_source_bytes(drifted_source, mirror_bytes, sha_text)
+    assert "drift" in str(source_drift_exc.value).lower()
+    assert sample_thumb not in str(source_drift_exc.value)
+
+    # 1-byte drift in local mirror fails without echo
+    drifted_mirror = mirror_bytes[:-1] + (b" " if mirror_bytes[-1:] != b" " else b"\n")
+    with pytest.raises(AssertionError) as mirror_drift_exc:
+        _verify_contract_source_bytes(mirror_bytes, drifted_mirror, sha_text)
+    assert "drift" in str(mirror_drift_exc.value).lower()
+    assert sample_thumb not in str(mirror_drift_exc.value)
+
+    # Drifted fixed sha256 fails
+    bad_sha = ("0" * 64) + "  apps/media/web/contracts/desk-phone.json\n"
+    with pytest.raises(AssertionError) as sha_drift_exc:
+        _verify_contract_source_bytes(mirror_bytes, mirror_bytes, bad_sha)
+    assert "drift" in str(sha_drift_exc.value).lower()
+    assert sample_thumb not in str(sha_drift_exc.value)
+
+
+def test_contract_stdin_digests_match_phone_port_canonical_computation():
+    contract = _load_verified_contract()
+    send_op = contract["agentOperations"]["sendPhotoBatch"]
+
+    std_stdin = send_op["cliStdin"]["standard"]
+    _, std_digest = phone_port.validate_photo_batch_payload(std_stdin)
+    assert std_digest == send_op["begin"]["request"]["input"]["digest"]
+
+    empty_stdin = send_op["cliStdin"]["empty"]
+    _, empty_digest = phone_port.validate_photo_batch_payload(empty_stdin)
+    assert empty_digest == send_op["begin"]["emptyRequest"]["input"]["digest"]
+
+
+# ---------------------------------------------------------------------------
+# 2. End-to-End Send, Timeout, Restart Recovery, Withdraw & Repeat Withdraw
+# ---------------------------------------------------------------------------
+
+def test_full_lifecycle_send_timeout_restart_withdraw_repeat_and_resend_new_batch(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    _load_verified_contract()
+    caplog.set_level(logging.DEBUG)
+    media_root = tmp_path / "media-root"
+    media_root.mkdir()
+    triage_id = _write_synthetic_triage_batch(media_root)
+    cmd, state_path = _make_fake_cli(tmp_path)
+
+    # 1) Send with timeout AFTER remote commit -> send_unsure, disk pending kept
+    pid_file = tmp_path / "slow_send.pid"
+    _update_fake_state(
+        state_path,
+        lambda s: s["faults"].setdefault("send", []).append(
+            {"kind": "sleep", "seconds": 5.0, "afterCommit": True, "pidFile": str(pid_file)}
+        ),
+    )
+    with pytest.raises(phone_transfer.PhoneTransferError) as exc_info:
+        phone_transfer.send_pack(
+            triage_id,
+            trip_id="trip-20261228-01",
+            command=cmd,
+            media_root=media_root,
+            timeout=0.35,
+        )
+    assert exc_info.value.code == "send_unsure"
+    assert isinstance(exc_info.value, DeskPortError)
+    _assert_no_privacy_leak(str(exc_info.value))
+
+    # Disk pending marker and account binding must exist with 0700 / 0600 permissions
+    transfer_root = media_root / ".desk-state" / "phone-transfers"
+    account_file = transfer_root / "account.json"
+    assert account_file.is_file()
+    assert stat.S_IMODE(transfer_root.stat().st_mode) == 0o700
+    assert stat.S_IMODE(account_file.stat().st_mode) == 0o600
+    batch_files = list((transfer_root / "batches").glob("*.json"))
+    assert len(batch_files) == 1
+    assert stat.S_IMODE(batch_files[0].stat().st_mode) == 0o600
+    pending_record = json.loads(batch_files[0].read_text(encoding="utf-8"))
+    first_batch_id = pending_record["batchId"]
+    first_digest = pending_record["digest"]
+    assert pending_record["pending"]["op"] == "send"
+    assert pending_record["pending"]["digest"] == first_digest
+
+    # 2) While pending is unresolved, attempting same batchId with DIFFERENT digest must fail
+    pack_for_tamper = phone_pack.build_pack(triage_id, trip_id="trip-20261228-01", media_root=media_root)["pack"]
+    tampered = copy.deepcopy(pack_for_tamper)
+    tampered["title"] = "改了标题的另一摘要"
+    with pytest.raises(phone_transfer.PhoneTransferError) as mismatch_exc:
+        phone_transfer.send_pack(tampered, command=cmd, media_root=media_root)
+    assert mismatch_exc.value.code == "pending_digest_mismatch"
+
+    # 2b) Retry hitting transient 401 expired MUST preserve disk pending so subsequent retry still reconciles
+    _update_fake_state(
+        state_path,
+        lambda s: s["faults"].setdefault("send", []).append(
+            {"kind": "error", "code": "expired", "say": "这次连接已过期"}
+        ),
+    )
+    with pytest.raises(DeskDenied) as exp_retry_exc:
+        phone_transfer.send_pack(
+            triage_id,
+            trip_id="trip-20261228-01",
+            command=cmd,
+            media_root=media_root,
+        )
+    assert exp_retry_exc.value.code == "expired"
+    still_pending = json.loads(batch_files[0].read_text(encoding="utf-8"))
+    assert still_pending["pending"]["op"] == "send"
+    assert still_pending["pending"]["digest"] == first_digest
+
+    # 3) Simulate restart (brand-new PhonePort, only disk state) -> retry with same batchId + digest succeeds
+    resumed = phone_transfer.send_pack(
+        triage_id,
+        trip_id="trip-20261228-01",
+        command=cmd,
+        media_root=media_root,
+    )
+    assert resumed["ok"] is True
+    assert resumed["batchId"] == first_batch_id
+    assert resumed["digest"] == first_digest
+    assert resumed["revision"] == 1
+    assert resumed["state"] == "ready"
+    assert resumed["resumedFromPending"] is True
+
+    persisted_after_send = json.loads(batch_files[0].read_text(encoding="utf-8"))
+    assert persisted_after_send["pending"] is None
+    assert persisted_after_send["state"] == "sent"
+    assert persisted_after_send["sentReceipt"]["revision"] == 1
+    assert persisted_after_send["sentReceipt"]["digest"] == first_digest
+
+    # 4) Idempotent resend of same content returns original revision 1 (no new version)
+    idem = phone_transfer.send_pack(
+        triage_id,
+        trip_id="trip-20261228-01",
+        command=cmd,
+        media_root=media_root,
+    )
+    assert idem["batchId"] == first_batch_id
+    assert idem["revision"] == 1
+    assert idem["idempotent"] is True
+
+    # 5) Withdraw timeout after remote commit -> withdraw_unsure, disk pending kept
+    _update_fake_state(
+        state_path,
+        lambda s: s["faults"].setdefault("withdraw", []).append(
+            {"kind": "sleep", "seconds": 5.0, "afterCommit": True}
+        ),
+    )
+    with pytest.raises(phone_transfer.PhoneTransferError) as w_timeout:
+        phone_transfer.withdraw(first_batch_id, command=cmd, media_root=media_root, timeout=0.35)
+    assert w_timeout.value.code == "withdraw_unsure"
+
+    # Simulate server returning 404 on repeat withdraw of already-withdrawn batch -> restart retry finalizes withdrawn
+    _update_fake_state(state_path, lambda s: s.__setitem__("repeatWithdraw404", True))
+    w_resumed = phone_transfer.withdraw(first_batch_id, command=cmd, media_root=media_root)
+    assert w_resumed["ok"] is True
+    assert w_resumed["state"] == "withdrawn"
+    assert w_resumed["alreadyWithdrawn"] is True
+    assert w_resumed["slotCleared"] is True
+
+    # Pack trip slot MUST be dropped (supplemental ruling), while historical by-batch mapping remains
+    pack_root = phone_pack._pack_state_root(media_root)
+    slot_file = pack_root / "trips" / f"{phone_pack._trip_slot_key(triage_id, 'trip-20261228-01')}.json"
+    assert not slot_file.exists()
+    assert (pack_root / "by-batch" / f"{first_batch_id}.json").is_file()
+
+    # 6) Repeat withdraw (by batchId and by triage_batch_id+trip_id) is idempotent with no side effects
+    w_repeat_1 = phone_transfer.withdraw(first_batch_id, command=cmd, media_root=media_root)
+    assert w_repeat_1["ok"] is True
+    assert w_repeat_1["alreadyWithdrawn"] is True
+    w_repeat_2 = phone_transfer.withdraw(
+        triage_batch_id=triage_id, trip_id="trip-20261228-01", command=cmd, media_root=media_root
+    )
+    assert w_repeat_2["ok"] is True
+    assert w_repeat_2["alreadyWithdrawn"] is True
+    assert w_repeat_2["batchId"] == first_batch_id
+
+    # 7) Re-sending old withdrawn batchId directly is rejected locally (prevents 30-day 404 reuse)
+    with pytest.raises(phone_transfer.PhoneTransferError) as reuse_exc:
+        phone_transfer.send_pack(pack_for_tamper, command=cmd, media_root=media_root)
+    assert reuse_exc.value.code == "batch_already_withdrawn"
+
+    # 8) Re-sending same trip generates a BRAND NEW batchId and succeeds cleanly
+    resent = phone_transfer.send_pack(
+        triage_id,
+        trip_id="trip-20261228-01",
+        command=cmd,
+        media_root=media_root,
+    )
+    assert resent["ok"] is True
+    assert resent["batchId"] != first_batch_id
+    assert resent["revision"] == 1
+
+    # Verify ZERO footage commands were ever called and ZERO privacy leaks occurred
+    srv_state = _read_fake_state(state_path)
+    assert all(call["argv"][0] != "footage" for call in srv_state["calls"])
+    all_transfer_text = "\n".join(
+        p.read_text(encoding="utf-8") for p in transfer_root.rglob("*.json")
+    )
+    all_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+    _assert_no_privacy_leak(all_transfer_text)
+    _assert_no_privacy_leak(all_logs)
+    _assert_no_privacy_leak(json.dumps(resumed, ensure_ascii=False))
+    _assert_no_privacy_leak(json.dumps(w_resumed, ensure_ascii=False))
+
+
+def test_send_result_unknown_before_commit_recovers_on_restart(tmp_path: Path):
+    contract = _load_verified_contract()
+    media_root = tmp_path / "media-root"
+    media_root.mkdir()
+    cmd, state_path = _make_fake_cli(tmp_path)
+    std_pack = copy.deepcopy(contract["agentOperations"]["sendPhotoBatch"]["cliStdin"]["standard"])
+
+    _update_fake_state(
+        state_path,
+        lambda s: s["faults"].setdefault("send", []).append(
+            {"kind": "error", "code": "result_unknown", "say": "网络中断，结果未知"}
+        ),
+    )
+    with pytest.raises(phone_transfer.PhoneTransferError) as exc:
+        phone_transfer.send_pack(std_pack, command=cmd, media_root=media_root)
+    assert exc.value.code == "send_unsure"
+    # Server did not commit yet
+    assert std_pack["batchId"] not in _read_fake_state(state_path)["batches"]
+
+    # Restart retry with same batchId + digest succeeds
+    res = phone_transfer.send_pack(std_pack, command=cmd, media_root=media_root)
+    assert res["ok"] is True
+    assert res["revision"] == 1
+    assert res["resumedFromPending"] is True
+    assert std_pack["batchId"] in _read_fake_state(state_path)["batches"]
+
+
+# ---------------------------------------------------------------------------
+# 3. Account Binding & Cross-Account Isolation (404 / account_mismatch)
+# ---------------------------------------------------------------------------
+
+def test_account_switch_rejected_across_all_four_operations(tmp_path: Path):
+    contract = _load_verified_contract()
+    media_root = tmp_path / "media-root"
+    media_root.mkdir()
+    cmd, state_path = _make_fake_cli(tmp_path, active_account=ACCOUNT_A)
+    std_pack = copy.deepcopy(contract["agentOperations"]["sendPhotoBatch"]["cliStdin"]["standard"])
+    res_payload = copy.deepcopy(contract["agentOperations"]["reportPhotoResult"]["doneRequest"]["input"])
+
+    sent = phone_transfer.send_pack(std_pack, command=cmd, media_root=media_root)
+    assert sent["accountKey"] == f"{ACCOUNT_A['tenant_id']}:{ACCOUNT_A['user_id']}"
+
+    # Switch paired account to B
+    _update_fake_state(state_path, lambda s: s.__setitem__("activeAccount", copy.deepcopy(ACCOUNT_B)))
+
+    with pytest.raises(phone_transfer.PhoneTransferError) as e_send:
+        phone_transfer.send_pack(std_pack, command=cmd, media_root=media_root)
+    assert e_send.value.code == "account_mismatch"
+
+    with pytest.raises(phone_transfer.PhoneTransferError) as e_dec:
+        phone_transfer.list_decisions(command=cmd, media_root=media_root)
+    assert e_dec.value.code == "account_mismatch"
+
+    with pytest.raises(phone_transfer.PhoneTransferError) as e_res:
+        phone_transfer.report_result(res_payload, command=cmd, media_root=media_root)
+    assert e_res.value.code == "account_mismatch"
+
+    with pytest.raises(phone_transfer.PhoneTransferError) as e_wd:
+        phone_transfer.withdraw(std_pack["batchId"], command=cmd, media_root=media_root)
+    assert e_wd.value.code == "account_mismatch"
+
+
+def test_cross_account_resource_returns_404_not_found(tmp_path: Path):
+    contract = _load_verified_contract()
+    cmd, state_path = _make_fake_cli(tmp_path, active_account=ACCOUNT_A)
+    port = phone_port.PhonePort(cmd)
+    std_pack = copy.deepcopy(contract["agentOperations"]["sendPhotoBatch"]["cliStdin"]["standard"])
+    res_payload = copy.deepcopy(contract["agentOperations"]["reportPhotoResult"]["doneRequest"]["input"])
+
+    # Account A uploads batch
+    port.send_photo_batch(std_pack)
+
+    # Account B accesses Account A's batch -> 404 not_found (no custom codes!)
+    _update_fake_state(state_path, lambda s: s.__setitem__("activeAccount", copy.deepcopy(ACCOUNT_B)))
+
+    with pytest.raises(DeskNotFound) as e1:
+        port.send_photo_batch(std_pack)
+    assert e1.value.code == "not_found"
+
+    with pytest.raises(DeskNotFound) as e2:
+        port.report_photo_result(res_payload)
+    assert e2.value.code == "not_found"
+
+    with pytest.raises(DeskNotFound) as e3:
+        port.withdraw_photo_batch(std_pack["batchId"])
+    assert e3.value.code == "not_found"
+
+    # Cross-account decisions returns empty list (never leaks Account A's decisions)
+    assert port.list_photo_decisions() == []
+
+
+# ---------------------------------------------------------------------------
+# 4. Complete 4-Command Matrix (Success, Empty, Auth/Perm, Conflict, Expired)
+# ---------------------------------------------------------------------------
+
+def test_send_matrix_empty_auth_conflicts_and_expired(tmp_path: Path):
+    contract = _load_verified_contract()
+    media_root = tmp_path / "media-root"
+    media_root.mkdir()
+    cmd, state_path = _make_fake_cli(tmp_path)
+    empty_pack = copy.deepcopy(contract["agentOperations"]["sendPhotoBatch"]["cliStdin"]["empty"])
+    std_pack = copy.deepcopy(contract["agentOperations"]["sendPhotoBatch"]["cliStdin"]["standard"])
+
+    # Empty batch succeeds
+    empty_res = phone_transfer.send_pack(empty_pack, command=cmd, media_root=media_root)
+    assert empty_res["ok"] is True
+    assert empty_res["itemCount"] == 0
+    assert empty_res["revision"] == 1
+
+    # Error matrix from contract: 401 unauthenticated, 401 expired, 403 scope_denied,
+    # 409 desk_photo_confirmed, 409 idempotency_conflict, 422 digest_mismatch,
+    # 503 storage_full, 410 image_gone
+    cases = [
+        ("unauthenticated", DeskDenied),
+        ("expired", DeskDenied),
+        ("scope_denied", DeskDenied),
+        ("desk_photo_confirmed", DeskRefused),
+        ("idempotency_conflict", DeskRefused),
+        ("desk_photo_digest_mismatch", DeskRefused),
+        ("desk_photo_storage_full", DeskAway),
+        ("desk_photo_image_gone", DeskRefused),
+    ]
+    for code, exc_cls in cases:
+        _update_fake_state(
+            state_path,
+            lambda s, c=code: s["faults"].setdefault("send", []).append(
+                {"kind": "error", "code": c, "say": f"err-{c}", "retry": "later" if c == "desk_photo_storage_full" else None}
+            ),
+        )
+        with pytest.raises(exc_cls) as exc:
+            phone_transfer.send_pack(std_pack, command=cmd, media_root=media_root)
+        assert exc.value.code == code
+        # Definite failure must NOT leave a stuck pending marker
+        bfile = media_root / ".desk-state" / "phone-transfers" / "batches" / f"{std_pack['batchId']}.json"
+        if bfile.exists():
+            rec = json.loads(bfile.read_text(encoding="utf-8"))
+            assert rec.get("pending") is None
+
+
+def test_decisions_matrix_readonly_replay_empty_auth_and_revision_semantics(tmp_path: Path):
+    contract = _load_verified_contract()
+    media_root = tmp_path / "media-root"
+    media_root.mkdir()
+    cmd, state_path = _make_fake_cli(tmp_path)
+
+    # Empty decisions on clean media_root -> zero disk writes!
+    before_clean = _snapshot_tree(media_root)
+    empty_res = phone_transfer.list_decisions(command=cmd, media_root=media_root)
+    assert empty_res["ok"] is True
+    assert empty_res["batches"] == []
+    assert _snapshot_tree(media_root) == before_clean
+
+    # Send standard batch (revision 1), then expose confirmed decision (revision 2, images expired on server)
+    std_pack = copy.deepcopy(contract["agentOperations"]["sendPhotoBatch"]["cliStdin"]["standard"])
+    phone_transfer.send_pack(std_pack, command=cmd, media_root=media_root)
+    contract_decisions = copy.deepcopy(contract["agentOperations"]["listPhotoDecisions"]["response"]["batches"])
+    acct_key = f"{ACCOUNT_A['tenant_id']}:{ACCOUNT_A['user_id']}"
+    _update_fake_state(
+        state_path,
+        lambda s: s["decisionsByAccount"].__setitem__(acct_key, contract_decisions),
+    )
+
+    # Read-only replay twice: identical results, ZERO disk writes
+    before_replay = _snapshot_tree(media_root)
+    d1 = phone_transfer.list_decisions(command=cmd, media_root=media_root)
+    d2 = phone_transfer.list_decisions(command=cmd, media_root=media_root)
+    assert d1 == d2
+    assert len(d1["batches"]) == 1
+    assert d1["batches"][0]["revision"] == 2
+    assert std_pack["batchId"] in d1["transfers"]
+    assert _snapshot_tree(media_root) == before_replay
+
+    # Auth / permission / expired / 404 error mapping on list_decisions
+    for code, exc_cls in (
+        ("unauthenticated", DeskDenied),
+        ("expired", DeskDenied),
+        ("scope_denied", DeskDenied),
+        ("not_found", DeskNotFound),
+    ):
+        _update_fake_state(
+            state_path,
+            lambda s, c=code: s["faults"].setdefault("decisions", []).append(
+                {"kind": "error", "code": c, "say": f"err-{c}"}
+            ),
+        )
+        with pytest.raises(exc_cls) as exc:
+            phone_transfer.list_decisions(command=cmd, media_root=media_root)
+        assert exc.value.code == code
+
+
+def test_report_result_matrix_all_statuses_late_progress_and_conflicts(tmp_path: Path):
+    contract = _load_verified_contract()
+    media_root = tmp_path / "media-root"
+    media_root.mkdir()
+    cmd, state_path = _make_fake_cli(tmp_path)
+    std_pack = copy.deepcopy(contract["agentOperations"]["sendPhotoBatch"]["cliStdin"]["standard"])
+    phone_transfer.send_pack(std_pack, command=cmd, media_root=media_root)
+
+    res_op = contract["agentOperations"]["reportPhotoResult"]
+    # running -> partial -> failed -> done (including empty skipped/originals in doneRequest)
+    for req_key in ("runningRequest", "request", "failedRequest", "doneRequest"):
+        payload = copy.deepcopy(res_op[req_key]["input"])
+        out = phone_transfer.report_result(payload, command=cmd, media_root=media_root)
+        assert out["ok"] is True
+        assert out["status"] == payload["status"]
+        assert out["ignoredLateProgress"] is False
+
+    # Supplemental ruling: after 'done', late 'running' progress does NOT overwrite 'done'
+    late_running = copy.deepcopy(res_op["runningRequest"]["input"])
+    late_out = phone_transfer.report_result(late_running, command=cmd, media_root=media_root)
+    assert late_out["ok"] is True
+    assert late_out["status"] == "done"
+    assert late_out["ignoredLateProgress"] is True
+    decision_id = late_running["decisionId"]
+    assert _read_fake_state(state_path)["results"][decision_id]["status"] == "done"
+
+    # Re-reporting 'done' idempotently is allowed
+    done_again = phone_transfer.report_result(
+        copy.deepcopy(res_op["doneRequest"]["input"]), command=cmd, media_root=media_root
+    )
+    assert done_again["ok"] is True
+    assert done_again["status"] == "done"
+
+    # Version conflict (409 desk_photo_stale with currentRevision), idempotency_conflict, auth, expired, 404
+    done_payload = copy.deepcopy(res_op["doneRequest"]["input"])
+    _update_fake_state(
+        state_path,
+        lambda s: s["faults"].setdefault("result", []).append(
+            {
+                "kind": "error",
+                "code": "desk_photo_stale",
+                "say": "版本旧了",
+                "retry": "reread",
+                "data": {"currentRevision": 3},
+            }
+        ),
+    )
+    with pytest.raises(DeskChanged) as stale_exc:
+        phone_transfer.report_result(done_payload, command=cmd, media_root=media_root)
+    assert stale_exc.value.code == "desk_photo_stale"
+    assert stale_exc.value.current_version == 3
+
+    for code, exc_cls in (
+        ("unauthenticated", DeskDenied),
+        ("expired", DeskDenied),
+        ("scope_denied", DeskDenied),
+        ("not_found", DeskNotFound),
+        ("idempotency_conflict", DeskRefused),
+    ):
+        _update_fake_state(
+            state_path,
+            lambda s, c=code: s["faults"].setdefault("result", []).append(
+                {"kind": "error", "code": c, "say": f"err-{c}"}
+            ),
+        )
+        with pytest.raises(exc_cls) as exc:
+            phone_transfer.report_result(done_payload, command=cmd, media_root=media_root)
+        assert exc.value.code == code
+
+    # Timeout on report_result raises result_unsure
+    _update_fake_state(
+        state_path,
+        lambda s: s["faults"].setdefault("result", []).append({"kind": "sleep", "seconds": 5.0}),
+    )
+    with pytest.raises(phone_transfer.PhoneTransferError) as r_to:
+        phone_transfer.report_result(done_payload, command=cmd, media_root=media_root, timeout=0.35)
+    assert r_to.value.code == "result_unsure"
+
+
+def test_withdraw_matrix_running_conflict_and_auth_errors(tmp_path: Path):
+    contract = _load_verified_contract()
+    media_root = tmp_path / "media-root"
+    media_root.mkdir()
+    cmd, state_path = _make_fake_cli(tmp_path)
+    triage_id = _write_synthetic_triage_batch(media_root)
+    sent = phone_transfer.send_pack(triage_id, trip_id="trip-20261228-01", command=cmd, media_root=media_root)
+    batch_id = sent["batchId"]
+
+    # Mark batch running on fake server -> withdraw returns 409 desk_photo_running, keeps slot!
+    _update_fake_state(state_path, lambda s: s["batches"][batch_id].__setitem__("state", "running"))
+    with pytest.raises(DeskRefused) as run_exc:
+        phone_transfer.withdraw(batch_id, command=cmd, media_root=media_root)
+    assert run_exc.value.code == "desk_photo_running"
+    slot_file = (
+        phone_pack._pack_state_root(media_root)
+        / "trips"
+        / f"{phone_pack._trip_slot_key(triage_id, 'trip-20261228-01')}.json"
+    )
+    assert slot_file.is_file()
+
+    # Auth / expired / scope_denied / 404
+    _update_fake_state(state_path, lambda s: s["batches"][batch_id].__setitem__("state", "ready"))
+    for code, exc_cls in (
+        ("unauthenticated", DeskDenied),
+        ("expired", DeskDenied),
+        ("scope_denied", DeskDenied),
+    ):
+        _update_fake_state(
+            state_path,
+            lambda s, c=code: s["faults"].setdefault("withdraw", []).append(
+                {"kind": "error", "code": c, "say": f"err-{c}"}
+            ),
+        )
+        with pytest.raises(exc_cls) as exc:
+            phone_transfer.withdraw(batch_id, command=cmd, media_root=media_root)
+        assert exc.value.code == code
+
+    # Unknown batch withdraw -> 404 not_found
+    with pytest.raises(DeskNotFound) as nf_exc:
+        phone_transfer.withdraw("f" * 32, command=cmd, media_root=media_root)
+    assert nf_exc.value.code == "not_found"
+
+
+# ---------------------------------------------------------------------------
+# 5. Strict Schema Validation, Forbidden Footage Command & BE-11 Unreadable State
+# ---------------------------------------------------------------------------
+
+def test_strict_validation_rejects_drifted_requests_and_malformed_receipts(tmp_path: Path):
+    contract = _load_verified_contract()
+    cmd, state_path = _make_fake_cli(tmp_path)
+    port = phone_port.PhonePort(cmd)
+    std_pack = copy.deepcopy(contract["agentOperations"]["sendPhotoBatch"]["cliStdin"]["standard"])
+    done_result = copy.deepcopy(contract["agentOperations"]["reportPhotoResult"]["doneRequest"]["input"])
+
+    # 1) Outgoing batch mutations MUST fail before invoking CLI
+    bad_extra = copy.deepcopy(std_pack)
+    bad_extra["extraKey"] = "nope"
+    with pytest.raises(DeskRefused):
+        port.send_photo_batch(bad_extra)
+
+    bad_missing = copy.deepcopy(std_pack)
+    del bad_missing["title"]
+    with pytest.raises(DeskRefused):
+        port.send_photo_batch(bad_missing)
+
+    bad_enum = copy.deepcopy(std_pack)
+    bad_enum["items"][0]["tier"] = "archive"
+    with pytest.raises(DeskRefused):
+        port.send_photo_batch(bad_enum)
+
+    bad_null_pair = copy.deepcopy(std_pack)
+    bad_null_pair["items"][0]["thumbJpeg"] = None
+    with pytest.raises(DeskRefused):
+        port.send_photo_batch(bad_null_pair)
+
+    bad_null_tier = copy.deepcopy(std_pack)
+    bad_null_tier["items"][4]["tier"] = "cut"
+    with pytest.raises(DeskRefused):
+        port.send_photo_batch(bad_null_tier)
+
+    bad_not_jpeg = copy.deepcopy(std_pack)
+    bad_not_jpeg["items"][0]["thumbJpeg"] = base64.b64encode(b"not-a-jpeg-image").decode("ascii")
+    with pytest.raises(DeskRefused):
+        port.send_photo_batch(bad_not_jpeg)
+
+    bad_leak_title = copy.deepcopy(std_pack)
+    bad_leak_title["title"] = f"导出 {SECRET_ASSET_ID}"
+    with pytest.raises(DeskRefused) as leak_exc:
+        port.send_photo_batch(bad_leak_title)
+    _assert_no_privacy_leak(str(leak_exc.value))
+
+    # 2) Outgoing result mutations MUST fail locally
+    bad_res_extra = copy.deepcopy(done_result)
+    bad_res_extra["albumName"] = "特别好"
+    with pytest.raises(DeskRefused):
+        port.report_photo_result(bad_res_extra)
+
+    bad_res_status = copy.deepcopy(done_result)
+    bad_res_status["status"] = "cancelled"
+    with pytest.raises(DeskRefused):
+        port.report_photo_result(bad_res_status)
+
+    # 3) Incoming malformed receipts from peer MUST fail with DeskUnreadable
+    # Send receipt with extra field / wrong batchId / invalid state
+    for bad_receipt in (
+        {"batchId": std_pack["batchId"], "revision": 1, "state": "ready", "extra": 1},
+        {"batchId": "f" * 32, "revision": 1, "state": "ready"},
+        {"batchId": std_pack["batchId"], "revision": 0, "state": "ready"},
+        {"batchId": std_pack["batchId"], "revision": 1, "state": "receiving"},
+    ):
+        _update_fake_state(
+            state_path,
+            lambda s, br=bad_receipt: s["faults"].setdefault("send", []).append({"kind": "ok_override", "data": br}),
+        )
+        with pytest.raises(DeskUnreadable):
+            port.send_photo_batch(std_pack)
+
+    # Decisions receipt with extra field / invalid tier / non-bool toEdit
+    valid_dec = copy.deepcopy(contract["agentOperations"]["listPhotoDecisions"]["response"])
+    bad_dec_extra = copy.deepcopy(valid_dec)
+    bad_dec_extra["batches"][0]["items"][0]["extra"] = True
+    bad_dec_enum = copy.deepcopy(valid_dec)
+    bad_dec_enum["batches"][0]["items"][0]["reviewed"] = "auto"
+    bad_dec_bool = copy.deepcopy(valid_dec)
+    bad_dec_bool["batches"][0]["items"][0]["toEdit"] = "yes"
+    for bad_dec in (bad_dec_extra, bad_dec_enum, bad_dec_bool):
+        _update_fake_state(
+            state_path,
+            lambda s, bd=bad_dec: s["faults"].setdefault("decisions", []).append({"kind": "ok_override", "data": bd}),
+        )
+        with pytest.raises(DeskUnreadable):
+            port.list_photo_decisions()
+
+    # Result/withdraw receipt with non-strict ok body
+    _update_fake_state(
+        state_path,
+        lambda s: s["faults"].setdefault("withdraw", []).append(
+            {"kind": "ok_override", "data": {"ok": True, "extra": 1}}
+        ),
+    )
+    with pytest.raises(DeskUnreadable):
+        port.withdraw_photo_batch(std_pack["batchId"])
+
+    # Old CLI that does not support 'photos' -> DeskUnsupported
+    _update_fake_state(
+        state_path,
+        lambda s: s["faults"].setdefault("decisions", []).append({"kind": "stderr_unsupported"}),
+    )
+    with pytest.raises(DeskUnsupported):
+        port.list_photo_decisions()
+
+    # Forbidden footage command guard inside PhonePort
+    with pytest.raises(DeskUnsupported):
+        port._run_photo(["footage", "send", "--json"])
+
+    # Server error message containing sensitive path/ID MUST be sanitized
+    _update_fake_state(
+        state_path,
+        lambda s: s["faults"].setdefault("decisions", []).append(
+            {
+                "kind": "error",
+                "code": "not_found",
+                "say": f"missing /Users/secret/{SECRET_ASSET_ID} in {SECRET_ALBUM_NAME}",
+            }
+        ),
+    )
+    with pytest.raises(DeskNotFound) as san_exc:
+        port.list_photo_decisions()
+    _assert_no_privacy_leak(str(san_exc.value))
+
+
+def test_p09_list_rules_contract_empty_auth_format_and_no_leak(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    caplog.set_level(logging.DEBUG)
+    contract = _load_verified_contract()
+    cmd, state_path = _make_fake_cli(tmp_path)
+    port = phone_port.PhonePort(cmd)
+    media_root = tmp_path / "media-rules"
+    media_root.mkdir()
+    acct_key = f"{ACCOUNT_A['tenant_id']}:{ACCOUNT_A['user_id']}"
+    secret_rule_text = "逆光剪影不要删绝密判法词"
+
+    # 1) Empty rules list succeeds cleanly and does not write local state.
+    res_empty = phone_transfer.list_rules(port=port, media_root=media_root)
+    assert res_empty["ok"] is True
+    assert res_empty["rules"] == []
+    assert not (media_root / ".desk-state").exists()
+
+    # 2) Valid rules list (matches contract shape) succeeds cleanly.
+    sample_rules = [
+        {
+            "ruleId": "e0000000000000000000000000000002",
+            "text": secret_rule_text,
+            "createdAt": "2026-12-28T19:10:00Z",
+        },
+        {
+            "ruleId": "e0000000000000000000000000000001",
+            "text": "背景干净的人像也留着",
+            "createdAt": "2026-12-28T19:05:00Z",
+        },
+    ]
+    _update_fake_state(state_path, lambda s: s["rulesByAccount"].__setitem__(acct_key, sample_rules))
+    res_ok = phone_transfer.list_rules(port=port, media_root=media_root)
+    assert res_ok["ok"] is True
+    assert res_ok["rules"] == sample_rules
+
+    # 3) Error matrix: auth, expired, scope_denied, not_found, quota/rate_limited, timeout, unsupported.
+    for code, exc_cls in (
+        ("unauthenticated", DeskDenied),
+        ("expired", DeskDenied),
+        ("scope_denied", DeskDenied),
+        ("not_found", DeskNotFound),
+        ("rate_limited", DeskAway),
+        ("timeout", DeskAway),
+    ):
+        _update_fake_state(
+            state_path,
+            lambda s, c=code: s["faults"].setdefault("rules", []).append(
+                {"kind": "error", "code": c, "say": f"出错 {secret_rule_text}"}
+            ),
+        )
+        with pytest.raises(exc_cls) as err_exc:
+            phone_transfer.list_rules(port=port, media_root=media_root)
+        assert err_exc.value.code == code
+        _assert_no_privacy_leak(str(err_exc.value))
+
+    _update_fake_state(
+        state_path,
+        lambda s: s["faults"].setdefault("rules", []).append({"kind": "stderr_unsupported"}),
+    )
+    with pytest.raises(DeskUnsupported):
+        phone_transfer.list_rules(port=port, media_root=media_root)
+
+    # 4) Malformed receipts MUST raise DeskUnreadable without echoing rule text.
+    bad_payloads = [
+        {"rules": sample_rules, "extra": 1},
+        {"rules": "not-a-list"},
+        {"rules": [{"ruleId": "e0000000000000000000000000000001", "text": secret_rule_text, "createdAt": "2026-12-28T19:05:00Z", "extra": 1}]},
+        {"rules": [{"ruleId": "bad-id", "text": secret_rule_text, "createdAt": "2026-12-28T19:05:00Z"}]},
+        {"rules": [{"ruleId": "e0000000000000000000000000000001", "text": "第一行\n第二行" + secret_rule_text, "createdAt": "2026-12-28T19:05:00Z"}]},
+        {"rules": [{"ruleId": "e0000000000000000000000000000001", "text": "长" * 61, "createdAt": "2026-12-28T19:05:00Z"}]},
+        {"rules": [{"ruleId": "e0000000000000000000000000000001", "text": secret_rule_text, "createdAt": "2026-12-28T19:05:00"}]},
+        {"rules": [sample_rules[0], sample_rules[0]]},
+    ]
+    for bad in bad_payloads:
+        _update_fake_state(
+            state_path,
+            lambda s, bd=bad: s["faults"].setdefault("rules", []).append({"kind": "ok_override", "data": bd}),
+        )
+        with pytest.raises(DeskUnreadable) as bad_exc:
+            phone_transfer.list_rules(port=port, media_root=media_root)
+        assert bad_exc.value.code == "invalid_rules"
+        assert secret_rule_text not in str(bad_exc.value)
+
+    # 5) Validation rejects missing or non-bool unsure on outgoing photo batch items.
+    std_pack = copy.deepcopy(contract["agentOperations"]["sendPhotoBatch"]["cliStdin"]["standard"])
+    std_pack["items"][0]["unsure"] = "yes"
+    with pytest.raises(DeskRefused):
+        port.send_photo_batch(std_pack)
+    del std_pack["items"][0]["unsure"]
+    with pytest.raises(DeskRefused):
+        port.send_photo_batch(std_pack)
+
+    # Ensure logs never contain rule text.
+    log_blob = "\n".join(r.getMessage() for r in caplog.records)
+    assert secret_rule_text not in log_blob
+
+
+def test_be11_corrupt_or_symlinked_transfer_state_never_treated_as_missing(tmp_path: Path):
+    contract = _load_verified_contract()
+    media_root = tmp_path / "media-root"
+    media_root.mkdir()
+    cmd, _ = _make_fake_cli(tmp_path)
+    std_pack = copy.deepcopy(contract["agentOperations"]["sendPhotoBatch"]["cliStdin"]["standard"])
+
+    transfer_root = media_root / ".desk-state" / "phone-transfers"
+    transfer_root.mkdir(parents=True, mode=0o700)
+
+    # Corrupt account.json must fail as unreadable, NOT bind a fresh account
+    (transfer_root / "account.json").write_text("{corrupt-json", encoding="utf-8")
+    with pytest.raises(phone_transfer.PhoneTransferError) as exc1:
+        phone_transfer.list_decisions(command=cmd, media_root=media_root)
+    assert exc1.value.code == "transfer_state_unreadable"
+
+    with pytest.raises(phone_transfer.PhoneTransferError) as exc2:
+        phone_transfer.send_pack(std_pack, command=cmd, media_root=media_root)
+    assert exc2.value.code == "transfer_state_unreadable"
+
+    # Symlinked account.json must also be rejected
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    (transfer_root / "account.json").unlink()
+    (transfer_root / "account.json").symlink_to(outside)
+    with pytest.raises(phone_transfer.PhoneTransferError) as exc3:
+        phone_transfer.list_decisions(command=cmd, media_root=media_root)
+    assert exc3.value.code == "transfer_state_unreadable"
+    (transfer_root / "account.json").unlink()
+
+    # Corrupt batch file must fail as unreadable
+    (transfer_root / "batches").mkdir(parents=True, mode=0o700, exist_ok=True)
+    (transfer_root / "batches" / f"{std_pack['batchId']}.json").write_text("not-json", encoding="utf-8")
+    with pytest.raises(phone_transfer.PhoneTransferError) as exc4:
+        phone_transfer.send_pack(std_pack, command=cmd, media_root=media_root)
+    assert exc4.value.code == "transfer_state_unreadable"
+
+
+def test_p11_sent_local_ids_and_triage_sent_check_be11(tmp_path: Path):
+    media_root = tmp_path / "media-root"
+    media_root.mkdir()
+    transfer_batches = media_root / ".desk-state" / "phone-transfers" / "batches"
+    pack_by_batch = media_root / ".desk-state" / "phone-packs" / "by-batch"
+    transfer_batches.mkdir(parents=True, mode=0o700)
+    pack_by_batch.mkdir(parents=True, mode=0o700)
+
+    # Empty state -> empty set, False.
+    ids_empty, err_empty = phone_transfer._collect_sent_local_ids(media_root)
+    assert err_empty is None and ids_empty == set()
+    has_empty, err_has_empty = phone_transfer._has_sent_or_pending_triage_batch(media_root, "triage-none")
+    assert err_has_empty is None and has_empty is False
+
+    # Active sent batch + withdrawn batch.
+    sent_bid = "1" * 32
+    withdrawn_bid = "2" * 32
+    for bid, state, triage_id, lid in (
+        (sent_bid, "sent", "triage-sent", "LID-SENT"),
+        (withdrawn_bid, "withdrawn", "triage-withdrawn", "LID-WITHDRAWN"),
+    ):
+        (transfer_batches / f"{bid}.json").write_text(
+            json.dumps({
+                "schemaVersion": 1,
+                "batchId": bid,
+                "triageBatchId": triage_id,
+                "tripId": "trip-1",
+                "accountKey": "t1:u1",
+                "digest": "0" * 64,
+                "state": state,
+                "pending": None,
+                "sentReceipt": {"batchId": bid, "revision": 1},
+                "resultReceipts": {},
+            }),
+            encoding="utf-8",
+        )
+        (pack_by_batch / f"{bid}.json").write_text(
+            json.dumps({
+                "schemaVersion": 1,
+                "batchId": bid,
+                "triageBatchId": triage_id,
+                "tripId": "trip-1",
+                "itemsByItemId": {"a" * 32: {"localIdentifier": lid}},
+            }),
+            encoding="utf-8",
+        )
+
+    ids, err = phone_transfer._collect_sent_local_ids(media_root)
+    assert err is None
+    assert ids == {"LID-SENT"}  # withdrawn photos may be sent again
+
+    has_sent, err_sent = phone_transfer._has_sent_or_pending_triage_batch(media_root, "triage-sent")
+    assert err_sent is None and has_sent is True
+    has_wd, err_wd = phone_transfer._has_sent_or_pending_triage_batch(media_root, "triage-withdrawn")
+    assert err_wd is None and has_wd is True
+
+    # Missing mapping for an active sent batch -> BE-11 unreadable, never silently empty.
+    (pack_by_batch / f"{sent_bid}.json").unlink()
+    ids_missing, err_missing = phone_transfer._collect_sent_local_ids(media_root)
+    assert ids_missing is None and err_missing == "pack_mapping_unreadable"
+
+    # Corrupt transfer record -> BE-11 unreadable.
+    (transfer_batches / f"{sent_bid}.json").write_text("{corrupt", encoding="utf-8")
+    ids_bad, err_bad = phone_transfer._collect_sent_local_ids(media_root)
+    assert ids_bad is None and err_bad == "transfer_state_unreadable"
+    has_bad, err_has_bad = phone_transfer._has_sent_or_pending_triage_batch(media_root, "triage-sent")
+    assert has_bad is False and err_has_bad == "transfer_state_unreadable"

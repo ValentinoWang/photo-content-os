@@ -1,0 +1,448 @@
+{
+  "schemaVersion": "desk-phone-replay-v1",
+  "contractSchemaVersion": "desk-phone-v1",
+  "contractSource": "apps/media/web/contracts/desk-phone.json",
+  "contractMirrorSha256": "23c8476c9a5cc59e7bcc64cc99278b6dc15d943ebb83ad068ff3eb71ac4cca34",
+  "contractChecks": {
+    "sendStandardDigest": "fc5291d28ab8ff3f0ba6b9e4fbeb7ccb67b3b984ec8402f4387ad80205171ca5",
+    "sendEmptyDigest": "43026dbd0a8e34d3eb345d0ac1af7f8160a003a77596c00733c6637ec032dd3e",
+    "thumbFixtureSha256": "39b2209afb2b6110c040fa2e3b9d9e75dcdcfbf681467806f8250c49130eee7e",
+    "largeFixtureSha256": "ec3fc2a8c11e88ac7d64f99809f12e577a71803dfb73d50182abcb1b56560b5a",
+    "sampleDecisionCount": 1,
+    "sampleRuleCount": 2
+  },
+  "scenarios": [
+    {
+      "scenario": "standard_with_viewing_and_similarity",
+      "batchId": "e8a93b0592dbe9ed00cdaed3678cc53f",
+      "decisionId": "38f2010b68c4daded40d2e2fdc9012f7",
+      "rulesCount": 2,
+      "similarityGroupCount": 2,
+      "omittedExcluded": 1,
+      "counts": {
+        "cut": 1,
+        "keep": 8,
+        "good": 1,
+        "total": 10
+      },
+      "items": [
+        {
+          "itemId": "6629ff4119e54a1b22c74b1a68aa3434",
+          "ordinal": 1,
+          "kind": "photo",
+          "tier": "keep",
+          "group": "dup",
+          "groupKey": "dup_group_01",
+          "keepItemId": "6629ff4119e54a1b22c74b1a68aa3434",
+          "reasonText": "人像清楚",
+          "judge": "gemini-helium-high",
+          "unsure": false,
+          "hasImages": true
+        },
+        {
+          "itemId": "d71cd3c9527dea60da519c4f468034fd",
+          "ordinal": 2,
+          "kind": "photo",
+          "tier": "cut",
+          "group": "dup",
+          "groupKey": "dup_group_01",
+          "keepItemId": "6629ff4119e54a1b22c74b1a68aa3434",
+          "reasonText": "有人闭眼，留了都睁眼的",
+          "judge": "gemini-helium-high",
+          "unsure": false,
+          "hasImages": true
+        },
+        {
+          "itemId": "0c48f17b91659940ed5f59233a08e146",
+          "ordinal": 3,
+          "kind": "photo",
+          "tier": "keep",
+          "group": "none",
+          "groupKey": null,
+          "keepItemId": null,
+          "reasonText": "换了动作",
+          "judge": "gemini-helium-high",
+          "unsure": false,
+          "hasImages": true
+        },
+        {
+          "itemId": "26aa358e12774568619769663bdcaeb2",
+          "ordinal": 4,
+          "kind": "photo",
+          "tier": "keep",
+          "group": "none",
+          "groupKey": null,
+          "keepItemId": null,
+          "reasonText": "闭眼瞬间",
+          "judge": "gemini-helium-high",
+          "unsure": false,
+          "hasImages": true
+        },
+        {
+          "itemId": "d4b1a7cd5ca6169cd1dcd749b53666a0",
+          "ordinal": 5,
+          "kind": "photo",
+          "tier": "keep",
+          "group": "none",
+          "groupKey": null,
+          "keepItemId": null,
+          "reasonText": "逆光拿不准",
+          "judge": "gemini-helium-high",
+          "unsure": true,
+          "hasImages": true
+        },
+        {
+          "itemId": "af1dbf1b18f79323643062097e2c1aa6",
+          "ordinal": 6,
+          "kind": "photo",
+          "tier": "good",
+          "group": "none",
+          "groupKey": null,
+          "keepItemId": null,
+          "reasonText": "构图光线都很棒",
+          "judge": "gemini-helium-high",
+          "unsure": false,
+          "hasImages": true
+        },
+        {
+          "itemId": "150cf7221eb6a6f30927c98afd86fd0d",
+          "ordinal": 7,
+          "kind": "photo",
+          "tier": "keep",
+          "group": "none",
+          "groupKey": null,
+          "keepItemId": null,
+          "reasonText": "普通记录照",
+          "judge": "gemini-helium-high",
+          "unsure": false,
+          "hasImages": true
+        },
+        {
+          "itemId": "f1e051a11d5dea7bededdca3a1824672",
+          "ordinal": 8,
+          "kind": "photo",
+          "tier": "keep",
+          "group": "none",
+          "groupKey": null,
+          "keepItemId": null,
+          "reasonText": "普通记录照",
+          "judge": "gemini-helium-high",
+          "unsure": false,
+          "hasImages": true
+        },
+        {
+          "itemId": "ec42d25bdce1bf8f6a45f5fb6b209745",
+          "ordinal": 9,
+          "kind": "photo",
+          "tier": "keep",
+          "group": "none",
+          "groupKey": null,
+          "keepItemId": null,
+          "reasonText": "普通记录照",
+          "judge": "gemini-helium-high",
+          "unsure": false,
+          "hasImages": true
+        },
+        {
+          "itemId": "c27686d8a5825f0a0e39ef85542d3467",
+          "ordinal": 10,
+          "kind": "photo",
+          "tier": "keep",
+          "group": "none",
+          "groupKey": null,
+          "keepItemId": null,
+          "reasonText": "普通记录照",
+          "judge": "gemini-helium-high",
+          "unsure": false,
+          "hasImages": true
+        }
+      ],
+      "decisionItems": [
+        {
+          "itemId": "6629ff4119e54a1b22c74b1a68aa3434",
+          "tier": "good",
+          "reason": "想拿去剪",
+          "reviewed": "viewed",
+          "toEdit": true
+        },
+        {
+          "itemId": "d71cd3c9527dea60da519c4f468034fd",
+          "tier": "keep",
+          "reason": "有纪念意义",
+          "reviewed": "viewed",
+          "toEdit": false
+        },
+        {
+          "itemId": "0c48f17b91659940ed5f59233a08e146",
+          "tier": "keep",
+          "reason": null,
+          "reviewed": "batch",
+          "toEdit": false
+        },
+        {
+          "itemId": "26aa358e12774568619769663bdcaeb2",
+          "tier": "keep",
+          "reason": null,
+          "reviewed": "batch",
+          "toEdit": false
+        },
+        {
+          "itemId": "d4b1a7cd5ca6169cd1dcd749b53666a0",
+          "tier": "keep",
+          "reason": null,
+          "reviewed": "batch",
+          "toEdit": false
+        },
+        {
+          "itemId": "af1dbf1b18f79323643062097e2c1aa6",
+          "tier": "good",
+          "reason": null,
+          "reviewed": "batch",
+          "toEdit": false
+        },
+        {
+          "itemId": "150cf7221eb6a6f30927c98afd86fd0d",
+          "tier": "keep",
+          "reason": null,
+          "reviewed": "batch",
+          "toEdit": false
+        },
+        {
+          "itemId": "f1e051a11d5dea7bededdca3a1824672",
+          "tier": "keep",
+          "reason": null,
+          "reviewed": "batch",
+          "toEdit": false
+        },
+        {
+          "itemId": "ec42d25bdce1bf8f6a45f5fb6b209745",
+          "tier": "keep",
+          "reason": null,
+          "reviewed": "batch",
+          "toEdit": false
+        },
+        {
+          "itemId": "c27686d8a5825f0a0e39ef85542d3467",
+          "tier": "keep",
+          "reason": null,
+          "reviewed": "batch",
+          "toEdit": false
+        }
+      ],
+      "actionOrder": [
+        "whoami",
+        "rules",
+        "whoami",
+        "send",
+        "whoami",
+        "decisions",
+        "whoami",
+        "result:running",
+        "whoami",
+        "result:done"
+      ],
+      "finalResult": {
+        "batchId": "e8a93b0592dbe9ed00cdaed3678cc53f",
+        "decisionId": "38f2010b68c4daded40d2e2fdc9012f7",
+        "status": "done",
+        "albumGood": {
+          "added": 2,
+          "skippedExisting": 0,
+          "skippedModified": 0,
+          "notFound": 0,
+          "total": 2
+        },
+        "albumCut": {
+          "added": 0,
+          "skippedExisting": 0,
+          "skippedModified": 0,
+          "notFound": 0,
+          "total": 0
+        },
+        "cutExpectedCount": null,
+        "skipped": [],
+        "originals": [
+          {
+            "itemId": "6629ff4119e54a1b22c74b1a68aa3434",
+            "state": "done"
+          }
+        ]
+      },
+      "accuracyReport": {
+        "viewed": {
+          "decided_count": 2,
+          "agreed_count": 0,
+          "overridden_count": 2
+        },
+        "batch": {
+          "decided_count": 8,
+          "agreed_count": 8,
+          "overridden_count": 0
+        },
+        "overall": {
+          "decided_count": 10,
+          "agreed_count": 8,
+          "overridden_count": 2
+        }
+      },
+      "expectedSideEffects": {
+        "albumGoodCount": 2,
+        "albumCutCount": 0,
+        "cutExpectedCount": null,
+        "originalsPulledCount": 1,
+        "decisionFilesCount": 1
+      }
+    },
+    {
+      "scenario": "user_edits_two_only_rest_untouched",
+      "batchId": "f77d44c5de580030122df9699498bc19",
+      "decisionId": "1fcd7bccbe0073520967d7831d19b875",
+      "itemCount": 10,
+      "unsureCount": 1,
+      "viewedCount": 2,
+      "batchUntouchedCount": 8,
+      "finalResult": {
+        "batchId": "f77d44c5de580030122df9699498bc19",
+        "decisionId": "1fcd7bccbe0073520967d7831d19b875",
+        "status": "done",
+        "albumGood": {
+          "added": 1,
+          "skippedExisting": 0,
+          "skippedModified": 0,
+          "notFound": 0,
+          "total": 1
+        },
+        "albumCut": {
+          "added": 2,
+          "skippedExisting": 0,
+          "skippedModified": 0,
+          "notFound": 0,
+          "total": 2
+        },
+        "cutExpectedCount": 2,
+        "skipped": [],
+        "originals": [
+          {
+            "itemId": "9c85bab8fc681cef502bf5a75a0761a3",
+            "state": "done"
+          }
+        ]
+      },
+      "accuracyReport": {
+        "viewed": {
+          "decided_count": 2,
+          "agreed_count": 0,
+          "overridden_count": 2
+        },
+        "batch": {
+          "decided_count": 8,
+          "agreed_count": 8,
+          "overridden_count": 0
+        },
+        "overall": {
+          "decided_count": 10,
+          "agreed_count": 8,
+          "overridden_count": 2
+        }
+      },
+      "expectedSideEffects": {
+        "albumGoodCount": 1,
+        "albumCutCount": 2,
+        "cutExpectedCount": 2,
+        "originalsPulledCount": 1
+      }
+    },
+    {
+      "scenario": "multitenant_isolation",
+      "localAccountMismatchCodes": {
+        "send": "account_mismatch",
+        "decisions": "account_mismatch",
+        "rules": "account_mismatch",
+        "withdraw": "account_mismatch"
+      },
+      "crossAccountRemoteCodes": {
+        "send": "not_found",
+        "result": "not_found",
+        "withdraw": "not_found"
+      },
+      "expectedSideEffects": {
+        "tenantABatchPreserved": true,
+        "tenantBBatchIsolated": true
+      }
+    },
+    {
+      "scenario": "chunked_1200_interrupt_resume",
+      "itemCount": 1200,
+      "partCount": 24,
+      "interruptedAfterPart": 10,
+      "tamperErrorCode": "desk_photo_digest_mismatch",
+      "uniquePartsUploaded": 24,
+      "finalRevision": 1,
+      "idempotentResendRevision": 1,
+      "expectedSideEffects": {
+        "publishedOnce": true,
+        "allItemsReceived": 1200,
+        "noDuplicatePartsUploaded": true
+      }
+    },
+    {
+      "scenario": "two_trips_sequential_albums",
+      "trip1CutExpectedCount": 1,
+      "trip2BlockedCode": "cut_album_not_empty",
+      "trip2BlockedCutExpectedCount": null,
+      "trip2FinalCutExpectedCount": 1,
+      "decisionFilesCount": 2,
+      "expectedSideEffects": {
+        "albumGoodFinalCount": 2,
+        "albumCutFinalCount": 1,
+        "cutAlbumProtectedBeforeClear": true
+      }
+    },
+    {
+      "scenario": "ten_live_photo_groups",
+      "groupCount": 10,
+      "itemCount": 20,
+      "counts": {
+        "cut": 5,
+        "keep": 14,
+        "good": 1,
+        "total": 20
+      },
+      "unsureCount": 2,
+      "cutExpectedCount": 5,
+      "pairedLiveExportCount": 2,
+      "expectedSideEffects": {
+        "noGroupCompletelyCut": true,
+        "pairedHeicMovMatch": true
+      }
+    },
+    {
+      "scenario": "disk_unplug_reconnect_and_full",
+      "states": [
+        "disk_missing",
+        "disk_full",
+        "done"
+      ],
+      "idleCodeAfterDone": "empty",
+      "expectedSideEffects": {
+        "noOriginalsOnLocalMediaRoot": true,
+        "albumsAppliedOnceOnly": true
+      }
+    },
+    {
+      "scenario": "lost_response_exact_once",
+      "sendAfterCommitError": "send_unsure",
+      "sendRetryRevision": 1,
+      "doneAfterCommitRetryHelperCalls": 0,
+      "lateProgressIgnored": true,
+      "withdrawReuseBlockedCode": "batch_already_withdrawn",
+      "lateResultAfterWithdrawCode": "not_found",
+      "expectedSideEffects": {
+        "sendCommittedOnce": true,
+        "doneStatusImmutable": true,
+        "albumsAndOriginalsExecutedOnce": true,
+        "withdrawnBatchIdRetired": true
+      }
+    }
+  ]
+}
