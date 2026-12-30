@@ -1368,6 +1368,34 @@
     "acceptance/human/2026-W53/未-2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/evidence/H-04-9dbd95c07606.png": {
       "reason": "Pho_R34 验收卡的参考截图，合成示例画面，无人像、无私人素材",
       "sha256": "9dbd95c07606570defb13462efacfad005f4b54cf29f175a90d8aef5446c4ab9"
+    },
+    "acceptance/human/2026-W53/未-2026-12-31-Pho_R40-compare-fixes/evidence/H-01-16cc1ff080a1.png": {
+      "reason": "Pho_R40 实拍界面，仅测试色块和样例数据，无个人素材",
+      "sha256": "16cc1ff080a1b2ea43e0266251e78fd16391f318337893e544020ca3272da3db"
+    },
+    "acceptance/human/2026-W53/未-2026-12-31-Pho_R40-compare-fixes/evidence/H-01-ac77e278c136.png": {
+      "reason": "Pho_R40 实拍界面，仅测试色块和样例数据，无个人素材",
+      "sha256": "ac77e278c136193c47f190d0fd10e65b86a50e816e7ca5e75702aac32ced24bf"
+    },
+    "acceptance/human/2026-W53/未-2026-12-31-Pho_R40-compare-fixes/evidence/H-02-408d820514b3.png": {
+      "reason": "Pho_R40 实拍界面，仅测试色块和样例数据，无个人素材",
+      "sha256": "408d820514b3816168455ddd55c476b782a2f40715105efae6d947718060074e"
+    },
+    "acceptance/human/2026-W53/未-2026-12-31-Pho_R40-compare-fixes/evidence/H-02-49e3389e1d90.png": {
+      "reason": "Pho_R40 实拍界面，仅测试色块和样例数据，无个人素材",
+      "sha256": "49e3389e1d905e1a59e137290f533768ca9d73ddbe1b6eb147084ade052ccdc2"
+    },
+    "acceptance/human/2026-W53/未-2026-12-31-Pho_R40-compare-fixes/evidence/H-02-88290ae551c7.png": {
+      "reason": "Pho_R40 实拍界面，仅测试色块和样例数据，无个人素材",
+      "sha256": "88290ae551c7e8ba26b590c473a190bc1545186b56f1f205753c2e72ef2948ae"
+    },
+    "acceptance/human/2026-W53/未-2026-12-31-Pho_R40-compare-fixes/evidence/H-03-6d39d3033eaa.png": {
+      "reason": "Pho_R40 实拍界面，仅测试色块和样例数据，无个人素材",
+      "sha256": "6d39d3033eaad388ef553bb65bda3d49d355a7671d798fc8a2b94323d150d42d"
+    },
+    "acceptance/human/2026-W53/未-2026-12-31-Pho_R40-compare-fixes/evidence/H-03-b76cc1dad31e.png": {
+      "reason": "Pho_R40 实拍界面，仅测试色块和样例数据，无个人素材",
+      "sha256": "b76cc1dad31e454dac6ec6243338b06c6e4e7f98e6f91ebc81316746e39243b1"
     }
   }
 }
