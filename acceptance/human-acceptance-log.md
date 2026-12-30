@@ -2,8 +2,8 @@
 
 本文件由验收事实确定性生成，禁止手工修改。人工验收集中在机器开发完成后的独立末端阶段；入队不会打断中间开发。
 
-- 事实时间：2026-12-30T09:03:04.430923Z
-- 来源事实 SHA-256：e252339d057476b515270fb9e9d7b12605cd718c6702662db9668378fb87cfd0
+- 事实时间：2026-12-30T10:03:44.895688Z
+- 来源事实 SHA-256：d4f906573a322c5a3072aee02fb9336dea94fb16ba67b884558ad752829cdd8d
 - 生成命令：`manage_acceptance_artifacts.py log --project-root <project-root>`
 
 ## 阻塞发布项
@@ -50,8 +50,8 @@
 
 | 时间 | 任务 | 业务闭环 | 角色 | 分钟 | 清单 | 最新记录 | 历史验证 |
 | --- | --- | --- | --- | ---: | --- | --- | --- |
-| 2026-12-30T09:03:04.430923Z | 2026-12-30-Pho_R34-web-shots-to-rough-cut-desk | 电脑端粗剪接上网页选好的镜头：按分镜摆好，电脑改了写回，冲突和缺片逐条列出 | 产品负责人 | 5 | acceptance/human/2026-W53/未-2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/checklist.md | - | - |
-| 2026-12-30T06:11:27.365519Z | 2026-12-26-Pho_R35-footage-text-to-planning | 新视频自动传文字和小图到策划台，能补传也能撤回 | 产品负责人 | 5 | acceptance/human/2026-W52/未-2026-12-26-Pho_R35-footage-text-to-planning/checklist.md | - | - |
+| 2026-12-30T10:03:44.895688Z | 2026-12-26-Pho_R35-footage-text-to-planning | 新视频自动传文字和小图到策划台，能补传也能撤回 | 产品负责人 | 5 | acceptance/human/2026-W52/未-2026-12-26-Pho_R35-footage-text-to-planning/checklist.md | - | - |
+| 2026-12-30T10:03:42.960173Z | 2026-12-30-Pho_R34-web-shots-to-rough-cut-desk | 电脑端粗剪接上网页选好的镜头：按分镜摆好，电脑改了写回，冲突和缺片逐条列出 | 产品负责人 | 5 | acceptance/human/2026-W53/未-2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/checklist.md | - | - |
 
 ### 已拒绝待修复
 

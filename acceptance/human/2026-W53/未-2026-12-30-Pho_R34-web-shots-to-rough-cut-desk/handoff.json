@@ -1,9 +1,9 @@
 {
   "baseline": {
-    "base": "2c5c909288128f5586762bfdcedaebd655f4ccb5",
+    "base": "e7db07b0d2326763d7153937bb9704ec7776fbcc",
     "branch": "HEAD",
-    "head": "9c753887f556df407f584dab29b8de569ef4cafc",
-    "tree": "b9f7b47409aa66046bce2eb04a00be71c47ef332"
+    "head": "009770c45a76c4f7f2188eb2e0bdddde701f6e42",
+    "tree": "fc92822946a7048c855a504a00dc64d460f1f1fa"
   },
   "binding_sha256": "a05a7c0cdf45bdfd07dcf8ec96b3e9fafa7fe8f1aa7974b936eb54e982159b63",
   "blocking": false,
@@ -17,13 +17,13 @@
       "open_route": "note:制作台「项目」里打开这篇作品。",
       "relations": [
         {
-          "evidence_run": "20261230T090131Z-rbox-a0728d",
+          "evidence_run": "20261230T100242Z-rbox-7098da",
           "reason": "R37 验的是认 0.4.1 版本号和配对接收，这次没改那部分；装真 0.6.0 包的 p1a_installed_watch（78 条）、p1a_studio_project_pick（18 条）和 first_cut_gate（12 条）全过。",
           "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
           "type": "unaffected"
         },
         {
-          "evidence_run": "20261230T090131Z-rbox-a0728d",
+          "evidence_run": "20261230T100242Z-rbox-7098da",
           "reason": "R37 验的是认 0.4.1 版本号和配对接收，这次没改那部分；装真 0.6.0 包的 p1a_installed_watch（78 条）、p1a_studio_project_pick（18 条）和 first_cut_gate（12 条）全过。",
           "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
           "type": "unaffected"
@@ -67,13 +67,13 @@
       "open_route": "note:制作台「项目」里打开这篇作品。",
       "relations": [
         {
-          "evidence_run": "20261230T090131Z-rbox-a0728d",
+          "evidence_run": "20261230T100242Z-rbox-7098da",
           "reason": "R37 验的是认 0.4.1 版本号和配对接收，这次没改那部分；装真 0.6.0 包的 p1a_installed_watch（78 条）、p1a_studio_project_pick（18 条）和 first_cut_gate（12 条）全过。",
           "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
           "type": "unaffected"
         },
         {
-          "evidence_run": "20261230T090131Z-rbox-a0728d",
+          "evidence_run": "20261230T100242Z-rbox-7098da",
           "reason": "R37 验的是认 0.4.1 版本号和配对接收，这次没改那部分；装真 0.6.0 包的 p1a_installed_watch（78 条）、p1a_studio_project_pick（18 条）和 first_cut_gate（12 条）全过。",
           "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
           "type": "unaffected"
@@ -117,13 +117,13 @@
       "open_route": "note:制作台「项目」里打开这篇作品。",
       "relations": [
         {
-          "evidence_run": "20261230T090131Z-rbox-a0728d",
+          "evidence_run": "20261230T100242Z-rbox-7098da",
           "reason": "R37 验的是认 0.4.1 版本号和配对接收，这次没改那部分；装真 0.6.0 包的 p1a_installed_watch（78 条）、p1a_studio_project_pick（18 条）和 first_cut_gate（12 条）全过。",
           "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
           "type": "unaffected"
         },
         {
-          "evidence_run": "20261230T090131Z-rbox-a0728d",
+          "evidence_run": "20261230T100242Z-rbox-7098da",
           "reason": "R37 验的是认 0.4.1 版本号和配对接收，这次没改那部分；装真 0.6.0 包的 p1a_installed_watch（78 条）、p1a_studio_project_pick（18 条）和 first_cut_gate（12 条）全过。",
           "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
           "type": "unaffected"
@@ -167,13 +167,13 @@
       "open_route": "note:制作台「项目」里打开这篇作品。",
       "relations": [
         {
-          "evidence_run": "20261230T090131Z-rbox-a0728d",
+          "evidence_run": "20261230T100242Z-rbox-7098da",
           "reason": "R37 验的是认 0.4.1 版本号和配对接收，这次没改那部分；装真 0.6.0 包的 p1a_installed_watch（78 条）、p1a_studio_project_pick（18 条）和 first_cut_gate（12 条）全过。",
           "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
           "type": "unaffected"
         },
         {
-          "evidence_run": "20261230T090131Z-rbox-a0728d",
+          "evidence_run": "20261230T100242Z-rbox-7098da",
           "reason": "R37 验的是认 0.4.1 版本号和配对接收，这次没改那部分；装真 0.6.0 包的 p1a_installed_watch（78 条）、p1a_studio_project_pick（18 条）和 first_cut_gate（12 条）全过。",
           "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
           "type": "unaffected"
@@ -224,10 +224,10 @@
   "machine_evidence": [
     {
       "layer": "machine/unit",
-      "result_path": "agents-results/2026-12-30/2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/acceptance/machine/unit/runs/20261230T090131Z-rbox-a0728d/result.md",
-      "result_sha256": "c0f78b29077429114ca2663e2cdd5338b804a08ef561b842242b00c0784cde81",
-      "run_id": "20261230T090131Z-rbox-a0728d",
-      "source_identity": "9c753887f556df407f584dab29b8de569ef4cafc",
+      "result_path": "agents-results/2026-12-30/2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/acceptance/machine/unit/runs/20261230T100242Z-rbox-7098da/result.md",
+      "result_sha256": "83650fdf4a6e428c467199da9e882ced40acda850cca05ae0604c07d1c3dd776",
+      "run_id": "20261230T100242Z-rbox-7098da",
+      "source_identity": "009770c45a76c4f7f2188eb2e0bdddde701f6e42",
       "surfaces": [
         "acceptance.artifacts",
         "photo.documentation",
@@ -239,13 +239,13 @@
     }
   ],
   "open_route": null,
-  "ready_at": "2026-12-30T09:03:04.430923Z",
+  "ready_at": "2026-12-30T10:03:42.960173Z",
   "release_slice": "web-shots-to-rough-cut-desk",
   "request_id": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk",
   "required_role": "产品负责人",
   "schema_version": 2,
   "scope_hints": [],
-  "source_commit": "9c753887f556df407f584dab29b8de569ef4cafc",
-  "summary": "网页选镜进电脑端粗剪、写回策划台、双边冲突选择及缺片原因说明已就绪；附开发机 32 份测试、真 0.6.0 包 3 份测试、12-30 预发布站示例素材走查证据及 4 张合成示例画面参考图。",
+  "source_commit": "009770c45a76c4f7f2188eb2e0bdddde701f6e42",
+  "summary": "网页选镜进电脑端粗剪、写回策划台、双边冲突选择及缺片原因说明已就绪；附开发机 32 份测试、真 0.6.0 包 3 份测试、12-30 预发布站示例素材走查证据及 4 张合成示例画面参考图；已重绑 009770c4 并附 11 文件 91 过及 4 条修复验证。",
   "task_id": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk"
 }

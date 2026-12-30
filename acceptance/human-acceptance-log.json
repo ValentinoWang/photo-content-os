@@ -1,26 +1,7 @@
 {
   "blocking_entries": [],
-  "generated_at": "2026-12-30T09:03:04.430923Z",
+  "generated_at": "2026-12-30T10:03:44.895688Z",
   "non_blocking_entries": [
-    {
-      "blocking": false,
-      "checklist_path": "acceptance/human/2026-W53/未-2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/checklist.md",
-      "estimated_minutes": 5,
-      "handoff_path": "acceptance/human/2026-W53/未-2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/handoff.json",
-      "invalidation_keys": [
-        "photo.web-shots-to-rough-cut-desk"
-      ],
-      "latest_run": null,
-      "loop_name": "电脑端粗剪接上网页选好的镜头：按分镜摆好，电脑改了写回，冲突和缺片逐条列出",
-      "ready_at": "2026-12-30T09:03:04.430923Z",
-      "release_slice": "web-shots-to-rough-cut-desk",
-      "required_role": "产品负责人",
-      "scope_hints": [],
-      "status": "PENDING",
-      "summary": "网页选镜进电脑端粗剪、写回策划台、双边冲突选择及缺片原因说明已就绪；附开发机 32 份测试、真 0.6.0 包 3 份测试、12-30 预发布站示例素材走查证据及 4 张合成示例画面参考图。",
-      "task_id": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk",
-      "workspace": "acceptance/human/2026-W53/2026-12-30-Pho_R34-web-shots-to-rough-cut-desk"
-    },
     {
       "blocking": false,
       "checklist_path": "acceptance/human/2026-W52/未-2026-12-26-Pho_R35-footage-text-to-planning/checklist.md",
@@ -31,14 +12,33 @@
       ],
       "latest_run": null,
       "loop_name": "新视频自动传文字和小图到策划台，能补传也能撤回",
-      "ready_at": "2026-12-30T06:11:27.365519Z",
+      "ready_at": "2026-12-30T10:03:44.895688Z",
       "release_slice": "footage-text-to-planning",
       "required_role": "产品负责人",
       "scope_hints": [],
       "status": "PENDING",
-      "summary": "自动传送、补传旧素材、核对已传内容、撤回及电脑端弹窗配对已就绪；已修缓存损坏静默吞错（REL-21），附开发机 4 份重跑与 12-30 预发布站实跑证据及 3 张真实界面参考图。",
+      "summary": "自动传送、补传旧素材、核对已传内容、撤回及电脑端弹窗配对已就绪；已修缓存损坏静默吞错（REL-21），附开发机 4 份重跑与 12-30 预发布站实跑证据及 3 张真实界面参考图；已重绑 009770c4 并附 11 文件 91 过及 4 条修复验证。",
       "task_id": "2026-12-26-Pho_R35-footage-text-to-planning",
       "workspace": "acceptance/human/2026-W52/2026-12-26-Pho_R35-footage-text-to-planning"
+    },
+    {
+      "blocking": false,
+      "checklist_path": "acceptance/human/2026-W53/未-2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/checklist.md",
+      "estimated_minutes": 5,
+      "handoff_path": "acceptance/human/2026-W53/未-2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/handoff.json",
+      "invalidation_keys": [
+        "photo.web-shots-to-rough-cut-desk"
+      ],
+      "latest_run": null,
+      "loop_name": "电脑端粗剪接上网页选好的镜头：按分镜摆好，电脑改了写回，冲突和缺片逐条列出",
+      "ready_at": "2026-12-30T10:03:42.960173Z",
+      "release_slice": "web-shots-to-rough-cut-desk",
+      "required_role": "产品负责人",
+      "scope_hints": [],
+      "status": "PENDING",
+      "summary": "网页选镜进电脑端粗剪、写回策划台、双边冲突选择及缺片原因说明已就绪；附开发机 32 份测试、真 0.6.0 包 3 份测试、12-30 预发布站示例素材走查证据及 4 张合成示例画面参考图；已重绑 009770c4 并附 11 文件 91 过及 4 条修复验证。",
+      "task_id": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk",
+      "workspace": "acceptance/human/2026-W53/2026-12-30-Pho_R34-web-shots-to-rough-cut-desk"
     },
     {
       "blocking": false,
@@ -69,5 +69,5 @@
     }
   ],
   "schema_version": 1,
-  "source_facts_sha256": "e252339d057476b515270fb9e9d7b12605cd718c6702662db9668378fb87cfd0"
+  "source_facts_sha256": "d4f906573a322c5a3072aee02fb9336dea94fb16ba67b884558ad752829cdd8d"
 }
