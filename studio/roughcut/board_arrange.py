@@ -13,6 +13,7 @@ from scripts.intake.trip_text_open import (
     _duration_ms_of,
     _match_version_by_fingerprint,
     _media_lookup_roots,
+    _resolve_external_root_status,
     _resolve_version_media,
 )
 from scripts.media import cached_file_sha256
@@ -28,7 +29,16 @@ EMPTY_BOARD_MESSAGE = "还没有分镜"
 
 _IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff"})
 _SAFE_MEDIA_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
-_G7_REASON_CODES = frozenset({"withdrawn", "superseded", "out_of_range", "offline", "missing", "invalid"})
+_G7_REASON_CODES = frozenset({
+    "withdrawn",
+    "superseded",
+    "out_of_range",
+    "offline",
+    "archive_config_unreadable",
+    "location_unregistered",
+    "missing",
+    "invalid",
+})
 _BOARD_SYNC_STATUSES = frozenset({
     "synced",
     "stale_handoff",
@@ -47,6 +57,8 @@ _GAP_ACTIONS: dict[str, str] = {
     "superseded": "重选新版",
     "out_of_range": "改起止或重选",
     "offline": "接上硬盘再试",
+    "archive_config_unreadable": "检查素材盘设置",
+    "location_unregistered": "先在设置里登记这块盘",
     "missing": "找回原片或换一段",
     "invalid": "重新交接",
     "conflict": "去分镜表选一个",
@@ -58,6 +70,8 @@ _FALLBACK_REASONS: dict[str, str] = {
     "superseded": storyboard.DESK_OWN_FOOTAGE_SUPERSEDED_MESSAGE,
     "out_of_range": storyboard.DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE,
     "offline": storyboard.DESK_OWN_FOOTAGE_OFFLINE_MESSAGE,
+    "archive_config_unreadable": storyboard.DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE,
+    "location_unregistered": storyboard.DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE,
     "missing": storyboard.DESK_OWN_FOOTAGE_MISSING_MESSAGE,
     "invalid": storyboard.DESK_OWN_FOOTAGE_INVALID_MESSAGE,
     "conflict": "网页和电脑都改了这一镜，请先在分镜表里选一个",
@@ -214,19 +228,53 @@ def _reason_and_action(code: str, row_note: str | None) -> tuple[str, str]:
 
 
 def _gap_duration_ms(row: Mapping[str, Any], *, reason_code: str) -> int:
+    selected_span = _valid_span_ms(row.get("selectedSpan"))
     asset_span = _valid_span_ms(row.get("asset"))
     own_span = _valid_span_ms(row.get("ownFootage"))
-    span = asset_span or own_span
+    span = selected_span or asset_span or own_span
     board_ms = _storyboard_seconds_ms(row)
-    if reason_code == "out_of_range":
+    if reason_code in ("out_of_range", "invalid"):
         if board_ms > 0:
             return board_ms
-        if span is not None:
+        if reason_code == "out_of_range" and span is not None:
             return span[1] - span[0]
         return 0
     if span is not None:
         return span[1] - span[0]
     return board_ms
+
+
+def _authorized_roots_for_version(
+    app: Any,
+    ver_obj: Mapping[str, Any],
+    *,
+    media_root: Path | None,
+    workspace: Path | None,
+) -> tuple[list[Path], list[Path]]:
+    """Return (all_allowed_roots, external_drive_roots) for one asset version."""
+    allowed: list[Path] = []
+    external: list[Path] = []
+    for base in (media_root, workspace):
+        if isinstance(base, Path):
+            resolved = base.expanduser().resolve()
+            if resolved not in allowed:
+                allowed.append(resolved)
+    locations = ver_obj.get("locations")
+    if isinstance(locations, list):
+        for loc in locations:
+            if not isinstance(loc, Mapping):
+                continue
+            loc_id = str(loc.get("locationId") or "local").strip() or "local"
+            if loc_id in ("local", "cloud"):
+                continue
+            ext_status, ext_root = _resolve_external_root_status(app, loc_id)
+            if ext_status == "ready" and ext_root is not None:
+                resolved_ext = ext_root.expanduser().resolve()
+                if resolved_ext not in allowed:
+                    allowed.append(resolved_ext)
+                if resolved_ext not in external:
+                    external.append(resolved_ext)
+    return allowed, external
 
 
 def _media_key(asset_id: str, version: int) -> str:
@@ -515,12 +563,13 @@ def build_board_context(
     items: list[dict[str, Any]] = []
     sources_by_media: dict[str, Path] = {}
     source_facts: dict[str, dict[str, Any]] = {}
+    allowed_source_roots: list[Path] = []
 
     for no, _orig_idx, row in indexed_shots:
         shot_id = str(row.get("id") or f"shot-{no}")
         plan_item_ref = _clean_text(row.get("planItemRef"))
         footage_binding_id = _clean_text(row.get("footageBindingId"))
-        footage_reason = _clean_text(row.get("footageReason")) or _clean_text(row.get("footageInvalidReason"))
+        footage_reason = _clean_text(row.get("footageReason"))
         title = str(row.get("title") or row.get("visual") or "")
         own_footage = row.get("ownFootage")
         asset = row.get("asset") if isinstance(row.get("asset"), Mapping) else None
@@ -602,6 +651,35 @@ def build_board_context(
             ))
             continue
 
+        expected_fp = _clean_text(
+            ver_obj.get("sha256")
+            or asset_entry.get("source_sha256")
+            or asset_entry.get("sha256")
+            or (own_footage.get("fingerprint") if isinstance(own_footage, Mapping) else None)
+        )
+        expected_sha = expected_fp.lower() if expected_fp else None
+        allowed_roots, external_roots = _authorized_roots_for_version(
+            app,
+            ver_obj,
+            media_root=media_root,
+            workspace=workspace,
+        )
+
+        def _accept_candidate(cand: Path) -> bool:
+            try:
+                resolved_cand = cand.resolve(strict=True)
+            except OSError:
+                return False
+            if allowed_roots and not any(resolved_cand.is_relative_to(r) for r in allowed_roots):
+                return False
+            if expected_sha:
+                try:
+                    if cached_file_sha256(resolved_cand).lower() != expected_sha:
+                        return False
+                except OSError:
+                    return False
+            return True
+
         media_status, media_path = _resolve_version_media(
             app,
             dict(asset_entry),
@@ -609,6 +687,7 @@ def build_board_context(
             roots_by_name=roots_by_name,
             project_roots=project_roots,
             fallback_roots=fallback_roots,
+            accept=_accept_candidate,
         )
         if media_status != "ready" or media_path is None:
             items.append(_make_gap_item(
@@ -618,7 +697,8 @@ def build_board_context(
             ))
             continue
 
-        if media_root is not None and not media_path.resolve().is_relative_to(media_root):
+        resolved_path = media_path.resolve()
+        if allowed_roots and not any(resolved_path.is_relative_to(r) for r in allowed_roots):
             items.append(_make_gap_item(
                 no=no, shot_id=shot_id, plan_item_ref=plan_item_ref,
                 footage_binding_id=footage_binding_id, title=title, row=row,
@@ -626,7 +706,7 @@ def build_board_context(
             ))
             continue
 
-        kind = _infer_media_kind(asset_entry, ver_obj, media_path)
+        kind = _infer_media_kind(asset_entry, ver_obj, resolved_path)
         span = _valid_span_ms(asset) or _valid_span_ms(own_footage)
         dur_ms = _duration_ms_of(dict(asset_entry), dict(ver_obj))
 
@@ -668,10 +748,8 @@ def build_board_context(
         if not aid:
             raise RoughcutError("roughcut_state_unreadable")
         mkey = _media_key(aid, ver_num)
-        resolved_path = media_path.resolve()
         if mkey in sources_by_media and sources_by_media[mkey] != resolved_path:
             raise RoughcutError("shots_invalid")
-        sources_by_media[mkey] = resolved_path
         if mkey not in source_facts:
             try:
                 stat = resolved_path.stat()
@@ -682,7 +760,13 @@ def build_board_context(
                     footage_binding_id=footage_binding_id, title=title, row=row,
                     reason_code="missing",
                 ))
-                sources_by_media.pop(mkey, None)
+                continue
+            if expected_sha and file_sha.lower() != expected_sha:
+                items.append(_make_gap_item(
+                    no=no, shot_id=shot_id, plan_item_ref=plan_item_ref,
+                    footage_binding_id=footage_binding_id, title=title, row=row,
+                    reason_code="missing",
+                ))
                 continue
             source_facts[mkey] = {
                 "path": str(resolved_path),
@@ -690,13 +774,20 @@ def build_board_context(
                 "mtime_ns": stat.st_mtime_ns,
                 "sha256": file_sha,
             }
+        elif expected_sha and source_facts[mkey]["sha256"].lower() != expected_sha:
+            items.append(_make_gap_item(
+                no=no, shot_id=shot_id, plan_item_ref=plan_item_ref,
+                footage_binding_id=footage_binding_id, title=title, row=row,
+                reason_code="missing",
+            ))
+            continue
+        sources_by_media[mkey] = resolved_path
+        if media_root is not None and not resolved_path.is_relative_to(media_root):
+            for ext_root in external_roots:
+                if resolved_path.is_relative_to(ext_root) and ext_root not in allowed_source_roots:
+                    allowed_source_roots.append(ext_root)
 
-        fingerprint = _clean_text(
-            ver_obj.get("sha256")
-            or asset_entry.get("source_sha256")
-            or asset_entry.get("sha256")
-            or (own_footage.get("fingerprint") if isinstance(own_footage, Mapping) else None)
-        )
+        fingerprint = expected_sha
         label = (
             _clean_text(asset.get("label") if asset is not None else None)
             or _clean_text(own_footage.get("title") if isinstance(own_footage, Mapping) else None)
@@ -743,6 +834,7 @@ def build_board_context(
         "board_inputs": board_inputs,
         "sources_by_media": sources_by_media,
         "source_facts": source_facts,
+        "allowed_source_roots": allowed_source_roots,
         "board_digest": board_digest,
         "raw_board": board,
     }

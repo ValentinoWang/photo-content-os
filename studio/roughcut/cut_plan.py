@@ -648,7 +648,6 @@ def _handle_show(ctx: Any, op: str, value: dict[str, Any]):
         project = app.store.get_project(project_id)
         service = _service(app)
         rc_state = service.state(project_id)
-        presets = service.presets()
         capabilities = service.capabilities(project_id, project=project)
         mode = rc_state.get("mode") or "music"
         is_board = mode == "board"
@@ -656,11 +655,13 @@ def _handle_show(ctx: Any, op: str, value: dict[str, Any]):
         failure = rc_state.get("failure")
         reason = _failure_reason(failure) if (stage == "failed" or failure is not None) else None
         if is_board:
+            presets = None
             shots: list[dict[str, Any]] = []
             track = None
             speech = {"done": 0, "missing": 0, "minutes": 0.0}
             board_view = _board_show_view(rc_state)
         else:
+            presets = service.presets()
             shots = _selected_shots(app, project_id)
             track = _current_track(app, rc_state)
             speech = _speech_summary(service, project_id, rc_state)

@@ -812,252 +812,264 @@
         "track_id"
       ]
     },
+    "music_selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "playlist": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/playlist_item"
+          },
+          "maxItems": 3
+        },
+        "preset_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "preset_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "technique_overrides": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jcut": {
+              "type": "boolean"
+            },
+            "bed": {
+              "type": "boolean"
+            },
+            "duck": {
+              "type": "boolean"
+            },
+            "pause": {
+              "type": "boolean"
+            },
+            "action": {
+              "type": "boolean"
+            }
+          },
+          "required": []
+        },
+        "occurrence_overrides": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "swap_positions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "playlist",
+        "preset_id",
+        "preset_revision",
+        "technique_overrides",
+        "occurrence_overrides",
+        "swap_positions"
+      ]
+    },
+    "board_selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "const": "board"
+        },
+        "playlist": {
+          "type": "array",
+          "maxItems": 0
+        }
+      },
+      "required": [
+        "mode",
+        "playlist"
+      ]
+    },
     "selection": {
       "oneOf": [
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "playlist": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/playlist_item"
+          "$ref": "#/$defs/music_selection"
+        },
+        {
+          "$ref": "#/$defs/board_selection"
+        }
+      ]
+    },
+    "music_input_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "project_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "selection_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "shots_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "transcripts_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "preset_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "settings_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "music": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "song_instance_id": {
+                "type": "string",
+                "minLength": 1
               },
-              "maxItems": 3
+              "track_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "registry_version": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "beat_map_digest": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
             },
-            "preset_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "preset_revision": {
+            "required": [
+              "song_instance_id",
+              "track_id",
+              "registry_version",
+              "beat_map_digest"
+            ]
+          },
+          "maxItems": 3
+        },
+        "editor_choice_revision": {
+          "anyOf": [
+            {
               "type": "integer",
               "minimum": 1
             },
-            "technique_overrides": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "jcut": {
-                  "type": "boolean"
-                },
-                "bed": {
-                  "type": "boolean"
-                },
-                "duck": {
-                  "type": "boolean"
-                },
-                "pause": {
-                  "type": "boolean"
-                },
-                "action": {
-                  "type": "boolean"
-                }
-              },
-              "required": []
-            },
-            "occurrence_overrides": {
-              "type": "object",
-              "additionalProperties": {
-                "type": "boolean"
-              }
-            },
-            "swap_positions": {
-              "type": "object",
-              "additionalProperties": {
-                "type": "string",
-                "minLength": 1
-              }
+            {
+              "type": "null"
             }
-          },
-          "required": [
-            "playlist",
-            "preset_id",
-            "preset_revision",
-            "technique_overrides",
-            "occurrence_overrides",
-            "swap_positions"
           ]
         },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "mode": {
-              "const": "board"
+        "edl_digest": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             },
-            "playlist": {
-              "type": "array",
-              "maxItems": 0
+            {
+              "type": "null"
             }
-          },
-          "required": [
-            "mode",
-            "playlist"
           ]
         }
+      },
+      "required": [
+        "project_revision",
+        "selection_digest",
+        "shots_digest",
+        "transcripts_digest",
+        "preset_digest",
+        "settings_digest",
+        "music",
+        "editor_choice_revision",
+        "edl_digest"
+      ]
+    },
+    "board_input_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "const": "board"
+        },
+        "project_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "board_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "selection_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "editor_choice_revision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "edl_digest": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "project_revision",
+        "board_digest",
+        "selection_digest",
+        "editor_choice_revision",
+        "edl_digest"
       ]
     },
     "input_binding": {
       "oneOf": [
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "project_revision": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "selection_digest": {
-              "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
-            },
-            "shots_digest": {
-              "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
-            },
-            "transcripts_digest": {
-              "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
-            },
-            "preset_digest": {
-              "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
-            },
-            "settings_digest": {
-              "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
-            },
-            "music": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "song_instance_id": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "track_id": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "registry_version": {
-                    "anyOf": [
-                      {
-                        "type": "integer",
-                        "minimum": 1
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  },
-                  "beat_map_digest": {
-                    "anyOf": [
-                      {
-                        "type": "string",
-                        "pattern": "^[a-f0-9]{64}$"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  }
-                },
-                "required": [
-                  "song_instance_id",
-                  "track_id",
-                  "registry_version",
-                  "beat_map_digest"
-                ]
-              },
-              "maxItems": 3
-            },
-            "editor_choice_revision": {
-              "anyOf": [
-                {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "edl_digest": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "pattern": "^[a-f0-9]{64}$"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            }
-          },
-          "required": [
-            "project_revision",
-            "selection_digest",
-            "shots_digest",
-            "transcripts_digest",
-            "preset_digest",
-            "settings_digest",
-            "music",
-            "editor_choice_revision",
-            "edl_digest"
-          ]
+          "$ref": "#/$defs/music_input_binding"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "mode": {
-              "const": "board"
-            },
-            "project_revision": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "board_digest": {
-              "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
-            },
-            "selection_digest": {
-              "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
-            },
-            "editor_choice_revision": {
-              "anyOf": [
-                {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "edl_digest": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "pattern": "^[a-f0-9]{64}$"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            }
-          },
-          "required": [
-            "mode",
-            "project_revision",
-            "board_digest",
-            "selection_digest",
-            "editor_choice_revision",
-            "edl_digest"
-          ]
+          "$ref": "#/$defs/board_input_binding"
         }
       ]
     },
@@ -2839,171 +2851,174 @@
         "metrics"
       ]
     },
-    "plan": {
-      "oneOf": [
-        {
+    "music_plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "roughcut_plan_v1"
+        },
+        "preset_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clips": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/clip"
+          },
+          "minItems": 1
+        },
+        "cuts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cut"
+          },
+          "minItems": 1
+        },
+        "techniques": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/technique"
+          },
+          "minItems": 5,
+          "maxItems": 5
+        },
+        "occurrences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/occurrence"
+          }
+        },
+        "songs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/song"
+          },
+          "minItems": 1,
+          "maxItems": 3
+        },
+        "swaps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/swap"
+          },
+          "maxItems": 2
+        },
+        "swap_candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/swap_candidate"
+          }
+        },
+        "mapped_sections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "song_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "enum": [
+                  "quiet",
+                  "build",
+                  "peak"
+                ]
+              },
+              "start": {
+                "type": "number",
+                "minimum": 0
+              },
+              "end": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "song_id",
+              "kind",
+              "start",
+              "end"
+            ]
+          }
+        },
+        "mapped_downbeats": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "song_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "bar": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "t": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "song_id",
+              "bar",
+              "t"
+            ]
+          }
+        },
+        "metrics": {
+          "$ref": "#/$defs/metrics"
+        },
+        "warnings": {
+          "$ref": "#/$defs/warnings"
+        },
+        "customization": {
+          "$ref": "#/$defs/customization"
+        },
+        "audio_settings": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "schema_version": {
-              "const": "roughcut_plan_v1"
+            "cut_fade_sec": {
+              "const": 0.03
             },
-            "preset_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "clips": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/clip"
-              },
-              "minItems": 1
-            },
-            "cuts": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/cut"
-              },
-              "minItems": 1
-            },
-            "techniques": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/technique"
-              },
-              "minItems": 5,
-              "maxItems": 5
-            },
-            "occurrences": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/occurrence"
-              }
-            },
-            "songs": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/song"
-              },
-              "minItems": 1,
-              "maxItems": 3
-            },
-            "swaps": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/swap"
-              },
-              "maxItems": 2
-            },
-            "swap_candidates": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/swap_candidate"
-              }
-            },
-            "mapped_sections": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "song_id": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "kind": {
-                    "enum": [
-                      "quiet",
-                      "build",
-                      "peak"
-                    ]
-                  },
-                  "start": {
-                    "type": "number",
-                    "minimum": 0
-                  },
-                  "end": {
-                    "type": "number",
-                    "exclusiveMinimum": 0
-                  }
-                },
-                "required": [
-                  "song_id",
-                  "kind",
-                  "start",
-                  "end"
-                ]
-              }
-            },
-            "mapped_downbeats": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "song_id": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "bar": {
-                    "type": "integer",
-                    "minimum": 1
-                  },
-                  "t": {
-                    "type": "number",
-                    "minimum": 0
-                  }
-                },
-                "required": [
-                  "song_id",
-                  "bar",
-                  "t"
-                ]
-              }
-            },
-            "metrics": {
-              "$ref": "#/$defs/metrics"
-            },
-            "warnings": {
-              "$ref": "#/$defs/warnings"
-            },
-            "customization": {
-              "$ref": "#/$defs/customization"
-            },
-            "audio_settings": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "cut_fade_sec": {
-                  "const": 0.03
-                },
-                "duck_db": {
-                  "const": -12
-                }
-              },
-              "required": [
-                "cut_fade_sec",
-                "duck_db"
-              ]
+            "duck_db": {
+              "const": -12
             }
           },
           "required": [
-            "schema_version",
-            "preset_id",
-            "clips",
-            "cuts",
-            "techniques",
-            "occurrences",
-            "songs",
-            "swaps",
-            "swap_candidates",
-            "mapped_sections",
-            "mapped_downbeats",
-            "metrics",
-            "warnings",
-            "customization",
-            "audio_settings"
+            "cut_fade_sec",
+            "duck_db"
           ]
+        }
+      },
+      "required": [
+        "schema_version",
+        "preset_id",
+        "clips",
+        "cuts",
+        "techniques",
+        "occurrences",
+        "songs",
+        "swaps",
+        "swap_candidates",
+        "mapped_sections",
+        "mapped_downbeats",
+        "metrics",
+        "warnings",
+        "customization",
+        "audio_settings"
+      ]
+    },
+    "plan": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/music_plan"
         },
         {
           "$ref": "#/$defs/board_plan"
@@ -4512,7 +4527,7 @@
           }
         },
         "mapped_sections": {
-          "$ref": "#/$defs/plan/oneOf/0/properties/mapped_sections"
+          "$ref": "#/$defs/music_plan/properties/mapped_sections"
         }
       },
       "required": [
@@ -5789,6 +5804,97 @@
         {
           "if": {
             "properties": {
+              "mode": {
+                "const": "board"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "properties": {
+              "selection": {
+                "$ref": "#/$defs/board_selection"
+              },
+              "input_binding": {
+                "$ref": "#/$defs/board_input_binding"
+              },
+              "plan": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/board_plan"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "plan_input_binding": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/board_input_binding"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "warnings": {
+                "type": "null"
+              },
+              "analysis": {
+                "maxItems": 0
+              },
+              "status": {
+                "not": {
+                  "enum": [
+                    "prerequisite",
+                    "no_music"
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "selection": {
+                "$ref": "#/$defs/music_selection"
+              },
+              "input_binding": {
+                "$ref": "#/$defs/music_input_binding"
+              },
+              "plan": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/music_plan"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "plan_input_binding": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/music_input_binding"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "not": {
+                  "const": "board_preview"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
               "status": {
                 "const": "ready"
               }
@@ -5807,14 +5913,14 @@
           "then": {
             "properties": {
               "plan": {
-                "$ref": "#/$defs/plan"
+                "$ref": "#/$defs/music_plan"
               },
               "plan_revision": {
                 "type": "integer",
                 "minimum": 1
               },
               "plan_input_binding": {
-                "$ref": "#/$defs/input_binding"
+                "$ref": "#/$defs/music_input_binding"
               },
               "warnings": {
                 "$ref": "#/$defs/warnings"
@@ -5825,9 +5931,12 @@
               "input_binding": {
                 "allOf": [
                   {
-                    "$ref": "#/$defs/input_binding"
+                    "$ref": "#/$defs/music_input_binding"
                   },
                   {
+                    "required": [
+                      "music"
+                    ],
                     "properties": {
                       "music": {
                         "minItems": 1,
@@ -5874,7 +5983,10 @@
                 "minimum": 1
               },
               "plan_input_binding": {
-                "$ref": "#/$defs/input_binding"
+                "$ref": "#/$defs/board_input_binding"
+              },
+              "input_binding": {
+                "$ref": "#/$defs/board_input_binding"
               },
               "warnings": {
                 "type": "null"

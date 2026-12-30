@@ -9,6 +9,7 @@ import logging
 import math
 import re
 import secrets
+import shutil
 import threading
 import time
 import urllib.parse
@@ -405,6 +406,7 @@ class RoughcutService:
             plan=plan,
             board_inputs=arranged['board_inputs'],
             sources_by_media=arranged['sources_by_media'],
+            allowed_source_roots=arranged['allowed_source_roots'],
             board_digest=arranged['board_digest'],
             raw_board=arranged['raw_board'],
             summary=summary,
@@ -495,14 +497,27 @@ class RoughcutService:
     def _board_state(self, identity, saved, project):
         context = self._board_context(identity, project=project)
         record = saved or self._empty_board(identity, context)
-        library = self.presets()
         caps = self.capabilities(identity, project=project)
-        published = record['published'] if (record['published'] and record['published']['plan'].get('schema_version') == board_arrange.BOARD_PLAN_SCHEMA_VERSION) else None
+        raw_published = record['published']
+        if raw_published is not None and raw_published['plan'].get('schema_version') != board_arrange.BOARD_PLAN_SCHEMA_VERSION:
+            raise RoughcutError('roughcut_state_unreadable')
+        published = raw_published
         plan = context['plan'] if published is None else published['plan']
         failure = record['failure']
         status = record['status']
         stale = False
-        if published is not None:
+        is_busy = status in ('queued', 'arranging', 'stopping')
+        current_matches = (
+            record['input_binding'].get('mode') == 'board'
+            and record['input_binding']['project_revision'] == context['project']['revision']
+            and record['input_binding']['board_digest'] == context['board_digest']
+        )
+        if is_busy:
+            if not current_matches:
+                stale = True
+                failure = RoughcutError('roughcut_inputs_stale').failure
+                status = 'failed'
+        elif published is not None:
             if (published['binding'].get('mode') != 'board'
                     or published['binding']['project_revision'] != context['project']['revision']
                     or published['binding']['board_digest'] != context['board_digest']
@@ -544,9 +559,7 @@ class RoughcutService:
                 code = 'editor_not_ready'
                 state_name = 'cut-editor-chatcut' if choice['editor'] == 'chatcut' else 'cut-editor-kdenlive-missing' if choice['editor'] == 'otio_kdenlive' and reason == 'editor_not_ready' else 'cut-editor'
             notices.append(dict(code=code, design_state=state_name, count=plan['metrics']['shot_count'], techniques=[], failure=RoughcutError(code, dict(block_reason=reason, editor=choice['editor'])).failure))
-        if library['mine_status'] == 'unreadable':
-            notices.append(dict(code='preset_store_unreadable', design_state='cut-presets-unreadable', count=None, techniques=[], failure=None))
-        if status in ('queued', 'arranging'):
+        if status in ('queued', 'arranging', 'stopping'):
             base = 'cut-arranging'
         elif failure and failure['design_state'] and published is None:
             base = failure['design_state']
@@ -722,6 +735,19 @@ class RoughcutService:
         if context.get('mode') != 'board' and not context['summary']['selection_confirmed']:
             raise RoughcutError('selection_not_confirmed')
 
+    def _live_previous_digest(self, identity, previous_mode, *, project):
+        if previous_mode == 'music':
+            try:
+                return self._context(identity, transcripts=False)['summary']['selection_digest']
+            except RoughcutError:
+                return None
+        if previous_mode == 'board':
+            try:
+                return self._board_context(identity, project=project)['board_digest']
+            except RoughcutError:
+                return None
+        return None
+
     def command(self, identity, value):
         validate('command_request',value,code='roughcut_command_invalid')
         command=value['command'];kind=command['type']
@@ -734,21 +760,19 @@ class RoughcutService:
                 replay = self._replay_command(record, context, value)
                 if replay is not None:
                     return replay
-                allow_prev = None
-                if prev_mode == 'music':
-                    if saved is not None:
-                        allow_prev = saved['input_binding']['selection_digest']
-                    elif value.get('selectionDigest') != context['summary']['selection_digest']:
-                        try:
-                            allow_prev = self._context(identity, transcripts=False)['summary']['selection_digest']
-                        except RoughcutError:
-                            allow_prev = None
+                allow_prev = (
+                    self._live_previous_digest(identity, 'music', project=context['project'])
+                    if prev_mode == 'music'
+                    else None
+                )
                 self._cas(record, value, context, allow_previous_digest=allow_prev)
                 selection = self._board_selection()
                 binding = self._board_binding(context)
                 accepted = self._accept(
                     record, context, 'arrange', selection, binding, [],
-                    command_request=value, mode_switched=(prev_mode != 'board'),
+                    command_request=value,
+                    mode_switched=(prev_mode != 'board'),
+                    previous_mode=('music' if prev_mode == 'music' else None),
                 )
             else:
                 saved = self.store.read_state(identity)
@@ -761,14 +785,12 @@ class RoughcutService:
                 replay = self._replay_command(record, context, value)
                 if replay is not None:
                     return replay
-                allow_prev = None
-                if was_board:
-                    allow_prev = saved['input_binding']['selection_digest']
-                elif default_was_board and kind == 'select_music' and value.get('selectionDigest') != context['summary']['selection_digest']:
-                    try:
-                        allow_prev = self._board_context(identity, project=context['project'])['board_digest']
-                    except RoughcutError:
-                        allow_prev = None
+                switching_from_board = was_board or (default_was_board and kind == 'select_music')
+                allow_prev = (
+                    self._live_previous_digest(identity, 'board', project=context['project'])
+                    if switching_from_board
+                    else None
+                )
                 self._cas(record, value, context, allow_previous_digest=allow_prev)
                 if was_board:
                     selection = dict(playlist=[], preset_id='trip', preset_revision=1, technique_overrides={}, occurrence_overrides={}, swap_positions={})
@@ -821,6 +843,7 @@ class RoughcutService:
                 accepted = self._accept(
                     record, context, 'arrange', selection, binding, analysis,
                     command_request=value, mode_switched=was_board,
+                    previous_mode=('board' if switching_from_board else None),
                 )
         self.jobs.submit(accepted['job_id'])
         return dict(ok=True, revision=accepted['revision'], job_id=accepted['job_id'], status='queued', accepted_selection=selection, input_binding=binding)
@@ -835,7 +858,17 @@ class RoughcutService:
             request['command']!=value['command'] or
             value['expectedRevision'] not in (request['expectedRevision'],record['revision'])):
             return None
-        self._cas(record,{**value,'expectedRevision':record['revision']},context)
+        allow_prev = self._live_previous_digest(
+            record['piece_id'],
+            job.get('previous_mode'),
+            project=context['project'],
+        )
+        self._cas(
+            record,
+            {**value,'expectedRevision':record['revision']},
+            context,
+            allow_previous_digest=allow_prev,
+        )
         if self._is_board_selection(job['selection']):
             self._check_inputs(context, job)
         else:
@@ -843,7 +876,7 @@ class RoughcutService:
             self._check_inputs(context,job,settings,self._preset(job['selection']))
         return dict(ok=True,revision=job['public']['revision'],job_id=job['public']['job_id'],status='queued',accepted_selection=job['selection'],input_binding=job['accepted_binding'])
 
-    def _accept(self, record, context, kind, selection, binding, analysis, *, media_ids=None, shot_ids=None, command_request=None, extra=None, mode_switched=False):
+    def _accept(self, record, context, kind, selection, binding, analysis, *, media_ids=None, shot_ids=None, command_request=None, extra=None, mode_switched=False, previous_mode=None):
         job_id='cut-'+secrets.token_hex(16)
         revision=record['revision']+1
         is_board = self._is_board_selection(selection)
@@ -854,14 +887,21 @@ class RoughcutService:
         if extra:job.update(copy.deepcopy(extra))
         if command_request is not None:
             job.update(command_request=copy.deepcopy(command_request),accepted_binding=copy.deepcopy(binding))
+        if previous_mode is not None:
+            job['previous_mode'] = previous_mode
         next_record=copy.deepcopy(record)
         next_record.update(revision=revision,status='queued',selection=selection,input_binding=binding,job_id=job_id,analysis=analysis,failure=None)
         if mode_switched:
             retired = set(next_record.get('retired_artifact_ids', []))
             if next_record.get('published'):
                 retired.update(a['id'] for a in next_record['published'].get('artifacts', []) if a['kind'] != 'thumbnail')
+            if next_record.get('draft_published'):
+                retired.update(a['id'] for a in next_record['draft_published'].get('artifacts', []))
+                retired.update(next_record['draft_published'].get('result', {}).get('artifact_ids', []))
             next_record['retired_artifact_ids'] = sorted(retired)
             next_record['published'] = None
+            next_record['draft_published'] = None
+            next_record['draft_failure'] = None
             next_record['preset_previews'] = []
         if kind=='draft':
             next_record.update(status='ready',input_binding=record['input_binding'],draft_failure=None)
@@ -993,7 +1033,11 @@ class RoughcutService:
             return result
         draft=record.get('draft_published')
         if draft:
-            old=stale or record['published'] is None or draft['plan_revision']!=record['published']['revision'] or draft['choice']!=caps['choice'] or draft['binding']['edl_digest']!=record['published']['binding']['edl_digest']
+            old=(stale or record['published'] is None
+                 or draft['plan_revision']!=record['published']['revision']
+                 or draft['choice']!=caps['choice']
+                 or draft['binding'].get('mode')!=record['published']['binding'].get('mode')
+                 or draft['binding']['edl_digest']!=record['published']['binding']['edl_digest'])
             result.update(status='stale' if old else 'ready',design_state='cut-draft-stale' if old else 'cut-drafted-guide' if draft['choice']['method']=='guide' else 'cut-drafted',job_id=draft['job_id'],plan_revision=draft['plan_revision'],editor=draft['choice']['editor'],method=draft['choice']['method'],editor_choice_revision=draft['choice']['revision'],input_edl_digest=draft['binding']['edl_digest'],edl_digest=draft['result']['edl_digest'],guide_artifact_id=draft['guide_artifact_id'],project_artifact_id=draft['project_artifact_id'],artifact_ids=draft['result']['artifact_ids'],can_open=not old and draft['project_artifact_id'] is not None and bool(caps['selected'] and caps['selected']['can_generate']))
         return result
 
@@ -1065,7 +1109,7 @@ class RoughcutService:
 
     def _generator_args(self, context, plan, inputs, revision):
         if plan.get('schema_version') == board_arrange.BOARD_PLAN_SCHEMA_VERSION:
-            return dict(
+            args = dict(
                 workspace=context['root'],
                 plan=plan,
                 planner_inputs=None,
@@ -1077,6 +1121,9 @@ class RoughcutService:
                 plan_revision=revision,
                 media_root=local_media_root(),
             )
+            if context.get('allowed_source_roots'):
+                args['allowed_source_roots'] = context['allowed_source_roots']
+            return args
         return dict(workspace=context['root'],plan=plan,planner_inputs=inputs,sources_by_media=context['sources_by_media'],music_sources=self._music_sources(inputs['playlist']),project_id=context['project']['id'],project_revision=context['project']['revision'],plan_revision=revision,media_root=local_media_root())
 
     def _generated_artifacts(self, identity, context, revision, generated):
@@ -1155,6 +1202,19 @@ class RoughcutService:
         generated['artifact_index'][identity]=dict(relative_path=note.relative_to(workspace).as_posix(),allowed_root=directory.relative_to(workspace).as_posix(),content_type='text/plain; charset=utf-8')
         return identity
 
+    @staticmethod
+    def _cleanup_gap_sources(directory: Path, *, workspace: Path | None = None) -> None:
+        try:
+            target = Path(directory).expanduser().resolve()
+            if workspace is not None:
+                allowed = (Path(workspace).expanduser().resolve() / 'draft-project/roughcut').resolve()
+                if not target.is_relative_to(allowed):
+                    return
+            shutil.rmtree(target / 'gap-sources', ignore_errors=True)
+            (target / 'preview-edl.json').unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def _run_draft(self, job, event, context):
         identity=job['public']['piece_id']
         with self.store.locked('piece',identity):
@@ -1174,51 +1234,81 @@ class RoughcutService:
         except Exception as exc:
             code=getattr(exc,'code',None)
             raise RoughcutError(code if code in ('roughcut_inputs_stale','runtime_unavailable') else 'draft_failed') from exc
-        if self._cancelled(job,event):self._stopped(job);return
-        self._generated_artifacts(identity,context,snapshot['revision'],generated)
-        if choice['method']=='guide' and any(Path(generated['directory']).rglob('captions.srt')):
-            raise RoughcutError('draft_failed',dict(dependency='roughcut_guide_exporter'))
-        if generated['result']['edl_digest']!=hashlib.sha256((Path(generated['directory'])/'06_edit_decision_list.json').read_bytes()).hexdigest():
-            raise RoughcutError('draft_failed')
-        guide=self._handoff_note(generated,snapshot['plan'],choice,context)
-        artifacts,index=self._generated_artifacts(identity,context,snapshot['revision'],generated)
-        generated['result']['artifact_ids']=[a['id'] for a in artifacts]
-        validate('draft_result',generated['result'],code='draft_failed')
-        if any(generated['result'][k]!=choice[k] for k in ('editor','method')) or generated['result']['project_revision']!=context['project']['revision']:
-            raise RoughcutError('draft_failed')
-        project=next((a['id'] for a in artifacts if a['content_type'] in ('application/xml','application/vnd.concat.project+json')),None)
-        if choice['method']=='external' and project is None:raise RoughcutError('draft_failed')
-        preview_asset=next((a for a in artifacts if a['kind']=='preview' and a['content_type']=='video/mp4'),None)
-        duration=generated.get('duration_sec')
-        if duration is None:
-            receipt=self.reader.read(Path(generated['receipt_path']),context['root'],'draft_failed')
-            duration=receipt.get('preview_duration_sec')
-        if preview_asset is None or type(duration) not in (int,float) or not math.isfinite(duration) or abs(duration-snapshot['plan']['metrics']['duration_sec'])>1/30+.02:
-            raise RoughcutError('draft_failed')
-        fresh=self._board_context(identity) if is_board else self._context(identity,transcripts=True)
-        with self.store.locked('piece',identity):
-            record=self.store.read_state(identity)
-            if not self._active(record,job) or event.is_set():self._stopped(job);return
-            published=self._require_plan_current(record,fresh)
-            if self._draft_choice(identity,choice['revision'])!=choice or published['revision']!=snapshot['revision']:
-                raise RoughcutError('roughcut_inputs_stale')
-            current_args=self._generator_args(fresh,snapshot['plan'],inputs,snapshot['revision'])
-            edl=self._compile_edl(current_args)
-            if digest(edl)!=job['binding']['edl_digest']:raise RoughcutError('roughcut_inputs_stale')
-            self._progress(job,'draft',len(artifacts),len(artifacts),'artifacts')
-            previous=copy.deepcopy(record)
-            old=record.get('draft_published')
-            record['retired_artifact_ids']=sorted(set(record.get('retired_artifact_ids',[]))|set([] if not old else old['result']['artifact_ids']))
-            record.update(status='ready',draft_failure=None,draft_published=dict(job_id=job['public']['job_id'],plan_revision=snapshot['revision'],choice=choice,binding=job['binding'],result=generated['result'],artifacts=artifacts,artifact_index=index,guide_artifact_id=guide,project_artifact_id=project))
-            published['artifacts'].append(preview_asset)
-            published['artifact_index'][preview_asset['id']]=index[preview_asset['id']]
-            published['playback']=dict(status='ready',preview_artifact_id=preview_asset['id'],duration_sec=duration,audio_verified=False,failure=None)
-            self.store.write_state(identity,record)
-            job['public'].update(status='done',failure=None,result_revision=None,result=dict(kind='draft',draft=generated['result']))
-            try:self.store.write_job(job)
-            except RoughcutError:
-                self.store.write_state(identity,previous)
-                raise
+        gen_dir = Path(generated['directory'])
+        published_ok = False
+        old_guide_dirs: list[Path] = []
+        try:
+            if self._cancelled(job,event):self._stopped(job);return
+            self._generated_artifacts(identity,context,snapshot['revision'],generated)
+            if choice['method']=='guide' and any(gen_dir.rglob('captions.srt')):
+                raise RoughcutError('draft_failed',dict(dependency='roughcut_guide_exporter'))
+            if generated['result']['edl_digest']!=hashlib.sha256((gen_dir/'06_edit_decision_list.json').read_bytes()).hexdigest():
+                raise RoughcutError('draft_failed')
+            guide=self._handoff_note(generated,snapshot['plan'],choice,context)
+            artifacts,index=self._generated_artifacts(identity,context,snapshot['revision'],generated)
+            generated['result']['artifact_ids']=[a['id'] for a in artifacts]
+            validate('draft_result',generated['result'],code='draft_failed')
+            if any(generated['result'][k]!=choice[k] for k in ('editor','method')) or generated['result']['project_revision']!=context['project']['revision']:
+                raise RoughcutError('draft_failed')
+            project=next((a['id'] for a in artifacts if a['content_type'] in ('application/xml','application/vnd.concat.project+json')),None)
+            if choice['method']=='external' and project is None:raise RoughcutError('draft_failed')
+            preview_asset=next((a for a in artifacts if a['kind']=='preview' and a['content_type']=='video/mp4'),None)
+            receipt_data = None
+            if generated.get('receipt_path') and Path(generated['receipt_path']).is_file():
+                receipt_data = self.reader.read(Path(generated['receipt_path']),context['root'],'draft_failed')
+            duration=generated.get('duration_sec')
+            if duration is None and isinstance(receipt_data, dict):
+                duration=receipt_data.get('preview_duration_sec')
+            if preview_asset is None or type(duration) not in (int,float) or not math.isfinite(duration) or abs(duration-snapshot['plan']['metrics']['duration_sec'])>1/30+.02:
+                raise RoughcutError('draft_failed')
+            if choice['method']=='external':
+                draft_duration = generated.get('draft_duration_sec')
+                if draft_duration is None and isinstance(receipt_data, dict):
+                    draft_duration = receipt_data.get('draft_duration_sec')
+                    if draft_duration is None and isinstance(receipt_data.get('readback'), dict):
+                        rb = receipt_data['readback']
+                        draft_duration = rb.get('total_duration_sec') if 'total_duration_sec' in rb else rb.get('duration')
+                if draft_duration is not None or self.draft_generator is None:
+                    if (type(draft_duration) not in (int,float) or not math.isfinite(draft_duration)
+                            or abs(float(draft_duration)-snapshot['plan']['metrics']['duration_sec'])>1/30+.02):
+                        raise RoughcutError('draft_failed')
+            fresh=self._board_context(identity) if is_board else self._context(identity,transcripts=True)
+            with self.store.locked('piece',identity):
+                record=self.store.read_state(identity)
+                if not self._active(record,job) or event.is_set():self._stopped(job);return
+                published=self._require_plan_current(record,fresh)
+                if self._draft_choice(identity,choice['revision'])!=choice or published['revision']!=snapshot['revision']:
+                    raise RoughcutError('roughcut_inputs_stale')
+                current_args=self._generator_args(fresh,snapshot['plan'],inputs,snapshot['revision'])
+                edl=self._compile_edl(current_args)
+                if digest(edl)!=job['binding']['edl_digest']:raise RoughcutError('roughcut_inputs_stale')
+                self._progress(job,'draft',len(artifacts),len(artifacts),'artifacts')
+                previous=copy.deepcopy(record)
+                old=record.get('draft_published')
+                if old and old.get('choice',{}).get('method')=='guide':
+                    for loc in (old.get('artifact_index') or {}).values():
+                        if isinstance(loc,dict) and isinstance(loc.get('allowed_root'),str):
+                            cand_dir = (fresh['root'] / loc['allowed_root']).resolve()
+                            if cand_dir != gen_dir.resolve() and cand_dir not in old_guide_dirs:
+                                old_guide_dirs.append(cand_dir)
+                record['retired_artifact_ids']=sorted(set(record.get('retired_artifact_ids',[]))|set([] if not old else old['result']['artifact_ids']))
+                record.update(status='ready',draft_failure=None,draft_published=dict(job_id=job['public']['job_id'],plan_revision=snapshot['revision'],choice=choice,binding=job['binding'],result=generated['result'],artifacts=artifacts,artifact_index=index,guide_artifact_id=guide,project_artifact_id=project))
+                published['artifacts'].append(preview_asset)
+                published['artifact_index'][preview_asset['id']]=index[preview_asset['id']]
+                published['playback']=dict(status='ready',preview_artifact_id=preview_asset['id'],duration_sec=duration,audio_verified=False,failure=None)
+                self.store.write_state(identity,record)
+                job['public'].update(status='done',failure=None,result_revision=None,result=dict(kind='draft',draft=generated['result']))
+                try:self.store.write_job(job)
+                except RoughcutError:
+                    self.store.write_state(identity,previous)
+                    raise
+                published_ok = True
+        finally:
+            if not published_ok:
+                self._cleanup_gap_sources(gen_dir, workspace=context['root'])
+            else:
+                for old_dir in old_guide_dirs:
+                    self._cleanup_gap_sources(old_dir, workspace=context['root'])
 
     def open_draft(self, identity, value, opener=None):
         validate('open_draft_request',value,code='request_invalid')
@@ -1235,7 +1325,10 @@ class RoughcutService:
             draft=record.get('draft_published')
             choice=self._draft_choice(identity,value['editorChoiceRevision'])
             if (not draft or choice!=draft['choice'] or choice['method']!='external' or choice['editor'] not in ('otio_kdenlive','concat') or
-                draft['plan_revision']!=record['published']['revision'] or draft['result']['edl_digest']!=value['edlDigest'] or not draft['project_artifact_id']):
+                draft['plan_revision']!=record['published']['revision'] or
+                draft['binding'].get('mode')!=record['published']['binding'].get('mode') or
+                draft['binding']['edl_digest']!=record['published']['binding']['edl_digest'] or
+                draft['result']['edl_digest']!=value['edlDigest'] or not draft['project_artifact_id']):
                 raise RoughcutError('roughcut_inputs_stale')
             item=draft['artifact_index'][draft['project_artifact_id']]
             path=safe_path(context['root']/item['relative_path'],context['root']/item['allowed_root'],'roughcut_inputs_stale')
@@ -1724,7 +1817,11 @@ class RoughcutService:
         self._project(identity)
         with self.store.locked('piece',identity):
             record=self.store.read_state(identity)
-            if record is None or record['published'] is None:
+            if record is None:
+                raise RoughcutError('roughcut_media_not_found')
+            if record['published'] is None:
+                if artifact_id in record.get('retired_artifact_ids', []):
+                    raise RoughcutError('roughcut_inputs_stale')
                 raise RoughcutError('roughcut_media_not_found')
             published=record['published']
             item=published['artifact_index'].get(artifact_id)

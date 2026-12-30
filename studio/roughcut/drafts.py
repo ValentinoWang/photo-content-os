@@ -12,6 +12,7 @@ import json
 import math
 from pathlib import Path
 from scripts.atomic_write import atomic_write_text
+import shutil
 import subprocess
 import sys
 import uuid
@@ -210,6 +211,12 @@ def compile_board_edl(*, plan, board_inputs, sources_by_media, project_id, proje
     if not plan.get('clips'):
         raise DraftError('draft_failed')
     source_versions = {str(key): _sha(path) for key, path in sources_by_media.items()}
+    for item in plan['clips']:
+        expected_fp = item.get('fingerprint')
+        if expected_fp:
+            actual_sha = source_versions.get(str(item['media_id']))
+            if not actual_sha or actual_sha.lower() != str(expected_fp).lower():
+                raise DraftError('roughcut_inputs_stale')
     provenance = dict(
         kind='media_first_planner',
         planner='board_arrange',
@@ -435,8 +442,11 @@ def _artifact_result(*, root, directory, project_id, plan_revision, receipt, res
         artifacts=[{**a,**index[a['id']],'sha256':_sha(root/index[a['id']]['relative_path'])} for a in artifacts])
     receipt_path=directory/'receipt.json'
     _json(receipt_path,receipt)
-    return dict(result=result,artifacts=artifacts,artifact_index=index,directory=str(directory),
-                receipt_path=str(receipt_path),duration_sec=receipt['preview_duration_sec'])
+    res = dict(result=result,artifacts=artifacts,artifact_index=index,directory=str(directory),
+               receipt_path=str(receipt_path),duration_sec=receipt['preview_duration_sec'])
+    if 'draft_duration_sec' in receipt:
+        res['draft_duration_sec'] = receipt['draft_duration_sec']
+    return res
 
 
 def _record_failure(directory, receipt, exc, *, default_code):
@@ -450,7 +460,8 @@ def _record_failure(directory, receipt, exc, *, default_code):
 
 def generate_preview(*, workspace, plan, planner_inputs=None, sources_by_media, music_sources=None,
                      project_id, project_revision, plan_revision,
-                     board_inputs=None, media_root=None, width=640, height=360) -> dict:
+                     board_inputs=None, allowed_source_roots=None, media_root=None,
+                     width=640, height=360, _keep_gap_sources=False) -> dict:
     """Compile and render a workspace-local preview without an editing backend.
 
     Return artifacts/index in the same envelope as generate_draft, plus the
@@ -460,17 +471,27 @@ def generate_preview(*, workspace, plan, planner_inputs=None, sources_by_media, 
     is_board = _is_board_plan(plan)
     root = Path(workspace).expanduser().resolve()
     media = local_media_root(media_root)
-    if not root.is_dir() or not root.is_relative_to(media) or root.is_relative_to(repository_root()):
+    repo = repository_root()
+    if not root.is_dir() or not root.is_relative_to(media) or root.is_relative_to(repo):
         raise DraftError('draft_failed')
     if type(project_revision) is not int or project_revision<1 or type(plan_revision) is not int or plan_revision<1:
         raise DraftError('draft_failed')
     if any(type(n) is not int or n<=0 or n%2 for n in (width,height)):
         raise DraftError('preview_failed')
+    extra_roots: list[Path] = []
+    if allowed_source_roots:
+        for raw_root in allowed_source_roots:
+            resolved_extra = Path(raw_root).expanduser().resolve()
+            if resolved_extra.is_dir() and not resolved_extra.is_relative_to(repo) and resolved_extra != media and resolved_extra not in extra_roots:
+                extra_roots.append(resolved_extra)
+    allowed_media_roots = [media, *extra_roots]
     music_sources = {} if music_sources is None else music_sources
     try:
         sources = {k:Path(v).expanduser().resolve(strict=True) for k,v in sources_by_media.items()}
         songs = {k:Path(v).expanduser().resolve(strict=True) for k,v in music_sources.items()}
-        if any(not p.is_file() or not p.is_relative_to(media) for p in [*sources.values(),*songs.values()]):
+        if any(not p.is_file() or not any(p.is_relative_to(r) for r in allowed_media_roots) for p in sources.values()):
+            raise DraftError('draft_failed')
+        if any(not p.is_file() or not p.is_relative_to(media) for p in songs.values()):
             raise DraftError('draft_failed')
         if is_board:
             if board_inputs is None or planner_inputs is not None or songs:
@@ -545,7 +566,10 @@ def generate_preview(*, workspace, plan, planner_inputs=None, sources_by_media, 
                 render_edl = derived
                 _json(directory/'preview-edl.json', render_edl)
         preview=directory/'preview.mp4'
-        preview_plan=build_plan(render_edl,project=media,output=preview,width=width,height=height)
+        plan_kwargs = dict(project=media, output=preview, width=width, height=height)
+        if extra_roots:
+            plan_kwargs['extra_roots'] = extra_roots
+        preview_plan=build_plan(render_edl, **plan_kwargs)
         _json(directory/'preview-plan.json',preview_plan)
         execute_plan(preview_plan)
         probe=subprocess.run(['ffprobe','-v','error','-show_format','-show_streams','-of','json',str(preview)],
@@ -561,12 +585,18 @@ def generate_preview(*, workspace, plan, planner_inputs=None, sources_by_media, 
         return _artifact_result(root=root,directory=directory,project_id=project_id,plan_revision=plan_revision,
             receipt=receipt,result=result,specs=[(preview,'preview','video/mp4')])
     except Exception as exc:
+        shutil.rmtree(directory/'gap-sources', ignore_errors=True)
+        (directory/'preview-edl.json').unlink(missing_ok=True)
         raise _record_failure(directory,receipt,exc,default_code='preview_failed') from exc
+    finally:
+        if not _keep_gap_sources:
+            shutil.rmtree(directory/'gap-sources', ignore_errors=True)
+            (directory/'preview-edl.json').unlink(missing_ok=True)
 
 
 def generate_draft(*, workspace, plan, planner_inputs=None, sources_by_media, music_sources=None,
                    project_id, project_revision, plan_revision, editor_choice,
-                   board_inputs=None, media_root=None, width=640, height=360, app=None):
+                   board_inputs=None, allowed_source_roots=None, media_root=None, width=640, height=360, app=None):
     """Generate a preview and the selected draft in one workspace-local attempt.
 
     The choice is the saved snapshot from the service, never a client override.
@@ -579,8 +609,13 @@ def generate_draft(*, workspace, plan, planner_inputs=None, sources_by_media, mu
     arguments=dict(plan=plan,planner_inputs=planner_inputs,board_inputs=board_inputs,sources_by_media=sources_by_media,
         music_sources={} if music_sources is None else music_sources,project_id=project_id,project_revision=project_revision)
     try:
-        generated=generate_preview(workspace=workspace,plan_revision=plan_revision,media_root=media_root,
-            width=width,height=height,**arguments)
+        preview_kwargs = dict(workspace=workspace, plan_revision=plan_revision, media_root=media_root,
+                              width=width, height=height, **arguments)
+        if allowed_source_roots:
+            preview_kwargs['allowed_source_roots'] = allowed_source_roots
+        if method == 'guide':
+            preview_kwargs['_keep_gap_sources'] = True
+        generated=generate_preview(**preview_kwargs)
     except DraftError as exc:
         if exc.receipt_path:
             receipt_path=Path(exc.receipt_path)
@@ -620,7 +655,13 @@ def generate_draft(*, workspace, plan, planner_inputs=None, sources_by_media, mu
             concat_receipt=ConcatBackend().generate_from_edl(
                 edl_path=edl_path,output_dir=directory/'concat',media_root=media,
                 project_id=project_id,project_revision=project_revision)
-            receipt['readback']=concat_receipt['readback']
+            concat_readback=concat_receipt['readback']
+            concat_duration=concat_readback.get('duration')
+            if (type(concat_duration) not in (int,float) or not math.isfinite(concat_duration)
+                    or abs(float(concat_duration)-float(plan['metrics']['duration_sec']))>1/FPS+.02):
+                raise DraftError('draft_failed')
+            receipt['readback']=concat_readback
+            receipt['draft_duration_sec']=float(concat_duration)
             if app is not None:
                 from studio.roughcut.export_ticket import issue_export
                 ticket=issue_export(
@@ -668,6 +709,7 @@ def generate_draft(*, workspace, plan, planner_inputs=None, sources_by_media, mu
                 readback_payload['total_duration_sec'] = total_video_duration
                 readback_payload['missing_slots'] = [int(g['shot_no']) for g in (plan.get('gaps') or [])]
             receipt['readback']=readback_payload
+            receipt['draft_duration_sec']=float(total_video_duration)
         _verify_binding(receipt,arguments)
         checks=[dict(id=key,status='manual' if method=='guide' and key in ('audio','music','readback') else 'passed')
             for key in ('source_ranges','shot_identity','duration','photos','audio','music','readback')]
@@ -685,4 +727,6 @@ def generate_draft(*, workspace, plan, planner_inputs=None, sources_by_media, mu
         return _artifact_result(root=root,directory=directory,project_id=project_id,plan_revision=plan_revision,
             receipt=receipt,result=result,specs=specs)
     except Exception as exc:
+        shutil.rmtree(directory/'gap-sources', ignore_errors=True)
+        (directory/'preview-edl.json').unlink(missing_ok=True)
         raise _record_failure(directory,receipt,exc,default_code='draft_failed') from exc

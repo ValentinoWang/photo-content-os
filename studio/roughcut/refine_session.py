@@ -899,6 +899,22 @@ def _draft_changed_and_saved_at(
     return False, saved_at
 
 
+_STALE_BOARD_MESSAGE = "分镜改过了，先重新排一次"
+
+
+def _board_inputs_stale(service: Any, project_id: str, record: dict[str, Any] | None) -> bool:
+    if not isinstance(record, dict) or not service._is_board_selection(record.get("selection")):
+        return False
+    context = service._board_context(project_id)
+    try:
+        service._require_plan_current(record, context)
+        return False
+    except RoughcutError as exc:
+        if exc.code == "roughcut_inputs_stale":
+            return True
+        raise
+
+
 def _draft_stale(
     record: dict[str, Any] | None,
     draft_pub: dict[str, Any] | None,
@@ -913,6 +929,10 @@ def _draft_stale(
         return True
     pub_binding = published.get("binding") if isinstance(published.get("binding"), dict) else {}
     draft_binding = draft_pub.get("binding") if isinstance(draft_pub.get("binding"), dict) else {}
+    if draft_binding.get("mode") != pub_binding.get("mode"):
+        return True
+    if draft_binding.get("board_digest") != pub_binding.get("board_digest"):
+        return True
     if draft_binding.get("edl_digest") != pub_binding.get("edl_digest"):
         return True
     if saved_choice is not None and isinstance(draft_pub.get("choice"), dict):
@@ -1421,6 +1441,13 @@ def _open_editor_project(
     relink_moves: Any = None,
 ) -> tuple[int, dict[str, Any]]:
     mode, embed_app = _embed_mode_info()
+    if _draft_stale(record, draft_pub, choice):
+        return _failure(409, "cut_not_ready", _STALE_BOARD_MESSAGE)
+    try:
+        if _board_inputs_stale(service, project_id, record):
+            return _failure(409, "cut_not_ready", _STALE_BOARD_MESSAGE)
+    except RoughcutError:
+        return _failure(503, "editor_unavailable", "分镜状态暂时读不到，先没打开")
     is_open = _project_open_state(project_dir, editor)
     if is_open is None:
         return _failure(503, "editor_unavailable", "工程锁读不懂，先没打开")
@@ -1512,6 +1539,14 @@ def _open_editor_project(
     try:
         service.open_draft(project_id, open_req, opener=_opener)
     except RoughcutError as exc:
+        board_stale = False
+        if exc.code == "roughcut_inputs_stale":
+            try:
+                board_stale = _draft_stale(record, draft_pub, choice) or _board_inputs_stale(service, project_id, record)
+            except RoughcutError:
+                return _failure(503, "editor_unavailable", "分镜状态暂时读不到，先没打开")
+        if board_stale:
+            return _failure(409, "cut_not_ready", _STALE_BOARD_MESSAGE)
         if exc.code in ("roughcut_inputs_stale", "shots_invalid") and _verify_project_ownership(project_id, draft_pub, project_dir, editor):
             # application.open_draft rejects Concat projects whose receipt is render-result.json,
             # Kdenlive projects whose timestamp changed after relink/user save, or renamed files
@@ -1691,6 +1726,11 @@ def _handle_edit_show(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, di
         draft_editor = str((draft_pub.get("choice") or {}).get("editor") or editor_id)
         changed_by_user, saved_at = _draft_changed_and_saved_at(draft_pub, attempt_dir, project_file)
         stale = _draft_stale(record, draft_pub, saved_choice)
+        if not stale:
+            try:
+                stale = _board_inputs_stale(service, project_id, record)
+            except RoughcutError:
+                pass
         draft_info = {
             "label": f"第 {draft_pub.get('plan_revision')} 版草稿",
             "savedAt": saved_at,
@@ -2058,7 +2098,14 @@ def _handle_cut_open(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dic
         editor = str(choice.get("editor") or "concat")
 
         if not isinstance(record, dict) or not isinstance(record.get("published"), dict):
-            return _failure(409, "cut_not_ready", "还没排好粗剪，先选歌排一版再打开")
+            msg = _STALE_BOARD_MESSAGE if (isinstance(record, dict) and record.get("retired_artifact_ids")) else "还没排好粗剪，先选歌排一版再打开"
+            return _failure(409, "cut_not_ready", msg)
+
+        try:
+            if _board_inputs_stale(service, project_id, record):
+                return _failure(409, "cut_not_ready", _STALE_BOARD_MESSAGE)
+        except RoughcutError:
+            return _failure(503, "editor_unavailable", "分镜状态暂时读不到，先没打开")
 
         active_job = _is_draft_job_active(service, record)
         if active_job is _JOB_UNREADABLE:
@@ -2336,7 +2383,15 @@ def _handle_edit_export(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, 
 
         draft_pub, _, project_file, project_dir = _locate_draft(workspace, record)
         if draft_pub is None or project_file is None or project_dir is None or not project_file.exists():
-            return _failure(409, "cut_not_ready", "还没有粗剪草稿，先生成草稿再导出")
+            msg = _STALE_BOARD_MESSAGE if (isinstance(record, dict) and record.get("retired_artifact_ids")) else "还没有粗剪草稿，先生成草稿再导出"
+            return _failure(409, "cut_not_ready", msg)
+        if _draft_stale(record, draft_pub, None):
+            return _failure(409, "cut_not_ready", _STALE_BOARD_MESSAGE)
+        try:
+            if _board_inputs_stale(service, project_id, record):
+                return _failure(409, "cut_not_ready", _STALE_BOARD_MESSAGE)
+        except RoughcutError:
+            return _failure(503, "editor_unavailable", "分镜状态暂时读不到，先没导出")
 
         editor = str((draft_pub.get("choice") or {}).get("editor") or "concat")
         is_open = _project_open_state(project_dir, editor)

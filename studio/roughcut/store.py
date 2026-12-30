@@ -291,27 +291,40 @@ class RoughcutStore:
             return value
         try:
             if (value['schema_version'] != 'roughcut_store_v1' or value['piece_id'] != piece_id or
-                type(value['revision']) is not int or value['revision'] < 1 or
-                value['status'] not in ('no_music','queued','arranging','ready','failed','stopping','stopped')):
+                type(value['revision']) is not int or value['revision'] < 1):
                 raise RoughcutError('roughcut_state_unreadable')
-            validate('selection', value['selection'], code='roughcut_state_unreadable')
-            validate('input_binding', value['input_binding'], code='roughcut_state_unreadable')
+            raw_sel = value['selection']
+            is_board = isinstance(raw_sel, dict) and raw_sel.get('mode') == 'board'
+            allowed_statuses = (
+                ('board_preview', 'queued', 'arranging', 'ready', 'failed', 'stopping', 'stopped')
+                if is_board
+                else ('no_music', 'queued', 'arranging', 'ready', 'failed', 'stopping', 'stopped')
+            )
+            if value['status'] not in allowed_statuses:
+                raise RoughcutError('roughcut_state_unreadable')
+            sel_def = 'board_selection' if is_board else 'music_selection'
+            bind_def = 'board_input_binding' if is_board else 'music_input_binding'
+            validate(sel_def, raw_sel, code='roughcut_state_unreadable')
+            validate(bind_def, value['input_binding'], code='roughcut_state_unreadable')
             if value['published'] is not None:
                 published = value['published']
-                validate('plan', published['plan'], code='roughcut_state_unreadable')
-                validate('input_binding', published['binding'], code='roughcut_state_unreadable')
                 if type(published['revision']) is not int or published['revision'] < 1:
                     raise RoughcutError('roughcut_state_unreadable')
-                if published['plan'].get('schema_version') == 'roughcut_board_plan_v1':
-                    if published.get('preset') is not None or published['binding'].get('mode') != 'board':
+                if is_board:
+                    validate('board_plan', published['plan'], code='roughcut_state_unreadable')
+                    validate('board_input_binding', published['binding'], code='roughcut_state_unreadable')
+                    if (published.get('preset') is not None
+                            or not isinstance(published.get('board_inputs'), dict)
+                            or 'playback' not in published
+                            or 'planner_inputs' in published
+                            or 'music_facts' in published):
                         raise RoughcutError('roughcut_state_unreadable')
                     self.validate_artifacts(published['artifacts'], published['artifact_index'], published['revision'])
-                    if 'playback' in published:
-                        validate('playback', published['playback'], code='roughcut_state_unreadable')
-                        if not isinstance(published.get('board_inputs'), dict):
-                            raise RoughcutError('roughcut_state_unreadable')
+                    validate('playback', published['playback'], code='roughcut_state_unreadable')
                 else:
-                    if published['binding'].get('mode') == 'board':
+                    validate('music_plan', published['plan'], code='roughcut_state_unreadable')
+                    validate('music_input_binding', published['binding'], code='roughcut_state_unreadable')
+                    if 'board_inputs' in published:
                         raise RoughcutError('roughcut_state_unreadable')
                     validate('preset', published['preset'], presets=True, code='roughcut_state_unreadable')
                     self.validate_artifacts(published['artifacts'],published['artifact_index'],published['revision'])
@@ -324,6 +337,8 @@ class RoughcutStore:
             if (not isinstance(value['analysis'], list) or not isinstance(value['preset_previews'], list) or
                 (value['job_id'] is not None and not isinstance(value['job_id'], str))):
                 raise RoughcutError('roughcut_state_unreadable')
+            if is_board and (value['analysis'] or value['preset_previews']):
+                raise RoughcutError('roughcut_state_unreadable')
             for item in value['analysis']:
                 validate('analysis', item, code='roughcut_state_unreadable')
             for item in value['preset_previews']:
@@ -335,7 +350,7 @@ class RoughcutStore:
             if value.get('draft_published') is not None:
                 draft=value['draft_published']
                 validate('draft_result',draft['result'],code='roughcut_state_unreadable')
-                validate('input_binding',draft['binding'],code='roughcut_state_unreadable')
+                validate(bind_def,draft['binding'],code='roughcut_state_unreadable')
                 validate('editor_choice',draft['choice'],code='roughcut_state_unreadable')
                 if type(draft['plan_revision']) is not int or draft['plan_revision']<1:
                     raise RoughcutError('roughcut_state_unreadable')
@@ -363,11 +378,20 @@ class RoughcutStore:
         if not isinstance(value, dict) or not isinstance(value.get('public'), dict) or value['public'].get('job_id') != job_id:
             raise RoughcutError('roughcut_job_unreadable')
         validate('job_response', value['public'], code='roughcut_job_unreadable')
-        for name in ('binding', 'selection'):
-            validate('input_binding' if name == 'binding' else name, value.get(name), code='roughcut_job_unreadable')
+        job_sel = value.get('selection')
+        job_is_board = isinstance(job_sel, dict) and job_sel.get('mode') == 'board'
+        job_sel_def = 'board_selection' if job_is_board else 'music_selection'
+        job_bind_def = 'board_input_binding' if job_is_board else 'music_input_binding'
+        validate(job_sel_def, job_sel, code='roughcut_job_unreadable')
+        validate(job_bind_def, value.get('binding'), code='roughcut_job_unreadable')
         if 'command_request' in value:
             validate('command_request', value['command_request'], code='roughcut_job_unreadable')
-            validate('input_binding', value.get('accepted_binding'), code='roughcut_job_unreadable')
+            validate(job_bind_def, value.get('accepted_binding'), code='roughcut_job_unreadable')
+            cmd_type = value['command_request']['command']['type']
+            if job_is_board and cmd_type != 'arrange_board':
+                raise RoughcutError('roughcut_job_unreadable')
+            if not job_is_board and cmd_type == 'arrange_board':
+                raise RoughcutError('roughcut_job_unreadable')
         if value['public']['kind']=='draft':
             validate('editor_choice',value.get('choice'),code='roughcut_job_unreadable')
             if type(value.get('plan_revision')) is not int or value['plan_revision']<1 or value['binding']['editor_choice_revision']!=value['choice']['revision'] or value['binding']['edl_digest'] is None:

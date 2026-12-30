@@ -284,6 +284,7 @@ def _cut_edit_from_record(
         stale = (
             published is None
             or draft.get("plan_revision") != plan_rev
+            or (draft_binding or {}).get("mode") != (pub_binding or {}).get("mode")
             or (draft_binding or {}).get("edl_digest") != (pub_binding or {}).get("edl_digest")
         )
         draft_status = "stale" if stale else "ready"

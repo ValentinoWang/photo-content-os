@@ -14,7 +14,7 @@ import json
 import shlex
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -38,7 +38,13 @@ class PreviewClip:
     timeline_end_sec: float
 
 
-def _safe_source(project: Path, raw: str, *, require_exists: bool) -> Path:
+def _safe_source(
+    project: Path,
+    raw: str,
+    *,
+    require_exists: bool,
+    extra_roots: Sequence[Path] = (),
+) -> Path:
     """L-07: shares media.safe_project_file's resolution/escape-guard core.
 
     Kept as a local wrapper (not a direct call) because this script's failure
@@ -47,6 +53,11 @@ def _safe_source(project: Path, raw: str, *, require_exists: bool) -> Path:
     caller -- see L-07's divergence notes.
     """
     resolved = safe_project_file(project, raw, must_be_file=False)
+    if resolved is None and extra_roots:
+        for extra in extra_roots:
+            resolved = safe_project_file(Path(extra).expanduser().resolve(), raw, must_be_file=False)
+            if resolved is not None:
+                break
     if resolved is None:
         raise PreviewError(f"source escapes project root: {raw}")
     if require_exists and not resolved.is_file():
@@ -128,14 +139,19 @@ def build_plan(
     fps: int = 30,
     require_sources: bool = True,
     video: Path | None = None,
+    extra_roots: Sequence[Path] = (),
 ) -> PreviewRenderPlan:
     # The preview concatenates clips end to end, so a layered EDL would render
     # overlays inline as extra shots instead of composited on top of the cut.
     require_flat_timeline(edl, backend="本地预览粗剪")
     project = project.expanduser().resolve()
+    resolved_extra = tuple(Path(r).expanduser().resolve() for r in extra_roots)
     chosen = [str(c.get("source_file") or c["candidate_files"][0]) for c in edl["clips"]]
     chosen += [track["source"] for section in ("audio_beds", "music") for track in edl.get(section, [])]
-    sources = {raw: _safe_source(project, raw, require_exists=require_sources) for raw in dict.fromkeys(chosen)}
+    sources = {
+        raw: _safe_source(project, raw, require_exists=require_sources, extra_roots=resolved_extra)
+        for raw in dict.fromkeys(chosen)
+    }
     facts = {raw: probe_audio_source(path) for raw, path in sources.items()} if require_sources else None
     audio_plan = compile_audio_plan(edl, source_info=facts)
     clips: list[PreviewClip] = []
@@ -146,15 +162,21 @@ def build_plan(
         inputs.extend(["-i", str(source)])
     for index, clip in enumerate(edl["clips"]):
         source_value = str(clip.get("source_file") or clip["candidate_files"][0])
-        source = _safe_source(project, source_value, require_exists=require_sources)
+        source = _safe_source(project, source_value, require_exists=require_sources, extra_roots=resolved_extra)
         start, end = parse_time_range(clip["time_range"])
         duration = round(end - start, 3)
         source_start = float(clip["source_start_sec"])
+        start_frame = round(start * fps)
+        end_frame = round(end * fps)
+        frame_count = max(1, end_frame - start_frame)
+        trim_dur = (frame_count + 2) / float(fps)
         clips.append(PreviewClip(int(clip["slot"]), source_value, source_start, duration, start, end))
         filter_parts.append(
-            f"[{indices[source_value]}:v:0]trim=start={source_start:.3f}:duration={duration:.3f},"
+            f"[{indices[source_value]}:v:0]trim=start={source_start:.6f}:duration={trim_dur:.6f},"
             f"setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease,"
-            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v{index}]"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},"
+            f"tpad=stop_mode=clone:stop=2,trim=start_frame=0:end_frame={frame_count},"
+            f"setpts=PTS-STARTPTS,format=yuv420p[v{index}]"
         )
     if video is not None:
         # Candidate video already carries the accepted visual/subtitle timing.

@@ -809,7 +809,38 @@ class Backend:
             fps = float(rate)
             spec = _delivery_spec(req_spec, video, fps)
             receipt.update(fps=fps, delivery_spec=spec)
-            duration = max(parse_time_range(row["time_range"])[1] for row in clips)
+            clip_end = max(parse_time_range(row["time_range"])[1] for row in clips)
+            missing_end = 0.0
+            for gap in edl.get("missing_materials") or []:
+                if not isinstance(gap, dict):
+                    continue
+                if isinstance(gap.get("time_range"), str):
+                    _, g_end = parse_time_range(gap["time_range"])
+                    missing_end = max(missing_end, float(g_end))
+                elif type(gap.get("timeline_end_ms")) is int and gap["timeline_end_ms"] > 0:
+                    missing_end = max(missing_end, gap["timeline_end_ms"] / 1000.0)
+            duration = max(clip_end, missing_end)
+            trailing_gap_file: Path | None = None
+            trailing_gap_dur = duration - clip_end
+            if trailing_gap_dur > 0.5 / fps:
+                gap_w = max(2, int(video.get("width") or 1920) // 2 * 2)
+                gap_h = max(2, int(video.get("height") or 1080) // 2 * 2)
+                proxy_dur = max(trailing_gap_dur, math.ceil(trailing_gap_dur * fps) / fps) + 1.0 / fps
+                trailing_gap_file = output_dir / "trailing-gap.mp4"
+                subprocess.run(
+                    [
+                        "ffmpeg", "-nostdin", "-v", "error", "-y",
+                        "-f", "lavfi", "-i", f"color=c=black:s={gap_w}x{gap_h}:r={fps:.6g}:d={proxy_dur:.6f}",
+                        "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={proxy_dur:.6f}",
+                        "-shortest", "-r", f"{fps:.6g}",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-ar", "48000", "-ac", "2",
+                        str(trailing_gap_file),
+                    ],
+                    capture_output=True,
+                    check=True,
+                    timeout=120,
+                )
             captions = _edl_cues(edl, "captions", duration)
             annotations = _edl_cues(edl, "annotations", duration)
             roots = [output_dir, media_root]
@@ -865,6 +896,14 @@ class Backend:
                                 duration=actual_lead,
                             )
                             call("clip_update", clipId=lead_cid, patch={"opacity": 0.0, "fadeIn": 0.03})
+
+                if trailing_gap_file is not None:
+                    g_mid, g_mdur = ensure_media(str(trailing_gap_file))
+                    g_cid = _place_trimmed_clip(
+                        call, media_id=g_mid, media_duration=g_mdur, track_id=video_track,
+                        timeline_start=clip_end, source_start=0.0, duration=trailing_gap_dur,
+                    )
+                    call("clip_update", clipId=g_cid, patch={"muted": True})
 
                 beds = edl.get("audio_beds") or []
                 if beds:
@@ -938,10 +977,23 @@ class Backend:
                 (c for c in actual["timeline"]["clips"] if c.get("track") == video_track and c.get("kind") != "text"),
                 key=lambda c: c["start"],
             )
-            if len(video_rows) != len(clips):
+            trailing_gap_resolved = str(trailing_gap_file.resolve()) if trailing_gap_file is not None else None
+            trailing_gap_rows = [
+                row for row in video_rows
+                if trailing_gap_resolved is not None and media_map.get(row["media"]) == trailing_gap_resolved
+            ]
+            real_video_rows = [row for row in video_rows if row not in trailing_gap_rows]
+            if trailing_gap_file is not None:
+                if len(trailing_gap_rows) != 1:
+                    raise BackendError("concat_edl_readback_trailing_gap_missing")
+                g_row = trailing_gap_rows[0]
+                if (abs(float(g_row["start"]) - clip_end) > 1 / fps + 1e-3
+                        or abs(float(g_row["end"]) - duration) > 1 / fps + 1e-3):
+                    raise BackendError("concat_edl_readback_trailing_gap_mismatch")
+            if len(real_video_rows) != len(clips):
                 raise BackendError("concat_edl_readback_clip_count_mismatch")
             pictures = []
-            for row, clip in zip(video_rows, clips):
+            for row, clip in zip(real_video_rows, clips):
                 exp_start, exp_end = parse_time_range(clip["time_range"])
                 exp_src = str(Path(clip["source_file"]).expanduser().resolve())
                 got_src = media_map.get(row["media"])
@@ -955,16 +1007,21 @@ class Backend:
                     "start": float(row["start"]), "end": float(row["end"]),
                     "source_start": float(row["sourceStart"]),
                 })
+            actual_duration = float(actual["timeline"]["duration"])
+            if abs(actual_duration - duration) > 1 / fps + 1e-3:
+                raise BackendError("concat_edl_readback_duration_mismatch")
             receipt.update(
                 status="candidate",
-                duration=float(actual["timeline"]["duration"]),
+                duration=actual_duration,
                 sources=_build_sources_receipt(actual.get("media") or [], project_dir=project),
                 readback={
                     "fps": actual_fps, "captions": text_rows,
                     "pictures": pictures,
                     "clip_count": len(actual["timeline"]["clips"]),
                     "track_count": len(actual["timeline"]["tracks"]),
-                    "duration": float(actual["timeline"]["duration"]),
+                    "duration": actual_duration,
+                    "expected_duration_sec": duration,
+                    "trailing_gap_filled": trailing_gap_file is not None,
                     "frame_tolerance_sec": 1 / fps,
                 },
             )
