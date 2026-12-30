@@ -1,0 +1,25 @@
+{
+  "source_commit": "a899277c7c624feefae067c5c884f05a7889cd6e",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-30/desktop-060/acceptance/unit/result.md",
+      "result_sha256": "f13efab9d19dbf427de8b42152b5be3c533840245fef7b0e708f35b62828c28f",
+      "source_identity": "a899277c7c624feefae067c5c884f05a7889cd6e",
+      "layer": "machine/unit",
+      "run_id": "desktop-060-1230a"
+    }
+  ],
+  "patch_id": "adb7a10a5e695bc40735a1d28f81b6ff92b031f9",
+  "preimage": {
+    "docs/icloud-photos.md": "bf4bb5ca0bf86a31dff0a1c8e34b0c2c38ff833d",
+    "scripts/intake/phone_desk.py": "8cdd89a4517a0091b6913aa4b1f68cf4256cffcf",
+    "scripts/intake/phone_port.py": "c33d380b8e81263467a88d4ebb54f235d9a56d7a",
+    "studio/script_sheet/constants.py": "a222241fe806aef9eb8730eb16c7c39db6bf4ed7",
+    "studio/script_sheet/desk_port.py": "a1ebaed676e6c6318e7c28d3a0e2a04b63edc9bc",
+    "tests/test_phone_desk.py": "609dea71d2d0f32f960e114d432de82385692ddc",
+    "tests/test_phone_replay.py": "fe731770df849351340923dd3b3c0cae832bc1fb",
+    "tests/test_phone_sync.py": "ccc673e397f3f5ade4b9eae05a1bf70ceb69bdce",
+    "tests/test_phone_transfer.py": "14829af2b40b0e11bf6799d0e781bf5c56378a0d",
+    "tests/test_photos_viewing.py": "3eea4afdae4c4b23989b6cfeabbc80f396fffbc4"
+  }
+}
