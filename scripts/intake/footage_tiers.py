@@ -735,6 +735,7 @@ def suggest_tiers(
     in_use_checker: Callable[[str], Any] | None = None,
     probe_fn: Callable[[Path, str], dict[str, Any]] | None = None,
     app: Any = None,
+    min_best_cap: int = 0,
 ) -> list[dict[str, Any]]:
     """Classify footage into 特别好 / 可能有用 / 建议删 without modifying any file.
 
@@ -963,8 +964,15 @@ def suggest_tiers(
                 other.pop("keepAssetId", None)
                 other.pop("keepSha256", None)
 
-    # Cap 特别好 at floor(len(items) / 10) (最多一成), keeping Live Photo pairs together.
-    best_limit = len(records) // 10
+    # Cap 特别好 at max(min_best_cap, floor(len(items) / 10)), keeping Live Photo pairs together.
+    # Default min_best_cap=0 preserves the exact <=10% asset-library cap.
+    floor_best_cap = (
+        min_best_cap
+        if isinstance(min_best_cap, int) and not isinstance(min_best_cap, bool) and min_best_cap > 0
+        else 0
+    )
+    ratio_best_limit = len(records) // 10
+    best_limit = max(floor_best_cap, ratio_best_limit)
     best_used = 0
     best_candidates = sorted(
         (e for e in prelim.values() if e["tier"] == TIER_BEST),
@@ -989,7 +997,11 @@ def suggest_tiers(
                 g["reasonCode"] = ""
                 g["reasonLabel"] = ""
                 g["look"] = ""
-                g["detail"] = "这批特别好的已经选足一成，先留着。"
+                g["detail"] = (
+                    "这批特别好的已经选足一成，先留着。"
+                    if best_limit == ratio_best_limit
+                    else "这批特别好的已经选满上限，先留着。"
+                )
 
     # Clean internal keys and return in original order.
     output: list[dict[str, Any]] = []
