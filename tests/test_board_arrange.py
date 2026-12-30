@@ -610,9 +610,9 @@ def test_empty_or_all_missing_board_lists_reasons(tmp_path, monkeypatch):
         assert st["plan"]["all_missing"] is True
         assert st["plan"]["clips"] == []
         assert [g["reason"] for g in st["plan"]["gaps"]] == [
-            "这段素材已撤回",
-            "这段超出了片长",
-            "这台电脑上没找到原片",
+            sheet_constants.DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE,
+            sheet_constants.DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE,
+            sheet_constants.DESK_OWN_FOOTAGE_MISSING_MESSAGE,
         ]
         assert st["display"]["draft_allowed"] is False
         assert "no_executable_clips" in st["display"]["draft_blockers"]
@@ -2234,4 +2234,101 @@ def test_c5_missing_storyboard_reader_and_index_errors_fail_loudly(tmp_path, mon
     index_path.write_text("{corrupt-json", encoding="utf-8")
     with pytest.raises(RoughcutError, match="roughcut_state_unreadable"):
         board_arrange.build_board_context(app, pid, project=project, workspace=workspace)
+
+
+def test_c6_known_reason_codes_ignore_row_note_and_unknown_uses_note(tmp_path, monkeypatch):
+    """Known reason codes always use _FALLBACK_REASONS; row note is only used for unknown codes."""
+    from scripts.intake import inbox_frame
+    from tests.test_storyboard_table import (
+        _asset_entry_with_versions,
+        _version_entry,
+        _write_asset_index,
+        _write_media_clip,
+    )
+
+    app, workspace, project, _index_path = _make_app(tmp_path, monkeypatch)
+    media_root = tmp_path / "media"
+    short_clip_path = _write_media_clip(media_root, "clips/short.mp4", size=1024)
+    short_clip_path.write_bytes(b"S" * 1024)
+    fp_short = file_sha256(short_clip_path)
+    fp_offline = hashlib.sha256(b"c6-offline").hexdigest()
+    fp_missing = hashlib.sha256(b"c6-missing").hexdigest()
+    monkeypatch.setattr(inbox_frame, "_resolve_external_root", lambda _app, _loc_id: None)
+
+    _write_asset_index(
+        app.asset_index_path,
+        [
+            _asset_entry_with_versions(
+                "clip-missing", "移走素材",
+                [_version_entry(1, fp_missing, duration_ms=10000, size=1024, locations=[
+                    {"locationId": "local", "kind": "original", "path": "clips/moved-away.mp4"},
+                ])],
+            ),
+            _asset_entry_with_versions(
+                "clip-short", "短片素材",
+                [_version_entry(1, fp_short, duration_ms=3000, size=1024, locations=[
+                    {"locationId": "local", "kind": "original", "path": "clips/short.mp4"},
+                ])],
+            ),
+            _asset_entry_with_versions(
+                "clip-offline", "离线素材",
+                [_version_entry(1, fp_offline, duration_ms=10000, size=1024, locations=[
+                    {"locationId": "ext-drive-1", "kind": "original", "path": "ext/offline.mp4"},
+                ])],
+            ),
+        ],
+        revision=2,
+    )
+
+    note = "还没对上"
+    board = {
+        "version": 1,
+        "followsScript": 1,
+        "seconds": 10.0,
+        "missing": [1, 2, 3, 4, 5],
+        "due": [],
+        "shots": [
+            {
+                "no": 1, "id": "S1", "planItemRef": "r1", "footageBindingId": "b1",
+                "seconds": 2.0, "title": "原片移走", "note": note,
+                "asset": {"assetId": "clip-missing", "version": 1, "label": "移走素材", "startMs": 0, "endMs": 2000, "by": "desk"},
+            },
+            {
+                "no": 2, "id": "S2", "planItemRef": "r2", "footageBindingId": "b2",
+                "seconds": 2.0, "title": "超出片长", "note": note,
+                "asset": {"assetId": "clip-short", "version": 1, "label": "短片素材", "startMs": 1000, "endMs": 5000, "by": "desk"},
+            },
+            {
+                "no": 3, "id": "S3", "planItemRef": "r3", "footageBindingId": "b3",
+                "footageInvalidReason": "withdrawn", "footageReason": "withdrawn",
+                "seconds": 2.0, "title": "已撤回", "asset": None, "note": note,
+            },
+            {
+                "no": 4, "id": "S4", "planItemRef": "r4", "footageBindingId": "b4",
+                "footageInvalidReason": "superseded", "footageReason": "superseded",
+                "seconds": 2.0, "title": "已换新版", "asset": None, "note": note,
+            },
+            {
+                "no": 5, "id": "S5", "planItemRef": "r5", "footageBindingId": "b5",
+                "seconds": 2.0, "title": "盘没插", "note": note,
+                "asset": {"assetId": "clip-offline", "version": 1, "label": "离线素材", "startMs": 0, "endMs": 2000, "by": "desk"},
+            },
+        ],
+    }
+    monkeypatch.setattr(storyboard, "read_shots", lambda *_a, **_kw: copy.deepcopy(board))
+
+    ctx = board_arrange.build_board_context(app, project["id"], project=project, workspace=workspace)
+    assert [(g["shot_no"], g["reason_code"], g["reason"]) for g in ctx["plan"]["gaps"]] == [
+        (1, "missing", sheet_constants.DESK_OWN_FOOTAGE_MISSING_MESSAGE),
+        (2, "out_of_range", sheet_constants.DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE),
+        (3, "withdrawn", sheet_constants.DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE),
+        (4, "superseded", sheet_constants.DESK_OWN_FOOTAGE_SUPERSEDED_MESSAGE),
+        (5, "offline", sheet_constants.DESK_OWN_FOOTAGE_OFFLINE_MESSAGE),
+    ]
+    assert all(g["reason"] != note for g in ctx["plan"]["gaps"])
+    assert board_arrange._reason_and_action("unknown_future_code", note) == (note, board_arrange._GAP_ACTIONS["missing"])
+    assert board_arrange._reason_and_action("unknown_future_code", None) == (
+        sheet_constants.DESK_OWN_FOOTAGE_MISSING_MESSAGE,
+        board_arrange._GAP_ACTIONS["missing"],
+    )
 

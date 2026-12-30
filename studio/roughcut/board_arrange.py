@@ -233,9 +233,11 @@ def _infer_media_kind(asset_entry: Mapping[str, Any], ver_obj: Mapping[str, Any]
 
 def _reason_and_action(code: str, row_note: str | None) -> tuple[str, str]:
     action = _GAP_ACTIONS.get(code, _GAP_ACTIONS["missing"])
-    if row_note and code not in ("unselected",):
+    if code in _FALLBACK_REASONS:
+        return _FALLBACK_REASONS[code], action
+    if row_note:
         return row_note, action
-    return _FALLBACK_REASONS.get(code, _FALLBACK_REASONS["missing"]), action
+    return _FALLBACK_REASONS["missing"], action
 
 
 def _gap_duration_ms(row: Mapping[str, Any], *, reason_code: str) -> int:

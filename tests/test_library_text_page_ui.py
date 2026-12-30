@@ -484,6 +484,7 @@ try {{
                         n = int(self.headers.get("Content-Length") or "0")
                         req = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
                         action = req.get("action")
+                        extra: dict = {}
                         if action == "set_failed":
                             mode_ctrl["force_step"] = None
                             tpath = trip_text._trip_state_path(app, tid1)
@@ -493,7 +494,17 @@ try {{
                             cur["nextRetryAt"] = "2026-12-30T00:00:00+00:00"
                             cur["lastError"] = "offline"
                             tpath.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
-                            _write_jobs_state(state_dir, auto_send=True)
+                            jobs_path = state_dir / "trip-text-jobs" / "jobs-state.json"
+                            existing_backfill = (
+                                json.loads(jobs_path.read_text(encoding="utf-8")).get("backfill")
+                                if jobs_path.exists()
+                                else None
+                            )
+                            _write_jobs_state(state_dir, auto_send=True, backfill=existing_backfill)
+                        elif action == "get_backfill_state":
+                            jobs_path = state_dir / "trip-text-jobs" / "jobs-state.json"
+                            raw_jobs = json.loads(jobs_path.read_text(encoding="utf-8")) if jobs_path.exists() else {}
+                            extra["backfill"] = raw_jobs.get("backfill")
                         elif action == "hold_send":
                             # The background sender holds this trip for a moment, as it does in real life.
                             def _hold() -> None:
@@ -537,7 +548,7 @@ try {{
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json")
                         self.end_headers()
-                        self.wfile.write(json.dumps({"ok": True, "listCalls": list_calls["count"]}).encode("utf-8"))
+                        self.wfile.write(json.dumps({"ok": True, "listCalls": list_calls["count"], **extra}).encode("utf-8"))
 
                 ctrl_srv = ThreadingHTTPServer(("127.0.0.1", 0), CtrlHandler)
                 ctrl_base = f"http://127.0.0.1:{ctrl_srv.server_address[1]}"
@@ -722,12 +733,18 @@ await p.waitForTimeout(5400);
 const callsAfterLeave = (await ctrl({action: 'get_list_calls'})).listCalls;
 await ctrl({action: 'clear_force'});
 
-// 9. Backfill ("一起传上去") -> verifies trip_text.backfill & text updates to "正在传".
+// 9. Backfill ("一起传上去") -> verifies trip_text.backfill persists before unlinked & text updates to "正在传".
 await p.goto(cfg.base + '/#view=library&tab=text');
 await p.waitForSelector('[data-backfill]');
 const opsBeforeBackfill = opsSeen.length;
+const backfillDone = p.waitForResponse(r => r.url().includes('/api/desk/run/trip_text.backfill'));
+const backfillListDone = backfillDone.then(() => p.waitForResponse(r => r.url().includes('/api/desk/run/trip_text.list')));
 await p.click('[data-backfill]');
+const backfillResp = await backfillDone;
+const backfillBody = await backfillResp.json();
+await backfillListDone;
 await p.waitForFunction(() => document.querySelector('[data-design-id="D3"]')?.textContent?.includes('正在传'));
+const backfillState = (await ctrl({action: 'get_backfill_state'})).backfill;
 const opsAfterBackfill = opsSeen.slice(opsBeforeBackfill);
 const backfillBtnGone = (await p.locator('[data-backfill]').count()) === 0;
 
@@ -773,7 +790,7 @@ console.log('RESULT_JSON:' + JSON.stringify({
   playFooterHidden, askDefaultFocus, opsAfterWithdraw, backLine, backHasWait, backGoneText, backOverflow,
   failedTip, failedD6Text, failedOverflow, opsAfterSendNow, deliverNowCount, deliverAfterBusy,
   sendingLine, hasValuenow, sendingOverflow, pollAfter5s, callsAtLeave, callsAfterLeave,
-  opsAfterBackfill, backfillBtnGone,
+  opsAfterBackfill, backfillBtnGone, backfillBody, backfillState,
   d10Text, unlinkedD3Text, unlinkedTripBadge, unlinkedBackfillBtnCount, unlinkedD6Text, unlinkedOverflow,
   disabledTip, disabledHasSendNow,
   unreadableMsg, unreadableClipsCount, recoveredClipsCount,
@@ -835,6 +852,12 @@ await ctx.close();
 
                     self.assertIn("trip_text.backfill", res["opsAfterBackfill"])
                     self.assertTrue(res["backfillBtnGone"])
+                    self.assertTrue(res["backfillBody"]["ok"])
+                    self.assertTrue(res["backfillBody"]["data"]["active"])
+                    self.assertIn(tid3, res["backfillBody"]["data"]["tripIds"])
+                    self.assertIsInstance(res["backfillState"], dict)
+                    self.assertTrue(res["backfillState"]["active"])
+                    self.assertEqual(res["backfillState"]["items"][tid3]["status"], "waiting")
 
                     self.assertIn("还没连上策划台", res["d10Text"])
                     self.assertIn("连上策划台", res["d10Text"])
