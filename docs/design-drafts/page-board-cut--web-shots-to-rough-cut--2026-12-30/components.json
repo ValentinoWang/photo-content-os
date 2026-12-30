@@ -1,0 +1,39 @@
+{
+  "components": [
+    {
+      "name": "side",
+      "file": "studio/static/review.css",
+      "type": null,
+      "from": "New_Fronted_Design/out/photo/components.json（对应左侧导航 frame-side）"
+    },
+    {
+      "name": "btn",
+      "file": "studio/static/styles.css",
+      "type": "button",
+      "from": "New_Fronted_Design/out/photo/components.json"
+    },
+    {
+      "name": "flowSteps",
+      "file": "studio/static/review-common.js",
+      "type": "nav_bar",
+      "from": "New_Fronted_Design/out/photo/components.json（对应做到哪一步步骤条）"
+    },
+    {
+      "name": "board",
+      "file": "studio/static/review-shots.js",
+      "type": null,
+      "from": "New_Fronted_Design/out/photo/components.json（对应分镜单镜行）"
+    },
+    {
+      "name": "dialog-form",
+      "file": "studio/static/styles.css",
+      "type": "form",
+      "from": "New_Fronted_Design/out/photo/components.json（对应改起止和旧改动弹窗）"
+    },
+    {
+      "name": "wf-head",
+      "file": "studio/static/ui/workframe.js",
+      "from": "产品源码 workframe.js 页头（组件清单未扫到）"
+    }
+  ]
+}
