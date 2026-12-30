@@ -1,7 +1,26 @@
 {
   "blocking_entries": [],
-  "generated_at": "2026-12-30T10:03:44.895688Z",
+  "generated_at": "2026-12-30T22:33:59.627956Z",
   "non_blocking_entries": [
+    {
+      "blocking": false,
+      "checklist_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R40-compare-fixes/checklist.md",
+      "estimated_minutes": 5,
+      "handoff_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R40-compare-fixes/handoff.json",
+      "invalidation_keys": [
+        "photo.compare-fixes"
+      ],
+      "latest_run": null,
+      "loop_name": "分镜表默认收起右边空栏，连接策划台的弹窗按稿重画",
+      "ready_at": "2026-12-30T22:33:59.627956Z",
+      "release_slice": "compare-fixes",
+      "required_role": "产品负责人",
+      "scope_hints": [],
+      "status": "PENDING",
+      "summary": "在电脑查看分镜表宽度和辅助栏，再检查连接码过期换码、断网提示与重试。附七张测试样例截图。",
+      "task_id": "2026-12-31-Pho_R40-compare-fixes",
+      "workspace": "acceptance/human/2026-W53/2026-12-31-Pho_R40-compare-fixes"
+    },
     {
       "blocking": false,
       "checklist_path": "acceptance/human/2026-W52/未-2026-12-26-Pho_R35-footage-text-to-planning/checklist.md",
@@ -69,5 +88,5 @@
     }
   ],
   "schema_version": 1,
-  "source_facts_sha256": "d4f906573a322c5a3072aee02fb9336dea94fb16ba67b884558ad752829cdd8d"
+  "source_facts_sha256": "858e4aa8376ccf1905933643de1d74e017b08bc70d0338a21c5d5721b2d079c3"
 }

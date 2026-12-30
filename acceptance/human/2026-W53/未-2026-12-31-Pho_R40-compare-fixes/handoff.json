@@ -1,0 +1,289 @@
+{
+  "baseline": {
+    "base": "c22b9d9cb773fa47006ca92cd935186c89ea372d",
+    "branch": "HEAD",
+    "head": "ba5fa16142f7ea6851a11d63258cb08b0cbee955",
+    "tree": "2436c9c1b6d442344a9468ee1e14b59389661b27"
+  },
+  "binding_sha256": "a54af9781147f4b97481a08d2edef23c79d003e542da2c33993858e0d08f598f",
+  "blocking": false,
+  "blocking_budget": 3,
+  "budget_exception": null,
+  "checklist_sha256": "5d602fe1c4b539d7a7f15c9e1273fb521208f84e1cc0b1de773c1576538dfede",
+  "claims": [
+    {
+      "claim_key": "photo.compare-fixes.board-width",
+      "item": "H-01",
+      "open_route": "note:制作台「项目」打开作品的「分镜」。",
+      "relations": [
+        {
+          "reason": "旧项核对选段按分镜排入粗剪和播放，本项检查分镜表宽度和展开辅助栏，两项可以分别操作和判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对更改选段后写回网页，本项检查分镜表宽度和展开辅助栏，两项可以分别操作和判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对两端冲突时手选版本，本项检查分镜表宽度和展开辅助栏，两项可以分别操作和判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-03",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对缺片撤回原因与余镜排片，本项检查分镜表宽度和展开辅助栏，两项可以分别操作和判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-04",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对新视频自动上传，本项检查分镜表宽度和展开辅助栏，两项可以分别操作和判定。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对文字和小图一致及隐私过滤，本项检查分镜表宽度和展开辅助栏，两项可以分别操作和判定。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对补传和撤回，本项检查分镜表宽度和展开辅助栏，两项可以分别操作和判定。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-03",
+          "type": "independent"
+        },
+        {
+          "evidence_run": "20261230T223100Z-rbox-40abce",
+          "reason": "旧项验证旧版桌面端版本识别。本次仅调整分镜布局和连接提示，版本校验及配对接收流程沿用原实现，连接测试覆盖取码和重试。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
+          "type": "unaffected"
+        },
+        {
+          "evidence_run": "20261230T223100Z-rbox-40abce",
+          "reason": "旧项验证配对后接收视频。本次仅调整分镜布局和连接提示，版本校验及配对接收流程沿用原实现，连接测试覆盖取码和重试。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
+          "type": "unaffected"
+        }
+      ],
+      "request_changes": {
+        "H-01": "补齐连接和两段候选前提，分开写查看和展开操作。"
+      },
+      "screenshots": [
+        {
+          "caption": "分镜候选 · 1440 像素宽测试样例实拍",
+          "captured_at": "2026-12-30T22:28:17.458251+00:00",
+          "path": "evidence/H-01-ac77e278c136.png",
+          "sha256": "ac77e278c136193c47f190d0fd10e65b86a50e816e7ca5e75702aac32ced24bf"
+        },
+        {
+          "caption": "分镜候选 · 390 像素宽测试样例实拍",
+          "captured_at": "2026-12-30T22:28:17.520634+00:00",
+          "path": "evidence/H-01-16cc1ff080a1.png",
+          "sha256": "16cc1ff080a1b2ea43e0266251e78fd16391f318337893e544020ca3272da3db"
+        }
+      ],
+      "surfaces": [
+        "acceptance.artifacts",
+        "acceptance.evidence",
+        "photo.documentation",
+        "photo.tests-scripts",
+        "studio.frontend"
+      ]
+    },
+    {
+      "claim_key": "photo.compare-fixes.connect-expiry",
+      "item": "H-02",
+      "open_route": "note:素材库「传到策划台」点「连上策划台」。",
+      "relations": [
+        {
+          "reason": "旧项核对选段按分镜排入粗剪和播放，本项检查核对码过期后的换码入口，两项可以分别操作和判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对更改选段后写回网页，本项检查核对码过期后的换码入口，两项可以分别操作和判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对两端冲突时手选版本，本项检查核对码过期后的换码入口，两项可以分别操作和判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-03",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对缺片撤回原因与余镜排片，本项检查核对码过期后的换码入口，两项可以分别操作和判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-04",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对新视频自动上传，本项检查核对码过期后的换码入口，两项可以分别操作和判定。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对文字和小图一致及隐私过滤，本项检查核对码过期后的换码入口，两项可以分别操作和判定。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对补传和撤回，本项检查核对码过期后的换码入口，两项可以分别操作和判定。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-03",
+          "type": "independent"
+        },
+        {
+          "evidence_run": "20261230T223100Z-rbox-40abce",
+          "reason": "旧项验证旧版桌面端版本识别。本次仅调整分镜布局和连接提示，版本校验及配对接收流程沿用原实现，连接测试覆盖取码和重试。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
+          "type": "unaffected"
+        },
+        {
+          "evidence_run": "20261230T223100Z-rbox-40abce",
+          "reason": "旧项验证配对后接收视频。本次仅调整分镜布局和连接提示，版本校验及配对接收流程沿用原实现，连接测试覆盖取码和重试。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
+          "type": "unaffected"
+        }
+      ],
+      "request_changes": {
+        "H-02": "加上换码后查看六格数字的步骤，方便实际确认换码。"
+      },
+      "screenshots": [
+        {
+          "caption": "等待核对 · 390 像素宽测试样例实拍",
+          "captured_at": "2026-12-30T22:28:17.577354+00:00",
+          "path": "evidence/H-02-408d820514b3.png",
+          "sha256": "408d820514b3816168455ddd55c476b782a2f40715105efae6d947718060074e"
+        },
+        {
+          "caption": "等待核对 · 1440 像素宽测试样例实拍",
+          "captured_at": "2026-12-30T22:28:17.634340+00:00",
+          "path": "evidence/H-02-49e3389e1d90.png",
+          "sha256": "49e3389e1d905e1a59e137290f533768ca9d73ddbe1b6eb147084ade052ccdc2"
+        },
+        {
+          "caption": "过期换码 · 390 像素宽测试样例实拍",
+          "captured_at": "2026-12-30T22:28:17.690612+00:00",
+          "path": "evidence/H-02-88290ae551c7.png",
+          "sha256": "88290ae551c7e8ba26b590c473a190bc1545186b56f1f205753c2e72ef2948ae"
+        }
+      ],
+      "surfaces": [
+        "acceptance.artifacts",
+        "acceptance.evidence",
+        "photo.documentation",
+        "photo.tests-scripts",
+        "studio.frontend"
+      ]
+    },
+    {
+      "claim_key": "photo.compare-fixes.connect-error",
+      "item": "H-03",
+      "open_route": "note:素材库「传到策划台」点「连上策划台」。",
+      "relations": [
+        {
+          "reason": "旧项核对选段按分镜排入粗剪和播放，本项检查断网提示和重试按钮，两项可以分别操作和判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对更改选段后写回网页，本项检查断网提示和重试按钮，两项可以分别操作和判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对两端冲突时手选版本，本项检查断网提示和重试按钮，两项可以分别操作和判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-03",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对缺片撤回原因与余镜排片，本项检查断网提示和重试按钮，两项可以分别操作和判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-04",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对新视频自动上传，本项检查断网提示和重试按钮，两项可以分别操作和判定。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对文字和小图一致及隐私过滤，本项检查断网提示和重试按钮，两项可以分别操作和判定。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对补传和撤回，本项检查断网提示和重试按钮，两项可以分别操作和判定。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-03",
+          "type": "independent"
+        },
+        {
+          "evidence_run": "20261230T223100Z-rbox-40abce",
+          "reason": "旧项验证旧版桌面端版本识别。本次仅调整分镜布局和连接提示，版本校验及配对接收流程沿用原实现，连接测试覆盖取码和重试。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
+          "type": "unaffected"
+        },
+        {
+          "evidence_run": "20261230T223100Z-rbox-40abce",
+          "reason": "旧项验证配对后接收视频。本次仅调整分镜布局和连接提示，版本校验及配对接收流程沿用原实现，连接测试覆盖取码和重试。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
+          "type": "unaffected"
+        }
+      ],
+      "request_changes": {
+        "H-03": "补齐断网前的操作入口，保留原提示和重试按钮。"
+      },
+      "screenshots": [
+        {
+          "caption": "连接失败 · 390 像素宽测试样例实拍",
+          "captured_at": "2026-12-30T22:28:17.747515+00:00",
+          "path": "evidence/H-03-6d39d3033eaa.png",
+          "sha256": "6d39d3033eaad388ef553bb65bda3d49d355a7671d798fc8a2b94323d150d42d"
+        },
+        {
+          "caption": "连接失败 · 1440 像素宽测试样例实拍",
+          "captured_at": "2026-12-30T22:28:17.802922+00:00",
+          "path": "evidence/H-03-b76cc1dad31e.png",
+          "sha256": "b76cc1dad31e454dac6ec6243338b06c6e4e7f98e6f91ebc81316746e39243b1"
+        }
+      ],
+      "surfaces": [
+        "acceptance.artifacts",
+        "acceptance.evidence",
+        "photo.documentation",
+        "photo.tests-scripts",
+        "studio.frontend"
+      ]
+    }
+  ],
+  "contract_path": "agents-results/2026-12-31/2026-12-31-Pho_R40-compare-fixes/acceptance-contract.md",
+  "contract_sha256": "639ec143a1a51814758555ecec9ef1ccee07658ec4d8920e933e419e235af293",
+  "contract_version": "1",
+  "estimated_minutes": 5,
+  "execution_policy": "terminal-after-machine-green",
+  "invalidation_keys": [
+    "photo.compare-fixes"
+  ],
+  "loop_name": "分镜表默认收起右边空栏，连接策划台的弹窗按稿重画",
+  "machine_evidence": [
+    {
+      "layer": "machine/unit",
+      "result_path": "agents-results/2026-12-31/2026-12-31-Pho_R40-compare-fixes/acceptance/machine/unit/runs/20261230T223100Z-rbox-40abce/result.md",
+      "result_sha256": "84750159209d26745326414e3be4e237a415910640ac95f010c4548fc1a64d81",
+      "run_id": "20261230T223100Z-rbox-40abce",
+      "source_identity": "ba5fa16142f7ea6851a11d63258cb08b0cbee955",
+      "surfaces": [
+        "acceptance.artifacts",
+        "photo.documentation",
+        "photo.tests-scripts",
+        "studio.frontend"
+      ]
+    }
+  ],
+  "open_route": null,
+  "ready_at": "2026-12-30T22:33:59.627956Z",
+  "release_slice": "compare-fixes",
+  "request_id": "2026-12-31-Pho_R40-compare-fixes",
+  "required_role": "产品负责人",
+  "schema_version": 2,
+  "scope_hints": [],
+  "source_commit": "ba5fa16142f7ea6851a11d63258cb08b0cbee955",
+  "summary": "在电脑查看分镜表宽度和辅助栏，再检查连接码过期换码、断网提示与重试。附七张测试样例截图。",
+  "task_id": "2026-12-31-Pho_R40-compare-fixes"
+}
