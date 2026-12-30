@@ -560,7 +560,7 @@ def _validate_footage_receipt(raw: Any, *, expected_trip_id: str | None = None) 
 
 
 def _validate_footage_show(data: dict[str, Any], *, expected_trip_id: str) -> dict[str, Any]:
-    trip_id = _validate_nonempty_str(data.get("tripId") or expected_trip_id, field="tripId")
+    trip_id = _validate_nonempty_str(data.get("tripId"), field="tripId")
     if trip_id != expected_trip_id:
         raise DeskUnreadable("策划台返回的趟号不一致", code="mismatched_trip_id")
     title = data.get("title")
@@ -670,8 +670,9 @@ def _validate_footage_show(data: dict[str, Any], *, expected_trip_id: str) -> di
         if top_digest is None and isinstance(receipt.get("payloadDigest"), str):
             top_digest = receipt["payloadDigest"]
     else:
-        rev_val = data.get("revision", 1)
-        revision = _validate_nonneg_int(rev_val, field="revision")
+        if "revision" not in data:
+            raise DeskUnreadable("策划台返回的修订号缺失", code="missing_revision")
+        revision = _validate_nonneg_int(data.get("revision"), field="revision")
         received_at = _validate_nonempty_str(
             data.get("receivedAt") or data.get("updatedAt") or data.get("at"),
             field="receivedAt",
@@ -2108,7 +2109,9 @@ class DeskPort:
             shown = self.footage_show(tid, timeout=timeout)
         if not isinstance(shown, Mapping) or str(shown.get("tripId") or "") != tid:
             raise DeskUnreadable(_MISSING_PUBLIC_SOURCE_ID_SAY, code="missing_public_source_id")
-        if expected_revision is not None and shown.get("revision") != expected_revision:
+        if expected_revision is not None and (
+            type(shown.get("revision")) is not int or shown.get("revision") != expected_revision
+        ):
             raise DeskUnreadable(_MISSING_PUBLIC_SOURCE_ID_SAY, code="missing_public_source_id")
         raw_clips = shown.get("clips")
         if not isinstance(raw_clips, list):

@@ -159,6 +159,7 @@ def _seed_delivered_handoff(
     delivered_at: str = "2026-12-25T10:00:00Z",
     storyboard_revision: int = 2,
     project: dict | None = None,
+    public_account_id: str | None = "acct_demo_1",
 ):
     if project is None:
         workspace = media_root / f"ws-{job_id}"
@@ -233,6 +234,8 @@ def _seed_delivered_handoff(
         "mxHandoff": mx,
         "shots": shots if shots is not None else default_shots,
     }
+    if public_account_id is not None:
+        descriptor["public_account_id"] = public_account_id
     if corrupt_descriptor:
         (shot_dir / "video.json").write_text("{not-json", encoding="utf-8")
     else:
@@ -1193,21 +1196,30 @@ def test_desk_own_footage_user_override_clear_reshoot_follow_and_rehandoff(tmp_p
 
     # Shot 1: manual edit stays unsent while offline, preserving baseBindingId
     user_asset = {"assetId": "user-u", "version": 1, "label": "我换的片", "startMs": 500, "endMs": 3500}
-    board = sb.write_shot(app, pid, "hs_1", {"asset": user_asset}, base_version=board["version"])
+    board = sb.write_shot(
+        app, pid, "hs_1", {"asset": user_asset},
+        base_version=board["version"], plan_item_ref="pi_1", handoff_job_id="job-re-01",
+    )
     assert board["shots"][0]["asset"] == user_asset
     assert "by" not in board["shots"][0]["asset"]
     assert board["shots"][0]["syncStatus"] == "error"
     assert len(fake_port.writeback_calls) == 1
 
     # Shot 2: explicit clear (asset: None) kept locally, never sent, never treated as choose_web
-    board = sb.write_shot(app, pid, "hs_2", {"asset": None}, base_version=board["version"])
+    board = sb.write_shot(
+        app, pid, "hs_2", {"asset": None},
+        base_version=board["version"], plan_item_ref="pi_2", handoff_job_id="job-re-01",
+    )
     assert board["shots"][1]["asset"] is None
     assert board["shots"][1]["syncStatus"] == "local_cleared"
     assert board["missing"] == [2]
     assert len(fake_port.writeback_calls) == 1
 
     # Shot 3: reshoot only -> desk ownFootage stays, NOT persisted in overlay, zero writeback
-    board = sb.write_shot(app, pid, "hs_3", {"reshoot": True}, base_version=board["version"])
+    board = sb.write_shot(
+        app, pid, "hs_3", {"reshoot": True},
+        base_version=board["version"], plan_item_ref="pi_3", handoff_job_id="job-re-01",
+    )
     assert board["shots"][2]["reshoot"] is True
     assert board["shots"][2]["asset"]["assetId"] == "desk-c"
     assert board["shots"][2]["asset"]["by"] == "desk"
@@ -1240,7 +1252,10 @@ def test_desk_own_footage_user_override_clear_reshoot_follow_and_rehandoff(tmp_p
     monkeypatch.setitem(sys.modules, "studio.script_sheet.desk_sheet", parent)
 
     due_board = sb.read_shots(app, pid)
-    followed = sb.follow_script(app, pid, shot_ids=["hs_3"], base_version=due_board["version"])
+    followed = sb.follow_script(
+        app, pid, shot_ids=["hs_3"], base_version=due_board["version"],
+        handoff_job_id="job-re-01", plan_item_refs={"hs_3": "pi_3"},
+    )
     assert followed["shots"][2]["asset"]["assetId"] == "desk-c"
     assert followed["shots"][2]["asset"]["by"] == "desk"
     assert len(fake_port.writeback_calls) == 1
@@ -1592,6 +1607,7 @@ def test_report_unmatched_legacy_rows_without_loss(tmp_path, monkeypatch):
         action="reassign_unmatched",
         legacy_key="hs_gone",
         plan_item_ref="pi_ok",
+        handoff_job_id="job-unm-a",
     )
     assert after_reassign["shots"][3]["asset"]["assetId"] == "a-lost"
     assert after_reassign["shots"][3]["syncStatus"] == "needs_confirm"
@@ -1602,6 +1618,7 @@ def test_report_unmatched_legacy_rows_without_loss(tmp_path, monkeypatch):
         base_version=after_reassign["version"],
         action="dismiss_unmatched",
         legacy_key="hs_empty",
+        handoff_job_id="job-unm-a",
     )
     assert {item["legacyKey"] for item in after_dismiss["unmatched"]} == {"hs_dup1"}
 
@@ -1698,7 +1715,7 @@ def test_reorder_follows_plan_item_ref(tmp_path, monkeypatch):
     with pytest.raises(service.ScriptSheetError) as exc_ref:
         sb.write_shot(
             app, pid, "hs_1", {"reshoot": True},
-            base_version=b2["version"], plan_item_ref="pi_1",
+            base_version=b2["version"], plan_item_ref="pi_1", handoff_job_id="job-reord-2",
         )
     assert exc_ref.value.http_status == 409
     assert exc_ref.value.code == "shot_ref_mismatch"
@@ -1748,11 +1765,14 @@ def test_same_span_clears_only_asset_override(tmp_path, monkeypatch):
     project, _ = _seed_delivered_handoff(store, media_root, job_id="job-same-1", shots=shots)
     pid = project["id"]
     b0 = sb.read_shots(app, pid)
-    b1 = sb.write_shot(app, pid, "hs_1", {"reshoot": True}, base_version=b0["version"])
+    b1 = sb.write_shot(
+        app, pid, "hs_1", {"reshoot": True},
+        base_version=b0["version"], plan_item_ref="pi_s1", handoff_job_id="job-same-1",
+    )
     b2 = sb.write_shot(
         app, pid, "hs_1",
         {"asset": {"assetId": "clip-s1", "version": 1, "label": "不同标签名", "startMs": 1000, "endMs": 4000}},
-        base_version=b1["version"],
+        base_version=b1["version"], plan_item_ref="pi_s1", handoff_job_id="job-same-1",
     )
     assert len(fake_port.writeback_calls) == 1
     assert fake_port.writeback_calls[0]["items"][0]["publicSourceId"] == psid_a
@@ -1767,7 +1787,7 @@ def test_same_span_clears_only_asset_override(tmp_path, monkeypatch):
     b3 = sb.write_shot(
         app, pid, "hs_1",
         {"asset": {"assetId": "clip-s1", "version": 1, "label": "网页名", "startMs": 1000, "endMs": 4000}},
-        base_version=b2["version"],
+        base_version=b2["version"], plan_item_ref="pi_s1", handoff_job_id="job-same-1",
     )
     assert b3["shots"][0]["syncStatus"] == "error"
     assert b3["shots"][0]["syncError"]["code"] == "missing_public_source_id"
@@ -1848,12 +1868,18 @@ def test_writeback_applied_clears_overlay(tmp_path, monkeypatch):
 
     # First attempt times out -> local edit preserved; retry sends byte-identical payload
     picked = {"assetId": "clip-w2", "version": 1, "label": "新选", "startMs": 500, "endMs": 3500}
-    b_err = sb.write_shot(app, pid, "hs_1", {"asset": picked}, base_version=b0["version"])
+    b_err = sb.write_shot(
+        app, pid, "hs_1", {"asset": picked},
+        base_version=b0["version"], plan_item_ref="pi_w1", handoff_job_id="job-wb-1",
+    )
     assert b_err["shots"][0]["syncStatus"] == "error"
     assert b_err["shots"][0]["syncError"]["code"] == "timeout"
     assert b_err["shots"][0]["asset"] == picked
 
-    b_ok = sb.write_shot(app, pid, "hs_1", base_version=b_err["version"], action="retry", plan_item_ref="pi_w1")
+    b_ok = sb.write_shot(
+        app, pid, "hs_1", base_version=b_err["version"], action="retry",
+        plan_item_ref="pi_w1", handoff_job_id="job-wb-1",
+    )
     assert len(fake_port.writeback_calls) == 2
     assert fake_port.writeback_calls[0]["items"] == fake_port.writeback_calls[1]["items"]
     assert fake_port.writeback_calls[0]["items"][0]["source"] == "manual"
@@ -1877,7 +1903,10 @@ def test_writeback_applied_clears_overlay(tmp_path, monkeypatch):
 
     # Subsequent manual edit chains baseBindingId from the newly applied binding id
     picked2 = {"assetId": "clip-w2", "version": 1, "label": "再改起止", "startMs": 1000, "endMs": 4000}
-    b_next = sb.write_shot(app, pid, "hs_1", {"asset": picked2}, base_version=reopen["version"])
+    b_next = sb.write_shot(
+        app, pid, "hs_1", {"asset": picked2},
+        base_version=reopen["version"], plan_item_ref="pi_w1", handoff_job_id="job-wb-1",
+    )
     assert fake_port.writeback_calls[2]["items"][0]["baseBindingId"] == "bind_new_0000000002"
     assert b_next["shots"][0]["footageBindingId"] == "bind_new_0000000003"
 
@@ -1951,11 +1980,11 @@ def test_conflict_keeps_local_and_other_shot_applies(tmp_path, monkeypatch):
     project, _ = _seed_delivered_handoff(store, media_root, job_id="job-mix-1", shots=shots)
     pid = project["id"]
     b = sb.read_shots(app, pid)
-    for sid, cid in (("hs_1", "c-1"), ("hs_2", "c-2"), ("hs_3", "c-3")):
+    for sid, cid, pref in (("hs_1", "c-1", "pi_1"), ("hs_2", "c-2", "pi_2"), ("hs_3", "c-3", "pi_3")):
         b = sb.write_shot(
             app, pid, sid,
             {"asset": {"assetId": cid, "version": 1, "label": cid, "startMs": 100, "endMs": 2100}},
-            base_version=b["version"],
+            base_version=b["version"], plan_item_ref=pref, handoff_job_id="job-mix-1",
         )
     assert all(s["syncStatus"] == "error" and s["syncError"]["code"] == "auth_denied" for s in b["shots"])
 
@@ -2045,13 +2074,16 @@ def test_choose_web_clears_without_writeback(tmp_path, monkeypatch):
     b1 = sb.write_shot(
         app, pid, "hs_1",
         {"asset": {"assetId": "c-desk", "version": 1, "label": "电脑片", "startMs": 500, "endMs": 2500}, "reshoot": True},
-        base_version=b0["version"],
+        base_version=b0["version"], plan_item_ref="pi_cw", handoff_job_id="job-cw-1",
     )
     assert b1["shots"][0]["syncStatus"] == "conflict"
     assert len(fake_port.writeback_calls) == 1
 
     # Choose web -> clears asset override & conflict, adopts web clip, preserves reshoot, ZERO extra writeback calls
-    b2 = sb.write_shot(app, pid, "hs_1", base_version=b1["version"], action="choose_web", plan_item_ref="pi_cw")
+    b2 = sb.write_shot(
+        app, pid, "hs_1", base_version=b1["version"], action="choose_web",
+        plan_item_ref="pi_cw", handoff_job_id="job-cw-1",
+    )
     assert len(fake_port.writeback_calls) == 1
     assert b2["shots"][0]["syncStatus"] is None
     assert b2["shots"][0]["conflict"] is None
@@ -2135,14 +2167,17 @@ def test_choose_desk_retries_current_binding_and_new_key(tmp_path, monkeypatch):
     b1 = sb.write_shot(
         app, pid, "hs_1",
         {"asset": {"assetId": "c-dk", "version": 1, "label": "电一", "startMs": 500, "endMs": 2500}},
-        base_version=b0["version"],
+        base_version=b0["version"], plan_item_ref="pi_cd", handoff_job_id="job-cd-1",
     )
     assert b1["shots"][0]["syncStatus"] == "conflict"
     ov_before = json.loads(sb._overlay_path(app, pid).read_text(encoding="utf-8"))
     old_req_key = ov_before["shots"]["pi_cd"]["requestKey"]
 
     # 1. Stale handoff snapshot -> refuses to force-write, keeps conflict & local candidate, prompts refresh
-    b_stale = sb.write_shot(app, pid, "hs_1", base_version=b1["version"], action="choose_desk", plan_item_ref="pi_cd")
+    b_stale = sb.write_shot(
+        app, pid, "hs_1", base_version=b1["version"], action="choose_desk",
+        plan_item_ref="pi_cd", handoff_job_id="job-cd-1",
+    )
     assert len(fake_port.writeback_calls) == 1
     assert b_stale["shots"][0]["syncStatus"] == "conflict"
     assert b_stale["shots"][0]["conflict"] is not None
@@ -2161,7 +2196,11 @@ def test_choose_desk_retries_current_binding_and_new_key(tmp_path, monkeypatch):
         store, media_root, job_id="job-cd-2", shots=shots_changed_again,
         delivered_at="2026-12-25T11:00:00Z", storyboard_revision=2, project=project,
     )
-    b_again = sb.write_shot(app, pid, "hs_1", base_version=b_stale["version"], action="choose_desk", plan_item_ref="pi_cd")
+    b_after_cd2 = sb.read_shots(app, pid)
+    b_again = sb.write_shot(
+        app, pid, "hs_1", base_version=b_after_cd2["version"], action="choose_desk",
+        plan_item_ref="pi_cd", handoff_job_id="job-cd-2",
+    )
     assert len(fake_port.writeback_calls) == 1
     assert b_again["shots"][0]["syncError"]["code"] == "web_changed_again"
 
@@ -2177,6 +2216,7 @@ def test_choose_desk_retries_current_binding_and_new_key(tmp_path, monkeypatch):
         store, media_root, job_id="job-cd-3", shots=shots_matching,
         delivered_at="2026-12-25T12:00:00Z", storyboard_revision=3, project=project,
     )
+    b_after_cd3 = sb.read_shots(app, pid)
     seen_req_keys: list[str] = []
     orig_send = sb._send_writeback_batch
 
@@ -2186,7 +2226,10 @@ def test_choose_desk_retries_current_binding_and_new_key(tmp_path, monkeypatch):
         return orig_send(*args, **kwargs)
 
     monkeypatch.setattr(sb, "_send_writeback_batch", spy_send)
-    b_done = sb.write_shot(app, pid, "hs_1", base_version=b_again["version"], action="choose_desk", plan_item_ref="pi_cd")
+    b_done = sb.write_shot(
+        app, pid, "hs_1", base_version=b_after_cd3["version"], action="choose_desk",
+        plan_item_ref="pi_cd", handoff_job_id="job-cd-3",
+    )
     assert len(fake_port.writeback_calls) == 2
     assert len(fake_port.writeback_calls[1]["items"]) == 1
     assert fake_port.writeback_calls[1]["items"][0]["baseBindingId"] == "bind_cd_0000000002"
@@ -2231,7 +2274,7 @@ def test_choose_desk_retries_current_binding_and_new_key(tmp_path, monkeypatch):
     bn1 = sb.write_shot(
         app, proj_null["id"], "hs_1",
         {"asset": {"assetId": "c-dk", "version": 1, "label": "电一", "startMs": 500, "endMs": 2500}},
-        base_version=bn0["version"],
+        base_version=bn0["version"], plan_item_ref="pi_cd_null", handoff_job_id="job-cdn-1",
     )
     assert bn1["shots"][0]["syncStatus"] == "conflict"
     _seed_delivered_handoff(
@@ -2242,9 +2285,11 @@ def test_choose_desk_retries_current_binding_and_new_key(tmp_path, monkeypatch):
         )],
         delivered_at="2026-12-25T11:00:00Z", storyboard_revision=2, project=proj_null,
     )
+    bn_refreshed = sb.read_shots(app, proj_null["id"])
     bn2 = sb.write_shot(
         app, proj_null["id"], "hs_1",
-        base_version=bn1["version"], action="choose_desk", plan_item_ref="pi_cd_null",
+        base_version=bn_refreshed["version"], action="choose_desk",
+        plan_item_ref="pi_cd_null", handoff_job_id="job-cdn-2",
     )
     assert len(null_calls) == 2
     assert null_calls[1]["items"][0]["baseBindingId"] is None
@@ -2323,7 +2368,7 @@ def test_stale_reply_or_missing_current_binding_preserves_edit(tmp_path, monkeyp
     sb.write_shot(
         app, pid_a, "hs_1",
         {"asset": {"assetId": "c-sr1", "version": 1, "label": "先改的旧段", "startMs": 100, "endMs": 2100}},
-        base_version=b0["version"],
+        base_version=b0["version"], plan_item_ref="pi_sr1", handoff_job_id="job-sr-1",
     )
     # Newer edit_b_asset is preserved on pi_sr1 (now at hs_2), and its baseBindingId chained to bind_sr_applied_01
     ov_after = json.loads(sb._overlay_path(app, pid_a).read_text(encoding="utf-8"))
@@ -2344,7 +2389,7 @@ def test_stale_reply_or_missing_current_binding_preserves_edit(tmp_path, monkeyp
     bb1 = sb.write_shot(
         app, pid_b, "hs_1",
         {"asset": {"assetId": "c-sr1", "version": 1, "label": "缺基线保留", "startMs": 100, "endMs": 2100}},
-        base_version=bb0["version"],
+        base_version=bb0["version"], plan_item_ref="pi_nobid", handoff_job_id="job-nobid-1",
     )
     assert port_b.writeback_calls == []
     assert bb1["shots"][0]["asset"]["assetId"] == "c-sr1"
@@ -2385,17 +2430,26 @@ def test_auto_match_never_overwrites_manual(tmp_path, monkeypatch):
     project, _ = _seed_delivered_handoff(store, media_root, job_id="job-auto-1", shots=shots)
     pid = project["id"]
     b0 = sb.read_shots(app, pid)
-    b1 = sb.write_shot(app, pid, "hs_3", {"asset": None}, base_version=b0["version"])
+    b1 = sb.write_shot(
+        app, pid, "hs_3", {"asset": None},
+        base_version=b0["version"], plan_item_ref="pi_a3", handoff_job_id="job-auto-1",
+    )
 
     auto_candidate = {"assetId": "c-a2", "version": 1, "label": "自动候选", "startMs": 0, "endMs": 2000}
-    for sid in ("hs_1", "hs_2", "hs_3"):
+    for sid, pref in (("hs_1", "pi_a1"), ("hs_2", "pi_a2"), ("hs_3", "pi_a3")):
         with pytest.raises(service.ScriptSheetError) as exc_src:
-            sb.write_shot(app, pid, sid, {"asset": auto_candidate}, base_version=b1["version"], source="auto")
+            sb.write_shot(
+                app, pid, sid, {"asset": auto_candidate},
+                base_version=b1["version"], plan_item_ref=pref, handoff_job_id="job-auto-1", source="auto",
+            )
         assert exc_src.value.http_status == 403
         assert exc_src.value.code == "manual_source_required"
 
         with pytest.raises(service.ScriptSheetError) as exc_actor:
-            sb.write_shot(app, pid, sid, {"asset": auto_candidate}, base_version=b1["version"], actor="ai")
+            sb.write_shot(
+                app, pid, sid, {"asset": auto_candidate},
+                base_version=b1["version"], plan_item_ref=pref, handoff_job_id="job-auto-1", actor="ai",
+            )
         assert exc_actor.value.http_status == 403
         assert exc_actor.value.code == "manual_source_required"
 
@@ -2492,7 +2546,7 @@ def test_g7_offline_missing_malformed_and_duration_are_distinct(tmp_path, monkey
     _write_media_clip(media_root, "clips/short.mp4", size=1024)
     # Note: clips/missing-file.mp4 is intentionally NOT created on disk!
 
-    monkeypatch.setattr(inbox_frame, "_resolve_external_root", lambda _app, _loc_id: None)
+    app.archive_roots = {"ext-drive-1": tmp_path / "unplugged-ext-drive-1"}
 
     assets = [
         _asset_entry_with_versions(
@@ -2579,3 +2633,893 @@ def test_g7_offline_missing_malformed_and_duration_are_distinct(tmp_path, monkey
         sb.read_shots(app, project["id"])
     assert exc_503.value.http_status == 503
     assert exc_503.value.code == "asset_library_unavailable"
+
+
+# ---------------------------------------------------------------------------
+# PG_R329 C2-fix: 13 review regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_r329_fix01_writeback_uses_descriptor_public_account_id_and_rejects_missing(tmp_path, monkeypatch):
+    import sys
+    from studio.script_sheet import desk_port as dp
+
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    fp1 = hashlib.sha256(b"fix01-clip-1").hexdigest()
+    _write_asset_index(
+        app.asset_index_path,
+        [_asset_entry_with_versions("c-f1", "账号测试片", [_version_entry(1, fp1, duration_ms=10000)], media_root=media_root)],
+        revision=2,
+    )
+    trip_id = "1010202030304040"
+    pub_ref = "ftg_" + "1" * 32
+    psid1 = f"{pub_ref}_{fp1[:32]}"
+    _seed_sent_trip(app, trip_id=trip_id, revision=1, clips={"c-f1:1": {"fingerprint": fp1, "sendTitle": "账号片", "who": ""}})
+
+    # Recording CLI subprocess so we verify real DeskPort argv carries `--account <public_account_id>`.
+    cli_dir = tmp_path / "fake-cli"
+    cli_dir.mkdir(parents=True, exist_ok=True)
+    calls_path = cli_dir / "calls.jsonl"
+    script_path = cli_dir / "cli.py"
+    script_path.write_text(
+        "\n".join([
+            "import json, sys",
+            f"calls_path = {str(calls_path)!r}",
+            "argv = sys.argv[1:]",
+            "stdin_text = sys.stdin.read() if '--input' in argv else ''",
+            "with open(calls_path, 'a', encoding='utf-8') as fh:",
+            "    fh.write(json.dumps({'argv': argv, 'stdin': stdin_text}, ensure_ascii=False) + '\\n')",
+            "if argv[:1] == ['--version'] or argv[:1] == ['version']:",
+            "    print(json.dumps({'version': '1.3.4', 'capabilities': ['footage_text_v1']}))",
+            "elif argv[:2] == ['works', 'show']:",
+            "    print(json.dumps({'ok': True, 'data': {'version': 1, 'segments': [{'id': 'p_111111111111', 'text': '一'}], 'versions': [], 'refs': [], 'nods': []}}))",
+            "elif argv[:2] == ['footage', 'show']:",
+            f"    print(json.dumps({{'ok': True, 'data': {{'tripId': {trip_id!r}, 'title': 't', 'publicRef': {pub_ref!r}, 'revision': 1, 'receivedAt': '2026-12-28T10:00:00Z', 'clips': [{{'fingerprint': {fp1!r}, 'displayName': '账号片', 'people': None, 'lines': [], 'publicSourceId': {psid1!r}, 'live': True}}]}}}}))",
+            "elif argv[:2] == ['handoff', 'draft']:",
+            "    print(json.dumps({'ok': True, 'data': {'applied': [{'planItemRef': 'pi_acct_1', 'footageBindingId': 'bind_acct_00000002'}], 'skipped': [], 'conflicts': []}}))",
+            "else:",
+            "    print(json.dumps({'ok': False, 'error': {'code': 'unknown', 'say': 'unknown'}}))",
+            "    sys.exit(2)",
+        ]),
+        encoding="utf-8",
+    )
+    real_port = dp.DeskPort([sys.executable, str(script_path)])
+    dp.clear_footage_caches()
+    monkeypatch.setattr(dp, "port_for", lambda _app: real_port)
+
+    shots = [_handoff_shot("hs_1", 0.0, 4.0, "一", "镜一", plan_item_ref="pi_acct_1", footage_binding_id="bind_acct_00000001")]
+    proj_ok, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-fix01-ok", shots=shots, public_account_id="acct_real_01",
+    )
+    b0 = sb.read_shots(app, proj_ok["id"])
+    b1 = sb.write_shot(
+        app, proj_ok["id"], "hs_1",
+        {"asset": {"assetId": "c-f1", "version": 1, "label": "账号片", "startMs": 100, "endMs": 2100}},
+        base_version=b0["version"],
+        plan_item_ref="pi_acct_1",
+        handoff_job_id="job-fix01-ok",
+    )
+    assert b1["shots"][0]["syncStatus"] == "synced"
+    recorded = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    draft_calls = [c for c in recorded if c["argv"][:2] == ["handoff", "draft"]]
+    assert len(draft_calls) == 1
+    assert "--account" in draft_calls[0]["argv"]
+    idx = draft_calls[0]["argv"].index("--account")
+    assert draft_calls[0]["argv"][idx + 1] == "acct_real_01"
+
+    # Missing descriptor.public_account_id -> refuse to send, and never guess camelCase/identity/run_record keys!
+    assert sb._handoff_writeback_target({
+        "identity": {"jobId": "j1", "publicVariantId": "w1", "publicAccountId": "guessed_id", "accountId": "guessed_id2"},
+        "descriptor": {"publicAccountId": "guessed_camel", "accountId": "guessed_desc"},
+        "run_record": {"public_account_id": "guessed_run", "account_id": "guessed_run2"},
+    }) == ("w1", "j1", None)
+
+    proj_no_acct, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-fix01-noacct", shots=shots, public_account_id=None,
+    )
+    bn0 = sb.read_shots(app, proj_no_acct["id"])
+    bn1 = sb.write_shot(
+        app, proj_no_acct["id"], "hs_1",
+        {"asset": {"assetId": "c-f1", "version": 1, "label": "账号片", "startMs": 100, "endMs": 2100}},
+        base_version=bn0["version"],
+        plan_item_ref="pi_acct_1",
+        handoff_job_id="job-fix01-noacct",
+    )
+    assert bn1["shots"][0]["syncStatus"] == "error"
+    assert bn1["shots"][0]["syncError"]["code"] == "missing_account_id"
+    recorded2 = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len([c for c in recorded2 if c["argv"][:2] == ["handoff", "draft"]]) == 1
+
+
+def test_r329_fix02_write_and_follow_require_ref_and_job_and_bump_version_on_rehandoff(tmp_path, monkeypatch):
+    from studio.script_sheet import desk_port as dp
+
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    fp1 = hashlib.sha256(b"fix02-1").hexdigest()
+    _write_asset_index(
+        app.asset_index_path,
+        [_asset_entry_with_versions("c-f2", "片二", [_version_entry(1, fp1, duration_ms=10000)], media_root=media_root)],
+        revision=2,
+    )
+    fake_port = _FakeWritebackPort(handler=lambda _c: (_ for _ in ()).throw(dp.DeskAway("离线", code="offline")))
+    monkeypatch.setattr(dp, "port_for", lambda _app: fake_port)
+
+    shots_v1 = [
+        _handoff_shot("hs_1", 0.0, 3.0, "一", "镜一", plan_item_ref="pi_1", footage_binding_id="bind_f2_0000000001"),
+        _handoff_shot("hs_2", 3.0, 6.0, "二", "镜二", plan_item_ref="pi_2", footage_binding_id="bind_f2_0000000002"),
+    ]
+    project, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-f2-1", shots=shots_v1,
+        delivered_at="2026-12-25T10:00:00Z", storyboard_revision=1,
+    )
+    pid = project["id"]
+    b0 = sb.read_shots(app, pid)
+    # Create an overlay entry so overlay exists before re-handoff.
+    b1 = sb.write_shot(
+        app, pid, "hs_1", {"reshoot": True},
+        base_version=b0["version"], plan_item_ref="pi_1", handoff_job_id="job-f2-1",
+    )
+    old_ver = b1["version"]
+
+    # Re-handoff reorders hs_1 <-> hs_2 with NO cleanup triggered.
+    shots_v2 = [
+        _handoff_shot("hs_1", 0.0, 3.0, "二", "镜二", plan_item_ref="pi_2", footage_binding_id="bind_f2_0000000002"),
+        _handoff_shot("hs_2", 3.0, 6.0, "一", "镜一", plan_item_ref="pi_1", footage_binding_id="bind_f2_0000000001"),
+    ]
+    _seed_delivered_handoff(
+        store, media_root, job_id="job-f2-2", shots=shots_v2,
+        delivered_at="2026-12-25T11:00:00Z", storyboard_revision=2, project=project,
+    )
+
+    # Stale board.js-shaped request (omitting plan_item_ref & handoff_job_id) MUST be rejected with 409, NOT written to pi_2!
+    picked = {"assetId": "c-f2", "version": 1, "label": "误写片", "startMs": 100, "endMs": 2100}
+    with pytest.raises(service.ScriptSheetError) as exc_stale:
+        sb.write_shot(app, pid, "hs_1", {"asset": picked}, base_version=old_ver)
+    assert exc_stale.value.http_status == 409
+
+    # Reading after re-handoff MUST bump board version even when no cleanup occurred!
+    b2 = sb.read_shots(app, pid)
+    assert b2["version"] != old_ver
+    assert b2["shots"][0]["planItemRef"] == "pi_2" and b2["shots"][0]["asset"] is None
+
+    # Every write op on ref-enabled handoff board requires BOTH plan_item_ref and handoff_job_id.
+    for kwargs in (
+        {"change": {"asset": picked}, "base_version": b2["version"]},
+        {"change": {"asset": picked}, "base_version": b2["version"], "plan_item_ref": "pi_2"},
+        {"change": {"asset": picked}, "base_version": b2["version"], "handoff_job_id": "job-f2-2"},
+        {"change": {"reshoot": True}, "base_version": b2["version"]},
+        {"change": {"visual": "试图改字"}, "base_version": b2["version"]},
+        {"action": "choose_web", "base_version": b2["version"], "plan_item_ref": "pi_2"},
+        {"action": "choose_desk", "base_version": b2["version"], "handoff_job_id": "job-f2-2"},
+        {"action": "retry", "base_version": b2["version"]},
+    ):
+        with pytest.raises(service.ScriptSheetError) as exc_req:
+            sb.write_shot(app, pid, "hs_1", **kwargs)
+        assert exc_req.value.http_status == 409
+
+    # follow_script also requires handoff_job_id + plan_item_refs on ref-enabled handoff board.
+    with pytest.raises(service.ScriptSheetError) as exc_fl1:
+        sb.follow_script(app, pid, shot_ids=["hs_1"], base_version=b2["version"])
+    assert exc_fl1.value.http_status == 409
+    with pytest.raises(service.ScriptSheetError) as exc_fl2:
+        sb.follow_script(app, pid, shot_ids=["hs_1"], base_version=b2["version"], handoff_job_id="job-f2-2")
+    assert exc_fl2.value.http_status == 409
+    with pytest.raises(service.ScriptSheetError) as exc_fl3:
+        sb.follow_script(
+            app, pid, shot_ids=["hs_1"], base_version=b2["version"],
+            handoff_job_id="job-f2-2", plan_item_refs={"hs_1": "pi_1"},
+        )
+    assert exc_fl3.value.http_status == 409
+
+
+def test_r329_fix03_choose_web_keeps_conflict_web_span_and_empty_until_refresh(tmp_path, monkeypatch):
+    from studio.script_sheet import desk_port as dp
+
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    fp_web = hashlib.sha256(b"fix03-web").hexdigest()
+    fp_desk = hashlib.sha256(b"fix03-desk").hexdigest()
+    _write_asset_index(
+        app.asset_index_path,
+        [
+            _asset_entry_with_versions("c-f3w", "网页片", [_version_entry(1, fp_web, duration_ms=10000)], media_root=media_root),
+            _asset_entry_with_versions("c-f3d", "电脑片", [_version_entry(1, fp_desk, duration_ms=10000)], media_root=media_root),
+        ],
+        revision=2,
+    )
+    trip_id = "4040505060607070"
+    pub_ref = "ftg_" + "3" * 32
+    psid_w = f"{pub_ref}_{fp_web[:32]}"
+    psid_d = f"{pub_ref}_{fp_desk[:32]}"
+    _seed_sent_trip(
+        app, trip_id=trip_id, revision=1,
+        clips={
+            "c-f3w:1": {"fingerprint": fp_web, "sendTitle": "网页片", "who": ""},
+            "c-f3d:1": {"fingerprint": fp_desk, "sendTitle": "电脑片", "who": ""},
+        },
+    )
+    show_data = {
+        "tripId": trip_id, "publicRef": pub_ref, "revision": 1,
+        "clips": [
+            {"fingerprint": fp_web, "publicSourceId": psid_w, "live": True},
+            {"fingerprint": fp_desk, "publicSourceId": psid_d, "live": True},
+        ],
+    }
+
+    # Case A: frozen handoff has 0..3000, server conflict web side has 500..2500.
+    port_a = _FakeWritebackPort(
+        shows={trip_id: show_data},
+        handler=lambda _c: {
+            "applied": [], "skipped": [],
+            "conflicts": [{
+                "planItemRef": "pi_f3a",
+                "web": _side(psid_w, "网页改后段", 500, 2500, footage_binding_id="bind_f3_web_00002"),
+                "desk": _side(psid_d, "电脑片", 1000, 4000, decided_on="desk"),
+            }],
+        },
+    )
+    monkeypatch.setattr(dp, "port_for", lambda _app: port_a)
+    proj_a, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-f3a-1",
+        shots=[_handoff_shot(
+            "hs_1", 0.0, 3.0, "一", "镜一",
+            plan_item_ref="pi_f3a", footage_binding_id="bind_f3_old_00001",
+            own_footage={"fingerprint": fp_web, "startMs": 0, "endMs": 3000, "title": "旧冻结段"},
+        )],
+    )
+    b0 = sb.read_shots(app, proj_a["id"])
+    b1 = sb.write_shot(
+        app, proj_a["id"], "hs_1",
+        {"asset": {"assetId": "c-f3d", "version": 1, "label": "电脑片", "startMs": 1000, "endMs": 4000}},
+        base_version=b0["version"], plan_item_ref="pi_f3a", handoff_job_id="job-f3a-1",
+    )
+    b2 = sb.write_shot(
+        app, proj_a["id"], "hs_1",
+        base_version=b1["version"], action="choose_web", plan_item_ref="pi_f3a", handoff_job_id="job-f3a-1",
+    )
+    assert b2["shots"][0]["asset"]["startMs"] == 500
+    assert b2["shots"][0]["asset"]["endMs"] == 2500
+    assert b2["shots"][0]["selectedSpan"] == {"startMs": 500, "endMs": 2500}
+    # Reopen before refresh still shows 500..2500, never falls back to 0..3000!
+    b2_reopen = sb.read_shots(app, proj_a["id"])
+    assert b2_reopen["shots"][0]["asset"]["startMs"] == 500
+    assert b2_reopen["shots"][0]["asset"]["endMs"] == 2500
+
+    # Refresh to newer handoff -> adoptedWeb clears cleanly.
+    _seed_delivered_handoff(
+        store, media_root, job_id="job-f3a-2", project=proj_a,
+        delivered_at="2026-12-25T11:00:00Z", storyboard_revision=3,
+        shots=[_handoff_shot(
+            "hs_1", 0.0, 3.0, "一", "镜一",
+            plan_item_ref="pi_f3a", footage_binding_id="bind_f3_web_00002",
+            own_footage={"fingerprint": fp_web, "startMs": 500, "endMs": 2500, "title": "刷新后段"},
+        )],
+    )
+    b3 = sb.read_shots(app, proj_a["id"])
+    assert b3["shots"][0]["asset"]["label"] == "刷新后段"
+    ov_a = json.loads(sb._overlay_path(app, proj_a["id"]).read_text(encoding="utf-8"))
+    assert "pi_f3a" not in ov_a["shots"]
+
+    # Case B: web cleared (empty side) while frozen handoff still has 0..3000 -> choose_web must stay empty!
+    port_b = _FakeWritebackPort(
+        shows={trip_id: show_data},
+        handler=lambda _c: {
+            "applied": [], "skipped": [],
+            "conflicts": [{
+                "planItemRef": "pi_f3b",
+                "web": _side(None, None, None, None),
+                "desk": _side(psid_d, "电脑片", 1000, 4000, decided_on="desk"),
+            }],
+        },
+    )
+    monkeypatch.setattr(dp, "port_for", lambda _app: port_b)
+    proj_b, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-f3b-1",
+        shots=[_handoff_shot(
+            "hs_1", 0.0, 3.0, "一", "镜一",
+            plan_item_ref="pi_f3b", footage_binding_id="bind_f3b_old_0001",
+            own_footage={"fingerprint": fp_web, "startMs": 0, "endMs": 3000, "title": "旧冻结段"},
+        )],
+    )
+    bb0 = sb.read_shots(app, proj_b["id"])
+    bb1 = sb.write_shot(
+        app, proj_b["id"], "hs_1",
+        {"asset": {"assetId": "c-f3d", "version": 1, "label": "电脑片", "startMs": 1000, "endMs": 4000}},
+        base_version=bb0["version"], plan_item_ref="pi_f3b", handoff_job_id="job-f3b-1",
+    )
+    bb2 = sb.write_shot(
+        app, proj_b["id"], "hs_1",
+        base_version=bb1["version"], action="choose_web", plan_item_ref="pi_f3b", handoff_job_id="job-f3b-1",
+    )
+    assert bb2["shots"][0]["asset"] is None
+    assert bb2["shots"][0]["selectedSpan"] is None
+    assert sb.read_shots(app, proj_b["id"])["shots"][0]["asset"] is None
+
+
+def test_r329_fix04_late_reply_after_row_delete_and_recreate_never_clears_new_edit(tmp_path, monkeypatch):
+    import threading
+    from studio.script_sheet import desk_port as dp
+
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    fp1 = hashlib.sha256(b"fix04-1").hexdigest()
+    fp2 = hashlib.sha256(b"fix04-2").hexdigest()
+    _write_asset_index(
+        app.asset_index_path,
+        [
+            _asset_entry_with_versions("c-f4a", "片一", [_version_entry(1, fp1, duration_ms=10000)], media_root=media_root),
+            _asset_entry_with_versions("c-f4b", "片二", [_version_entry(1, fp2, duration_ms=10000)], media_root=media_root),
+        ],
+        revision=2,
+    )
+    trip_id = "5050606070708080"
+    pub_ref = "ftg_" + "4" * 32
+    _seed_sent_trip(
+        app, trip_id=trip_id, revision=1,
+        clips={
+            "c-f4a:1": {"fingerprint": fp1, "sendTitle": "片一", "who": ""},
+            "c-f4b:1": {"fingerprint": fp2, "sendTitle": "片二", "who": ""},
+        },
+    )
+    show_data = {
+        "tripId": trip_id, "publicRef": pub_ref, "revision": 1,
+        "clips": [
+            {"fingerprint": fp1, "publicSourceId": f"{pub_ref}_{fp1[:32]}", "live": True},
+            {"fingerprint": fp2, "publicSourceId": f"{pub_ref}_{fp2[:32]}", "live": True},
+        ],
+    }
+
+    proj, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-f4-1",
+        shots=[_handoff_shot("hs_1", 0.0, 3.0, "一", "镜一", plan_item_ref="pi_f4", footage_binding_id="bind_f4_0000000001")],
+        delivered_at="2026-12-25T10:00:00Z", storyboard_revision=1,
+    )
+    pid = proj["id"]
+    first_in_flight = threading.Event()
+    release_first = threading.Event()
+    call_count = {"n": 0}
+
+    def aba_handler(call):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            first_in_flight.set()
+            assert release_first.wait(timeout=5.0)
+            return {"applied": [{"planItemRef": "pi_f4", "footageBindingId": "bind_f4_0000000002"}], "skipped": [], "conflicts": []}
+        return {"applied": [{"planItemRef": "pi_f4", "footageBindingId": "bind_f4_0000000003"}], "skipped": [], "conflicts": []}
+
+    fake_port = _FakeWritebackPort(shows={trip_id: show_data}, handler=aba_handler)
+    monkeypatch.setattr(dp, "port_for", lambda _app: fake_port)
+
+    b0 = sb.read_shots(app, pid)
+    asset1 = {"assetId": "c-f4a", "version": 1, "label": "首改", "startMs": 100, "endMs": 2100}
+    asset2 = {"assetId": "c-f4b", "version": 1, "label": "后改", "startMs": 300, "endMs": 3300}
+    errors: list[Exception] = []
+
+    def run_first():
+        try:
+            sb.write_shot(
+                app, pid, "hs_1", {"asset": asset1},
+                base_version=b0["version"], plan_item_ref="pi_f4", handoff_job_id="job-f4-1",
+            )
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    t1 = threading.Thread(target=run_first)
+    t1.start()
+    assert first_in_flight.wait(timeout=5.0)
+
+    # Refresh handoff to same span + new binding -> read_shots converges and DELETES row pi_f4!
+    _seed_delivered_handoff(
+        store, media_root, job_id="job-f4-2", project=proj,
+        delivered_at="2026-12-25T11:00:00Z", storyboard_revision=2,
+        shots=[_handoff_shot(
+            "hs_1", 0.0, 3.0, "一", "镜一",
+            plan_item_ref="pi_f4", footage_binding_id="bind_f4_0000000002",
+            own_footage={"fingerprint": fp1, "startMs": 100, "endMs": 2100, "title": "首改已同步"},
+        )],
+    )
+    b_mid = sb.read_shots(app, pid)
+    ov_mid = json.loads(sb._overlay_path(app, pid).read_text(encoding="utf-8"))
+    assert "pi_f4" not in ov_mid["shots"]
+
+    # Second real write_shot recreates row pi_f4 (saves under overlay_lock, then waits on send lock).
+    t2_result: dict[str, Any] = {}
+
+    def run_second():
+        try:
+            t2_result["board"] = sb.write_shot(
+                app, pid, "hs_1", {"asset": asset2},
+                base_version=b_mid["version"], plan_item_ref="pi_f4", handoff_job_id="job-f4-2",
+            )
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    t2 = threading.Thread(target=run_second)
+    t2.start()
+
+    # Wait until t2 has persisted asset2 to overlay before releasing t1's reply.
+    import time
+    deadline = time.monotonic() + 5.0
+    recreated_gen = None
+    while time.monotonic() < deadline:
+        ov_now = json.loads(sb._overlay_path(app, pid).read_text(encoding="utf-8"))
+        if "pi_f4" in ov_now["shots"] and ov_now["shots"]["pi_f4"].get("asset") == asset2:
+            recreated_gen = ov_now["shots"]["pi_f4"]["editGen"]
+            break
+        time.sleep(0.01)
+    assert recreated_gen is not None and recreated_gen >= 2
+
+    release_first.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+    assert not errors
+    # Second edit MUST NOT be cleared by first reply; second call must have sent asset2!
+    assert len(fake_port.writeback_calls) == 2
+    assert fake_port.writeback_calls[1]["items"][0]["startMs"] == 300
+    assert t2_result["board"]["shots"][0]["footageBindingId"] == "bind_f4_0000000003"
+
+
+def test_r329_fix05_frozen_snapshot_never_converges_pending_edit_back_to_old_span(tmp_path, monkeypatch):
+    from studio.script_sheet import desk_port as dp
+
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    fp_a = hashlib.sha256(b"fix05-a").hexdigest()
+    fp_b = hashlib.sha256(b"fix05-b").hexdigest()
+    _write_asset_index(
+        app.asset_index_path,
+        [
+            _asset_entry_with_versions("c-f5a", "片A", [_version_entry(1, fp_a, duration_ms=10000)], media_root=media_root),
+            _asset_entry_with_versions("c-f5b", "片B", [_version_entry(1, fp_b, duration_ms=10000)], media_root=media_root),
+        ],
+        revision=2,
+    )
+    trip_id = "6060707080809090"
+    pub_ref = "ftg_" + "5" * 32
+    _seed_sent_trip(
+        app, trip_id=trip_id, revision=1,
+        clips={
+            "c-f5a:1": {"fingerprint": fp_a, "sendTitle": "片A", "who": ""},
+            "c-f5b:1": {"fingerprint": fp_b, "sendTitle": "片B", "who": ""},
+        },
+    )
+    show_data = {
+        "tripId": trip_id, "publicRef": pub_ref, "revision": 1,
+        "clips": [
+            {"fingerprint": fp_a, "publicSourceId": f"{pub_ref}_{fp_a[:32]}", "live": True},
+            {"fingerprint": fp_b, "publicSourceId": f"{pub_ref}_{fp_b[:32]}", "live": True},
+        ],
+    }
+    step = {"n": 0}
+
+    def ok_then_refuse(_call):
+        step["n"] += 1
+        if step["n"] == 1:
+            return {"applied": [{"planItemRef": "pi_f5", "footageBindingId": "bind_f5_B_0000002"}], "skipped": [], "conflicts": []}
+        raise dp.DeskDenied("权限被拒", code="auth_denied")
+
+    monkeypatch.setattr(dp, "port_for", lambda _app: _FakeWritebackPort(shows={trip_id: show_data}, handler=ok_then_refuse))
+    proj, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-f5-1",
+        shots=[_handoff_shot(
+            "hs_1", 0.0, 4.0, "一", "镜一",
+            plan_item_ref="pi_f5", footage_binding_id="bind_f5_A_0000001",
+            own_footage={"fingerprint": fp_a, "startMs": 0, "endMs": 3000, "title": "原A"},
+        )],
+    )
+    pid = proj["id"]
+    b0 = sb.read_shots(app, pid)
+    # 1. Edit A -> B succeeds (handoff still frozen at job-f5-1 with A).
+    b1 = sb.write_shot(
+        app, pid, "hs_1",
+        {"asset": {"assetId": "c-f5b", "version": 1, "label": "改B", "startMs": 500, "endMs": 3500}},
+        base_version=b0["version"], plan_item_ref="pi_f5", handoff_job_id="job-f5-1",
+    )
+    assert b1["shots"][0]["syncStatus"] == "synced"
+    # 2. Edit back to A while handoff still frozen at job-f5-1, and writeback is DENIED!
+    asset_a_back = {"assetId": "c-f5a", "version": 1, "label": "改回A", "startMs": 0, "endMs": 3000}
+    b2 = sb.write_shot(
+        app, pid, "hs_1", {"asset": asset_a_back},
+        base_version=b1["version"], plan_item_ref="pi_f5", handoff_job_id="job-f5-1",
+    )
+    # 3. Re-read on frozen snapshot job-f5-1 MUST preserve candidate A and auth_denied error (never converge!).
+    b3 = sb.read_shots(app, pid)
+    assert b2["shots"][0]["syncStatus"] == "error"
+    assert b2["shots"][0]["syncError"]["code"] == "auth_denied"
+    assert b3["shots"][0]["asset"] == asset_a_back
+    assert b3["shots"][0]["syncStatus"] == "error"
+    assert b3["shots"][0]["syncError"]["code"] == "auth_denied"
+
+
+def test_r329_fix06_legacy_duplicate_content_single_override_goes_unmatched(tmp_path, monkeypatch):
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    saved_asset = {"assetId": "a-dup", "version": 1, "label": "第二镜手改", "startMs": 100, "endMs": 2000}
+    shots_old = [
+        _handoff_shot("hs_1", 0.0, 3.0, "一模一样", "相同画面"),
+        _handoff_shot("hs_2", 3.0, 6.0, "一模一样", "相同画面"),
+    ]
+    proj, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-f6-1", shots=shots_old,
+        delivered_at="2026-12-25T10:00:00Z", storyboard_revision=1,
+    )
+    pid = proj["id"]
+    ov_path = sb._overlay_path(app, pid)
+    ov_path.parent.mkdir(parents=True, exist_ok=True)
+    # Only hs_2 was modified in legacy overlay!
+    ov_path.write_text(
+        json.dumps({
+            "schema": sb.OVERLAY_SCHEMA_V1,
+            "projectId": pid,
+            "handoffJobId": "job-f6-1",
+            "version": 2,
+            "shots": {"hs_2": {"asset": saved_asset}},
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    # New handoff deletes hs_2 and keeps only hs_1 (now pi_1).
+    shots_new = [
+        _handoff_shot("hs_1", 0.0, 3.0, "一模一样", "相同画面", plan_item_ref="pi_1", footage_binding_id=None),
+    ]
+    _seed_delivered_handoff(
+        store, media_root, job_id="job-f6-2", shots=shots_new,
+        delivered_at="2026-12-25T11:00:00Z", storyboard_revision=2, project=proj,
+    )
+    board = sb.read_shots(app, pid)
+    assert board["shots"][0]["asset"] is None
+    assert len(board["unmatched"]) == 1
+    assert board["unmatched"][0]["legacyKey"] == "hs_2"
+    assert board["unmatched"][0]["reason"] == "cannot_verify_match"
+    assert board["unmatched"][0]["asset"] == saved_asset
+
+
+def test_r329_fix07_corrupt_overlay_row_unknown_schema_and_foreign_project_rejected(tmp_path, monkeypatch):
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    shots = [_handoff_shot("hs_1", 0.0, 3.0, "一", "镜一", plan_item_ref="pi_f7", footage_binding_id=None)]
+    proj, _ = _seed_delivered_handoff(store, media_root, job_id="job-f7-1", shots=shots)
+    pid = proj["id"]
+    ov_path = sb._overlay_path(app, pid)
+    ov_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # 1. v1 overlay with a non-dict shot row -> 503 and file NOT overwritten by migration.
+    bad_row_bytes = json.dumps({
+        "schema": sb.OVERLAY_SCHEMA_V1,
+        "projectId": pid,
+        "handoffJobId": "job-f7-1",
+        "version": 2,
+        "shots": {"hs_1": ["corrupt_array"]},
+    }, ensure_ascii=False).encode("utf-8")
+    ov_path.write_bytes(bad_row_bytes)
+    with pytest.raises(service.ScriptSheetError) as exc_row:
+        sb.read_shots(app, pid)
+    assert exc_row.value.http_status == 503
+    assert exc_row.value.code == "board_overlay_unreadable"
+    assert ov_path.read_bytes() == bad_row_bytes
+
+    # 2. Unknown schema -> 503 and file NOT overwritten.
+    unknown_schema_bytes = json.dumps({
+        "schema": "script_board_overlay_v99",
+        "projectId": pid,
+        "handoffJobId": "job-f7-1",
+        "version": 2,
+        "shots": {},
+    }, ensure_ascii=False).encode("utf-8")
+    ov_path.write_bytes(unknown_schema_bytes)
+    with pytest.raises(service.ScriptSheetError) as exc_schema:
+        sb.read_shots(app, pid)
+    assert exc_schema.value.http_status == 503
+    assert ov_path.read_bytes() == unknown_schema_bytes
+
+    # 3. Foreign project's v2 overlay placed at this project's path -> 503, never displays foreign edits!
+    foreign_bytes = json.dumps({
+        "schema": sb.OVERLAY_SCHEMA,
+        "projectId": "other_project_id",
+        "handoffJobId": "job-f7-1",
+        "version": 3,
+        "shots": {"pi_f7": {"reshoot": True}},
+        "unmatched": [],
+    }, ensure_ascii=False).encode("utf-8")
+    ov_path.write_bytes(foreign_bytes)
+    with pytest.raises(service.ScriptSheetError) as exc_foreign:
+        sb.read_shots(app, pid)
+    assert exc_foreign.value.http_status == 503
+    assert ov_path.read_bytes() == foreign_bytes
+
+
+def test_r329_fix08_corrupt_second_trip_blocks_unique_match_and_convergence(tmp_path, monkeypatch):
+    from scripts.intake import trip_text
+    from studio.script_sheet import desk_port as dp
+
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    fp1 = hashlib.sha256(b"fix08-clip-1").hexdigest()
+    _write_asset_index(
+        app.asset_index_path,
+        [_asset_entry_with_versions("c-f8", "趟次坏片", [_version_entry(1, fp1, duration_ms=10000)], media_root=media_root)],
+        revision=2,
+    )
+    trip_a = "aaaa1111bbbb2222"
+    trip_b = "cccc3333dddd4444"
+    pub_a = "ftg_" + "8" * 32
+    psid_a = f"{pub_a}_{fp1[:32]}"
+    _seed_sent_trip(app, trip_id=trip_a, revision=1, clips={"c-f8:1": {"fingerprint": fp1, "sendTitle": "一", "who": ""}})
+    # Corrupt (truncated) second trip JSON file!
+    bad_trip_path = trip_text._trip_dir(app) / f"{trip_b}.json"
+    bad_trip_path.write_text('{"version": 1, "sent": ', encoding="utf-8")
+
+    fake_port = _FakeWritebackPort(
+        shows={trip_a: {"tripId": trip_a, "publicRef": pub_a, "revision": 1, "clips": [{"fingerprint": fp1, "publicSourceId": psid_a, "live": True}]}},
+    )
+    monkeypatch.setattr(dp, "port_for", lambda _app: fake_port)
+
+    proj, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-f8-1",
+        shots=[_handoff_shot("hs_1", 0.0, 4.0, "一", "镜一", plan_item_ref="pi_f8", footage_binding_id="bind_f8_0000000001")],
+        delivered_at="2026-12-25T10:00:00Z", storyboard_revision=1,
+    )
+    pid = proj["id"]
+    b0 = sb.read_shots(app, pid)
+    picked = {"assetId": "c-f8", "version": 1, "label": "手选", "startMs": 1000, "endMs": 4000}
+    b1 = sb.write_shot(
+        app, pid, "hs_1", {"asset": picked},
+        base_version=b0["version"], plan_item_ref="pi_f8", handoff_job_id="job-f8-1",
+    )
+    assert fake_port.writeback_calls == []
+    assert b1["shots"][0]["syncStatus"] == "error"
+    assert b1["shots"][0]["syncError"]["code"] == "trip_text_unreadable"
+
+    # Re-handoff with same span MUST NOT converge while trip_b is unreadable!
+    _seed_delivered_handoff(
+        store, media_root, job_id="job-f8-2", project=proj,
+        delivered_at="2026-12-25T11:00:00Z", storyboard_revision=2,
+        shots=[_handoff_shot(
+            "hs_1", 0.0, 4.0, "一", "镜一",
+            plan_item_ref="pi_f8", footage_binding_id="bind_f8_0000000002",
+            own_footage={"fingerprint": fp1, "startMs": 1000, "endMs": 4000, "title": "同段"},
+        )],
+    )
+    b2 = sb.read_shots(app, pid)
+    assert b2["shots"][0]["asset"] == picked
+    assert b2["shots"][0]["syncStatus"] is not None
+
+
+def test_r329_fix09_missing_base_binding_becomes_conflict_on_refreshed_handoff(tmp_path, monkeypatch):
+    from studio.script_sheet import desk_port as dp
+
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    fp_web = hashlib.sha256(b"fix09-web").hexdigest()
+    fp_desk = hashlib.sha256(b"fix09-desk").hexdigest()
+    _write_asset_index(
+        app.asset_index_path,
+        [
+            _asset_entry_with_versions("c-f9w", "网片", [_version_entry(1, fp_web, duration_ms=10000)], media_root=media_root),
+            _asset_entry_with_versions("c-f9d", "电片", [_version_entry(1, fp_desk, duration_ms=10000)], media_root=media_root),
+        ],
+        revision=2,
+    )
+    trip_id = "707080809090a0a0"
+    pub_ref = "ftg_" + "9" * 32
+    psid_w = f"{pub_ref}_{fp_web[:32]}"
+    psid_d = f"{pub_ref}_{fp_desk[:32]}"
+    _seed_sent_trip(
+        app, trip_id=trip_id, revision=1,
+        clips={
+            "c-f9w:1": {"fingerprint": fp_web, "sendTitle": "网片", "who": ""},
+            "c-f9d:1": {"fingerprint": fp_desk, "sendTitle": "电片", "who": ""},
+        },
+    )
+    show_data = {
+        "tripId": trip_id, "publicRef": pub_ref, "revision": 1,
+        "clips": [
+            {"fingerprint": fp_web, "publicSourceId": psid_w, "live": True},
+            {"fingerprint": fp_desk, "publicSourceId": psid_d, "live": True},
+        ],
+    }
+    fake_port = _FakeWritebackPort(shows={trip_id: show_data})
+    monkeypatch.setattr(dp, "port_for", lambda _app: fake_port)
+
+    # Case A: missing footageBindingId -> refresh arrives with real binding -> turns into conflict (0 auto sends), choose_desk succeeds!
+    proj_a, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-f9a-1",
+        shots=[_handoff_shot("hs_1", 0.0, 3.0, "一", "镜一", plan_item_ref="pi_f9a")],
+        delivered_at="2026-12-25T10:00:00Z", storyboard_revision=1,
+    )
+    b0 = sb.read_shots(app, proj_a["id"])
+    b1 = sb.write_shot(
+        app, proj_a["id"], "hs_1",
+        {"asset": {"assetId": "c-f9d", "version": 1, "label": "手选电片", "startMs": 200, "endMs": 2200}},
+        base_version=b0["version"], plan_item_ref="pi_f9a", handoff_job_id="job-f9a-1",
+    )
+    assert fake_port.writeback_calls == []
+    assert b1["shots"][0]["syncError"]["code"] == "missing_base_binding"
+
+    _seed_delivered_handoff(
+        store, media_root, job_id="job-f9a-2", project=proj_a,
+        delivered_at="2026-12-25T11:00:00Z", storyboard_revision=2,
+        shots=[_handoff_shot(
+            "hs_1", 0.0, 3.0, "一", "镜一",
+            plan_item_ref="pi_f9a", footage_binding_id="bind_f9_new_00001",
+            own_footage={"fingerprint": fp_web, "startMs": 0, "endMs": 3000, "title": "网页新段"},
+        )],
+    )
+    b2 = sb.read_shots(app, proj_a["id"])
+    assert fake_port.writeback_calls == []  # never auto-sends!
+    assert b2["shots"][0]["syncStatus"] == "conflict"
+    assert b2["shots"][0]["conflict"]["web"]["startMs"] == 0
+    assert b2["shots"][0]["conflict"]["web"]["endMs"] == 3000
+    assert b2["shots"][0]["conflict"]["desk"]["startMs"] == 200
+    assert b2["shots"][0]["conflict"]["desk"]["endMs"] == 2200
+
+    b3 = sb.write_shot(
+        app, proj_a["id"], "hs_1",
+        base_version=b2["version"], action="choose_desk", plan_item_ref="pi_f9a", handoff_job_id="job-f9a-2",
+    )
+    assert len(fake_port.writeback_calls) == 1
+    assert fake_port.writeback_calls[0]["items"][0]["baseBindingId"] == "bind_f9_new_00001"
+    assert b3["shots"][0]["syncStatus"] == "synced"
+
+    # Case B: missing footageBindingId -> refresh arrives with explicit null binding -> conflict -> choose_web adopts empty with 0 sends!
+    proj_b, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-f9b-1",
+        shots=[_handoff_shot("hs_1", 0.0, 3.0, "一", "镜一", plan_item_ref="pi_f9b")],
+        delivered_at="2026-12-25T10:00:00Z", storyboard_revision=1,
+    )
+    bb0 = sb.read_shots(app, proj_b["id"])
+    bb1 = sb.write_shot(
+        app, proj_b["id"], "hs_1",
+        {"asset": {"assetId": "c-f9d", "version": 1, "label": "手选电片", "startMs": 200, "endMs": 2200}},
+        base_version=bb0["version"], plan_item_ref="pi_f9b", handoff_job_id="job-f9b-1",
+    )
+    assert bb1["shots"][0]["syncError"]["code"] == "missing_base_binding"
+    _seed_delivered_handoff(
+        store, media_root, job_id="job-f9b-2", project=proj_b,
+        delivered_at="2026-12-25T11:00:00Z", storyboard_revision=2,
+        shots=[_handoff_shot("hs_1", 0.0, 3.0, "一", "镜一", plan_item_ref="pi_f9b", footage_binding_id=None)],
+    )
+    bb2 = sb.read_shots(app, proj_b["id"])
+    assert len(fake_port.writeback_calls) == 1  # still 0 sends for proj_b
+    assert bb2["shots"][0]["syncStatus"] == "conflict"
+    assert bb2["shots"][0]["conflict"]["web"]["publicSourceId"] is None
+    bb3 = sb.write_shot(
+        app, proj_b["id"], "hs_1",
+        base_version=bb2["version"], action="choose_web", plan_item_ref="pi_f9b", handoff_job_id="job-f9b-2",
+    )
+    assert len(fake_port.writeback_calls) == 1
+    assert bb3["shots"][0]["asset"] is None
+    assert bb3["shots"][0]["syncStatus"] is None
+
+
+def test_r329_fix11_malformed_footage_invalid_reason_type_does_not_crash_board(tmp_path, monkeypatch):
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    fp_ok = hashlib.sha256(b"fix11-ok").hexdigest()
+    _write_asset_index(
+        app.asset_index_path,
+        [_asset_entry_with_versions("c-f11", "好片", [_version_entry(1, fp_ok, duration_ms=10000)], media_root=media_root)],
+        revision=2,
+    )
+    shots = [
+        _handoff_shot("hs_1", 0.0, 3.0, "一", "坏数组", plan_item_ref="pi_1", footage_binding_id="bind_11_000000001", footage_invalid_reason=[]),
+        _handoff_shot("hs_2", 3.0, 6.0, "二", "坏对象", plan_item_ref="pi_2", footage_binding_id="bind_11_000000002", footage_invalid_reason={"x": 1}),
+        _handoff_shot("hs_3", 6.0, 9.0, "三", "正常", plan_item_ref="pi_3", footage_binding_id="bind_11_000000003", own_footage={"fingerprint": fp_ok, "startMs": 100, "endMs": 2100, "title": "好片"}),
+    ]
+    proj, _ = _seed_delivered_handoff(store, media_root, job_id="job-f11-1", shots=shots)
+    board = sb.read_shots(app, proj["id"])
+    assert board["shots"][0]["asset"] is None
+    assert board["shots"][0]["note"] == "策划台选的那段读不懂"
+    assert board["shots"][0]["footageReason"] == "invalid"
+    assert board["shots"][0]["footageInvalidReason"] is None
+    assert board["shots"][1]["note"] == "策划台选的那段读不懂"
+    assert board["shots"][2]["asset"]["assetId"] == "c-f11"
+    assert board["shots"][2]["selectedSpan"] == {"startMs": 100, "endMs": 2100}
+
+
+def test_r329_fix12_external_drive_offline_config_unreadable_and_unregistered_distinct(tmp_path, monkeypatch):
+    from studio.settings import archive_location_config as alc
+
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    alc_store = alc.ArchiveLocationConfigStore(store.state_dir / "archive-cfg")
+    app.archive_location_store = alc_store
+    app.archive_roots = {}
+    app.resolve_archive_location = lambda loc_id: alc.resolve_archive_location_path(app, loc_id)
+
+    # Register ext-offline in bindings pointing to a non-existent (unplugged) mount path.
+    alc_store.initialize()
+    alc._save_bindings(
+        alc_store,
+        {
+            "schema_version": alc.BINDINGS_SCHEMA_VERSION,
+            "revision": 1,
+            "bindings": {
+                "ext-offline": {
+                    "location_id": "ext-offline",
+                    "bound_path": str(tmp_path / "unplugged-disk"),
+                    "volume_id": "VOL-OFFLINE-1",
+                }
+            },
+        },
+    )
+
+    fp_off = hashlib.sha256(b"fix12-off").hexdigest()
+    fp_unreg = hashlib.sha256(b"fix12-unreg").hexdigest()
+    fp_wd = hashlib.sha256(b"fix12-wd").hexdigest()
+    _write_asset_index(
+        app.asset_index_path,
+        [
+            _asset_entry_with_versions("c-off", "离线盘片", [_version_entry(1, fp_off, duration_ms=10000, size=1024, locations=[{"locationId": "ext-offline", "kind": "original", "path": "ext/off.mp4"}])]),
+            _asset_entry_with_versions("c-unreg", "未登记盘片", [_version_entry(1, fp_unreg, duration_ms=10000, size=1024, locations=[{"locationId": "ext-unregistered", "kind": "original", "path": "ext/unreg.mp4"}])]),
+        ],
+        revision=2,
+    )
+    shots = [
+        _handoff_shot("hs_1", 0.0, 3.0, "一", "盘没插上", plan_item_ref="pi_1", footage_binding_id="bind_12_000000001", own_footage={"fingerprint": fp_off, "startMs": 200, "endMs": 2700, "title": "离线"}),
+        _handoff_shot("hs_2", 3.0, 6.0, "二", "盘没登记", plan_item_ref="pi_2", footage_binding_id="bind_12_000000002", own_footage={"fingerprint": fp_unreg, "startMs": 500, "endMs": 3000, "title": "未登记"}),
+        _handoff_shot("hs_3", 6.0, 9.0, "三", "撤回带合法区间", plan_item_ref="pi_3", footage_binding_id="bind_12_000000003", footage_invalid_reason="withdrawn", own_footage={"fingerprint": fp_wd, "startMs": 1000, "endMs": 4500, "title": "已撤回"}),
+    ]
+    proj, _ = _seed_delivered_handoff(store, media_root, job_id="job-f12-1", shots=shots)
+    b1 = sb.read_shots(app, proj["id"])
+    assert b1["shots"][0]["note"] == "素材盘没插上"
+    assert b1["shots"][0]["footageReason"] == "offline"
+    assert b1["shots"][0]["selectedSpan"] == {"startMs": 200, "endMs": 2700}
+    assert b1["shots"][1]["note"] == "这块盘还没在这台电脑登记"
+    assert b1["shots"][1]["footageReason"] == "location_unregistered"
+    assert b1["shots"][1]["selectedSpan"] == {"startMs": 500, "endMs": 3000}
+    assert b1["shots"][2]["note"] == "这段素材已撤回"
+    assert b1["shots"][2]["footageReason"] == "withdrawn"
+    assert b1["shots"][2]["selectedSpan"] == {"startMs": 1000, "endMs": 4500}
+
+    # Corrupt bindings file -> MUST report "素材盘的记录读不了", NOT "素材盘没插上"!
+    alc._bindings_path(alc_store).write_text("{broken-bindings", encoding="utf-8")
+    b2 = sb.read_shots(app, proj["id"])
+    assert b2["shots"][0]["note"] == "素材盘的记录读不了"
+    assert b2["shots"][0]["footageReason"] == "archive_config_unreadable"
+    assert b2["shots"][0]["selectedSpan"] == {"startMs": 200, "endMs": 2700}
+
+
+def test_r329_fix13_skipped_reasons_localized_and_unknown_hides_english_code(tmp_path, monkeypatch):
+    from studio.script_sheet import desk_port as dp
+
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    reasons = ["auto", "row_deleted", "clip_unavailable", "out_of_range", "span_unavailable", "brand_new_server_code"]
+    fps = [hashlib.sha256(f"fix13-{i}".encode()).hexdigest() for i in range(len(reasons))]
+    _write_asset_index(
+        app.asset_index_path,
+        [_asset_entry_with_versions(f"c-13-{i}", f"片{i}", [_version_entry(1, fp, duration_ms=10000)], media_root=media_root) for i, fp in enumerate(fps)],
+        revision=2,
+    )
+    trip_id = "80809090a0a0b0b0"
+    pub_ref = "ftg_" + "d" * 32
+    _seed_sent_trip(
+        app, trip_id=trip_id, revision=1,
+        clips={f"c-13-{i}:1": {"fingerprint": fp, "sendTitle": f"片{i}", "who": ""} for i, fp in enumerate(fps)},
+    )
+    show_data = {
+        "tripId": trip_id, "publicRef": pub_ref, "revision": 1,
+        "clips": [{"fingerprint": fp, "publicSourceId": f"{pub_ref}_{fp[:32]}", "live": True} for fp in fps],
+    }
+
+    reason_by_ref = {f"pi_13_{i}": r for i, r in enumerate(reasons)}
+    fake_port = _FakeWritebackPort(
+        shows={trip_id: show_data},
+        handler=lambda call: {
+            "applied": [],
+            "skipped": [{"planItemRef": it["planItemRef"], "reason": reason_by_ref[it["planItemRef"]]} for it in call["items"]],
+            "conflicts": [],
+        },
+    )
+    monkeypatch.setattr(dp, "port_for", lambda _app: fake_port)
+    shots = [
+        _handoff_shot(f"hs_{i+1}", float(i * 3), float((i + 1) * 3), f"句{i}", f"镜{i}", plan_item_ref=f"pi_13_{i}", footage_binding_id=f"bind_13_00000000{i}")
+        for i in range(len(reasons))
+    ]
+    proj, _ = _seed_delivered_handoff(store, media_root, job_id="job-f13-1", shots=shots)
+    pid = proj["id"]
+    b = sb.read_shots(app, pid)
+    for i, reason in enumerate(reasons):
+        b = sb.write_shot(
+            app, pid, f"hs_{i+1}",
+            {"asset": {"assetId": f"c-13-{i}", "version": 1, "label": f"片{i}", "startMs": 100, "endMs": 2100}},
+            base_version=b["version"], plan_item_ref=f"pi_13_{i}", handoff_job_id="job-f13-1",
+        )
+        msg = b["shots"][i]["note"]
+        assert reason not in msg
+        assert b["shots"][i]["syncError"]["message"] == msg
+        if reason == "span_unavailable":
+            assert msg == "这一段在策划台没有可用画面"
+        elif reason == "brand_new_server_code":
+            assert msg == "策划台没收这一段"
+

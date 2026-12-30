@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import stat
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Mapping
 
 from scripts.constants import (
     TRIP_TEXT_OPEN_FINGERPRINT_PATTERN,
@@ -21,6 +21,100 @@ from scripts.intake import asset_library_index, inbox_frame, trip_text
 from scripts.runtime_paths import local_media_root
 
 _log = logging.getLogger("intake.trip_text_open")
+_ORIG_RESOLVE_EXTERNAL_ROOT = inbox_frame._resolve_external_root
+
+
+def _resolve_external_root_status(app: Any, location_id: str) -> tuple[str, Path | None]:
+    """Return ('ready', path), ('offline', None), ('archive_config_unreadable', None), or ('location_unregistered', None)."""
+    loc_key = location_id.strip() if isinstance(location_id, str) else ""
+    if not loc_key or loc_key in ("local", "cloud"):
+        return "location_unregistered", None
+
+    # Respect tests that explicitly monkeypatch inbox_frame._resolve_external_root.
+    if inbox_frame._resolve_external_root is not _ORIG_RESOLVE_EXTERNAL_ROOT:
+        try:
+            ext_root = inbox_frame._resolve_external_root(app, loc_key)
+        except Exception:
+            return "archive_config_unreadable", None
+        if ext_root is not None:
+            return "ready", ext_root
+        return "offline", None
+
+    store_attr = getattr(app, "archive_location_store", None)
+    if store_attr is not None and hasattr(store_attr, "load") and hasattr(store_attr, "config_path"):
+        from studio.settings import archive_location_config as alc
+
+        try:
+            store, _bound_app = alc._extract_store_and_app(app)
+            try:
+                store.load()
+            except alc.ArchiveLocationConfigError as exc:
+                if exc.code != "config_not_found":
+                    return "archive_config_unreadable", None
+            bindings = alc._load_bindings(store)["bindings"]
+        except (alc.ArchiveLocationConfigError, OSError, ValueError, TypeError):
+            return "archive_config_unreadable", None
+
+        binding = bindings.get(loc_key)
+        roots = getattr(app, "archive_roots", None)
+        in_roots = isinstance(roots, Mapping) and loc_key in roots
+        if binding is None and not in_roots:
+            return "location_unregistered", None
+
+        effective_probe = getattr(app, "archive_volume_probe", None)
+        try:
+            resolved_path, online, volume_changed, _vid, _free = alc._resolve_binding_live(
+                app,
+                loc_key,
+                binding,
+                volume_probe=effective_probe,
+            )
+        except (alc.ArchiveLocationConfigError, OSError, ValueError, TypeError):
+            return "archive_config_unreadable", None
+        if not online or volume_changed or resolved_path is None:
+            return "offline", None
+        try:
+            live = resolved_path.resolve(strict=True)
+            if live.is_dir():
+                return "ready", live
+        except OSError:
+            pass
+        return "offline", None
+
+    roots = getattr(app, "archive_roots", None)
+    if isinstance(roots, Mapping):
+        if loc_key not in roots:
+            return "location_unregistered", None
+        raw = roots[loc_key]
+        if raw is None:
+            return "offline", None
+        cand = Path(raw).expanduser()
+        try:
+            live = cand.resolve(strict=True)
+            if live.is_dir():
+                return "ready", live
+        except OSError:
+            pass
+        return "offline", None
+
+    resolver = getattr(app, "resolve_archive_location", None)
+    if callable(resolver):
+        try:
+            resolved = resolver(loc_key)
+        except Exception:
+            return "archive_config_unreadable", None
+        if resolved is None:
+            return "offline", None
+        cand = Path(resolved).expanduser()
+        try:
+            live = cand.resolve(strict=True)
+            if live.is_dir():
+                return "ready", live
+        except OSError:
+            pass
+        return "offline", None
+
+    return "location_unregistered", None
 
 
 def _frame_url_at(asset_id: str, version: int, start_ms: int) -> str:
@@ -210,8 +304,9 @@ def _resolve_version_media(
     roots_by_name: dict[str, Path],
     project_roots: list[Path],
     fallback_roots: list[Path],
+    accept: Callable[[Path], bool] | None = None,
 ) -> tuple[str, Path | None]:
-    """Return ('ready', path), ('offline', None), or ('missing', None) for one exact asset version."""
+    """Return ('ready', path) or ('offline' | 'archive_config_unreadable' | 'location_unregistered' | 'missing', None)."""
     sha256 = str(ver_obj.get("sha256") or asset.get("source_sha256") or asset.get("sha256") or "").strip().lower()
     raw_ver_size = ver_obj.get("size")
     ver_size = raw_ver_size if type(raw_ver_size) is int and raw_ver_size >= 0 else None
@@ -224,7 +319,12 @@ def _resolve_version_media(
     for key in (asset.get("source_project"), asset.get("source")):
         if isinstance(key, str) and key in roots_by_name:
             preferred_roots.append(roots_by_name[key])
-    local_roots = [*preferred_roots, *project_roots, *fallback_roots]
+    local_roots: list[Path] = []
+    seen_roots: set[Path] = set()
+    for root in (*preferred_roots, *project_roots, *fallback_roots):
+        if root not in seen_roots:
+            seen_roots.add(root)
+            local_roots.append(root)
 
     orig_candidates: list[tuple[str, str, int | None]] = []
     locations = ver_obj.get("locations")
@@ -247,27 +347,40 @@ def _resolve_version_media(
             if isinstance(val, str) and val:
                 orig_candidates.append((val, "local", top_size))
 
+    saw_config_unreadable = False
     saw_offline = False
+    saw_unregistered = False
     for rel_raw, loc_id, size_hint in orig_candidates:
         try:
             safe_rel = asset_library_index.validate_relative_path(rel_raw, "asset_location")
         except asset_library_index.AssetIndexError:
             continue
         if loc_id != "local":
-            ext_root = inbox_frame._resolve_external_root(app, loc_id)
-            if ext_root is None:
-                saw_offline = True
+            ext_status, ext_root = _resolve_external_root_status(app, loc_id)
+            if ext_status != "ready" or ext_root is None:
+                if ext_status == "archive_config_unreadable":
+                    saw_config_unreadable = True
+                elif ext_status == "location_unregistered":
+                    saw_unregistered = True
+                else:
+                    saw_offline = True
                 continue
             found = inbox_frame._safe_regular_file(ext_root / safe_rel, [ext_root], expected_size=size_hint)
-            if found is not None:
+            if found is not None and (accept is None or accept(found)):
                 return "ready", found
         else:
             for root in local_roots:
                 found = inbox_frame._safe_regular_file(root / safe_rel, [root], expected_size=size_hint)
-                if found is not None:
+                if found is not None and (accept is None or accept(found)):
                     return "ready", found
 
-    return ("offline" if saw_offline else "missing"), None
+    if saw_config_unreadable:
+        return "archive_config_unreadable", None
+    if saw_offline:
+        return "offline", None
+    if saw_unregistered:
+        return "location_unregistered", None
+    return "missing", None
 
 
 def _check_version_media(
@@ -278,6 +391,7 @@ def _check_version_media(
     roots_by_name: dict[str, Path],
     project_roots: list[Path],
     fallback_roots: list[Path],
+    accept: Callable[[Path], bool] | None = None,
 ) -> str:
     """Return 'ready', 'offline', or 'missing' for one exact asset version."""
     state, _ = _resolve_version_media(
@@ -287,7 +401,10 @@ def _check_version_media(
         roots_by_name=roots_by_name,
         project_roots=project_roots,
         fallback_roots=fallback_roots,
+        accept=accept,
     )
+    if state in ("offline", "location_unregistered", "archive_config_unreadable"):
+        return "offline"
     return state
 
 

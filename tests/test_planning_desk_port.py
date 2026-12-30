@@ -2082,3 +2082,28 @@ def test_public_source_id_requires_unique_trip_and_version(tmp_path: Path):
     with pytest.raises(DeskUnreadable) as exc_bad:
         port.resolve_public_source_id(_WB_TRIP_ID, _WB_FP1)
     assert exc_bad.value.code == "invalid_public_source_id"
+
+
+def test_r329_fix08_footage_show_rejects_missing_trip_id_and_missing_revision(tmp_path: Path):
+    dp.clear_footage_caches()
+    clip = {
+        "fingerprint": _WB_FP1,
+        "displayName": "素材",
+        "people": None,
+        "lines": [],
+        "publicSourceId": _WB_SRC1,
+        "live": True,
+    }
+    responses = [
+        _version_ok_env(),
+        # Missing tripId must NOT be backfilled with expected_trip_id.
+        (0, {"ok": True, "data": {"title": "无趟号", "clips": [clip], "revision": 1, "receivedAt": "2026-12-29T09:00:00Z"}}),
+        # Missing receipt AND missing revision must NOT default revision to 1.
+        (0, {"ok": True, "data": {"tripId": _WB_TRIP_ID, "title": "无修订号", "clips": [clip], "receivedAt": "2026-12-29T09:00:00Z"}}),
+    ]
+    port = _make_scripted_port(tmp_path, responses)
+    with pytest.raises(DeskUnreadable):
+        port.resolve_public_source_id(_WB_TRIP_ID, _WB_FP1, expected_revision=1)
+    with pytest.raises(DeskUnreadable):
+        port.resolve_public_source_id(_WB_TRIP_ID, _WB_FP1, expected_revision=1)
+

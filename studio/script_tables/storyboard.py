@@ -66,9 +66,12 @@ DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE = "这段素材已撤回"
 DESK_OWN_FOOTAGE_SUPERSEDED_MESSAGE = "这段素材已换新版"
 DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE = "这段超出了片长"
 DESK_OWN_FOOTAGE_OFFLINE_MESSAGE = "素材盘没插上"
+DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE = "素材盘的记录读不了"
+DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE = "这块盘还没在这台电脑登记"
 DESK_OWN_FOOTAGE_MISSING_MESSAGE = "这台电脑上没找到原片"
 DESK_OWN_FOOTAGE_INVALID_MESSAGE = "策划台选的那段读不懂"
 DESK_OWN_FOOTAGE_KEYS = frozenset({"fingerprint", "startMs", "endMs", "title"})
+SKIPPED_UNKNOWN_REASON_MESSAGE = "策划台没收这一段"
 
 STALE_HANDOFF_APPLIED_MESSAGE = "已写回，请刷新交接"
 REFRESH_HANDOFF_FOR_DESK_MESSAGE = "请刷新交接后再选电脑这段"
@@ -102,9 +105,13 @@ _SKIPPED_REASON_MESSAGES: dict[str, str] = {
     "auto_skipped": "自动匹配的结果不会写回策划台",
     "out_of_range": DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE,
     "span_out_of_range": DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE,
+    "span_unavailable": "这一段在策划台没有可用画面",
     "source_unavailable": "这段素材在策划台不可用",
     "clip_unavailable": "这段素材在策划台不可用",
     "withdrawn": DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE,
+    "person_locked": "这一镜已在策划台手动定过",
+    "not_uploaded": "这段素材还没上传到策划台",
+    "unchanged": "这一镜在策划台已经是同一段",
 }
 _SHOT_ACTIONS = frozenset({
     "choose_web",
@@ -118,6 +125,8 @@ _ASSET_OVERRIDE_KEYS = (
     "assetOrigin",
     "baseBindingId",
     "baseBindingKnown",
+    "baseHandoffJobId",
+    "supersededBindingIds",
     "pendingWriteback",
     "requestKey",
     "publicSourceId",
@@ -432,8 +441,12 @@ def _resolve_desk_own_footage(
             project_roots=project_roots,
             fallback_roots=fallback_roots,
         )
+        if media_state == "archive_config_unreadable":
+            return None, DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE, "archive_config_unreadable"
         if media_state == "offline":
             return None, DESK_OWN_FOOTAGE_OFFLINE_MESSAGE, "offline"
+        if media_state == "location_unregistered":
+            return None, DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE, "location_unregistered"
         if media_state != "ready":
             return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE, "missing"
 
@@ -448,6 +461,130 @@ def _resolve_desk_own_footage(
         },
         None,
         None,
+    )
+
+
+def _valid_span_dict(raw: Any) -> dict[str, int] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    start_ms = raw.get("startMs")
+    end_ms = raw.get("endMs")
+    if type(start_ms) is int and type(end_ms) is int and start_ms >= 0 and end_ms > start_ms:
+        return {"startMs": start_ms, "endMs": end_ms}
+    return None
+
+
+def _match_version_by_public_source_id(
+    index: Mapping[str, Any] | None,
+    public_source_id: str,
+) -> tuple[dict[str, Any], int, dict[str, Any]] | None:
+    if index is None or not isinstance(public_source_id, str) or not _PUBLIC_SOURCE_ID_RE.fullmatch(public_source_id):
+        return None
+    fp_prefix = public_source_id.rsplit("_", 1)[-1].lower()
+    matches: list[tuple[dict[str, Any], int, dict[str, Any]]] = []
+    seen_keys: set[tuple[str, int]] = set()
+    for asset in index.get("assets") or []:
+        if not isinstance(asset, dict):
+            continue
+        aid = str(asset.get("assetId") or asset.get("asset_id") or "").strip()
+        versions = asset.get("versions")
+        if isinstance(versions, list) and versions:
+            for ver in reversed(versions):
+                if not isinstance(ver, dict):
+                    continue
+                sha = str(ver.get("sha256") or "").strip().lower()
+                if sha.startswith(fp_prefix):
+                    vnum = ver.get("version")
+                    vnum_int = vnum if type(vnum) is int and vnum >= 1 else 1
+                    key = (aid, vnum_int)
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        matches.append((asset, vnum_int, ver))
+        else:
+            top_sha = str(asset.get("source_sha256") or asset.get("sha256") or "").strip().lower()
+            if top_sha.startswith(fp_prefix):
+                vnum = asset.get("version")
+                vnum_int = vnum if type(vnum) is int and vnum >= 1 else 1
+                key = (aid, vnum_int)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    matches.append((asset, vnum_int, asset))
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def _resolve_adopted_web_side(
+    adopted: Mapping[str, Any],
+    index: dict[str, Any] | None,
+    *,
+    app: Any,
+    media_roots: tuple[dict[str, Path], list[Path], list[Path]] | None,
+) -> tuple[dict[str, Any] | None, str | None, str | None, dict[str, int] | None]:
+    """Resolve an adopted conflict web side into (asset, note, reason, selected_span)."""
+    side = adopted.get("side")
+    if not isinstance(side, Mapping):
+        return None, None, None, None
+    psid = side.get("publicSourceId")
+    fp_hint = adopted.get("fingerprint")
+    span = _valid_span_dict(side)
+    if psid is None and not (isinstance(fp_hint, str) and TRIP_TEXT_OPEN_FINGERPRINT_PATTERN.fullmatch(fp_hint)):
+        return None, None, None, None
+    if span is None:
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE, "invalid", None
+
+    matched: tuple[dict[str, Any], int, dict[str, Any]] | None = None
+    if index is not None:
+        if isinstance(fp_hint, str) and TRIP_TEXT_OPEN_FINGERPRINT_PATTERN.fullmatch(fp_hint):
+            m_fp = _match_version_by_fingerprint(index, fp_hint)
+            if m_fp is not None:
+                matched = (m_fp[0], m_fp[1], m_fp[2])
+        if matched is None and isinstance(psid, str):
+            matched = _match_version_by_public_source_id(index, psid)
+    if matched is None:
+        return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE, "missing", span
+
+    asset_entry, ver_num, ver_obj = matched
+    aid = str(asset_entry.get("assetId") or asset_entry.get("asset_id") or "").strip()
+    if not aid:
+        raise ScriptSheetError(503, "asset_library_unavailable", "素材索引读不出来，请稍后再试。")
+
+    dur_ms = _duration_ms_of(asset_entry, ver_obj)
+    if dur_ms is not None and span["endMs"] > dur_ms:
+        return None, DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE, "out_of_range", span
+
+    if app is not None and media_roots is not None:
+        roots_by_name, project_roots, fallback_roots = media_roots
+        media_state, _found_path = _resolve_version_media(
+            app,
+            asset_entry,
+            ver_obj,
+            roots_by_name=roots_by_name,
+            project_roots=project_roots,
+            fallback_roots=fallback_roots,
+        )
+        if media_state == "archive_config_unreadable":
+            return None, DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE, "archive_config_unreadable", span
+        if media_state == "offline":
+            return None, DESK_OWN_FOOTAGE_OFFLINE_MESSAGE, "offline", span
+        if media_state == "location_unregistered":
+            return None, DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE, "location_unregistered", span
+        if media_state != "ready":
+            return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE, "missing", span
+
+    label = str(side.get("title") or "").strip() or str(asset_entry.get("title") or "").strip()
+    return (
+        {
+            "assetId": aid,
+            "version": ver_num,
+            "label": label,
+            "startMs": span["startMs"],
+            "endMs": span["endMs"],
+            "by": "desk",
+        },
+        None,
+        None,
+        span,
     )
 
 
@@ -534,7 +671,11 @@ def _parse_handoff_shots(context: Mapping[str, Any], projection: Mapping[str, An
             "refIssue": ref_issue,
             "footageBindingId": binding_id,
             "bindingKnown": binding_known,
-            "footageInvalidReason": raw_invalid if raw_invalid in _FOOTAGE_INVALID_REASON_MESSAGES else None,
+            "footageInvalidReason": (
+                raw_invalid
+                if isinstance(raw_invalid, str) and raw_invalid in _FOOTAGE_INVALID_REASON_MESSAGES
+                else None
+            ),
             "rawInvalidReason": raw_invalid,
             "hasOwnFootage": has_own,
             "ownFootage": own_raw,
@@ -587,6 +728,8 @@ def _migrate_v1_overlay(
     parsed_cur: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Migrate a v1 shotId-keyed overlay once into v2 planItemRef-keyed format."""
+    if overlay.get("schema") != OVERLAY_SCHEMA_V1:
+        raise ScriptSheetError(503, "board_overlay_unreadable", "分镜素材记录读不出来，请稍后再试。")
     cur_job_id = str(context["identity"]["jobId"])
     old_job_id = overlay.get("handoffJobId") if isinstance(overlay.get("handoffJobId"), str) else None
     old_shots = overlay.get("shots") if isinstance(overlay.get("shots"), Mapping) else {}
@@ -595,21 +738,27 @@ def _migrate_v1_overlay(
         unmatched.extend(copy.deepcopy(item) for item in overlay["unmatched"] if isinstance(item, Mapping))
 
     old_parsed: dict[str, Any] | None = None
+    old_sig_counts: dict[tuple[str, str, str, str], int] = {}
     if old_job_id and old_job_id != cur_job_id:
         old_ctx = read_delivered_handoff(app.store, project_id, device_id=None, job_id=old_job_id)
         if old_ctx is not None:
             old_proj = handoff_projection(old_ctx)
             if old_proj is not None:
                 old_parsed = _parse_handoff_shots(old_ctx, old_proj)
+                for old_m in old_parsed["shots"]:
+                    s = _shot_content_signature(old_m)
+                    old_sig_counts[s] = old_sig_counts.get(s, 0) + 1
 
-    candidates: dict[str, list[tuple[str, dict[str, Any], int | None]]] = {}
+    candidates: dict[str, list[tuple[str, dict[str, Any], int | None, bool, tuple[str, str, str, str] | None]]] = {}
     for legacy_key, raw_entry in old_shots.items():
         if not isinstance(legacy_key, str) or not isinstance(raw_entry, Mapping):
-            continue
+            raise ScriptSheetError(503, "board_overlay_unreadable", "分镜素材记录读不出来，请稍后再试。")
         entry_copy = copy.deepcopy(dict(raw_entry))
         shot_no_hint: int | None = None
         target_ref: str | None = None
         reason: str | None = None
+        via_content = False
+        matched_sig: tuple[str, str, str, str] | None = None
 
         if old_job_id == cur_job_id:
             meta = parsed_cur["byShotId"].get(legacy_key)
@@ -652,11 +801,13 @@ def _migrate_v1_overlay(
                                 reason = "cannot_verify_match"
                             elif matches[0]["planItemRef"] is not None:
                                 target_ref = matches[0]["planItemRef"]
+                                via_content = True
+                                matched_sig = sig
                             else:
                                 reason = matches[0]["refIssue"] or "empty_plan_item_ref"
 
         if target_ref is not None:
-            candidates.setdefault(target_ref, []).append((legacy_key, entry_copy, shot_no_hint))
+            candidates.setdefault(target_ref, []).append((legacy_key, entry_copy, shot_no_hint, via_content, matched_sig))
         else:
             fail_reason = reason or "cannot_verify_match"
             unmatched.append({
@@ -669,9 +820,10 @@ def _migrate_v1_overlay(
             })
 
     new_shots: dict[str, dict[str, Any]] = {}
+    edit_gens: dict[str, int] = {}
     for target_ref, mapped_items in candidates.items():
         if len(mapped_items) > 1:
-            for legacy_key, entry_copy, shot_no_hint in mapped_items:
+            for legacy_key, entry_copy, shot_no_hint, _vc, _sig in mapped_items:
                 unmatched.append({
                     "legacyKey": legacy_key,
                     "reason": "key_collision",
@@ -681,7 +833,17 @@ def _migrate_v1_overlay(
                     "entry": entry_copy,
                 })
             continue
-        _legacy_key, entry_copy, _shot_no = mapped_items[0]
+        legacy_key, entry_copy, shot_no_hint, via_content, matched_sig = mapped_items[0]
+        if via_content and matched_sig is not None and old_sig_counts.get(matched_sig, 0) != 1:
+            unmatched.append({
+                "legacyKey": legacy_key,
+                "reason": "cannot_verify_match",
+                "reasonText": _UNMATCHED_REASON_MESSAGES["cannot_verify_match"],
+                "handoffJobId": old_job_id,
+                "shotNo": shot_no_hint,
+                "entry": entry_copy,
+            })
+            continue
         v2_entry: dict[str, Any] = {}
         for keep_key in ("reshoot", "segments", "narration", "seconds", "scriptVersion"):
             if keep_key in entry_copy:
@@ -700,6 +862,7 @@ def _migrate_v1_overlay(
                 v2_entry["pendingWriteback"] = False
                 v2_entry["needsConfirmation"] = True
                 v2_entry["editGen"] = 1
+                edit_gens[target_ref] = 1
         if v2_entry:
             new_shots[target_ref] = v2_entry
 
@@ -710,6 +873,7 @@ def _migrate_v1_overlay(
         "version": int(overlay.get("version") or 1) + 1,
         "shots": new_shots,
         "unmatched": unmatched,
+        "editGens": edit_gens,
     }
 
 
@@ -756,26 +920,54 @@ def _entry_is_empty(entry: Mapping[str, Any]) -> bool:
     return not meaningful
 
 
+def _next_edit_gen(overlay: dict[str, Any], ref: str, entry: Mapping[str, Any] | None = None) -> int:
+    """Monotonically advance editGen for planItemRef even across row deletion and recreation."""
+    gens = overlay.setdefault("editGens", {})
+    if not isinstance(gens, dict):
+        gens = {}
+        overlay["editGens"] = gens
+    prev_map = gens.get(ref)
+    prev_entry = entry.get("editGen") if isinstance(entry, Mapping) else 0
+    cur = max(
+        prev_map if type(prev_map) is int and prev_map >= 0 else 0,
+        prev_entry if type(prev_entry) is int and prev_entry >= 0 else 0,
+    )
+    nxt = cur + 1
+    gens[ref] = nxt
+    return nxt
+
+
+def _matches_sent_edit(entry: Any, expected_gen: int, expected_req_key: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if int(entry.get("editGen") or 0) != expected_gen:
+        return False
+    if not isinstance(expected_req_key, str) or not expected_req_key:
+        return False
+    return entry.get("requestKey") == expected_req_key
+
+
+def _snapshot_is_newer_than_baseline(ov: Mapping[str, Any], cur_job_id: str, meta: Mapping[str, Any]) -> bool:
+    base_job = ov.get("baseHandoffJobId")
+    if not isinstance(base_job, str) or not base_job or base_job == cur_job_id:
+        return False
+    superseded = ov.get("supersededBindingIds")
+    if isinstance(superseded, list) and meta.get("footageBindingId") in superseded:
+        return False
+    return True
+
+
 def _handoff_writeback_target(context: Mapping[str, Any]) -> tuple[str, str, str | None]:
     identity = context.get("identity") if isinstance(context, Mapping) else {}
     descriptor = context.get("descriptor") if isinstance(context, Mapping) else {}
-    run_record = context.get("run_record") if isinstance(context, Mapping) else {}
     handoff_job_id = str((identity or {}).get("jobId") or "").strip()
     work_id = str((identity or {}).get("publicVariantId") or "").strip()
-    account_id: str | None = None
-    for src, key in (
-        (identity, "publicAccountId"),
-        (identity, "accountId"),
-        (descriptor, "publicAccountId"),
-        (descriptor, "accountId"),
-        (run_record, "public_account_id"),
-        (run_record, "account_id"),
-    ):
-        if isinstance(src, Mapping):
-            val = src.get(key)
-            if isinstance(val, str) and val.strip() and val.strip() == val:
-                account_id = val
-                break
+    raw_acct = descriptor.get("public_account_id") if isinstance(descriptor, Mapping) else None
+    account_id = (
+        raw_acct
+        if isinstance(raw_acct, str) and raw_acct.strip() and raw_acct.strip() == raw_acct
+        else None
+    )
     return work_id, handoff_job_id, account_id
 
 
@@ -886,10 +1078,10 @@ def _find_unique_sent_trip(
         if matched_this_trip:
             matches.append((stem, int(receipt["revision"])))
 
+    if unreadable_exc is not None:
+        raise dp.DeskUnreadable("勾选记录读不到，暂时拿不到素材编号", code="trip_text_unreadable") from unreadable_exc
     if len(matches) == 1:
         return matches[0]
-    if not matches and unreadable_exc is not None:
-        raise dp.DeskUnreadable("勾选记录读不到，暂时拿不到素材编号", code="trip_text_unreadable") from unreadable_exc
     raise dp.DeskUnreadable(MISSING_PUBLIC_SOURCE_ID_MESSAGE, code="missing_public_source_id")
 
 
@@ -1034,7 +1226,7 @@ def _is_auto_protected(meta: Mapping[str, Any] | None, ov: Mapping[str, Any] | N
     if isinstance(ov, Mapping):
         if "asset" in ov:
             return True
-        if ov.get("pendingWriteback") or ov.get("conflict") or ov.get("clearedLocally"):
+        if ov.get("pendingWriteback") or ov.get("conflict") or ov.get("clearedLocally") or ov.get("adoptedWeb"):
             return True
         if ov.get("confirmedBindingId") or ov.get("assetOrigin") in ("manual", "legacy_migrated"):
             return True
@@ -1042,7 +1234,109 @@ def _is_auto_protected(meta: Mapping[str, Any] | None, ov: Mapping[str, Any] | N
 
 
 def _skipped_reason_text(reason: str) -> str:
-    return _SKIPPED_REASON_MESSAGES.get(reason, f"这一镜暂时没有写回（{reason}）")
+    if isinstance(reason, str):
+        return _SKIPPED_REASON_MESSAGES.get(reason, SKIPPED_UNKNOWN_REASON_MESSAGE)
+    return SKIPPED_UNKNOWN_REASON_MESSAGE
+
+
+def _build_missing_base_conflict(
+    app: Any,
+    asset_index: Mapping[str, Any] | None,
+    meta: Mapping[str, Any],
+    ov: Mapping[str, Any],
+    cur_job_id: str,
+    *,
+    port_holder: list[Any],
+    trip_show_cache: dict[str, dict[str, Any] | None],
+) -> dict[str, Any]:
+    """Convert a missing-base manual edit into a two-sided conflict when refreshed handoff carries binding key."""
+    own_raw = meta.get("ownFootage")
+    has_valid_own = (
+        bool(meta.get("hasOwnFootage"))
+        and meta.get("rawInvalidReason") is None
+        and isinstance(own_raw, Mapping)
+        and own_raw.keys() == DESK_OWN_FOOTAGE_KEYS
+        and isinstance(own_raw.get("fingerprint"), str)
+        and bool(TRIP_TEXT_OPEN_FINGERPRINT_PATTERN.fullmatch(own_raw["fingerprint"]))
+        and _valid_span_dict(own_raw) is not None
+    )
+    web_psid: str | None = None
+    web_fp: str | None = None
+    if has_valid_own:
+        assert isinstance(own_raw, Mapping)
+        web_fp = str(own_raw["fingerprint"])
+        try:
+            if not port_holder:
+                port_holder.append(dp.port_for(app))
+            web_psid = _resolve_public_source_id_for_fingerprint(
+                app,
+                web_fp,
+                port=port_holder[0],
+                trip_show_cache=trip_show_cache,
+            )
+        except (dp.DeskPortError, ScriptSheetError):
+            web_psid = None
+        web_side: dict[str, Any] = {
+            "publicSourceId": web_psid,
+            "title": str(own_raw.get("title") or "").strip() or None,
+            "startMs": own_raw["startMs"],
+            "endMs": own_raw["endMs"],
+            "thumbUrl": None,
+            "decidedBy": "person",
+            "decidedOn": "web",
+            "updatedAt": None,
+            "footageBindingId": meta.get("footageBindingId"),
+        }
+    else:
+        web_side = {
+            "publicSourceId": None,
+            "title": None,
+            "startMs": None,
+            "endMs": None,
+            "thumbUrl": None,
+            "decidedBy": "person",
+            "decidedOn": "web",
+            "updatedAt": None,
+            "footageBindingId": meta.get("footageBindingId"),
+        }
+
+    local_asset = ov.get("asset") if isinstance(ov.get("asset"), Mapping) else {}
+    desk_psid: str | None = None
+    stored_psid = ov.get("publicSourceId")
+    if isinstance(stored_psid, str) and _PUBLIC_SOURCE_ID_RE.fullmatch(stored_psid):
+        desk_psid = stored_psid
+    elif local_asset:
+        try:
+            if not port_holder:
+                port_holder.append(dp.port_for(app))
+            desk_psid, _, _ = _resolve_local_asset_public_source_id(
+                app,
+                asset_index,
+                local_asset,
+                port=port_holder[0],
+                trip_show_cache=trip_show_cache,
+            )
+        except (dp.DeskPortError, ScriptSheetError):
+            desk_psid = None
+    desk_side: dict[str, Any] = {
+        "publicSourceId": desk_psid,
+        "title": str(local_asset.get("label") or "").strip() or None,
+        "startMs": local_asset.get("startMs"),
+        "endMs": local_asset.get("endMs"),
+        "thumbUrl": None,
+        "decidedBy": "person",
+        "decidedOn": "desk",
+        "updatedAt": None,
+    }
+    conflict_obj: dict[str, Any] = {
+        "web": web_side,
+        "desk": desk_side,
+        "handoffJobId": cur_job_id,
+        "fromMissingBase": True,
+    }
+    if web_fp is not None:
+        conflict_obj["webFingerprint"] = web_fp
+    return conflict_obj
 
 
 def _validate_settlement_result(result: Any, expected_refs: set[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
@@ -1098,7 +1392,7 @@ def _send_writeback_batch(
     def _run_locked() -> dict[str, tuple[dict[str, Any], str]]:
         overlay_path = _overlay_path(app, project_id)
         snapshots: list[dict[str, Any]] = []
-        pre_errors: dict[str, tuple[int, str, str]] = {}
+        pre_errors: dict[str, tuple[int, Any, str, str]] = {}
 
         with overlay_lock(overlay_path):
             upstream = _upstream_handoff(app, project_id)
@@ -1125,15 +1419,16 @@ def _send_writeback_batch(
                 if not isinstance(asset, Mapping):
                     continue
                 gen = int(entry.get("editGen") or 1)
+                req_key = entry.get("requestKey")
                 if not entry.get("baseBindingKnown"):
-                    pre_errors[ref] = (gen, "missing_base_binding", "缺少原绑定号，请刷新交接后重试")
+                    pre_errors[ref] = (gen, req_key, "missing_base_binding", "缺少原绑定号，请刷新交接后重试")
                     continue
                 snapshots.append({
                     "planItemRef": ref,
                     "baseBindingId": entry.get("baseBindingId"),
                     "asset": copy.deepcopy(dict(asset)),
                     "editGen": gen,
-                    "requestKey": entry.get("requestKey"),
+                    "requestKey": req_key,
                     "handoffJobId": handoff_job_id,
                 })
 
@@ -1158,7 +1453,7 @@ def _send_writeback_batch(
                     trip_show_cache=trip_show_cache,
                 )
             except dp.DeskPortError as exc:
-                pre_errors[ref] = (snap["editGen"], exc.code, exc.say)
+                pre_errors[ref] = (snap["editGen"], snap["requestKey"], exc.code, exc.say)
                 continue
             resolved_psids[ref] = psid
             sent_snaps[ref] = snap
@@ -1176,6 +1471,8 @@ def _send_writeback_batch(
         if outbound_items:
             if not work_id:
                 batch_error = ("missing_work_id", "交接里缺少作品编号，暂时无法写回策划台")
+            elif not account_id:
+                batch_error = ("missing_account_id", "交接里缺少账号编号，无法写回策划台")
             else:
                 try:
                     raw_result = port.write_back_shot_footage(
@@ -1206,9 +1503,9 @@ def _send_writeback_batch(
             shots_map = overlay["shots"]
             changed = False
 
-            for ref, (sent_gen, err_code, err_msg) in pre_errors.items():
+            for ref, (sent_gen, sent_key, err_code, err_msg) in pre_errors.items():
                 entry = shots_map.get(ref)
-                if not isinstance(entry, dict) or int(entry.get("editGen") or 0) != sent_gen:
+                if not _matches_sent_edit(entry, sent_gen, sent_key):
                     continue
                 entry["syncError"] = {"code": err_code, "message": err_msg}
                 changed = True
@@ -1216,7 +1513,7 @@ def _send_writeback_batch(
             for ref, psid in resolved_psids.items():
                 entry = shots_map.get(ref)
                 snap = sent_snaps[ref]
-                if isinstance(entry, dict) and int(entry.get("editGen") or 0) == snap["editGen"]:
+                if _matches_sent_edit(entry, snap["editGen"], snap["requestKey"]):
                     if entry.get("publicSourceId") != psid:
                         entry["publicSourceId"] = psid
                         changed = True
@@ -1225,7 +1522,7 @@ def _send_writeback_batch(
                 err_code, err_msg = batch_error
                 for ref, snap in sent_snaps.items():
                     entry = shots_map.get(ref)
-                    if not isinstance(entry, dict) or int(entry.get("editGen") or 0) != snap["editGen"]:
+                    if not _matches_sent_edit(entry, snap["editGen"], snap["requestKey"]):
                         continue
                     entry["syncError"] = {"code": err_code, "message": err_msg}
                     changed = True
@@ -1237,17 +1534,28 @@ def _send_writeback_batch(
                     entry = shots_map.get(ref)
                     if not isinstance(entry, dict):
                         continue
-                    if int(entry.get("editGen") or 0) != snap["editGen"]:
+                    if not _matches_sent_edit(entry, snap["editGen"], snap["requestKey"]):
                         # Stale reply: never wipe newer edit, only advance chained baseBindingId if still pending on old base.
                         if (
                             entry.get("pendingWriteback")
                             and entry.get("baseBindingKnown")
                             and entry.get("baseBindingId") == snap["baseBindingId"]
+                            and int(entry.get("editGen") or 0) > snap["editGen"]
                         ):
+                            old_b = snap["baseBindingId"]
+                            if isinstance(old_b, str) and old_b:
+                                sup = list(entry.get("supersededBindingIds") or [])
+                                if old_b not in sup:
+                                    sup.append(old_b)
+                                entry["supersededBindingIds"] = sup
                             entry["baseBindingId"] = new_bid
                             changed = True
                         continue
+                    prev_sup = list(entry.get("supersededBindingIds") or [])
+                    if isinstance(snap["baseBindingId"], str) and snap["baseBindingId"] and snap["baseBindingId"] not in prev_sup:
+                        prev_sup.append(snap["baseBindingId"])
                     _clear_asset_override_fields(entry)
+                    entry.pop("adoptedWeb", None)
                     cur_meta = parsed_now["byRef"].get(ref) if parsed_now is not None else None
                     handoff_already_matches = bool(
                         cur_meta is not None
@@ -1257,9 +1565,16 @@ def _send_writeback_batch(
                     if handoff_already_matches:
                         entry.pop("confirmedBindingId", None)
                         entry.pop("confirmedHandoffJobId", None)
+                        entry.pop("confirmedSpan", None)
+                        entry.pop("confirmedSupersededBindingIds", None)
                     else:
                         entry["confirmedBindingId"] = new_bid
                         entry["confirmedHandoffJobId"] = handoff_job_id
+                        span_val = _valid_span_dict(snap["asset"])
+                        if span_val is not None:
+                            entry["confirmedSpan"] = span_val
+                        if prev_sup:
+                            entry["confirmedSupersededBindingIds"] = prev_sup
                     if _entry_is_empty(entry):
                         shots_map.pop(ref, None)
                     just_applied[ref] = (snap["asset"], new_bid)
@@ -1270,7 +1585,7 @@ def _send_writeback_batch(
                     reason = str(item["reason"]).strip()
                     snap = sent_snaps[ref]
                     entry = shots_map.get(ref)
-                    if not isinstance(entry, dict) or int(entry.get("editGen") or 0) != snap["editGen"]:
+                    if not _matches_sent_edit(entry, snap["editGen"], snap["requestKey"]):
                         continue
                     entry["skippedReason"] = reason
                     entry.pop("conflict", None)
@@ -1281,7 +1596,7 @@ def _send_writeback_batch(
                     ref = item["planItemRef"]
                     snap = sent_snaps[ref]
                     entry = shots_map.get(ref)
-                    if not isinstance(entry, dict) or int(entry.get("editGen") or 0) != snap["editGen"]:
+                    if not _matches_sent_edit(entry, snap["editGen"], snap["requestKey"]):
                         continue
                     entry["conflict"] = {
                         "web": copy.deepcopy(dict(item["web"])),
@@ -1336,28 +1651,42 @@ def _verify_choose_desk_handoff(
     web_psid = shown_web.get("publicSourceId")
     web_start = shown_web.get("startMs")
     web_end = shown_web.get("endMs")
+    from_missing_base = bool(conflict.get("fromMissingBase"))
+    web_fp_hint = conflict.get("webFingerprint")
+
+    if web_psid is None and from_missing_base and isinstance(web_fp_hint, str):
+        own_raw = meta.get("ownFootage")
+        if (
+            not isinstance(own_raw, Mapping)
+            or own_raw.keys() != DESK_OWN_FOOTAGE_KEYS
+            or own_raw.get("fingerprint") != web_fp_hint
+            or own_raw.get("startMs") != web_start
+            or own_raw.get("endMs") != web_end
+        ):
+            return False, None, "web_changed_again", WEB_CHANGED_AGAIN_MESSAGE
+        return True, cur_bid, None, None
 
     if web_psid is None:
         # Web side has no active clip (cleared or invalidated).
         if meta.get("hasOwnFootage"):
-            if cur_job_id == conflict_job_id and cur_bid == old_base_bid:
+            if cur_job_id == conflict_job_id and cur_bid == old_base_bid and not from_missing_base:
                 return False, None, "refresh_handoff_required", REFRESH_HANDOFF_FOR_DESK_MESSAGE
             return False, None, "web_changed_again", WEB_CHANGED_AGAIN_MESSAGE
         if cur_bid is None:
             return True, None, None, None
         if meta.get("footageInvalidReason") is not None and (cur_bid != old_base_bid or shown_web_bid is not ...):
             return True, cur_bid, None, None
-        if cur_job_id == conflict_job_id and cur_bid == old_base_bid:
+        if cur_job_id == conflict_job_id and cur_bid == old_base_bid and not from_missing_base:
             return False, None, "refresh_handoff_required", REFRESH_HANDOFF_FOR_DESK_MESSAGE
         return True, cur_bid, None, None
 
     # Web side has a specific span: current handoff must carry that exact verified span and a non-null binding id.
     if cur_bid is None:
-        if cur_job_id == conflict_job_id and old_base_bid is None:
+        if cur_job_id == conflict_job_id and old_base_bid is None and not from_missing_base:
             return False, None, "refresh_handoff_required", REFRESH_HANDOFF_FOR_DESK_MESSAGE
         return False, None, "web_changed_again", WEB_CHANGED_AGAIN_MESSAGE
 
-    if cur_job_id == conflict_job_id and cur_bid == old_base_bid:
+    if cur_job_id == conflict_job_id and cur_bid == old_base_bid and not from_missing_base:
         return False, None, "refresh_handoff_required", REFRESH_HANDOFF_FOR_DESK_MESSAGE
 
     own_raw = meta.get("ownFootage")
@@ -1424,10 +1753,36 @@ def _read_overlay(app: Any, project_id: str) -> dict[str, Any] | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError) as exc:
         raise ScriptSheetError(503, "board_overlay_unreadable", "分镜素材记录读不出来，请稍后再试。") from exc
-    if not isinstance(data, dict) or not isinstance(data.get("shots"), dict):
+    if not isinstance(data, dict):
         raise ScriptSheetError(503, "board_overlay_unreadable", "分镜素材记录读不出来，请稍后再试。")
-    if "unmatched" in data and not isinstance(data.get("unmatched"), list):
+    schema = data.get("schema")
+    if schema not in (OVERLAY_SCHEMA_V1, OVERLAY_SCHEMA):
         raise ScriptSheetError(503, "board_overlay_unreadable", "分镜素材记录读不出来，请稍后再试。")
+    if data.get("projectId") != project_id:
+        raise ScriptSheetError(503, "board_overlay_unreadable", "分镜素材记录读不出来，请稍后再试。")
+    ver = data.get("version")
+    if type(ver) is not int or ver < 1:
+        raise ScriptSheetError(503, "board_overlay_unreadable", "分镜素材记录读不出来，请稍后再试。")
+    shots = data.get("shots")
+    if not isinstance(shots, dict):
+        raise ScriptSheetError(503, "board_overlay_unreadable", "分镜素材记录读不出来，请稍后再试。")
+    for k, v in shots.items():
+        if not isinstance(k, str) or not k.strip() or not isinstance(v, dict):
+            raise ScriptSheetError(503, "board_overlay_unreadable", "分镜素材记录读不出来，请稍后再试。")
+    if "unmatched" in data:
+        unmatched = data.get("unmatched")
+        if not isinstance(unmatched, list):
+            raise ScriptSheetError(503, "board_overlay_unreadable", "分镜素材记录读不出来，请稍后再试。")
+        for item in unmatched:
+            if not isinstance(item, dict) or ("entry" in item and not isinstance(item["entry"], dict)):
+                raise ScriptSheetError(503, "board_overlay_unreadable", "分镜素材记录读不出来，请稍后再试。")
+    if "editGens" in data:
+        gens = data.get("editGens")
+        if not isinstance(gens, dict) or any(
+            not isinstance(k, str) or not k.strip() or type(v) is not int or v < 0
+            for k, v in gens.items()
+        ):
+            raise ScriptSheetError(503, "board_overlay_unreadable", "分镜素材记录读不出来，请稍后再试。")
     return data
 
 
@@ -1568,6 +1923,7 @@ def _read_local_board(
             "nextNarration": next_narration,
             "due": is_due,
             "asset": asset,
+            "selectedSpan": _valid_span_dict(asset) or _valid_span_dict(link.get("asset") if link else None),
             "image": None,
             "reshoot": bool(link.get("reshoot", False)) if link else False,
             "screenText": fields["screenText"],
@@ -1609,10 +1965,14 @@ def _read_upstream_board(
     overlay = _ensure_overlay_ready(app, project["id"], context, parsed)
     media_roots = _media_lookup_roots(app)
 
-    # One-pass reconciliation for v2 overlays: clear caught-up confirmation markers or converged same-spans.
+    # One-pass reconciliation for v2 overlays: clear caught-up markers, converge newer handoffs,
+    # promote missing-base manual edits to two-sided conflicts, and bump version on handoff change.
     if uses_refs and overlay is not None and overlay.get("schema") == OVERLAY_SCHEMA:
         cleanup_confirmed: list[str] = []
-        cleanup_converged: list[tuple[str, int]] = []
+        cleanup_adopted: list[str] = []
+        cleanup_converged: list[tuple[str, int, Any]] = []
+        promote_missing_base: list[tuple[str, int, Any, dict[str, Any]]] = []
+        handoff_changed = overlay.get("handoffJobId") != cur_job_id
         port_holder: list[Any] = []
         trip_show_cache: dict[str, dict[str, Any] | None] = {}
         shots_map = overlay.get("shots") or {}
@@ -1626,11 +1986,39 @@ def _read_upstream_board(
                 continue
             conf_bid = ov.get("confirmedBindingId")
             conf_job = ov.get("confirmedHandoffJobId")
+            conf_sup = ov.get("confirmedSupersededBindingIds")
             if conf_bid is not None:
+                is_superseded_snapshot = isinstance(conf_sup, list) and meta.get("footageBindingId") in conf_sup
                 if (meta["bindingKnown"] and meta["footageBindingId"] == conf_bid) or (
-                    conf_job is not None and cur_job_id != conf_job
+                    conf_job is not None and cur_job_id != conf_job and not is_superseded_snapshot
                 ):
                     cleanup_confirmed.append(ref)
+            adopted = ov.get("adoptedWeb")
+            if isinstance(adopted, Mapping):
+                ad_bid = adopted.get("bindingId")
+                ad_job = adopted.get("handoffJobId")
+                if (isinstance(ad_bid, str) and meta["bindingKnown"] and meta["footageBindingId"] == ad_bid) or (
+                    isinstance(ad_job, str) and cur_job_id != ad_job
+                ):
+                    cleanup_adopted.append(ref)
+            if (
+                "asset" in ov
+                and ov.get("asset") is not None
+                and ov.get("assetOrigin") == "manual"
+                and not ov.get("baseBindingKnown")
+                and not ov.get("conflict")
+                and meta["bindingKnown"]
+            ):
+                conflict_obj = _build_missing_base_conflict(
+                    app,
+                    asset_index,
+                    meta,
+                    ov,
+                    cur_job_id,
+                    port_holder=port_holder,
+                    trip_show_cache=trip_show_cache,
+                )
+                promote_missing_base.append((ref, int(ov.get("editGen") or 0), ov.get("requestKey"), conflict_obj))
             if (
                 "asset" in ov
                 and ov.get("asset") is not None
@@ -1638,6 +2026,7 @@ def _read_upstream_board(
                 and (ov.get("pendingWriteback") or ov.get("conflict"))
                 and meta["bindingKnown"]
                 and ov.get("baseBindingKnown")
+                and _snapshot_is_newer_than_baseline(ov, cur_job_id, meta)
                 and meta["footageBindingId"] != ov.get("baseBindingId")
                 and meta["hasOwnFootage"]
                 and meta["rawInvalidReason"] is None
@@ -1650,9 +2039,9 @@ def _read_upstream_board(
                     port_holder=port_holder,
                     trip_show_cache=trip_show_cache,
                 ):
-                    cleanup_converged.append((ref, int(ov.get("editGen") or 0)))
+                    cleanup_converged.append((ref, int(ov.get("editGen") or 0), ov.get("requestKey")))
 
-        if cleanup_confirmed or cleanup_converged:
+        if cleanup_confirmed or cleanup_adopted or cleanup_converged or promote_missing_base or handoff_changed:
             overlay_path = _overlay_path(app, project["id"])
             with overlay_lock(overlay_path):
                 fresh = _read_overlay(app, project["id"])
@@ -1664,18 +2053,36 @@ def _read_upstream_board(
                         if isinstance(entry, dict) and "confirmedBindingId" in entry:
                             entry.pop("confirmedBindingId", None)
                             entry.pop("confirmedHandoffJobId", None)
+                            entry.pop("confirmedSpan", None)
+                            entry.pop("confirmedSupersededBindingIds", None)
                             if _entry_is_empty(entry):
                                 f_shots.pop(ref, None)
                             mutated = True
-                    for ref, expected_gen in cleanup_converged:
+                    for ref in cleanup_adopted:
                         entry = f_shots.get(ref)
-                        if isinstance(entry, dict) and int(entry.get("editGen") or 0) == expected_gen:
+                        if isinstance(entry, dict) and "adoptedWeb" in entry:
+                            entry.pop("adoptedWeb", None)
+                            if _entry_is_empty(entry):
+                                f_shots.pop(ref, None)
+                            mutated = True
+                    for ref, expected_gen, expected_key, conflict_obj in promote_missing_base:
+                        entry = f_shots.get(ref)
+                        if _matches_sent_edit(entry, expected_gen, expected_key) and not entry.get("baseBindingKnown") and not entry.get("conflict"):
+                            entry["conflict"] = conflict_obj
+                            entry.pop("syncError", None)
+                            entry.pop("skippedReason", None)
+                            mutated = True
+                    for ref, expected_gen, expected_key in cleanup_converged:
+                        entry = f_shots.get(ref)
+                        if _matches_sent_edit(entry, expected_gen, expected_key):
                             _clear_asset_override_fields(entry)
                             if _entry_is_empty(entry):
                                 f_shots.pop(ref, None)
                             mutated = True
-                    if mutated:
+                    if fresh.get("handoffJobId") != cur_job_id:
                         fresh["handoffJobId"] = cur_job_id
+                        mutated = True
+                    if mutated:
                         fresh["version"] = int(fresh.get("version") or 1) + 1
                         _write_overlay(app, project["id"], fresh)
                     overlay = fresh
@@ -1721,6 +2128,7 @@ def _read_upstream_board(
         )
 
         asset: dict[str, Any] | None = None
+        selected_span: dict[str, int] | None = None
         asset_lost = False
         asset_note: str | None = None
         desk_note: str | None = None
@@ -1734,15 +2142,18 @@ def _read_upstream_board(
         if ref is not None and ref in applied_map:
             applied_asset, applied_bid = applied_map[ref]
             asset, asset_lost, asset_note = _resolve_asset(applied_asset, asset_index)
+            selected_span = _valid_span_dict(applied_asset)
             effective_binding_id = applied_bid
             sync_status = "synced"
         elif "asset" in ov:
             if ov.get("asset") is None:
                 asset, asset_lost, asset_note = None, False, None
+                selected_span = None
                 if uses_refs:
                     sync_status = "local_cleared"
             else:
                 asset, asset_lost, asset_note = _resolve_asset(ov.get("asset"), asset_index)
+                selected_span = _valid_span_dict(ov.get("asset"))
                 if uses_refs:
                     if isinstance(ov.get("conflict"), Mapping):
                         sync_status = "conflict"
@@ -1759,6 +2170,7 @@ def _read_upstream_board(
                         ov.get("pendingWriteback")
                         and meta["bindingKnown"]
                         and ov.get("baseBindingKnown")
+                        and _snapshot_is_newer_than_baseline(ov, cur_job_id, meta)
                         and meta["footageBindingId"] != ov.get("baseBindingId")
                     ):
                         sync_status = "conflict_pending"
@@ -1781,9 +2193,22 @@ def _read_upstream_board(
                         sync_note = str(sync_error.get("message") or "") or None
                     elif ov.get("pendingWriteback"):
                         sync_status = "pending"
+        elif uses_refs and isinstance(ov.get("adoptedWeb"), Mapping):
+            adopted = ov["adoptedWeb"]
+            asset, desk_note, footage_reason, selected_span = _resolve_adopted_web_side(
+                adopted,
+                asset_index,
+                app=app,
+                media_roots=media_roots,
+            )
+            if isinstance(adopted.get("bindingId"), str):
+                effective_binding_id = adopted["bindingId"]
+            elif isinstance(adopted.get("side"), Mapping) and adopted["side"].get("publicSourceId") is None:
+                effective_binding_id = None
         elif uses_refs and ov.get("confirmedBindingId"):
             # Confirmed writeback on frozen snapshot: never revert to stale old ownFootage.
             asset = None
+            selected_span = _valid_span_dict(ov.get("confirmedSpan"))
             effective_binding_id = str(ov["confirmedBindingId"])
             sync_status = "stale_handoff"
             sync_note = STALE_HANDOFF_APPLIED_MESSAGE
@@ -1791,6 +2216,8 @@ def _read_upstream_board(
             asset = web_asset
             desk_note = web_note
             footage_reason = web_reason
+            if web_reason != "invalid":
+                selected_span = _valid_span_dict(web_asset) or _valid_span_dict(meta["ownFootage"])
 
         if asset is None:
             missing.append(no)
@@ -1809,6 +2236,7 @@ def _read_upstream_board(
             "nextNarration": next_narration,
             "due": is_due,
             "asset": asset,
+            "selectedSpan": selected_span,
             "image": image_url,
             "reshoot": bool(ov.get("reshoot", False)),
             "screenText": str(row.get("subtitle") or ""),
@@ -1930,6 +2358,30 @@ def _remove_unmatched_entry(overlay: dict[str, Any], legacy_key: str, active_ref
     return None
 
 
+def _effective_overlay_version(overlay: Mapping[str, Any], cur_job_id: str) -> int:
+    base = int(overlay.get("version") or 1)
+    if overlay.get("schema") == OVERLAY_SCHEMA and overlay.get("handoffJobId") != cur_job_id:
+        return base + 1
+    return base
+
+
+def _require_handoff_job_id(handoff_job_id: str | None, cur_job_id: str) -> None:
+    if not isinstance(handoff_job_id, str) or not handoff_job_id.strip():
+        raise ScriptSheetError(409, "handoff_changed", "缺少交接编号，请重新读取分镜。")
+    if handoff_job_id != cur_job_id:
+        raise ScriptSheetError(409, "handoff_changed", "交接已更新，请重新读取分镜。")
+
+
+def _require_plan_item_ref(plan_item_ref: str | None, target_ref: str | None) -> str:
+    if target_ref is None:
+        raise ScriptSheetError(409, "shot_ref_missing", "这一镜缺少分镜行号，请先在策划台重新交接。")
+    if not isinstance(plan_item_ref, str) or not plan_item_ref.strip():
+        raise ScriptSheetError(409, "shot_ref_mismatch", "缺少分镜行号，请重新读取后再操作。")
+    if plan_item_ref != target_ref:
+        raise ScriptSheetError(409, "shot_ref_mismatch", "分镜顺序已变化，请重新读取后再操作。")
+    return target_ref
+
+
 def write_shot(
     app: Any,
     project_id: str,
@@ -1948,7 +2400,7 @@ def write_shot(
         raise ScriptSheetError(400, "invalid_parameters", "操作和改动内容不能同时提交。")
     if action is None and (not isinstance(change, dict) or not change):
         raise ScriptSheetError(400, "invalid_parameters", "改动内容不能为空。")
-    if action is not None and action not in _SHOT_ACTIONS:
+    if action is not None and (not isinstance(action, str) or action not in _SHOT_ACTIONS):
         raise ScriptSheetError(400, "invalid_parameters", "不支持的分镜操作。")
     if change is not None:
         unknown = set(change) - set(WRITABLE_FIELDS)
@@ -1964,14 +2416,25 @@ def write_shot(
     if upstream is not None:
         if action is not None and actor != "user":
             raise ScriptSheetError(403, "manual_source_required", "只有人工操作才能处理分镜选段冲突或重试。")
-        if change is not None and any(field in change for field in TEXT_FIELDS):
-            raise ScriptSheetError(423, "upstream_owned", "文字在策划台改，这里只能换素材或记补拍。")
         if change is not None and "asset" in change and actor != "user":
             raise ScriptSheetError(403, "manual_source_required", "自动匹配的结果不能覆盖分镜选段，也不能直接写回策划台。")
 
-        # Pre-check migration if needed before locking for write.
         context_pre, projection_pre = upstream
         parsed_pre = _parse_handoff_shots(context_pre, projection_pre)
+        pre_job_id = str(context_pre["identity"]["jobId"])
+
+        if parsed_pre["usesPlanItemRefs"]:
+            _require_handoff_job_id(handoff_job_id, pre_job_id)
+            if action != "dismiss_unmatched":
+                pre_meta_chk = parsed_pre["byShotId"].get(shot_id)
+                if pre_meta_chk is None:
+                    raise ScriptSheetError(404, "shot_not_found", "没找到这一镜。")
+                _require_plan_item_ref(plan_item_ref, pre_meta_chk["planItemRef"])
+
+        if change is not None and any(field in change for field in TEXT_FIELDS):
+            raise ScriptSheetError(423, "upstream_owned", "文字在策划台改，这里只能换素材或记补拍。")
+
+        # Pre-check migration if needed before locking for write.
         _ensure_overlay_ready(app, proj["id"], context_pre, parsed_pre)
 
         overlay_path = _overlay_path(app, proj["id"])
@@ -1990,10 +2453,13 @@ def write_shot(
                     ctx_now, proj_now = up_now
                     parsed_now = _parse_handoff_shots(ctx_now, proj_now)
                     cur_job_id = str(ctx_now["identity"]["jobId"])
-                    if handoff_job_id is not None and handoff_job_id != cur_job_id:
-                        raise ScriptSheetError(409, "handoff_changed", "交接已更新，请重新读取分镜。")
+                    _require_handoff_job_id(handoff_job_id, cur_job_id)
+                    if plan_item_ref is not None:
+                        meta_chk = parsed_now["byShotId"].get(shot_id)
+                        if meta_chk is not None and meta_chk["planItemRef"] != plan_item_ref:
+                            raise ScriptSheetError(409, "shot_ref_mismatch", "分镜顺序已变化，请重新读取后再操作。")
                     overlay = _read_overlay(app, proj["id"])
-                    if overlay is None or int(overlay.get("version") or 1) != base_version:
+                    if overlay is None or _effective_overlay_version(overlay, cur_job_id) != base_version:
                         raise ScriptSheetError(409, "version_conflict", "分镜版本已变化，请重新读取。")
                     removed = _remove_unmatched_entry(overlay, legacy_key, set(parsed_now["byRef"].keys()))
                     if removed is None:
@@ -2013,18 +2479,13 @@ def write_shot(
                     ctx_now, proj_now = up_now
                     parsed_now = _parse_handoff_shots(ctx_now, proj_now)
                     cur_job_id = str(ctx_now["identity"]["jobId"])
-                    if handoff_job_id is not None and handoff_job_id != cur_job_id:
-                        raise ScriptSheetError(409, "handoff_changed", "交接已更新，请重新读取分镜。")
+                    _require_handoff_job_id(handoff_job_id, cur_job_id)
                     meta = parsed_now["byShotId"].get(shot_id)
                     if meta is None:
                         raise ScriptSheetError(404, "shot_not_found", "没找到这一镜。")
-                    target_ref = meta["planItemRef"]
-                    if target_ref is None:
-                        raise ScriptSheetError(409, "shot_ref_missing", "这一镜缺少分镜行号，请先在策划台重新交接。")
-                    if plan_item_ref is not None and plan_item_ref != target_ref:
-                        raise ScriptSheetError(409, "shot_ref_mismatch", "分镜顺序已变化，请重新读取后再操作。")
+                    target_ref = _require_plan_item_ref(plan_item_ref, meta["planItemRef"])
                     overlay = _read_overlay(app, proj["id"])
-                    if overlay is None or int(overlay.get("version") or 1) != base_version:
+                    if overlay is None or _effective_overlay_version(overlay, cur_job_id) != base_version:
                         raise ScriptSheetError(409, "version_conflict", "分镜版本已变化，请重新读取。")
                     removed_entry = _remove_unmatched_entry(overlay, legacy_key, set(parsed_now["byRef"].keys()))
                     if removed_entry is None:
@@ -2036,20 +2497,22 @@ def write_shot(
                     if "asset" in removed_entry:
                         if removed_entry["asset"] is None:
                             _clear_asset_override_fields(target_entry)
+                            target_entry.pop("adoptedWeb", None)
                             target_entry["asset"] = None
                             target_entry["assetOrigin"] = "manual"
                             target_entry["clearedLocally"] = True
                             target_entry["pendingWriteback"] = False
-                            target_entry["editGen"] = int(target_entry.get("editGen") or 0) + 1
+                            target_entry["editGen"] = _next_edit_gen(overlay, target_ref, target_entry)
                         else:
                             _clear_asset_override_fields(target_entry)
+                            target_entry.pop("adoptedWeb", None)
                             target_entry["asset"] = _normalize_asset(removed_entry["asset"])
                             target_entry["assetOrigin"] = "legacy_migrated"
                             target_entry["baseBindingId"] = None
                             target_entry["baseBindingKnown"] = False
                             target_entry["pendingWriteback"] = False
                             target_entry["needsConfirmation"] = True
-                            target_entry["editGen"] = int(target_entry.get("editGen") or 0) + 1
+                            target_entry["editGen"] = _next_edit_gen(overlay, target_ref, target_entry)
                     overlay["shots"][target_ref] = target_entry
                     overlay["handoffJobId"] = cur_job_id
                     overlay["version"] = base_version + 1
@@ -2060,11 +2523,7 @@ def write_shot(
             pre_meta = parsed_pre["byShotId"].get(shot_id)
             if pre_meta is None:
                 raise ScriptSheetError(404, "shot_not_found", "没找到这一镜。")
-            lock_ref = pre_meta["planItemRef"]
-            if lock_ref is None:
-                raise ScriptSheetError(409, "shot_ref_missing", "这一镜缺少分镜行号，请先在策划台重新交接。")
-            if plan_item_ref is not None and plan_item_ref != lock_ref:
-                raise ScriptSheetError(409, "shot_ref_mismatch", "分镜顺序已变化，请重新读取后再操作。")
+            lock_ref = _require_plan_item_ref(plan_item_ref, pre_meta["planItemRef"])
 
             if action == "choose_web":
                 with _shot_send_locks(Path(app.store.state_dir), proj["id"], [lock_ref]):
@@ -2075,8 +2534,7 @@ def write_shot(
                         ctx_now, proj_now = up_now
                         parsed_now = _parse_handoff_shots(ctx_now, proj_now)
                         cur_job_id = str(ctx_now["identity"]["jobId"])
-                        if handoff_job_id is not None and handoff_job_id != cur_job_id:
-                            raise ScriptSheetError(409, "handoff_changed", "交接已更新，请重新读取分镜。")
+                        _require_handoff_job_id(handoff_job_id, cur_job_id)
                         meta = parsed_now["byShotId"].get(shot_id)
                         if meta is None or meta["planItemRef"] != lock_ref:
                             raise ScriptSheetError(409, "shot_ref_mismatch", "分镜顺序已变化，请重新读取后再操作。")
@@ -2087,17 +2545,41 @@ def write_shot(
                             "version": int(proj_now.get("revision") or 1),
                             "shots": {},
                             "unmatched": [],
+                            "editGens": {},
                         }
-                        if int(overlay.get("version") or 1) != base_version:
+                        if _effective_overlay_version(overlay, cur_job_id) != base_version:
                             raise ScriptSheetError(409, "version_conflict", "分镜版本已变化，请重新读取。")
                         entry = dict(overlay["shots"].get(lock_ref) or {})
+                        prev_conflict = entry.get("conflict")
+                        adopted_web: dict[str, Any] | None = None
+                        if isinstance(prev_conflict, Mapping) and isinstance(prev_conflict.get("web"), Mapping):
+                            web_side = copy.deepcopy(dict(prev_conflict["web"]))
+                            ad_bid = (
+                                web_side.get("footageBindingId")
+                                if isinstance(web_side.get("footageBindingId"), str)
+                                else None
+                            )
+                            adopted_web = {
+                                "side": web_side,
+                                "handoffJobId": cur_job_id,
+                                "bindingId": ad_bid,
+                            }
+                            if isinstance(prev_conflict.get("webFingerprint"), str):
+                                adopted_web["fingerprint"] = prev_conflict["webFingerprint"]
                         _clear_asset_override_fields(entry)
                         entry.pop("confirmedBindingId", None)
                         entry.pop("confirmedHandoffJobId", None)
-                        if _entry_is_empty(entry):
+                        entry.pop("confirmedSpan", None)
+                        entry.pop("confirmedSupersededBindingIds", None)
+                        next_gen = _next_edit_gen(overlay, lock_ref, entry)
+                        if adopted_web is not None:
+                            entry["adoptedWeb"] = adopted_web
+                            entry["editGen"] = next_gen
+                            overlay["shots"][lock_ref] = entry
+                        elif _entry_is_empty(entry):
                             overlay["shots"].pop(lock_ref, None)
                         else:
-                            entry["editGen"] = int(entry.get("editGen") or 0) + 1
+                            entry["editGen"] = next_gen
                             overlay["shots"][lock_ref] = entry
                         overlay["handoffJobId"] = cur_job_id
                         overlay["version"] = base_version + 1
@@ -2116,13 +2598,12 @@ def write_shot(
                         ctx_now, proj_now = up_now
                         parsed_now = _parse_handoff_shots(ctx_now, proj_now)
                         cur_job_id = str(ctx_now["identity"]["jobId"])
-                        if handoff_job_id is not None and handoff_job_id != cur_job_id:
-                            raise ScriptSheetError(409, "handoff_changed", "交接已更新，请重新读取分镜。")
+                        _require_handoff_job_id(handoff_job_id, cur_job_id)
                         meta_snap = parsed_now["byShotId"].get(shot_id)
                         if meta_snap is None or meta_snap["planItemRef"] != lock_ref:
                             raise ScriptSheetError(409, "shot_ref_mismatch", "分镜顺序已变化，请重新读取后再操作。")
                         overlay_snap = _read_overlay(app, proj["id"])
-                        if overlay_snap is None or int(overlay_snap.get("version") or 1) != base_version:
+                        if overlay_snap is None or _effective_overlay_version(overlay_snap, cur_job_id) != base_version:
                             raise ScriptSheetError(409, "version_conflict", "分镜版本已变化，请重新读取。")
                         entry_snap = copy.deepcopy(dict(overlay_snap["shots"].get(lock_ref) or {}))
                         if entry_snap.get("asset") is None:
@@ -2149,7 +2630,7 @@ def write_shot(
                         if meta_commit is None or meta_commit["planItemRef"] != lock_ref:
                             raise ScriptSheetError(409, "shot_ref_mismatch", "分镜顺序已变化，请重新读取后再操作。")
                         overlay = _read_overlay(app, proj["id"])
-                        if overlay is None or int(overlay.get("version") or 1) != base_version:
+                        if overlay is None or _effective_overlay_version(overlay, commit_job_id) != base_version:
                             raise ScriptSheetError(409, "version_conflict", "分镜版本已变化，请重新读取。")
                         entry = dict(overlay["shots"].get(lock_ref) or {})
                         if entry.get("asset") is None:
@@ -2167,9 +2648,12 @@ def write_shot(
                             entry["assetOrigin"] = "manual"
                             entry["baseBindingId"] = new_base_bid
                             entry["baseBindingKnown"] = True
+                            entry["baseHandoffJobId"] = commit_job_id
                             entry["pendingWriteback"] = True
                             entry["requestKey"] = secrets.token_hex(16)
-                            entry["editGen"] = int(entry.get("editGen") or 0) + 1
+                            entry["editGen"] = _next_edit_gen(overlay, lock_ref, entry)
+                            entry.pop("supersededBindingIds", None)
+                            entry.pop("adoptedWeb", None)
                             entry.pop("syncError", None)
                             entry.pop("skippedReason", None)
                             entry.pop("needsConfirmation", None)
@@ -2194,6 +2678,7 @@ def write_shot(
             with _shot_send_locks(Path(app.store.state_dir), proj["id"], [lock_ref]):
                 send_job_id = None
                 should_send = False
+                promote_snap: tuple[dict[str, Any], dict[str, Any], str] | None = None
                 with overlay_lock(overlay_path):
                     up_now = _upstream_handoff(app, proj["id"])
                     if up_now is None:
@@ -2201,13 +2686,12 @@ def write_shot(
                     ctx_now, proj_now = up_now
                     parsed_now = _parse_handoff_shots(ctx_now, proj_now)
                     cur_job_id = str(ctx_now["identity"]["jobId"])
-                    if handoff_job_id is not None and handoff_job_id != cur_job_id:
-                        raise ScriptSheetError(409, "handoff_changed", "交接已更新，请重新读取分镜。")
+                    _require_handoff_job_id(handoff_job_id, cur_job_id)
                     meta = parsed_now["byShotId"].get(shot_id)
                     if meta is None or meta["planItemRef"] != lock_ref:
                         raise ScriptSheetError(409, "shot_ref_mismatch", "分镜顺序已变化，请重新读取后再操作。")
                     overlay = _read_overlay(app, proj["id"])
-                    if overlay is None or int(overlay.get("version") or 1) != base_version:
+                    if overlay is None or _effective_overlay_version(overlay, cur_job_id) != base_version:
                         raise ScriptSheetError(409, "version_conflict", "分镜版本已变化，请重新读取。")
                     entry = dict(overlay["shots"].get(lock_ref) or {})
                     if entry.get("asset") is None:
@@ -2219,15 +2703,17 @@ def write_shot(
                                 "message": "缺少原绑定号，请刷新交接后重试",
                             }
                             overlay["shots"][lock_ref] = entry
+                            overlay["handoffJobId"] = cur_job_id
                             overlay["version"] = base_version + 1
                             _write_overlay(app, proj["id"], overlay)
                         else:
                             entry["assetOrigin"] = "manual"
                             entry["baseBindingId"] = meta["footageBindingId"]
                             entry["baseBindingKnown"] = True
+                            entry["baseHandoffJobId"] = cur_job_id
                             entry["pendingWriteback"] = True
                             entry["requestKey"] = secrets.token_hex(16)
-                            entry["editGen"] = int(entry.get("editGen") or 0) + 1
+                            entry["editGen"] = _next_edit_gen(overlay, lock_ref, entry)
                             entry.pop("needsConfirmation", None)
                             entry.pop("syncError", None)
                             entry.pop("skippedReason", None)
@@ -2237,6 +2723,19 @@ def write_shot(
                             _write_overlay(app, proj["id"], overlay)
                             should_send = True
                             send_job_id = cur_job_id
+                    elif not entry.get("baseBindingKnown"):
+                        if meta["bindingKnown"]:
+                            if not entry.get("conflict"):
+                                promote_snap = (copy.deepcopy(meta), copy.deepcopy(entry), cur_job_id)
+                        else:
+                            entry["syncError"] = {
+                                "code": "missing_base_binding",
+                                "message": "缺少原绑定号，请刷新交接后重试",
+                            }
+                            overlay["shots"][lock_ref] = entry
+                            overlay["handoffJobId"] = cur_job_id
+                            overlay["version"] = base_version + 1
+                            _write_overlay(app, proj["id"], overlay)
                     else:
                         if entry.get("assetOrigin") != "manual":
                             entry["assetOrigin"] = "manual"
@@ -2251,6 +2750,32 @@ def write_shot(
                         _write_overlay(app, proj["id"], overlay)
                         should_send = True
                         send_job_id = cur_job_id
+
+                if promote_snap is not None:
+                    meta_p, entry_p, job_p = promote_snap
+                    asset_index_p = _load_asset_index(app)
+                    conflict_obj = _build_missing_base_conflict(
+                        app,
+                        asset_index_p,
+                        meta_p,
+                        entry_p,
+                        job_p,
+                        port_holder=[],
+                        trip_show_cache={},
+                    )
+                    with overlay_lock(overlay_path):
+                        overlay_p = _read_overlay(app, proj["id"])
+                        if overlay_p is None or _effective_overlay_version(overlay_p, job_p) != base_version:
+                            raise ScriptSheetError(409, "version_conflict", "分镜版本已变化，请重新读取。")
+                        entry_cur = dict(overlay_p["shots"].get(lock_ref) or {})
+                        entry_cur["conflict"] = conflict_obj
+                        entry_cur.pop("syncError", None)
+                        entry_cur.pop("skippedReason", None)
+                        overlay_p["shots"][lock_ref] = entry_cur
+                        overlay_p["handoffJobId"] = job_p
+                        overlay_p["version"] = base_version + 1
+                        _write_overlay(app, proj["id"], overlay_p)
+
                 if should_send:
                     just_applied_retry = _send_writeback_batch(
                         app,
@@ -2294,11 +2819,7 @@ def write_shot(
         pre_meta = parsed_pre["byShotId"].get(shot_id)
         if pre_meta is None:
             raise ScriptSheetError(404, "shot_not_found", "没找到这一镜。")
-        target_ref = pre_meta["planItemRef"]
-        if target_ref is None:
-            raise ScriptSheetError(409, "shot_ref_missing", "这一镜缺少分镜行号，请先在策划台重新交接。")
-        if plan_item_ref is not None and plan_item_ref != target_ref:
-            raise ScriptSheetError(409, "shot_ref_mismatch", "分镜顺序已变化，请重新读取后再操作。")
+        target_ref = _require_plan_item_ref(plan_item_ref, pre_meta["planItemRef"])
 
         if "asset" in change and change["asset"] is not None:
             norm_asset = _normalize_asset(change["asset"])
@@ -2328,8 +2849,7 @@ def write_shot(
             ctx_now, proj_now = up_now
             parsed_now = _parse_handoff_shots(ctx_now, proj_now)
             cur_job_id = str(ctx_now["identity"]["jobId"])
-            if handoff_job_id is not None and handoff_job_id != cur_job_id:
-                raise ScriptSheetError(409, "handoff_changed", "交接已更新，请重新读取分镜。")
+            _require_handoff_job_id(handoff_job_id, cur_job_id)
             meta = parsed_now["byShotId"].get(shot_id)
             if meta is None or meta["planItemRef"] != target_ref:
                 raise ScriptSheetError(409, "shot_ref_mismatch", "分镜顺序已变化，请重新读取后再操作。")
@@ -2340,21 +2860,25 @@ def write_shot(
                 "version": int(proj_now.get("revision") or 1),
                 "shots": {},
                 "unmatched": [],
+                "editGens": {},
             }
-            if int(overlay.get("version") or 1) != base_version:
+            if _effective_overlay_version(overlay, cur_job_id) != base_version:
                 raise ScriptSheetError(409, "version_conflict", "分镜版本已变化，请重新读取。")
             entry = dict(overlay["shots"].get(target_ref) or {})
             if "asset" in change:
                 if norm_asset is None:
                     # Explicit local clear: never write back, never treat as choose_web.
                     _clear_asset_override_fields(entry)
+                    entry.pop("adoptedWeb", None)
                     entry.pop("confirmedBindingId", None)
                     entry.pop("confirmedHandoffJobId", None)
+                    entry.pop("confirmedSpan", None)
+                    entry.pop("confirmedSupersededBindingIds", None)
                     entry["asset"] = None
                     entry["assetOrigin"] = "manual"
                     entry["clearedLocally"] = True
                     entry["pendingWriteback"] = False
-                    entry["editGen"] = int(entry.get("editGen") or 0) + 1
+                    entry["editGen"] = _next_edit_gen(overlay, target_ref, entry)
                 else:
                     # Keep existing baseBindingId if already pending a manual edit (never silently swap base).
                     already_pending = (
@@ -2367,25 +2891,48 @@ def write_shot(
                         if entry.get("confirmedBindingId"):
                             entry["baseBindingId"] = entry["confirmedBindingId"]
                             entry["baseBindingKnown"] = True
+                            entry["baseHandoffJobId"] = cur_job_id
+                            prev_sup = entry.get("confirmedSupersededBindingIds")
+                            if isinstance(prev_sup, list) and prev_sup:
+                                entry["supersededBindingIds"] = list(prev_sup)
+                            else:
+                                entry.pop("supersededBindingIds", None)
+                        elif isinstance(entry.get("adoptedWeb"), Mapping):
+                            ad_bid = entry["adoptedWeb"].get("bindingId")
+                            if isinstance(ad_bid, str) and _FOOTAGE_BINDING_ID_RE.fullmatch(ad_bid):
+                                entry["baseBindingId"] = ad_bid
+                                entry["baseBindingKnown"] = True
+                            else:
+                                entry["baseBindingId"] = None
+                                entry["baseBindingKnown"] = False
+                            entry["baseHandoffJobId"] = cur_job_id
+                            entry.pop("supersededBindingIds", None)
                         elif meta["bindingKnown"]:
                             entry["baseBindingId"] = meta["footageBindingId"]
                             entry["baseBindingKnown"] = True
+                            entry["baseHandoffJobId"] = cur_job_id
+                            entry.pop("supersededBindingIds", None)
                         else:
                             entry["baseBindingId"] = None
                             entry["baseBindingKnown"] = False
+                            entry["baseHandoffJobId"] = cur_job_id
+                            entry.pop("supersededBindingIds", None)
                     entry["asset"] = norm_asset
                     entry["assetOrigin"] = "manual"
                     entry["pendingWriteback"] = True
                     entry["requestKey"] = secrets.token_hex(16)
-                    entry["editGen"] = int(entry.get("editGen") or 0) + 1
+                    entry["editGen"] = _next_edit_gen(overlay, target_ref, entry)
                     entry.pop("publicSourceId", None)
                     entry.pop("conflict", None)
                     entry.pop("syncError", None)
                     entry.pop("skippedReason", None)
                     entry.pop("needsConfirmation", None)
                     entry.pop("clearedLocally", None)
+                    entry.pop("adoptedWeb", None)
                     entry.pop("confirmedBindingId", None)
                     entry.pop("confirmedHandoffJobId", None)
+                    entry.pop("confirmedSpan", None)
+                    entry.pop("confirmedSupersededBindingIds", None)
                     should_writeback = True
                     send_job_id_norm = cur_job_id
             if "reshoot" in change:
@@ -2464,6 +3011,7 @@ def follow_script(
     base_version: int,
     actor: str = "user",
     handoff_job_id: str | None = None,
+    plan_item_refs: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     if isinstance(base_version, bool) or not isinstance(base_version, int) or base_version < 1:
         raise ScriptSheetError(422, "version_invalid", "版本号必须是正整数。")
@@ -2476,10 +3024,13 @@ def follow_script(
     seg_by_id = {str(s["id"]): str(s.get("text") or "").strip() for s in script_segments}
 
     if upstream is not None:
-        if all_shots:
-            raise ScriptSheetError(423, "upstream_owned", "策划台交来的分镜不能重排。")
         context_pre, projection_pre = upstream
         parsed_pre = _parse_handoff_shots(context_pre, projection_pre)
+        pre_job_id = str(context_pre["identity"]["jobId"])
+        if parsed_pre["usesPlanItemRefs"]:
+            _require_handoff_job_id(handoff_job_id, pre_job_id)
+        if all_shots:
+            raise ScriptSheetError(423, "upstream_owned", "策划台交来的分镜不能重排。")
         _ensure_overlay_ready(app, proj["id"], context_pre, parsed_pre)
         overlay_path = _overlay_path(app, proj["id"])
         with overlay_lock(overlay_path):
@@ -2489,29 +3040,38 @@ def follow_script(
             ctx_now, proj_now = up_now
             parsed_now = _parse_handoff_shots(ctx_now, proj_now)
             cur_job_id = str(ctx_now["identity"]["jobId"])
-            if handoff_job_id is not None and handoff_job_id != cur_job_id:
-                raise ScriptSheetError(409, "handoff_changed", "交接已更新，请重新读取分镜。")
             uses_refs = parsed_now["usesPlanItemRefs"]
+            if uses_refs:
+                _require_handoff_job_id(handoff_job_id, cur_job_id)
+            elif handoff_job_id is not None and handoff_job_id != cur_job_id:
+                raise ScriptSheetError(409, "handoff_changed", "交接已更新，请重新读取分镜。")
             known_ids = set(parsed_now["byShotId"].keys())
             missing_ids = [sid for sid in (shot_ids or []) if sid not in known_ids]
             if missing_ids:
                 raise ScriptSheetError(404, "shot_not_found", "没找到要换的镜。")
+            if uses_refs:
+                if not isinstance(plan_item_refs, Mapping):
+                    raise ScriptSheetError(409, "shot_ref_mismatch", "缺少分镜行号，请重新读取后再操作。")
+                for sid in shot_ids or []:
+                    meta = parsed_now["byShotId"][sid]
+                    _require_plan_item_ref(plan_item_refs.get(sid), meta["planItemRef"])
             overlay = _read_overlay(app, proj["id"]) or {
                 "schema": OVERLAY_SCHEMA if uses_refs else OVERLAY_SCHEMA_V1,
                 "projectId": proj["id"],
                 "handoffJobId": cur_job_id,
                 "version": int(proj_now.get("revision") or 1),
                 "shots": {},
-                **({"unmatched": []} if uses_refs else {}),
+                **({"unmatched": [], "editGens": {}} if uses_refs else {}),
             }
-            if int(overlay.get("version") or 1) != base_version:
+            if _effective_overlay_version(overlay, cur_job_id) != base_version:
                 raise ScriptSheetError(409, "version_conflict", "分镜版本已变化，请重新读取。")
             for sid in shot_ids or []:
                 if uses_refs:
                     meta = parsed_now["byShotId"][sid]
-                    ov_key = meta["planItemRef"]
-                    if ov_key is None:
-                        raise ScriptSheetError(409, "shot_ref_missing", "这一镜缺少分镜行号，请先在策划台重新交接。")
+                    ov_key = _require_plan_item_ref(
+                        plan_item_refs.get(sid) if isinstance(plan_item_refs, Mapping) else None,
+                        meta["planItemRef"],
+                    )
                 else:
                     ov_key = sid
                 entry = dict(overlay["shots"].get(ov_key) or {})
@@ -2817,6 +3377,7 @@ def _handle(ctx, op: str, value: dict):
                 base_version=value["baseVersion"],
                 actor=actor,
                 handoff_job_id=value.get("handoffJobId"),
+                plan_item_refs=value.get("planItemRefs"),
             )
         else:
             return _failure(404, "route_not_found", "接口不存在")
@@ -2917,6 +3478,10 @@ def script_bindings():
                 "projectId": nonempty,
                 "baseVersion": version,
                 "handoffJobId": nonempty,
+                "planItemRefs": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string", "minLength": 1, "maxLength": _PLAN_ITEM_REF_MAX_LEN},
+                },
                 "shotIds": {"type": "array", "items": nonempty},
                 "all": {"type": "boolean"},
                 **common_props,

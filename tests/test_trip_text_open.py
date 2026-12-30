@@ -908,3 +908,65 @@ def test_open_seconds_real_browser_end_to_end(tmp_path: Path, monkeypatch: pytes
         if plug_thread is not None:
             plug_thread.join(timeout=3)
         _stop_studio(env)
+
+
+def test_r329_fix10_resolve_version_media_accept_skips_same_size_impostor(tmp_path: Path):
+    import hashlib
+    from scripts.intake import trip_text_open
+
+    proj_a = tmp_path / "proj_a"
+    proj_b = tmp_path / "proj_b"
+    (proj_a / "clips").mkdir(parents=True)
+    (proj_b / "clips").mkdir(parents=True)
+
+    impostor_bytes = b"X" * 2048
+    real_bytes = b"R" * 2048
+    impostor_path = proj_a / "clips" / "same.mp4"
+    real_path = proj_b / "clips" / "same.mp4"
+    impostor_path.write_bytes(impostor_bytes)
+    real_path.write_bytes(real_bytes)
+    real_sha = hashlib.sha256(real_bytes).hexdigest()
+
+    asset = {
+        "asset_id": "a_dup_size",
+        "source_sha256": real_sha,
+        "source_size": len(real_bytes),
+        "source_relative_path": "clips/same.mp4",
+    }
+    ver_obj = {
+        "version": 1,
+        "sha256": real_sha,
+        "size": len(real_bytes),
+        "locations": [{"locationId": "local", "kind": "original", "path": "clips/same.mp4"}],
+    }
+
+    def match_real_sha(cand: Path) -> bool:
+        return hashlib.sha256(cand.read_bytes()).hexdigest() == real_sha
+
+    app = type("FakeApp", (), {})()
+    state, found = trip_text_open._resolve_version_media(
+        app,
+        asset,
+        ver_obj,
+        roots_by_name={},
+        project_roots=[proj_a, proj_b],
+        fallback_roots=[],
+        accept=match_real_sha,
+    )
+    assert state == "ready"
+    assert found == real_path.resolve()
+
+    # If only the impostor exists, accept rejects it and result is missing.
+    real_path.unlink()
+    state_miss, found_miss = trip_text_open._resolve_version_media(
+        app,
+        asset,
+        ver_obj,
+        roots_by_name={},
+        project_roots=[proj_a, proj_b],
+        fallback_roots=[],
+        accept=match_real_sha,
+    )
+    assert state_miss == "missing"
+    assert found_miss is None
+
