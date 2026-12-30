@@ -851,6 +851,14 @@ FAKE_MEDIAPILOT_SOURCE = textwrap.dedent(
         if not args:
             return _emit_err("invalid_arguments", "缺少命令")
 
+        if args == ["--version"]:
+            print(json.dumps({
+                "name": "mediapilot",
+                "version": "0.6.0",
+                "capabilities": ["footage_text_v1", "desk_photos_v1"],
+            }, ensure_ascii=False, separators=(",", ":")))
+            return 0
+
         with _lock(state_path):
             state = _read_state(state_path)
             calls = state.setdefault("calls", [])

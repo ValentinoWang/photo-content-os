@@ -285,9 +285,14 @@ class _FakeDeskPort:
         self.sent_batches: dict[str, dict[str, Any]] = {}
         self.decisions: list[dict[str, Any]] = []
         self.reports: list[dict[str, Any]] = []
+        self.error_on_version: Exception | None = None
         self.error_on_whoami: Exception | None = None
         self.error_on_send: Exception | None = None
         self.error_on_decisions: Exception | None = None
+
+    def ensure_photos_supported(self, *, timeout: float | None = None) -> None:
+        if self.error_on_version is not None:
+            raise self.error_on_version
 
     def whoami(self, *, timeout: float | None = None) -> dict[str, Any]:
         if self.error_on_whoami is not None:
@@ -637,6 +642,7 @@ def test_single_run_lock_and_distinct_errors_and_status_be11(tmp_path: Path) -> 
     st_unreadable = phone_desk.status(media_root=media_root, port=unreadable_port)
     a_err = phone_desk.run_once(
         media_root=media_root,
+        port=_FakeDeskPort(),
         scan_launcher=_make_fake_scan_launcher([], calls_log=[], auth="denied"),
         free_bytes_fn=lambda _: 50 * 1024**3,
     )
@@ -698,6 +704,9 @@ def ok(val):
     print(json.dumps({{"ok": True, "data": val, "next": [], "waiting": None, "cost": None}}, ensure_ascii=False))
     sys.exit(0)
 
+if args == ["--version"]:
+    print(json.dumps({{"name": "mediapilot", "version": "0.6.0", "capabilities": ["footage_text_v1", "desk_photos_v1"]}}, ensure_ascii=False))
+    sys.exit(0)
 if args == ["whoami"]:
     ok({{
         "tenant_id": "t1",
@@ -2270,3 +2279,77 @@ def test_p15_view_failure_message_reports_completed_chunks(tmp_path: Path) -> No
     assert res["code"] == "canary_failed"
     assert res["message"] == "看图没通过核对，已看完 2 份，下次接着看。"
     _assert_clean_sentence(res["message"])
+
+
+def test_desktop_version_gate_for_run_sync_and_dry_run(tmp_path: Path) -> None:
+    """run/sync reject old desktop before scanning/viewing with exact message; dry-run bypasses; unreadable/server stay distinct."""
+    from studio.script_sheet.desk_port import DeskUnreadable, DeskUnsupported
+
+    media_root = tmp_path / "media"
+    media_root.mkdir()
+    tz = timezone(timedelta(hours=8))
+    fixed_now = datetime(2026, 12, 29, 12, 0, 0, tzinfo=tz)
+    assets = [
+        {"localIdentifier": "VER-1", "creationDate": "2026-12-28T10:00:00+08:00", "modificationDate": "2026-12-28T10:00:00+08:00", "albums": ["日常"]},
+    ]
+    scan_calls: list[list[str]] = []
+    launcher = _make_fake_scan_launcher(assets, calls_log=scan_calls)
+
+    # 1) Old desktop stops run BEFORE scanning/viewing and does NOT write progress.
+    old_port = _FakeDeskPort()
+    old_port.error_on_version = DeskUnsupported("电脑端版本旧了，升级后再发照片", code="desktop_outdated")
+    with patch.object(photos_viewing, "view_batch") as mock_view:
+        res_run = phone_desk.run_once(
+            media_root=media_root,
+            port=old_port,
+            scan_launcher=launcher,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: fixed_now,
+        )
+    assert res_run["ok"] is False
+    assert res_run["code"] == "desktop_outdated"
+    assert res_run["message"] == "电脑端版本旧了，升级后再发照片"
+    assert scan_calls == []
+    mock_view.assert_not_called()
+    assert not (media_root / ".desk-state" / "phone-desk" / "state.json").exists()
+
+    # 2) Old desktop stops sync with the exact same message.
+    res_sync = phone_desk.sync(media_root=media_root, port=old_port)
+    assert res_sync["ok"] is False
+    assert res_sync["code"] == "desktop_outdated"
+    assert res_sync["message"] == "电脑端版本旧了，升级后再发照片"
+
+    # 3) --dry-run is NOT blocked by old desktop.
+    with patch.object(photos_viewing, "view_batch", return_value={"ok": False, "code": "cli_failed"}):
+        res_dry = phone_desk.run_once(
+            dry_run=True,
+            media_root=media_root,
+            port=old_port,
+            scan_launcher=launcher,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: fixed_now,
+        )
+    assert res_dry["code"] != "desktop_outdated"
+    assert len(scan_calls) > 0
+
+    # 4) Unreadable version is distinct from old desktop.
+    unreadable_port = _FakeDeskPort()
+    unreadable_port.error_on_version = DeskUnreadable("读不到电脑端版本信息，先停下来排查。", code="version_unreadable")
+    res_unreadable = phone_desk.sync(media_root=media_root, port=unreadable_port)
+    assert res_unreadable["ok"] is False
+    assert res_unreadable["code"] == "version_unreadable"
+    assert "旧了" not in res_unreadable["message"]
+
+    # 5) Capability passes, server lacks photos API -> distinct server message.
+    srv_port = _FakeDeskPort()
+    srv_port.error_on_decisions = DeskUnsupported("策划台还没更新到能收照片的版本", code="unsupported_operation")
+    res_srv = phone_desk.sync(media_root=media_root, port=srv_port)
+    assert res_srv["ok"] is False
+    assert res_srv["code"] == "unsupported_operation"
+    assert res_srv["message"] == "策划台还没更新到能收照片的版本"
+
+    # 6) CLI main() exits non-zero when desktop is outdated.
+    with patch.object(phone_desk, "sync", return_value=res_sync):
+        assert phone_desk.main(["--media-root", str(media_root), "sync"]) == 1
+    with patch.object(phone_desk, "run_once", return_value=res_run):
+        assert phone_desk.main(["--media-root", str(media_root), "run"]) == 1

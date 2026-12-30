@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from intake import phone_pack
+from studio.script_sheet.constants import PHOTOS_CAPABILITY
 from studio.script_sheet.desk_port import (
     DeskAway,
     DeskChanged,
@@ -39,6 +40,7 @@ from studio.script_sheet.desk_port import (
     DeskRefused,
     DeskUnreadable,
     DeskUnsupported,
+    _command_signature,
 )
 
 logger = logging.getLogger("intake.phone_port")
@@ -52,7 +54,13 @@ PHOTO_COMMANDS: Mapping[str, tuple[str, ...]] = {
     "rules": ("photos", "rules"),
 }
 
+PHOTO_VERSION_TIMEOUT_SECONDS = 10.0
 PHOTO_WHOAMI_TIMEOUT_SECONDS = 15.0
+DESKTOP_OUTDATED_CODE = "desktop_outdated"
+DESKTOP_OUTDATED_MESSAGE = "电脑端版本旧了，升级后再发照片"
+SERVER_PHOTOS_UNSUPPORTED_MESSAGE = "策划台还没更新到能收照片的版本"
+VERSION_UNREADABLE_CODE = "version_unreadable"
+VERSION_UNREADABLE_MESSAGE = "读不到电脑端版本信息，先停下来排查。"
 PHOTO_SEND_TIMEOUT_SECONDS = 120.0
 PHOTO_DECISIONS_TIMEOUT_SECONDS = 20.0
 PHOTO_RESULT_TIMEOUT_SECONDS = 30.0
@@ -901,7 +909,14 @@ class PhonePort(DeskPort):
         data = dict(raw_data) if isinstance(raw_data, dict) else None
 
         if code in _UNSUPPORTED_CODES:
-            raise DeskUnsupported(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
+            raise DeskUnsupported(
+                SERVER_PHOTOS_UNSUPPORTED_MESSAGE,
+                code=code,
+                retry=retry,
+                exit_code=returncode,
+                data=data,
+                next_steps=next_steps,
+            )
         if code in _DENIED_CODES or returncode == 3 or retry == "login":
             raise DeskDenied(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
         if code in _NOT_FOUND_CODES:
@@ -934,6 +949,22 @@ class PhonePort(DeskPort):
             raise DeskAway(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
         raise DeskFailed(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
 
+    def ensure_photos_supported(self, *, timeout: float | None = None) -> None:
+        """Probe ``--version --json`` via the shared DeskPort cache and verify ``desk_photos_v1``."""
+        sig = _command_signature(self.command)
+        status, caps = self._probe_cli_capabilities(
+            sig,
+            timeout=self._photo_timeout(PHOTO_VERSION_TIMEOUT_SECONDS, timeout),
+            cache_unreadable=False,
+            timeout_message="检查电脑端版本超时，稍后再试。",
+        )
+        if status != "ok" or caps is None:
+            # Raise DeskFailed (not DeskUnreadable) because send has not started yet:
+            # phone_transfer treats DeskUnreadable as an uncertain post-send result.
+            raise DeskFailed(VERSION_UNREADABLE_MESSAGE, code=VERSION_UNREADABLE_CODE)
+        if PHOTOS_CAPABILITY not in caps:
+            raise DeskUnsupported(DESKTOP_OUTDATED_MESSAGE, code=DESKTOP_OUTDATED_CODE)
+
     def _run_photo(
         self,
         args: Sequence[str],
@@ -943,10 +974,24 @@ class PhonePort(DeskPort):
     ) -> tuple[dict[str, Any], int]:
         if not args or args[0] not in {"photos", "whoami"}:
             raise DeskUnsupported("照片通道禁止调用非照片命令。", code="unsupported_operation")
+        if args[0] == "photos":
+            self.ensure_photos_supported(timeout=timeout)
         # Reuse DeskPort._run subprocess execution, stdin piping, timeout process-group kill,
         # and strict JSON envelope checks. footage=True activates optional-subcommand unsupported
         # detection and routes error envelopes to this class's _raise_footage_error override.
-        return super()._run(args, payload=payload, timeout=timeout, footage=True)
+        try:
+            return super()._run(args, payload=payload, timeout=timeout, footage=True)
+        except DeskUnsupported as exc:
+            if args[0] == "photos" and exc.code != "not_installed" and exc.code != DESKTOP_OUTDATED_CODE:
+                raise DeskUnsupported(
+                    SERVER_PHOTOS_UNSUPPORTED_MESSAGE,
+                    code=exc.code or "unsupported_operation",
+                    retry=exc.retry,
+                    exit_code=exc.exit_code,
+                    data=exc.data,
+                    next_steps=exc.next_steps,
+                ) from exc
+            raise
 
     def whoami(self, *, timeout: float | None = None) -> dict[str, Any]:
         envelope, rc = self._run_photo(

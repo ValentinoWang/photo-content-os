@@ -203,7 +203,7 @@ class DeskFailed(DeskPortError):
 
 
 _footage_cache_lock = threading.Lock()
-_capability_cache: dict[tuple[Any, ...], bool] = {}
+_capability_cache: dict[tuple[Any, ...], tuple[str, frozenset[str] | None]] = {}
 _link_state_cache: dict[tuple[Any, ...], tuple[str, float]] = {}
 _inflight_footage_ops: dict[tuple[str, str], str] = {}
 _reconcile_cooldown: dict[tuple[str, str], float] = {}
@@ -1522,7 +1522,14 @@ class DeskPort:
             result["segments"] = _validate_segments(data["segments"])
         return result
 
-    def _probe_footage_capability(self, sig: tuple[Any, ...], *, timeout: float | None = None) -> bool:
+    def _probe_cli_capabilities(
+        self,
+        sig: tuple[Any, ...],
+        *,
+        timeout: float | None = None,
+        cache_unreadable: bool = True,
+        timeout_message: str = "检查策划台版本超时",
+    ) -> tuple[str, frozenset[str] | None]:
         with _footage_cache_lock:
             cached = _capability_cache.get(sig)
         if cached is not None:
@@ -1547,9 +1554,11 @@ class DeskPort:
                 start_new_session=(os.name == "posix"),
             )
         except OSError:
-            with _footage_cache_lock:
-                _capability_cache[sig] = False
-            return False
+            result: tuple[str, frozenset[str] | None] = ("unreadable", None)
+            if cache_unreadable:
+                with _footage_cache_lock:
+                    _capability_cache[sig] = result
+            return result
 
         try:
             stdout, stderr = proc.communicate(timeout=eff_timeout)
@@ -1559,10 +1568,10 @@ class DeskPort:
                 proc.communicate(timeout=2.0)
             except (subprocess.TimeoutExpired, OSError):
                 proc.wait()
-            raise DeskAway("检查策划台版本超时", code="timeout", retry="later") from exc
+            raise DeskAway(timeout_message, code="timeout", retry="later") from exc
 
         returncode = proc.returncode if proc.returncode is not None else -1
-        supported = False
+        result = ("unreadable", None)
         if returncode == 0 and stdout.strip() and not _missing_module_error(returncode, stdout, stderr):
             try:
                 parsed = _parse_json_strict(stdout)
@@ -1570,11 +1579,16 @@ class DeskPort:
                 parsed = None
             if isinstance(parsed, dict):
                 caps = parsed.get("capabilities")
-                if isinstance(caps, list) and FOOTAGE_CAPABILITY in caps:
-                    supported = True
-        with _footage_cache_lock:
-            _capability_cache[sig] = supported
-        return supported
+                if isinstance(caps, list) and all(isinstance(c, str) for c in caps):
+                    result = ("ok", frozenset(caps))
+        if result[0] == "ok" or cache_unreadable:
+            with _footage_cache_lock:
+                _capability_cache[sig] = result
+        return result
+
+    def _probe_footage_capability(self, sig: tuple[Any, ...], *, timeout: float | None = None) -> bool:
+        status, caps = self._probe_cli_capabilities(sig, timeout=timeout, cache_unreadable=True)
+        return status == "ok" and caps is not None and FOOTAGE_CAPABILITY in caps
 
     def _ensure_footage_supported(self, *, timeout: float | None = None) -> tuple[Any, ...]:
         sig = _command_signature(self.command)

@@ -34,6 +34,7 @@ from studio.script_sheet.desk_port import (
     DeskAway,
     DeskChanged,
     DeskDenied,
+    DeskFailed,
     DeskNotFound,
     DeskPortError,
     DeskRefused,
@@ -302,6 +303,25 @@ FAKE_PHOTOS_CLI_SOURCE = textwrap.dedent(
         args = [a for a in raw_args if a != "--json"]
         if not args:
             return _emit_err("invalid_arguments", "缺少命令")
+
+        if args == ["--version"]:
+            with _lock(state_path):
+                state = _read_state(state_path)
+                vfault = _consume_fault(state, "version")
+                version = state.get("version", "0.6.0")
+                caps = state.get("capabilities", ["footage_text_v1", "desk_photos_v1"])
+                _write_state(state_path, state)
+            if vfault is not None:
+                rc = _apply_fault(vfault, state_path, state)
+                if rc is not None:
+                    return rc
+            sys.stdout.write(json.dumps({
+                "name": "mediapilot",
+                "version": version,
+                "capabilities": caps,
+            }, ensure_ascii=False, separators=(",", ":")) + "\\n")
+            sys.stdout.flush()
+            return 0
 
         if args[0] == "whoami":
             with _lock(state_path):
@@ -1656,31 +1676,93 @@ def test_p11_sent_local_ids_and_triage_sent_check_be11(tmp_path: Path):
 
 
 def test_send_with_old_cli_without_photos_stops_without_marking_sent(tmp_path: Path):
-    """Old CLI (e.g. 0.5.0) without ``photos`` stops with DeskUnsupported, not network error, and is not recorded as sent."""
+    """Distinguish old desktop (no desk_photos_v1), unreadable version, and server lacking photos API."""
+    from studio.script_sheet import desk_port as _desk_port
+
     _load_verified_contract()
     media_root = tmp_path / "media-root"
     media_root.mkdir()
     triage_id = _write_synthetic_triage_batch(media_root)
-    cmd, state_path = _make_fake_cli(tmp_path)
-    _update_fake_state(
-        state_path,
-        lambda s: s["faults"].setdefault("send", []).append({"kind": "stderr_unsupported"}),
-    )
 
+    # 1) Old desktop CLI (0.5.0): --version --json succeeds without desk_photos_v1.
+    old_dir = tmp_path / "old"
+    old_dir.mkdir()
+    old_cmd, old_state = _make_fake_cli(old_dir)
+    _update_fake_state(
+        old_state,
+        lambda s: s.update({"version": "0.5.0", "capabilities": ["footage_text_v1"]}),
+    )
+    _desk_port.clear_footage_caches()
     with pytest.raises(DeskUnsupported) as exc_info:
         phone_transfer.send_pack(
             triage_id,
             trip_id="trip-20261228-01",
-            command=cmd,
+            command=old_cmd,
             media_root=media_root,
         )
-
     assert not isinstance(exc_info.value, DeskAway)
-    assert exc_info.value.code == "unsupported_operation"
-    assert "版本太旧" in str(exc_info.value)
-    assert _read_fake_state(state_path)["batches"] == {}
+    assert exc_info.value.code == "desktop_outdated"
+    assert str(exc_info.value) == "电脑端版本旧了，升级后再发照片"
+    assert _read_fake_state(old_state)["batches"] == {}
     transfer_root = media_root / ".desk-state" / "phone-transfers"
-    assert list((transfer_root / "batches").glob("*.json")) == []
-    assert list((transfer_root / "trips").glob("*.json")) == []
+    assert not (transfer_root / "batches").exists() or list((transfer_root / "batches").glob("*.json")) == []
+    assert not (transfer_root / "trips").exists() or list((transfer_root / "trips").glob("*.json")) == []
     has_sent, err_sent = phone_transfer._has_sent_or_pending_triage_batch(media_root, triage_id)
     assert err_sent is None and has_sent is False
+
+    # Repeated call hits shared cache without re-running --version --json.
+    version_calls_before = sum(1 for c in _read_fake_state(old_state)["calls"] if "--version" in c["argv"])
+    assert version_calls_before == 1
+    with pytest.raises(DeskUnsupported) as cached_exc:
+        phone_transfer.send_pack(
+            triage_id,
+            trip_id="trip-20261228-01",
+            command=old_cmd,
+            media_root=media_root,
+        )
+    assert cached_exc.value.code == "desktop_outdated"
+    assert str(cached_exc.value) == "电脑端版本旧了，升级后再发照片"
+    version_calls_after = sum(1 for c in _read_fake_state(old_state)["calls"] if "--version" in c["argv"])
+    assert version_calls_after == 1
+
+    # 2) Version unreadable (broken JSON) must NOT be misreported as old desktop.
+    bad_dir = tmp_path / "bad_ver"
+    bad_dir.mkdir()
+    bad_cmd, bad_state = _make_fake_cli(bad_dir)
+    _update_fake_state(
+        bad_state,
+        lambda s: s["faults"].setdefault("version", []).append({"kind": "raw_stdout", "text": "{broken", "rc": 0}),
+    )
+    _desk_port.clear_footage_caches()
+    with pytest.raises(DeskFailed) as bad_exc:
+        phone_transfer.send_pack(
+            triage_id,
+            trip_id="trip-20261228-01",
+            command=bad_cmd,
+            media_root=media_root,
+        )
+    assert bad_exc.value.code == "version_unreadable"
+    assert "旧了" not in str(bad_exc.value)
+    assert "未知" not in str(bad_exc.value)
+
+    # 3) Capability check passes (0.6.0 has desk_photos_v1), but server lacks photos API.
+    srv_dir = tmp_path / "srv_old"
+    srv_dir.mkdir()
+    srv_cmd, srv_state = _make_fake_cli(srv_dir)
+    _update_fake_state(
+        srv_state,
+        lambda s: s["faults"].setdefault("send", []).append(
+            {"kind": "error", "code": "unsupported_operation", "say": "handler missing"}
+        ),
+    )
+    _desk_port.clear_footage_caches()
+    with pytest.raises(DeskUnsupported) as srv_exc:
+        phone_transfer.send_pack(
+            triage_id,
+            trip_id="trip-20261228-01",
+            command=srv_cmd,
+            media_root=media_root,
+        )
+    assert srv_exc.value.code == "unsupported_operation"
+    assert str(srv_exc.value) == "策划台还没更新到能收照片的版本"
+    assert _read_fake_state(srv_state)["batches"] == {}

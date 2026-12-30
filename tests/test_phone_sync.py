@@ -216,6 +216,15 @@ FAKE_PHOTOS_CLI_SOURCE = textwrap.dedent(
         if not args:
             return _emit_err("invalid_arguments", "缺少命令")
 
+        if args == ["--version"]:
+            sys.stdout.write(json.dumps({
+                "name": "mediapilot",
+                "version": "0.6.0",
+                "capabilities": ["footage_text_v1", "desk_photos_v1"],
+            }, ensure_ascii=False, separators=(",", ":")) + "\\n")
+            sys.stdout.flush()
+            return 0
+
         with _lock(state_path):
             state = json.loads(state_path.read_text(encoding="utf-8"))
             calls = state.setdefault("calls", [])

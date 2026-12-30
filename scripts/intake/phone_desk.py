@@ -181,6 +181,21 @@ def _describe_common_error(code: str, *, stage: str = "操作") -> str:
         return "设置文件读不了，先停下来排查。"
     if code == "state_unreadable":
         return "进度记录读不了，先停下来排查。"
+    if code == phone_port.DESKTOP_OUTDATED_CODE:
+        return phone_port.DESKTOP_OUTDATED_MESSAGE
+    if code == phone_port.VERSION_UNREADABLE_CODE:
+        return phone_port.VERSION_UNREADABLE_MESSAGE
+    if code in {
+        "unsupported",
+        "unsupported_operation",
+        "handler_missing",
+        "not_implemented",
+        "command_not_found",
+        "unknown_command",
+        "unknown_subcommand",
+        "desk_unsupported",
+    }:
+        return phone_port.SERVER_PHOTOS_UNSUPPORTED_MESSAGE
     if code in {"transfer_state_unreadable", "pack_mapping_unreadable", "sync_state_unreadable"}:
         return "本机记录损坏或读不了，先停下来排查。"
     if code in _UNPAIRED_CODES:
@@ -242,8 +257,12 @@ def _describe_desk_exception(exc: DeskPortError, *, stage: str) -> tuple[str, st
             return exc.code, "策划台暂时连不上，稍后再跑。"
         return exc.code or "desk_away", f"{stage}时暂时连不上策划台，稍后再跑。"
     if isinstance(exc, DeskUnsupported):
-        return exc.code or "unsupported", "策划台当前版本不支持这项操作。"
+        if exc.code == phone_port.DESKTOP_OUTDATED_CODE:
+            return exc.code, phone_port.DESKTOP_OUTDATED_MESSAGE
+        return exc.code or "unsupported", phone_port.SERVER_PHOTOS_UNSUPPORTED_MESSAGE
     if isinstance(exc, DeskUnreadable):
+        if exc.code == phone_port.VERSION_UNREADABLE_CODE:
+            return exc.code, phone_port.VERSION_UNREADABLE_MESSAGE
         return exc.code or "response_unreadable", "策划台返回的数据读不懂，先停下来了。"
     if exc.code in _UNPAIRED_CODES:
         return exc.code, "策划台还没配对或登录已失效，先去配对后再跑。"
@@ -805,6 +824,14 @@ def run_once(
                 "step": "init",
                 "message": _describe_common_error(state_err or "state_unreadable", stage="读进度"),
             }
+
+        if not dry_run:
+            probe_port = port if port is not None else phone_port.PhonePort(desk_command, timeout=timeout)
+            try:
+                probe_port.ensure_photos_supported(timeout=timeout)
+            except DeskPortError as exc:
+                err_code, err_msg = _describe_desk_exception(exc, stage="检查电脑端版本")
+                return {"ok": False, "code": err_code, "step": "init", "message": err_msg}
 
         rounds_run = 0
         total_sent_trips = 0
@@ -1498,6 +1525,21 @@ def sync(
                 "ok": False,
                 "code": "busy",
                 "message": "已经有一个整理任务在跑，等它结束再来。",
+            }
+
+        probe_port = port if port is not None else phone_port.PhonePort(desk_command, timeout=timeout)
+        try:
+            probe_port.ensure_photos_supported(timeout=timeout)
+        except DeskPortError as exc:
+            err_code, err_msg = _describe_desk_exception(exc, stage="检查电脑端版本")
+            return {
+                "ok": False,
+                "code": err_code,
+                "completed": 0,
+                "partial": 0,
+                "failed": 0,
+                "alreadyDone": 0,
+                "message": err_msg,
             }
 
         res = phone_sync.sync_once(

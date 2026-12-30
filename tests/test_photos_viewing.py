@@ -764,10 +764,17 @@ class PhotosViewingTests(unittest.TestCase):
                 import json, sys
                 from pathlib import Path
                 log_p = Path({str(rules_log)!r})
-                calls = json.loads(log_p.read_text(encoding="utf-8")) if log_p.exists() else []
-                calls.append(sys.argv[1:])
-                log_p.write_text(json.dumps(calls, ensure_ascii=False), encoding="utf-8")
                 args = sys.argv[1:]
+                if args == ["--version", "--json"]:
+                    print(json.dumps({{
+                        "name": "mediapilot",
+                        "version": "0.6.0",
+                        "capabilities": ["footage_text_v1", "desk_photos_v1"],
+                    }}, ensure_ascii=False, separators=(",", ":")))
+                    raise SystemExit(0)
+                calls = json.loads(log_p.read_text(encoding="utf-8")) if log_p.exists() else []
+                calls.append(args)
+                log_p.write_text(json.dumps(calls, ensure_ascii=False), encoding="utf-8")
                 mode = {mode!r}
                 rules_data = {rules_data!r}
                 if args[:1] == ["whoami"]:

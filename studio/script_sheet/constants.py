@@ -40,6 +40,8 @@ STEP_DEFAULTS = (
 
 # Planning Desk footage text CLI contract (mediapilot >= 0.5.0).
 FOOTAGE_CAPABILITY = "footage_text_v1"
+# Planning Desk phone photos CLI contract (mediapilot >= 0.6.0).
+PHOTOS_CAPABILITY = "desk_photos_v1"
 FOOTAGE_VERSION_TIMEOUT_SECONDS = 10.0
 FOOTAGE_LIST_TIMEOUT_SECONDS = 10.0
 FOOTAGE_SEND_TIMEOUT_SECONDS = 110.0
