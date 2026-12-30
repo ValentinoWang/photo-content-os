@@ -649,7 +649,7 @@ def test_generate_draft_concat_issues_ticket_only_with_app(tmp_path, monkeypatch
     monkeypatch.setattr(et, "issue_export", lambda app, **kw: (issued_calls.append(kw), {"exportId": "ex_0000000000000001", "outputPath": "/tmp/x.mp4", "studioOrigin": "http://127.0.0.1:12345"})[1])
 
     common = dict(
-        workspace=workspace, plan={}, planner_inputs={}, sources_by_media={}, music_sources={},
+        workspace=workspace, plan={"metrics": {"duration_sec": 1.0}}, planner_inputs={}, sources_by_media={}, music_sources={},
         project_id="proj-draft", project_revision=1, plan_revision=1,
         editor_choice={"editor": "concat", "method": "external"}, media_root=media_root,
     )

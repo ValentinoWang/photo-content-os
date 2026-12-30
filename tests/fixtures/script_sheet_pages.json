@@ -286,6 +286,10 @@
           "startMs": 3000,
           "endMs": 7200
         },
+        "selectedSpan": {
+          "startMs": 3000,
+          "endMs": 7200
+        },
         "image": null,
         "reshoot": false,
         "screenText": "断更 31 天",
@@ -309,6 +313,10 @@
           "assetId": "a-2",
           "version": 1,
           "label": "改稿的桌面 01",
+          "startMs": 5000,
+          "endMs": 11000
+        },
+        "selectedSpan": {
           "startMs": 5000,
           "endMs": 11000
         },
@@ -338,6 +346,10 @@
           "startMs": 2000,
           "endMs": 7100
         },
+        "selectedSpan": {
+          "startMs": 2000,
+          "endMs": 7100
+        },
         "image": null,
         "reshoot": false,
         "screenText": "最差的一条：800",
@@ -361,6 +373,10 @@
           "assetId": "a-4",
           "version": 1,
           "label": "满场灯光 02",
+          "startMs": 4000,
+          "endMs": 7800
+        },
+        "selectedSpan": {
           "startMs": 4000,
           "endMs": 7800
         },
@@ -390,6 +406,7 @@
           "startMs": null,
           "endMs": null
         },
+        "selectedSpan": null,
         "image": null,
         "reshoot": false,
         "screenText": "周三录，周四发",
@@ -410,6 +427,7 @@
         "nextNarration": null,
         "due": false,
         "asset": null,
+        "selectedSpan": null,
         "image": null,
         "reshoot": false,
         "screenText": "发出去了",
@@ -431,6 +449,10 @@
           "assetId": "a-7",
           "version": 1,
           "label": "草地歇脚 01",
+          "startMs": 0,
+          "endMs": 3400
+        },
+        "selectedSpan": {
           "startMs": 0,
           "endMs": 3400
         },
