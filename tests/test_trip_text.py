@@ -133,7 +133,21 @@ def test_list_show_filtering_sorting_flags_fields_and_empty_trip(env):
         # Empty library first.
         st0, body0 = _post(port, web, "trip_text.list", {})
         assert st0 == 200, body0
-        assert body0["data"] == {"trips": [], "latest": None}
+        assert body0["data"]["trips"] == []
+        assert body0["data"]["latest"] is None
+        assert body0["data"]["summary"] == {
+            "autoSend": None,
+            "autoSendSource": "unknown",
+            "paused": False,
+            "pauseReason": None,
+            "pauseMessage": "",
+            "eligibleLegacyCount": 0,
+            "backfill": {
+                "active": False,
+                "batchId": None,
+                "counts": {"sent": 0, "skipped": 0, "retry": 0, "waiting": 0},
+            },
+        }
 
         # Populate two dated trips and one ungrouped trip, plus excluded items.
         entries = [

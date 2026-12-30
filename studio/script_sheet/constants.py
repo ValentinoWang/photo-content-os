@@ -40,10 +40,15 @@ STEP_DEFAULTS = (
 
 # Planning Desk footage text CLI contract (mediapilot >= 0.5.0).
 FOOTAGE_CAPABILITY = "footage_text_v1"
+FOOTAGE_DEFAULTS_CAPABILITY = "footage_defaults_v1"
+FOOTAGE_DEFAULTS_COMMAND = ("footage", "defaults")
+DESK_WHOAMI_COMMAND = ("whoami",)
 # Planning Desk phone photos CLI contract (mediapilot >= 0.6.0).
 PHOTOS_CAPABILITY = "desk_photos_v1"
 FOOTAGE_VERSION_TIMEOUT_SECONDS = 10.0
 FOOTAGE_LIST_TIMEOUT_SECONDS = 10.0
+FOOTAGE_DEFAULTS_TIMEOUT_SECONDS = 10.0
+DESK_WHOAMI_TIMEOUT_SECONDS = 10.0
 FOOTAGE_SEND_TIMEOUT_SECONDS = 110.0
 FOOTAGE_WITHDRAW_TIMEOUT_SECONDS = 60.0
 FOOTAGE_SHOW_TIMEOUT_SECONDS = 20.0
@@ -55,24 +60,52 @@ FOOTAGE_LINK_LONG_TTL_STATES = frozenset({"ready", "unsupported"})
 FOOTAGE_LINK_STATES = ("ready", "unlinked", "offline", "unsupported")
 FOOTAGE_SEND_RESULTS = frozenset({"created", "replaced", "unchanged"})
 FOOTAGE_ALLOWED_ORIENTATIONS = frozenset({"横屏", "竖屏", "方形"})
+FOOTAGE_DEFAULTS_BOOL_KEYS = ("autoSend", "withThumb", "autoPick", "creatorsMayEdit")
+FOOTAGE_DEFAULTS_KEYS = frozenset({*FOOTAGE_DEFAULTS_BOOL_KEYS, "skipWords"})
 FOOTAGE_UNLINKED_CODES = frozenset({
     "unauthenticated",
     "unauthorized",
     "auth_expired",
     "token_expired",
+    "expired",
+    "revoked",
     "unpaired",
     "pairing_revoked",
     "not_logged_in",
     "footage_studio_required",
 })
+FOOTAGE_AUTH_DENIED_CODES = frozenset({
+    "forbidden",
+    "scope_denied",
+    "denied",
+    "permission_denied",
+    "access_denied",
+})
 FOOTAGE_UNSUPPORTED_CODES = frozenset({
     "unknown_command",
     "unsupported_operation",
+    "operation_not_allowed",
+    "handler_missing",
     "not_implemented",
     "command_not_found",
     "unknown_subcommand",
     "unsupported",
     "desk_unsupported",
+})
+FOOTAGE_PROCESSING_CODES = frozenset({
+    "pending",
+    "in_progress",
+    "request_in_progress",
+    "processing",
+    "needs_user",
+    "cost_approval_required",
+})
+FOOTAGE_RATE_LIMITED_CODES = frozenset({
+    "rate_limited",
+    "too_many_requests",
+})
+FOOTAGE_TIMEOUT_CODES = frozenset({
+    "timeout",
 })
 FOOTAGE_OFFLINE_CODES = frozenset({
     "timeout",

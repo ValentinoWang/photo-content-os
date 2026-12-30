@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import importlib.util
 import io
 import json
@@ -17,15 +18,25 @@ import time
 import unicodedata
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from urllib.parse import urlsplit
 
 from studio.script_sheet.constants import (
+    DESK_WHOAMI_COMMAND,
+    DESK_WHOAMI_TIMEOUT_SECONDS,
+    FOOTAGE_AUTH_DENIED_CODES,
     FOOTAGE_CAPABILITY,
+    FOOTAGE_DEFAULTS_BOOL_KEYS,
+    FOOTAGE_DEFAULTS_CAPABILITY,
+    FOOTAGE_DEFAULTS_COMMAND,
+    FOOTAGE_DEFAULTS_KEYS,
+    FOOTAGE_DEFAULTS_TIMEOUT_SECONDS,
     FOOTAGE_LINK_CACHE_TTL_SECONDS,
     FOOTAGE_LINK_LONG_TTL_STATES,
     FOOTAGE_LINK_SHORT_TTL_SECONDS,
     FOOTAGE_LIST_TIMEOUT_SECONDS,
     FOOTAGE_NOT_FOUND_CODES,
     FOOTAGE_OFFLINE_CODES,
+    FOOTAGE_PROCESSING_CODES,
     FOOTAGE_RECONCILE_COOLDOWN_SECONDS,
     FOOTAGE_REFUSED_CODES,
     FOOTAGE_SEND_RESULTS,
@@ -57,6 +68,8 @@ CLI_CONTRACT: dict[str, Any] = {
         "footage_send": ("footage", "send"),
         "footage_show": ("footage", "show"),
         "footage_withdraw": ("footage", "withdraw"),
+        "footage_defaults": FOOTAGE_DEFAULTS_COMMAND,
+        "whoami": DESK_WHOAMI_COMMAND,
     },
     # works draft --kind 取值
     "patch_kind": "patch",
@@ -105,6 +118,17 @@ CLI_CONTRACT: dict[str, Any] = {
 }
 
 DEFAULT_TIMEOUT_SECONDS = 20.0
+FOOTAGE_UNCERTAIN_CODES = frozenset({
+    "result_unknown",
+    "send_timeout_uncertain",
+    "withdraw_timeout_uncertain",
+})
+_RETRY_AFTER_KEYS = (
+    "retryAfter",
+    "retry_after",
+    "retryAfterSeconds",
+    "retry_after_seconds",
+)
 _CANDIDATE_READBACK_FAILED_REPLY = "AI 改好了，正文暂时没读回来。候选留在策划台，打开就能看。"
 _CREATE_TITLE_MAX_LEN = 200
 _CREATE_TITLE_FALLBACK = "未命名稿子"
@@ -203,9 +227,11 @@ class DeskFailed(DeskPortError):
 
 
 _footage_cache_lock = threading.Lock()
-_capability_cache: dict[tuple[Any, ...], tuple[str, frozenset[str] | None]] = {}
+_capability_cache: dict[tuple[Any, ...], tuple[str, frozenset[str] | None, str | None]] = {}
 _link_state_cache: dict[tuple[Any, ...], tuple[str, float]] = {}
 _inflight_footage_ops: dict[tuple[str, str], str] = {}
+_inflight_footage_events: dict[tuple[str, str], threading.Event] = {}
+_withdraw_preempted: set[tuple[str, str]] = set()
 _reconcile_cooldown: dict[tuple[str, str], float] = {}
 
 
@@ -215,6 +241,7 @@ def clear_footage_caches() -> None:
         _capability_cache.clear()
         _link_state_cache.clear()
         _reconcile_cooldown.clear()
+        _withdraw_preempted.clear()
 
 
 def _trip_runtime_key(state_dir: Path | str, trip_id: str) -> tuple[str, str]:
@@ -222,13 +249,16 @@ def _trip_runtime_key(state_dir: Path | str, trip_id: str) -> tuple[str, str]:
 
 
 def try_begin_footage_op(state_dir: Path | str, trip_id: str, op: str) -> str | None:
-    """Register an in-flight send/withdraw for one trip. Returns the active op if already running."""
+    """Register an in-flight send/deliver/withdraw for one trip. Returns the active op if already running."""
     key = _trip_runtime_key(state_dir, trip_id)
     with _footage_cache_lock:
         active = _inflight_footage_ops.get(key)
         if active is not None:
             return active
+        if op == "deliver" and key in _withdraw_preempted:
+            return "withdraw"
         _inflight_footage_ops[key] = op
+        _inflight_footage_events[key] = threading.Event()
         return None
 
 
@@ -236,12 +266,43 @@ def end_footage_op(state_dir: Path | str, trip_id: str) -> None:
     key = _trip_runtime_key(state_dir, trip_id)
     with _footage_cache_lock:
         _inflight_footage_ops.pop(key, None)
+        ev = _inflight_footage_events.pop(key, None)
+    if ev is not None:
+        ev.set()
 
 
 def active_footage_op(state_dir: Path | str, trip_id: str) -> str | None:
     key = _trip_runtime_key(state_dir, trip_id)
     with _footage_cache_lock:
         return _inflight_footage_ops.get(key)
+
+
+def request_withdraw_preempt(state_dir: Path | str, trip_id: str) -> tuple[str | None, threading.Event | None]:
+    """Signal an in-flight background delivery to yield to user withdraw.
+
+    Returns ``("deliver", done_event)`` when a background delivery is active so the
+    caller can wait for it to stop before running withdraw, or ``(active_op, None)``
+    otherwise (preserving 409 rejection while interactive ``send_trip`` is active).
+    """
+    key = _trip_runtime_key(state_dir, trip_id)
+    with _footage_cache_lock:
+        active = _inflight_footage_ops.get(key)
+        if active == "deliver":
+            _withdraw_preempted.add(key)
+            return active, _inflight_footage_events.get(key)
+        return active, None
+
+
+def is_withdraw_preempted(state_dir: Path | str, trip_id: str) -> bool:
+    key = _trip_runtime_key(state_dir, trip_id)
+    with _footage_cache_lock:
+        return key in _withdraw_preempted
+
+
+def clear_withdraw_preempt(state_dir: Path | str, trip_id: str) -> None:
+    key = _trip_runtime_key(state_dir, trip_id)
+    with _footage_cache_lock:
+        _withdraw_preempted.discard(key)
 
 
 def reconcile_in_cooldown(state_dir: Path | str, trip_id: str) -> bool:
@@ -304,6 +365,71 @@ def _unsupported_stderr(returncode: int, stdout: str, stderr: str) -> bool:
     )
 
 
+def _normalize_service_origin(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    parsed = urlsplit(text)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    return text.rstrip("/")
+
+
+def _extract_service_origin(data: Mapping[str, Any]) -> str | None:
+    for key in ("service", "origin", "service_origin", "serviceOrigin", "web_base", "webBase", "api_base", "apiBase", "base_url", "baseUrl", "server", "endpoint"):
+        origin = _normalize_service_origin(data.get(key))
+        if origin is not None:
+            return origin
+    return None
+
+
+def validate_footage_defaults(raw: Any) -> dict[str, Any]:
+    """Strictly validate the 5-key footage defaults object."""
+    if not isinstance(raw, dict):
+        raise DeskUnreadable("策划台返回的默认设置不是对象", code="invalid_defaults")
+    if set(raw.keys()) != FOOTAGE_DEFAULTS_KEYS:
+        raise DeskUnreadable("策划台返回的默认设置字段不完整或有多余项", code="invalid_defaults")
+    out: dict[str, Any] = {}
+    for key in FOOTAGE_DEFAULTS_BOOL_KEYS:
+        value = raw[key]
+        if type(value) is not bool:
+            raise DeskUnreadable(f"策划台返回的 {key} 不是布尔值", code="invalid_defaults")
+        out[key] = value
+    raw_words = raw["skipWords"]
+    if not isinstance(raw_words, list):
+        raise DeskUnreadable("策划台返回的 skipWords 不是列表", code="invalid_defaults")
+    words: list[str] = []
+    seen: set[str] = set()
+    for item in raw_words:
+        if type(item) is not str:
+            raise DeskUnreadable("策划台返回的 skipWords 包含非字符串项", code="invalid_defaults")
+        cleaned = item.strip()
+        if not cleaned or cleaned != item or item in seen:
+            raise DeskUnreadable("策划台返回的 skipWords 包含空词、多余空白或重复项", code="invalid_defaults")
+        seen.add(item)
+        words.append(item)
+    out["skipWords"] = words
+    return out
+
+
+def _validate_whoami(raw: Any) -> dict[str, str | None]:
+    if not isinstance(raw, dict):
+        raise DeskUnreadable("策划台返回的登录身份不是对象", code="invalid_whoami")
+    user_id = raw.get("user_id")
+    tenant_id = raw.get("tenant_id")
+    if type(user_id) is not str or not user_id.strip():
+        raise DeskUnreadable("策划台返回的登录身份缺少有效账号标识", code="invalid_whoami")
+    if type(tenant_id) is not str or not tenant_id.strip():
+        raise DeskUnreadable("策划台返回的登录身份缺少有效空间标识", code="invalid_whoami")
+    return {
+        "userId": user_id.strip(),
+        "tenantId": tenant_id.strip(),
+        "service": _extract_service_origin(raw),
+    }
+
+
 def _validate_nonneg_int(value: Any, *, field: str) -> int:
     if type(value) is not int or value < 0:
         raise DeskUnreadable(f"策划台返回的 {field} 不合法", code=f"invalid_{field}")
@@ -320,6 +446,56 @@ def _validate_count_or_list(value: Any, *, field: str) -> int | list[Any]:
     raise DeskUnreadable(f"策划台返回的 {field} 不合法", code=f"invalid_{field}")
 
 
+def canonical_footage_json(payload: Mapping[str, Any]) -> bytes:
+    """Return canonical UTF-8 JSON bytes for a footage send payload (used for sizing & digesting)."""
+    return json.dumps(
+        payload,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def footage_payload_digest(payload: Mapping[str, Any]) -> str:
+    """Return the SHA-256 hex digest covering the complete ordered payload including thumbnails."""
+    return hashlib.sha256(canonical_footage_json(payload)).hexdigest()
+
+
+def footage_text_shape_digest(obj: Mapping[str, Any]) -> str:
+    """Return a SHA-256 hex digest over tripId, title, clips, and text line digests (legacy text-only match)."""
+    norm_clips: list[dict[str, Any]] = []
+    for c in obj.get("clips") or []:
+        if not isinstance(c, Mapping):
+            continue
+        lines = sorted(
+            [
+                [str(line.get("lineId") or ""), str(line.get("contentDigest") or "")]
+                for line in (c.get("lines") or [])
+                if isinstance(line, Mapping)
+            ]
+        )
+        norm_clips.append({
+            "fingerprint": str(c.get("fingerprint") or "").lower(),
+            "displayName": str(c.get("displayName") or ""),
+            "people": c.get("people") or None,
+            "lines": lines,
+        })
+    norm_clips.sort(key=lambda item: (item["fingerprint"], item["displayName"], item["people"] or ""))
+    canonical = json.dumps(
+        {
+            "tripId": str(obj.get("tripId") or ""),
+            "title": str(obj.get("title") or ""),
+            "clips": norm_clips,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
 def _validate_footage_receipt(raw: Any, *, expected_trip_id: str | None = None) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise DeskUnreadable("策划台返回的回执不是对象", code="invalid_receipt")
@@ -329,7 +505,7 @@ def _validate_footage_receipt(raw: Any, *, expected_trip_id: str | None = None) 
     result = _validate_nonempty_str(raw.get("result"), field="receipt.result")
     if result not in FOOTAGE_SEND_RESULTS:
         raise DeskUnreadable("策划台返回的回执结果不合法", code="invalid_receipt_result")
-    return {
+    out: dict[str, Any] = {
         "tripId": trip_id,
         "result": result,
         "revision": _validate_nonneg_int(raw.get("revision"), field="receipt.revision"),
@@ -339,6 +515,9 @@ def _validate_footage_receipt(raw: Any, *, expected_trip_id: str | None = None) 
         "arrivedRetired": _validate_count_or_list(raw.get("arrivedRetired"), field="receipt.arrivedRetired"),
         "receivedAt": _validate_nonempty_str(raw.get("receivedAt"), field="receipt.receivedAt"),
     }
+    if "payloadDigest" in raw and raw["payloadDigest"] is not None:
+        out["payloadDigest"] = _validate_nonempty_str(raw["payloadDigest"], field="receipt.payloadDigest").lower()
+    return out
 
 
 def _validate_footage_show(data: dict[str, Any], *, expected_trip_id: str) -> dict[str, Any]:
@@ -370,12 +549,39 @@ def _validate_footage_show(data: dict[str, Any], *, expected_trip_id: str) -> di
                 raise DeskUnreadable("策划台返回的文字行条目不合法", code="invalid_lines")
             line_id = _validate_nonempty_str(line.get("lineId"), field="lines[].lineId")
             digest = _validate_nonempty_str(line.get("contentDigest"), field="lines[].contentDigest")
-            lines.append({
+            raw_start = line.get("startMs")
+            start_ms = _validate_nonneg_int(raw_start, field="lines[].startMs") if raw_start is not None else None
+            raw_end = line.get("endMs")
+            end_ms = _validate_nonneg_int(raw_end, field="lines[].endMs") if raw_end is not None else None
+            if start_ms is not None and end_ms is not None and end_ms <= start_ms:
+                raise DeskUnreadable("策划台返回的段起止时间不合法", code="invalid_lines")
+            raw_best = line.get("bestMs")
+            best_ms = _validate_nonneg_int(raw_best, field="lines[].bestMs") if raw_best is not None else None
+            line_out: dict[str, Any] = {
                 "lineId": line_id,
                 "contentDigest": digest,
                 "kind": _validate_optional_str(line.get("kind"), field="lines[].kind"),
+                "startMs": start_ms,
+                "endMs": end_ms,
+                "shot": _validate_optional_str(line.get("shot"), field="lines[].shot"),
+                "bestMs": best_ms,
                 "text": _validate_optional_str(line.get("text"), field="lines[].text"),
-            })
+            }
+            if "thumbJpegBase64" in line and line["thumbJpegBase64"] is not None:
+                if not isinstance(line["thumbJpegBase64"], str):
+                    raise DeskUnreadable("策划台返回的小图数据不合法", code="invalid_lines")
+                line_out["thumbJpegBase64"] = line["thumbJpegBase64"]
+            if "thumbDigest" in line and line["thumbDigest"] is not None:
+                line_out["thumbDigest"] = _validate_nonempty_str(
+                    line["thumbDigest"], field="lines[].thumbDigest"
+                ).lower()
+            if "thumbUrl" in line:
+                line_out["thumbUrl"] = _validate_optional_str(line.get("thumbUrl"), field="lines[].thumbUrl")
+            if "hasThumb" in line and line["hasThumb"] is not None:
+                if type(line["hasThumb"]) is not bool:
+                    raise DeskUnreadable("策划台返回的小图标记不合法", code="invalid_lines")
+                line_out["hasThumb"] = line["hasThumb"]
+            lines.append(line_out)
             total_lines += 1
         clips.append({
             "fingerprint": fp,
@@ -384,11 +590,17 @@ def _validate_footage_show(data: dict[str, Any], *, expected_trip_id: str) -> di
             "lines": lines,
         })
 
+    top_digest: str | None = None
+    if "payloadDigest" in data and data["payloadDigest"] is not None:
+        top_digest = _validate_nonempty_str(data["payloadDigest"], field="payloadDigest").lower()
+
     raw_receipt = data.get("receipt")
     if isinstance(raw_receipt, dict):
         receipt = _validate_footage_receipt(raw_receipt, expected_trip_id=expected_trip_id)
         revision = receipt["revision"]
         received_at = receipt["receivedAt"]
+        if top_digest is None and isinstance(receipt.get("payloadDigest"), str):
+            top_digest = receipt["payloadDigest"]
     else:
         rev_val = data.get("revision", 1)
         revision = _validate_nonneg_int(rev_val, field="revision")
@@ -406,7 +618,9 @@ def _validate_footage_show(data: dict[str, Any], *, expected_trip_id: str) -> di
             "arrivedRetired": 0,
             "receivedAt": received_at,
         }
-    return {
+        if top_digest is not None:
+            receipt["payloadDigest"] = top_digest
+    out_show: dict[str, Any] = {
         "tripId": trip_id,
         "title": title,
         "clips": clips,
@@ -414,11 +628,32 @@ def _validate_footage_show(data: dict[str, Any], *, expected_trip_id: str) -> di
         "receivedAt": received_at,
         "receipt": receipt,
     }
+    if top_digest is not None:
+        out_show["payloadDigest"] = top_digest
+    return out_show
+
+
+def _line_thumb_sha256(b64: Any) -> str | None:
+    if not isinstance(b64, str) or not b64:
+        return None
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except ValueError:
+        return None
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _footage_matches_payload(shown: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
     if shown.get("tripId") != payload.get("tripId"):
         return False
+    shown_digest = shown.get("payloadDigest")
+    if not isinstance(shown_digest, str) or not shown_digest:
+        receipt = shown.get("receipt")
+        if isinstance(receipt, Mapping) and isinstance(receipt.get("payloadDigest"), str):
+            shown_digest = receipt["payloadDigest"]
+    if isinstance(shown_digest, str) and shown_digest:
+        return shown_digest.lower() == footage_payload_digest(payload)
+
     if shown.get("title") != payload.get("title"):
         return False
     shown_clips = shown.get("clips")
@@ -428,21 +663,57 @@ def _footage_matches_payload(shown: Mapping[str, Any], payload: Mapping[str, Any
     if len(shown_clips) != len(sent_clips):
         return False
 
-    def _norm(clips: Sequence[Mapping[str, Any]]) -> list[tuple[Any, ...]]:
+    payload_has_thumbs = any(
+        isinstance(line.get("thumbJpegBase64"), str) and bool(line["thumbJpegBase64"])
+        for c in sent_clips
+        if isinstance(c, Mapping)
+        for line in (c.get("lines") or [])
+        if isinstance(line, Mapping)
+    )
+    shown_has_b64 = any(
+        "thumbJpegBase64" in line
+        for c in shown_clips
+        if isinstance(c, Mapping)
+        for line in (c.get("lines") or [])
+        if isinstance(line, Mapping)
+    )
+    shown_has_thumb_digest = any(
+        "thumbDigest" in line
+        for c in shown_clips
+        if isinstance(c, Mapping)
+        for line in (c.get("lines") or [])
+        if isinstance(line, Mapping)
+    )
+    if payload_has_thumbs and not shown_has_b64 and not shown_has_thumb_digest:
+        return False
+
+    def _norm(clips: Sequence[Mapping[str, Any]], *, is_shown: bool) -> list[tuple[Any, ...]]:
         out: list[tuple[Any, ...]] = []
         for c in clips:
             people = c.get("people") or None
-            lines = tuple(
-                sorted(
-                    (str(line.get("lineId") or ""), str(line.get("contentDigest") or ""))
-                    for line in (c.get("lines") or [])
+            line_items: list[tuple[Any, ...]] = []
+            for line in (c.get("lines") or []):
+                base_pair: tuple[Any, ...] = (
+                    str(line.get("lineId") or ""),
+                    str(line.get("contentDigest") or ""),
                 )
-            )
-            out.append((str(c.get("fingerprint") or "").lower(), str(c.get("displayName") or ""), people, lines))
+                if payload_has_thumbs or shown_has_b64 or shown_has_thumb_digest:
+                    if shown_has_b64:
+                        thumb_token: Any = line.get("thumbJpegBase64") or None
+                    else:
+                        thumb_token = (
+                            (line.get("thumbDigest") or None)
+                            if is_shown
+                            else _line_thumb_sha256(line.get("thumbJpegBase64"))
+                        )
+                    base_pair = (*base_pair, thumb_token)
+                line_items.append(base_pair)
+            line_items.sort()
+            out.append((str(c.get("fingerprint") or "").lower(), str(c.get("displayName") or ""), people, tuple(line_items)))
         out.sort()
         return out
 
-    return _norm(shown_clips) == _norm(sent_clips)
+    return _norm(shown_clips, is_shown=True) == _norm(sent_clips, is_shown=False)
 
 
 def _default_command() -> list[str]:
@@ -1029,12 +1300,21 @@ class DeskPort:
         retry_val = raw_err.get("retry")
         retry = str(retry_val) if isinstance(retry_val, str) and retry_val else None
         raw_data = envelope.get("data")
-        data = raw_data if isinstance(raw_data, dict) else None
+        data = dict(raw_data) if isinstance(raw_data, dict) else None
+        for rkey in _RETRY_AFTER_KEYS:
+            if rkey in raw_err and (data is None or rkey not in data):
+                if data is None:
+                    data = {}
+                data[rkey] = raw_err[rkey]
 
+        if code in FOOTAGE_UNCERTAIN_CODES:
+            raise DeskUnreadable(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
         if code in FOOTAGE_UNSUPPORTED_CODES:
             raise DeskUnsupported(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
-        if returncode == 3 or code in FOOTAGE_UNLINKED_CODES or retry == "login":
+        if returncode == 3 or code in FOOTAGE_UNLINKED_CODES or code in FOOTAGE_AUTH_DENIED_CODES or retry == "login":
             raise DeskDenied(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
+        if returncode == 4 or code in FOOTAGE_PROCESSING_CODES:
+            raise DeskAway(say, code=code, retry=retry or "later", exit_code=returncode, data=data, next_steps=next_steps)
         if code in FOOTAGE_NOT_FOUND_CODES:
             raise DeskNotFound(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
         if code in FOOTAGE_REFUSED_CODES:
@@ -1529,7 +1809,7 @@ class DeskPort:
         timeout: float | None = None,
         cache_unreadable: bool = True,
         timeout_message: str = "检查策划台版本超时",
-    ) -> tuple[str, frozenset[str] | None]:
+    ) -> tuple[str, frozenset[str] | None, str | None]:
         with _footage_cache_lock:
             cached = _capability_cache.get(sig)
         if cached is not None:
@@ -1554,7 +1834,7 @@ class DeskPort:
                 start_new_session=(os.name == "posix"),
             )
         except OSError:
-            result: tuple[str, frozenset[str] | None] = ("unreadable", None)
+            result: tuple[str, frozenset[str] | None, str | None] = ("unreadable", None, None)
             if cache_unreadable:
                 with _footage_cache_lock:
                     _capability_cache[sig] = result
@@ -1571,7 +1851,7 @@ class DeskPort:
             raise DeskAway(timeout_message, code="timeout", retry="later") from exc
 
         returncode = proc.returncode if proc.returncode is not None else -1
-        result = ("unreadable", None)
+        result = ("unreadable", None, None)
         if returncode == 0 and stdout.strip() and not _missing_module_error(returncode, stdout, stderr):
             try:
                 parsed = _parse_json_strict(stdout)
@@ -1579,22 +1859,88 @@ class DeskPort:
                 parsed = None
             if isinstance(parsed, dict):
                 caps = parsed.get("capabilities")
+                service_origin = _extract_service_origin(parsed)
                 if isinstance(caps, list) and all(isinstance(c, str) for c in caps):
-                    result = ("ok", frozenset(caps))
+                    result = ("ok", frozenset(caps), service_origin)
+                else:
+                    result = ("unreadable", None, service_origin)
         if result[0] == "ok" or cache_unreadable:
             with _footage_cache_lock:
                 _capability_cache[sig] = result
         return result
 
     def _probe_footage_capability(self, sig: tuple[Any, ...], *, timeout: float | None = None) -> bool:
-        status, caps = self._probe_cli_capabilities(sig, timeout=timeout, cache_unreadable=True)
-        return status == "ok" and caps is not None and FOOTAGE_CAPABILITY in caps
+        _, caps, _ = self._probe_cli_capabilities(sig, timeout=timeout)
+        return caps is not None and FOOTAGE_CAPABILITY in caps
+
+    def _probe_footage_defaults_capability(self, sig: tuple[Any, ...], *, timeout: float | None = None) -> bool:
+        _, caps, _ = self._probe_cli_capabilities(sig, timeout=timeout)
+        return caps is not None and FOOTAGE_DEFAULTS_CAPABILITY in caps
 
     def _ensure_footage_supported(self, *, timeout: float | None = None) -> tuple[Any, ...]:
         sig = _command_signature(self.command)
         if not self._probe_footage_capability(sig, timeout=timeout):
             raise DeskUnsupported("策划台还收不了文字，请先升级策划台。", code="desk_unsupported")
         return sig
+
+    def _ensure_footage_defaults_supported(self, *, timeout: float | None = None) -> tuple[Any, ...]:
+        sig = _command_signature(self.command)
+        if not self._probe_footage_defaults_capability(sig, timeout=timeout):
+            raise DeskUnsupported("策划台命令行版本太旧，还读不到默认设置，请先升级。", code="desk_unsupported")
+        return sig
+
+    def _handle_waiting_exit(self, envelope: dict[str, Any], returncode: int) -> None:
+        if returncode != 4:
+            return
+        if envelope.get("ok") is False:
+            raw_next = envelope.get("next")
+            parsed_next = [x for x in raw_next if isinstance(x, dict)] if isinstance(raw_next, list) else []
+            self._raise_footage_error(envelope, returncode, parsed_next)
+        waiting = envelope.get("waiting")
+        say = "策划台还在处理，请稍后再试"
+        if isinstance(waiting, dict) and isinstance(waiting.get("say"), str) and waiting["say"].strip():
+            say = waiting["say"].strip()
+        raise DeskAway(say, code="in_progress", retry="later", exit_code=returncode)
+
+    def whoami(self, *, timeout: float | None = None) -> dict[str, str | None]:
+        """Query the currently signed-in account identity via the CLI without reading credentials."""
+        eff_timeout = self._footage_timeout(DESK_WHOAMI_TIMEOUT_SECONDS, timeout)
+        envelope, returncode = self._run(
+            [*_CMDS["whoami"], "--json"],
+            timeout=eff_timeout,
+            footage=True,
+            allow_waiting_exit=True,
+        )
+        self._handle_waiting_exit(envelope, returncode)
+        data = self._require_data(envelope, returncode)
+        identity = _validate_whoami(data)
+        if identity["service"] is None:
+            sig = _command_signature(self.command)
+            with _footage_cache_lock:
+                cached = _capability_cache.get(sig)
+            if cached is not None and cached[2] is not None:
+                identity["service"] = cached[2]
+        return identity
+
+    def footage_defaults(self, *, timeout: float | None = None) -> dict[str, Any]:
+        """Read admin-configured footage defaults via `footage defaults --json`."""
+        total_budget = self._footage_timeout(FOOTAGE_DEFAULTS_TIMEOUT_SECONDS, timeout)
+        deadline = time.monotonic() + total_budget
+        sig = self._ensure_footage_defaults_supported(timeout=total_budget)
+        remaining = max(0.1, deadline - time.monotonic())
+        try:
+            envelope, returncode = self._run(
+                [*_CMDS["footage_defaults"], "--json"],
+                timeout=remaining,
+                footage=True,
+                allow_waiting_exit=True,
+            )
+        except DeskDenied:
+            self._invalidate_link_cache(sig)
+            raise
+        self._handle_waiting_exit(envelope, returncode)
+        data = self._require_data(envelope, returncode)
+        return validate_footage_defaults(data)
 
     def _invalidate_link_cache(self, sig: tuple[Any, ...]) -> None:
         with _footage_cache_lock:
@@ -1659,11 +2005,7 @@ class DeskPort:
             )
         except DeskNotFound:
             return None
-        raw_data = envelope.get("data")
-        if raw_data is None:
-            return None
-        if not isinstance(raw_data, dict):
-            raise DeskUnreadable("策划台返回的 data 不是对象", code="invalid_data", exit_code=returncode)
+        raw_data = self._require_data(envelope, returncode)
         if raw_data.get("state") == "withdrawn" or raw_data.get("withdrawn") is True:
             return None
         return _validate_footage_show(raw_data, expected_trip_id=str(trip_id))

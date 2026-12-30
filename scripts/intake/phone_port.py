@@ -999,7 +999,7 @@ class PhonePort(DeskPort):
     def ensure_photos_supported(self, *, timeout: float | None = None) -> None:
         """Probe ``--version --json`` via the shared DeskPort cache and verify ``desk_photos_v1``."""
         sig = _command_signature(self.command)
-        status, caps = self._probe_cli_capabilities(
+        status, caps, _ = self._probe_cli_capabilities(
             sig,
             timeout=self._photo_timeout(PHOTO_VERSION_TIMEOUT_SECONDS, timeout),
             cache_unreadable=False,

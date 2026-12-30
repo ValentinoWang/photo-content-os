@@ -11,7 +11,7 @@ import unicodedata
 from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from scripts.atomic_write import write_json_atomic
 from scripts.constants import ALLOWED_SHOTS
@@ -24,6 +24,7 @@ _log = logging.getLogger("intake.trip_text")
 _trip_id_re = re.compile(r"^[0-9a-f]{16}$")
 _row_id_re = re.compile(r"^[0-9a-f]{32}$")
 _digest_re = re.compile(r"^[0-9a-f]{32}$")
+_sha64_re = re.compile(r"^[0-9a-f]{64}$")
 _date_re = re.compile(r"(20\d{2})[-年/.]?(\d{2})[-月/.]?(\d{2})")
 _date_token_re = re.compile(r"20\d{2}[-年/.]?\d{1,2}[-月/.]?\d{1,2}日?|20\d{6}")
 _camera_span_re = re.compile(
@@ -35,6 +36,10 @@ _video_suffix_re = re.compile(r"\.(?:mp4|mov|m4v|mkv|avi|webm|lrf|lrv)$", re.IGN
 _place_split_re = re.compile(r"[\s,，、/]+")
 _named_place_re = re.compile(r"[\u4e00-\u9fff]{2,}(?:大学|中学|小学|小区|大厦|公寓)")
 _flag_order = ("child", "looks", "place")
+_selection_modes = ("auto", "manual")
+_delivery_origins = ("auto", "backfill", "retry", "manual")
+_identity_keys = frozenset({"service", "tenantId", "userId"})
+_TERMS_PATH = Path(__file__).with_name("trip_text_terms.json")
 _terms_cache: dict[str, Any] = {"sig": None, "terms": None}
 
 
@@ -103,7 +108,36 @@ def _empty_trip_state() -> dict[str, Any]:
     return {"version": 1, "name": "", "picks": {}, "clips": {}, "edits": {}, "sent": None, "sending": None}
 
 
-def _validate_sending_record(raw: Any) -> dict[str, str] | None:
+def _validate_optional_sha64(raw: Any, *, allow_none: bool = True) -> str | None:
+    if raw is None:
+        if allow_none:
+            return None
+        raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+    if not isinstance(raw, str):
+        raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+    clean = raw.strip().lower()
+    if not _sha64_re.fullmatch(clean):
+        raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+    return clean
+
+
+def _validate_optional_identity(raw: Any, *, allow_none: bool = True) -> dict[str, str] | None:
+    if raw is None:
+        if allow_none:
+            return None
+        raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+    if not isinstance(raw, dict) or set(raw.keys()) != _identity_keys:
+        raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+    out: dict[str, str] = {}
+    for key in ("service", "tenantId", "userId"):
+        val = raw[key]
+        if type(val) is not str or not val.strip():
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out[key] = val.strip()
+    return out
+
+
+def _validate_sending_record(raw: Any) -> dict[str, Any] | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -112,7 +146,46 @@ def _validate_sending_record(raw: Any) -> dict[str, str] | None:
     at = raw.get("at")
     if op not in ("send", "withdraw") or not isinstance(at, str) or not at.strip():
         raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
-    return {"op": op, "at": at}
+    out: dict[str, Any] = {"op": op, "at": at}
+    if "origin" in raw and raw["origin"] is not None:
+        if raw["origin"] not in _delivery_origins:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["origin"] = raw["origin"]
+    if "pendingDigest" in raw and raw["pendingDigest"] is not None:
+        out["pendingDigest"] = _validate_optional_sha64(raw["pendingDigest"], allow_none=False)
+    if "textDigest" in raw and raw["textDigest"] is not None:
+        out["textDigest"] = _validate_optional_sha64(raw["textDigest"], allow_none=False)
+    if "token" in raw and raw["token"] is not None:
+        if not isinstance(raw["token"], str) or not raw["token"].strip():
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["token"] = raw["token"]
+    if "hasThumbs" in raw and raw["hasThumbs"] is not None:
+        if type(raw["hasThumbs"]) is not bool:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["hasThumbs"] = raw["hasThumbs"]
+    if "withThumb" in raw and raw["withThumb"] is not None:
+        if type(raw["withThumb"]) is not bool:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["withThumb"] = raw["withThumb"]
+    if "thumbCount" in raw and raw["thumbCount"] is not None:
+        if type(raw["thumbCount"]) is not int or raw["thumbCount"] < 0:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["thumbCount"] = raw["thumbCount"]
+    if "failedThumbCount" in raw and raw["failedThumbCount"] is not None:
+        if type(raw["failedThumbCount"]) is not int or raw["failedThumbCount"] < 0:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["failedThumbCount"] = raw["failedThumbCount"]
+    if "omittedThumbCount" in raw and raw["omittedThumbCount"] is not None:
+        if type(raw["omittedThumbCount"]) is not int or raw["omittedThumbCount"] < 0:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["omittedThumbCount"] = raw["omittedThumbCount"]
+    if "indexRevision" in raw and raw["indexRevision"] is not None:
+        if type(raw["indexRevision"]) is not int or raw["indexRevision"] < 0:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["indexRevision"] = raw["indexRevision"]
+    if "identity" in raw and raw["identity"] is not None:
+        out["identity"] = _validate_optional_identity(raw["identity"], allow_none=False)
+    return out
 
 
 def _validate_sent_record(raw: Any) -> dict[str, Any] | None:
@@ -171,13 +244,40 @@ def _validate_sent_record(raw: Any) -> dict[str, Any] | None:
         ):
             raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
         rows_out[rid] = dig
-    return {
+    out: dict[str, Any] = {
         "at": at,
         "receipt": deepcopy(receipt),
         "name": name,
         "clips": clips_out,
         "rows": rows_out,
     }
+    if "payloadDigest" in raw and raw["payloadDigest"] is not None:
+        out["payloadDigest"] = _validate_optional_sha64(raw["payloadDigest"], allow_none=False)
+    if "textDigest" in raw and raw["textDigest"] is not None:
+        out["textDigest"] = _validate_optional_sha64(raw["textDigest"], allow_none=False)
+    if "withThumb" in raw and raw["withThumb"] is not None:
+        if type(raw["withThumb"]) is not bool:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["withThumb"] = raw["withThumb"]
+    if "origin" in raw and raw["origin"] is not None:
+        if raw["origin"] not in _delivery_origins:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["origin"] = raw["origin"]
+    if "thumbCount" in raw and raw["thumbCount"] is not None:
+        if type(raw["thumbCount"]) is not int or raw["thumbCount"] < 0:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["thumbCount"] = raw["thumbCount"]
+    if "failedThumbCount" in raw and raw["failedThumbCount"] is not None:
+        if type(raw["failedThumbCount"]) is not int or raw["failedThumbCount"] < 0:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["failedThumbCount"] = raw["failedThumbCount"]
+    if "omittedThumbCount" in raw and raw["omittedThumbCount"] is not None:
+        if type(raw["omittedThumbCount"]) is not int or raw["omittedThumbCount"] < 0:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["omittedThumbCount"] = raw["omittedThumbCount"]
+    if "identity" in raw and raw["identity"] is not None:
+        out["identity"] = _validate_optional_identity(raw["identity"], allow_none=False)
+    return out
 
 
 def _validate_trip_state(raw: Any) -> dict[str, Any]:
@@ -231,17 +331,84 @@ def _validate_trip_state(raw: Any) -> dict[str, Any]:
         edits[row_id] = rec
     sent = _validate_sent_record(raw.get("sent"))
     sending = _validate_sending_record(raw.get("sending"))
-    return {"version": 1, "name": name, "picks": picks, "clips": clips, "edits": edits, "sent": sent, "sending": sending}
+    out: dict[str, Any] = {
+        "version": 1,
+        "name": name,
+        "picks": picks,
+        "clips": clips,
+        "edits": edits,
+        "sent": sent,
+        "sending": sending,
+    }
+    if "keeps" in raw:
+        keeps_in = raw.get("keeps")
+        if not isinstance(keeps_in, dict):
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        keeps: dict[str, dict[str, Any]] = {}
+        for row_id, item in keeps_in.items():
+            if not isinstance(row_id, str) or not isinstance(item, dict):
+                raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+            dig = item.get("digest")
+            if not isinstance(dig, str) or not _digest_re.fullmatch(dig):
+                raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+            entry = {"digest": dig}
+            if isinstance(item.get("at"), str):
+                entry["at"] = item["at"]
+            keeps[row_id] = entry
+        out["keeps"] = keeps
+    if "selectionMode" in raw:
+        sel_mode = raw.get("selectionMode")
+        if sel_mode not in _selection_modes:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["selectionMode"] = sel_mode
+    if "origin" in raw:
+        origin_val = raw.get("origin")
+        if origin_val is not None and origin_val not in _delivery_origins:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["origin"] = origin_val
+    if "pendingDigest" in raw:
+        out["pendingDigest"] = _validate_optional_sha64(raw.get("pendingDigest"), allow_none=True)
+    if "sentDigest" in raw:
+        out["sentDigest"] = _validate_optional_sha64(raw.get("sentDigest"), allow_none=True)
+    if "nextRetryAt" in raw:
+        next_retry = raw.get("nextRetryAt")
+        if next_retry is not None and (not isinstance(next_retry, str) or not next_retry.strip()):
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["nextRetryAt"] = next_retry
+    if "withdrawnByUser" in raw:
+        withdrawn_flag = raw.get("withdrawnByUser")
+        if type(withdrawn_flag) is not bool:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["withdrawnByUser"] = withdrawn_flag
+    if "withdrawnAt" in raw:
+        withdrawn_at = raw.get("withdrawnAt")
+        if withdrawn_at is not None and (not isinstance(withdrawn_at, str) or not withdrawn_at.strip()):
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["withdrawnAt"] = withdrawn_at
+    if "retryCount" in raw:
+        retry_count = raw.get("retryCount")
+        if type(retry_count) is not int or retry_count < 0:
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["retryCount"] = retry_count
+    if "lastError" in raw:
+        last_error = raw.get("lastError")
+        if last_error is not None and (not isinstance(last_error, str) or not last_error.strip()):
+            raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
+        out["lastError"] = last_error
+    if "deliveryIdentity" in raw:
+        out["deliveryIdentity"] = _validate_optional_identity(raw.get("deliveryIdentity"), allow_none=True)
+    return out
 
 
-def _read_trip_state(app: Any, trip_id: str) -> dict[str, Any]:
+def _read_trip_state_with_meta(app: Any, trip_id: str) -> tuple[dict[str, Any], bool]:
+    """Read trip state and preserve whether the state file existed on disk."""
     path = _trip_state_path(app, trip_id)
     try:
         if path.is_symlink():
             raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
         raw_text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return _empty_trip_state()
+        return _empty_trip_state(), False
     except PermissionError as exc:
         raise TripTextError(403, "folder_denied", "状态目录没有读取权限。") from exc
     except (OSError, UnicodeDecodeError) as exc:
@@ -250,7 +417,12 @@ def _read_trip_state(app: Any, trip_id: str) -> dict[str, Any]:
         parsed = json.loads(raw_text)
     except json.JSONDecodeError as exc:
         raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。") from exc
-    return _validate_trip_state(parsed)
+    return _validate_trip_state(parsed), True
+
+
+def _read_trip_state(app: Any, trip_id: str) -> dict[str, Any]:
+    state, _ = _read_trip_state_with_meta(app, trip_id)
+    return state
 
 
 def _write_trip_state(app: Any, trip_id: str, state: dict[str, Any]) -> None:
@@ -288,10 +460,10 @@ def _load_index(app: Any) -> dict[str, Any]:
 
 
 def _load_terms() -> dict[str, tuple[str, ...]]:
-    path = Path(__file__).with_name("trip_text_terms.json")
+    path = Path(_TERMS_PATH)
     try:
         st = path.stat()
-        sig = (st.st_mtime_ns, st.st_size)
+        sig = (str(path), st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
         if _terms_cache["sig"] == sig and _terms_cache["terms"] is not None:
             return _terms_cache["terms"]
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -304,10 +476,64 @@ def _load_terms() -> dict[str, tuple[str, ...]]:
         words = data.get(cat)
         if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
             raise TripTextError(503, "trip_text_unreadable", "提醒词表格式有误，请检查后再试。")
-        result[cat] = tuple(unicodedata.normalize("NFKC", w.strip()).casefold() for w in words)
+        result[cat] = tuple(unicodedata.normalize("NFKC", w).strip().casefold() for w in words)
     _terms_cache["sig"] = sig
     _terms_cache["terms"] = result
     return result
+
+
+def _normalize_skip_words(extra_skip_words: Sequence[str] | None) -> tuple[str, ...]:
+    if extra_skip_words is None:
+        return ()
+    if isinstance(extra_skip_words, (str, bytes)) or not isinstance(extra_skip_words, (list, tuple, set, frozenset)):
+        raise TripTextError(422, "invalid_parameters", "跳过词列表格式有误。")
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for item in extra_skip_words:
+        if not isinstance(item, str):
+            raise TripTextError(422, "invalid_parameters", "跳过词列表格式有误。")
+        token = unicodedata.normalize("NFKC", item).strip().casefold()
+        if token and token not in seen:
+            seen.add(token)
+            normalized.append(token)
+    return tuple(normalized)
+
+
+def _match_extra_words(text: str, extra_words: tuple[str, ...]) -> list[str]:
+    if not text or not extra_words:
+        return []
+    norm = unicodedata.normalize("NFKC", text).casefold()
+    return [word for word in extra_words if word in norm]
+
+
+def _has_sensitive_match(
+    text: str,
+    terms: dict[str, tuple[str, ...]],
+    extra_words: tuple[str, ...],
+    *,
+    place_tokens: tuple[str, ...] = (),
+) -> bool:
+    if not text:
+        return False
+    if _compute_flags(text, terms, place_tokens=place_tokens):
+        return True
+    return bool(_match_extra_words(text, extra_words))
+
+
+def _sanitize_title(
+    candidate: str,
+    fallbacks: Sequence[str],
+    terms: dict[str, tuple[str, ...]],
+    extra_words: tuple[str, ...],
+    *,
+    place_tokens: tuple[str, ...] = (),
+) -> str:
+    if candidate and not _has_sensitive_match(candidate, terms, extra_words, place_tokens=place_tokens):
+        return candidate
+    for fb in fallbacks:
+        if fb and not _has_sensitive_match(fb, terms, extra_words, place_tokens=place_tokens):
+            return fb
+    return ""
 
 
 def _place_candidates(place: str) -> tuple[str, ...]:
@@ -828,21 +1054,211 @@ def _assemble_trip(
     return payload, row_index, clip_index
 
 
-def list_trips(app: Any) -> dict[str, Any]:
+def _select_from_view(
+    view: dict[str, Any],
+    group: dict[str, Any],
+    state: dict[str, Any],
+    terms: dict[str, tuple[str, ...]],
+    *,
+    state_existed: bool,
+    extra_skip_words: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Compute rows to send and skipped rows with reasons from an assembled trip view (read-only)."""
+    extra_words = _normalize_skip_words(extra_skip_words)
+    picks = state.get("picks") or {}
+    keeps = state.get("keeps") or {}
+    declared_mode = state.get("selectionMode")
+    if declared_mode in _selection_modes:
+        mode = declared_mode
+    else:
+        mode = "manual" if state_existed else "auto"
+
+    place_tokens_by_clip: dict[tuple[str, int], tuple[str, ...]] = {}
+    trip_place_list: list[str] = []
+    trip_place_seen: set[str] = set()
+    for card, row in group.get("entries") or []:
+        ver = row.get("version")
+        if type(ver) is not int:
+            continue
+        ptoks = _place_candidates(card.get("place") or "")
+        place_tokens_by_clip[(card["assetId"], ver)] = ptoks
+        for tok in ptoks:
+            if tok not in trip_place_seen:
+                trip_place_seen.add(tok)
+                trip_place_list.append(tok)
+    trip_place_tokens = tuple(trip_place_list)
+
+    date_str = str((view.get("trip") or {}).get("date") or "")
+    neutral_trip_title = _default_trip_title(date_str)
+    raw_trip_title = (view.get("name") or "").strip() or neutral_trip_title
+    effective_trip_title = _sanitize_title(
+        raw_trip_title,
+        (neutral_trip_title, "一次拍摄", "素材"),
+        terms,
+        extra_words,
+        place_tokens=trip_place_tokens,
+    )
+
+    selected_clips: list[dict[str, Any]] = []
+    selected_rows_flat: list[dict[str, Any]] = []
+    skipped_rows: list[dict[str, Any]] = []
+
+    for clip_idx, clip in enumerate(view.get("clips") or [], start=1):
+        asset_id = clip["assetId"]
+        version = clip["version"]
+        clip_place_tokens = place_tokens_by_clip.get((asset_id, version), ())
+        clip_selected: list[dict[str, Any]] = []
+
+        for row in clip.get("rows") or []:
+            row_id = row["rowId"]
+            digest = row["digest"]
+
+            if mode == "manual":
+                pick_rec = picks.get(row_id)
+                if pick_rec is None:
+                    skipped_rows.append({
+                        "rowId": row_id,
+                        "digest": digest,
+                        "assetId": asset_id,
+                        "version": version,
+                        "kind": row["kind"],
+                        "startMs": row["startMs"],
+                        "endMs": row["endMs"],
+                        "reasons": ["unpicked"],
+                        "flags": [],
+                        "matchedWords": [],
+                    })
+                    continue
+                if pick_rec.get("digest") != digest:
+                    skipped_rows.append({
+                        "rowId": row_id,
+                        "digest": digest,
+                        "assetId": asset_id,
+                        "version": version,
+                        "kind": row["kind"],
+                        "startMs": row["startMs"],
+                        "endMs": row["endMs"],
+                        "reasons": ["stale_pick"],
+                        "flags": [],
+                        "matchedWords": [],
+                    })
+                    continue
+
+            flags = list(row.get("flags") or [])
+            matched_extra = _match_extra_words(row["text"], extra_words)
+            is_kept = row_id in keeps and keeps[row_id].get("digest") == digest
+
+            if (flags or matched_extra) and not is_kept:
+                reasons = list(flags)
+                if matched_extra:
+                    reasons.append("skip_word")
+                skipped_rows.append({
+                    "rowId": row_id,
+                    "digest": digest,
+                    "assetId": asset_id,
+                    "version": version,
+                    "kind": row["kind"],
+                    "startMs": row["startMs"],
+                    "endMs": row["endMs"],
+                    "reasons": reasons,
+                    "flags": flags,
+                    "matchedWords": matched_extra,
+                })
+                continue
+
+            authored_by = "human" if row.get("edited") else "ai"
+            selected_row = {
+                "rowId": row_id,
+                "digest": digest,
+                "kind": row["kind"],
+                "startMs": row["startMs"],
+                "endMs": row["endMs"],
+                "text": row["text"],
+                "shot": row["shot"],
+                "bestMs": row["bestMs"],
+                "authoredBy": authored_by,
+                "edited": bool(row.get("edited")),
+                "kept": bool(is_kept and (flags or matched_extra)),
+            }
+            clip_selected.append(selected_row)
+            selected_rows_flat.append({
+                "assetId": asset_id,
+                "version": version,
+                **selected_row,
+            })
+
+        if not clip_selected:
+            continue
+
+        effective_send_title = _sanitize_title(
+            clip["sendTitle"],
+            (f"第 {clip_idx} 条", f"片段 {clip_idx}", f"#{clip_idx}"),
+            terms,
+            extra_words,
+            place_tokens=clip_place_tokens,
+        )
+        raw_who = clip.get("who") or ""
+        effective_who = (
+            ""
+            if raw_who and _has_sensitive_match(raw_who, terms, extra_words, place_tokens=clip_place_tokens)
+            else raw_who
+        )
+        selected_clips.append({
+            "assetId": asset_id,
+            "version": version,
+            "sha256": clip["sha256"],
+            "sendTitle": effective_send_title,
+            "durationMs": clip["durationMs"],
+            "orientation": clip["orientation"],
+            "who": effective_who,
+            "rows": clip_selected,
+        })
+
+    hidden = dict(view.get("hidden") or {"private": 0, "photos": 0})
+    return {
+        "tripId": group["tripId"],
+        "title": effective_trip_title,
+        "mode": mode,
+        "revision": view["revision"],
+        "clips": selected_clips,
+        "selected": selected_rows_flat,
+        "skipped": skipped_rows,
+        "hidden": hidden,
+        "counts": {
+            "selectedRows": len(selected_rows_flat),
+            "selectedClips": len(selected_clips),
+            "skippedRows": len(skipped_rows),
+            "privateClips": int(hidden.get("private") or 0),
+            "unreadable": int((view.get("counts") or {}).get("unreadable") or 0),
+        },
+    }
+
+
+def select_trip_rows(
+    app: Any,
+    trip_id: str,
+    *,
+    extra_skip_words: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Read-only selection of rows to send and skipped rows with reasons for a trip."""
+    _trip_state_path(app, trip_id)
+    extra_words = _normalize_skip_words(extra_skip_words)
     index = _load_index(app)
     groups = _group_trips(index)
+    group = groups.get(trip_id)
+    if group is None:
+        raise TripTextError(404, "trip_missing", "没找到这一趟拍摄，请刷新后再试。")
+    state, state_existed = _read_trip_state_with_meta(app, trip_id)
     terms = _load_terms()
-    summaries: list[dict[str, Any]] = []
-    for trip_id, group in groups.items():
-        state = _read_trip_state(app, trip_id)
-        view, _, _ = _assemble_trip(group, state, terms, int(index.get("revision") or 0))
-        if view["counts"]["clips"] > 0:
-            summaries.append(view["trip"])
-    summaries.sort(key=lambda t: (t["date"], t["tripId"]), reverse=True)
-    return {
-        "trips": summaries,
-        "latest": summaries[0]["tripId"] if summaries else None,
-    }
+    view, _, _ = _assemble_trip(group, state, terms, int(index.get("revision") or 0))
+    return _select_from_view(
+        view,
+        group,
+        state,
+        terms,
+        state_existed=state_existed,
+        extra_skip_words=extra_words,
+    )
 
 
 def show_trip(app: Any, trip_id: str) -> dict[str, Any]:
@@ -1289,8 +1705,6 @@ def unfix_row(app: Any, trip_id: str, row_id: str) -> dict[str, Any]:
 
 def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     try:
-        if op == "trip_text.list":
-            return 200, {"ok": True, "data": list_trips(ctx.app)}
         if op == "trip_text.mark":
             return 200, {"ok": True, "data": mark_rows(ctx.app, value["tripId"], value["rows"], value["on"])}
         if op == "trip_text.label":
@@ -1329,7 +1743,7 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, An
 
 
 def footage_bindings():
-    """Yield (spec, handler) pairs for trip_text.{list,mark,label,fix,unfix}."""
+    """Yield (spec, handler) pairs for trip_text.{mark,label,fix,unfix}."""
     text = {"type": "string"}
     nonempty = {"type": "string", "minLength": 1}
     version_num = {"type": "integer", "minimum": 1}
@@ -1347,21 +1761,6 @@ def footage_bindings():
         }
 
     err_responses = {code: failure for code in ("400", "403", "404", "409", "422", "503")}
-
-    yield {
-        "op": "trip_text.list",
-        "authorization": "agent",
-        "readOnly": True,
-        "cost": False,
-        "stoppable": False,
-        "resumable": False,
-        "parameters": {
-            "type": "object",
-            "additionalProperties": False,
-            "properties": dict(common),
-        },
-        "responses": {"200": ok("trips", "latest"), **err_responses},
-    }, _handle
 
     yield {
         "op": "trip_text.mark",
@@ -1461,8 +1860,8 @@ __all__ = [
     "fix_row",
     "footage_bindings",
     "label_trip",
-    "list_trips",
     "mark_rows",
+    "select_trip_rows",
     "show_trip",
     "unfix_row",
 ]
