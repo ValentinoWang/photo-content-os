@@ -8,10 +8,16 @@ import re
 from typing import Any, Mapping
 
 from scripts.constants import TRIP_TEXT_OPEN_FINGERPRINT_PATTERN
-from scripts.intake import asset_library_index, inbox_frame
-from scripts.intake.trip_text_open import _duration_ms_of, _match_version_by_fingerprint
+from scripts.intake import asset_library_index
+from scripts.intake.trip_text_open import (
+    _duration_ms_of,
+    _match_version_by_fingerprint,
+    _media_lookup_roots,
+    _resolve_version_media,
+)
 from scripts.media import cached_file_sha256
 from scripts.runtime_paths import local_media_root
+from studio._project_paths import ProjectStoreError
 from studio.direct.handoff_contract import has_delivered_record, read_delivered_handoff
 from studio.roughcut.store import RoughcutError, digest
 from studio.script_sheet.service import ScriptSheetError
@@ -22,27 +28,41 @@ EMPTY_BOARD_MESSAGE = "还没有分镜"
 
 _IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff"})
 _SAFE_MEDIA_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
+_G7_REASON_CODES = frozenset({"withdrawn", "superseded", "out_of_range", "offline", "missing", "invalid"})
+_BOARD_SYNC_STATUSES = frozenset({
+    "synced",
+    "stale_handoff",
+    "pending",
+    "conflict",
+    "conflict_pending",
+    "skipped",
+    "error",
+    "needs_confirm",
+    "local_cleared",
+})
+_HANDOFF_READ_ERRORS = (ProjectStoreError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError)
 
-_G7_REASON_MAP: dict[str, tuple[str, str]] = {
-    "withdrawn": ("这段素材已撤回", "换一段"),
-    "superseded": ("这段素材已换新版", "重选新版"),
-    "out_of_range": ("这段超出了片长", "改起止或重选"),
-    "offline": ("素材盘没插上", "接上硬盘再试"),
-    "missing": ("这台电脑上没找到原片", "找回原片或换一段"),
-    "invalid": ("策划台选的那段读不懂", "重新交接"),
-    "conflict": ("网页和电脑都改了这一镜，请先在分镜表里选一个", "去分镜表选一个"),
-    "unselected": ("还没有选素材", "去分镜表选一段"),
+_GAP_ACTIONS: dict[str, str] = {
+    "withdrawn": "换一段",
+    "superseded": "重选新版",
+    "out_of_range": "改起止或重选",
+    "offline": "接上硬盘再试",
+    "missing": "找回原片或换一段",
+    "invalid": "重新交接",
+    "conflict": "去分镜表选一个",
+    "unselected": "去分镜表选一段",
 }
 
-_DESK_FOOTAGE_NOTES = frozenset({
-    storyboard.DESK_OWN_FOOTAGE_MISSING_MESSAGE,
-    storyboard.DESK_OWN_FOOTAGE_INVALID_MESSAGE,
-    "这段素材已撤回",
-    "这段素材已换新版",
-    "这段超出了片长",
-    "素材盘没插上",
-    "这台电脑上没找到原片",
-})
+_FALLBACK_REASONS: dict[str, str] = {
+    "withdrawn": storyboard.DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE,
+    "superseded": storyboard.DESK_OWN_FOOTAGE_SUPERSEDED_MESSAGE,
+    "out_of_range": storyboard.DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE,
+    "offline": storyboard.DESK_OWN_FOOTAGE_OFFLINE_MESSAGE,
+    "missing": storyboard.DESK_OWN_FOOTAGE_MISSING_MESSAGE,
+    "invalid": storyboard.DESK_OWN_FOOTAGE_INVALID_MESSAGE,
+    "conflict": "网页和电脑都改了这一镜，请先在分镜表里选一个",
+    "unselected": "还没有选素材",
+}
 
 
 def _clean_text(value: Any) -> str | None:
@@ -90,9 +110,7 @@ def _shot_no(row: Mapping[str, Any], fallback: int) -> int:
 def _has_unresolved_conflict(row: Mapping[str, Any]) -> bool:
     if row.get("conflict"):
         return True
-    if row.get("hasConflict") is True:
-        return True
-    if row.get("syncStatus") == "conflict":
+    if row.get("syncStatus") in ("conflict", "conflict_pending"):
         return True
     return False
 
@@ -102,15 +120,16 @@ def _shot_has_web_selection_or_invalidation(row: Mapping[str, Any]) -> bool:
         return True
     if _clean_text(row.get("footageInvalidReason")) is not None:
         return True
+    if _clean_text(row.get("footageReason")) is not None:
+        return True
     if row.get("ownFootage") is not None:
         return True
     if _has_unresolved_conflict(row):
         return True
+    if row.get("syncStatus") in _BOARD_SYNC_STATUSES:
+        return True
     asset = row.get("asset")
     if isinstance(asset, Mapping) and asset.get("by") == "desk":
-        return True
-    note = _clean_text(row.get("note"))
-    if note in _DESK_FOOTAGE_NOTES:
         return True
     return False
 
@@ -130,13 +149,13 @@ def detect_board_default(app: Any, project_id: str, *, project: dict[str, Any] |
     if proj is None:
         try:
             proj = app.store.get_project(project_id)
-        except Exception:
-            return False
-    delivered = False
+        except ProjectStoreError as exc:
+            code = "project_not_found" if exc.code == "project_not_found" else "roughcut_state_unreadable"
+            raise RoughcutError(code) from exc
     try:
         delivered = bool(has_delivered_record(app.store, proj["id"], device_id=None))
-    except Exception:
-        delivered = False
+    except _HANDOFF_READ_ERRORS as exc:
+        raise RoughcutError("roughcut_state_unreadable") from exc
     docs = proj.get("documents") if isinstance(proj, Mapping) else None
     if not delivered and (not isinstance(docs, Mapping) or storyboard.BOARD_DOC not in docs):
         return False
@@ -175,74 +194,6 @@ def _find_version_object(
     return actual, asset_entry
 
 
-def _locate_version_media(
-    app: Any,
-    asset: Mapping[str, Any],
-    ver_obj: Mapping[str, Any],
-    *,
-    roots_by_name: dict[str, Path],
-    project_roots: list[Path],
-    fallback_roots: list[Path],
-) -> tuple[str, Path | None]:
-    """Return ('ready', path), ('offline', None), or ('missing', None) for one exact asset version."""
-    sha256 = str(ver_obj.get("sha256") or asset.get("source_sha256") or asset.get("sha256") or "").strip().lower()
-    raw_ver_size = ver_obj.get("size")
-    ver_size = raw_ver_size if _is_int(raw_ver_size) and raw_ver_size >= 0 else None
-    top_matches = (
-        str(asset.get("source_sha256") or "").strip().lower() == sha256
-        or str(asset.get("sha256") or "").strip().lower() == sha256
-    )
-
-    preferred_roots: list[Path] = []
-    for key in (asset.get("source_project"), asset.get("source")):
-        if isinstance(key, str) and key in roots_by_name:
-            preferred_roots.append(roots_by_name[key])
-    local_roots = [*preferred_roots, *project_roots, *fallback_roots]
-
-    orig_candidates: list[tuple[str, str, int | None]] = []
-    locations = ver_obj.get("locations")
-    if isinstance(locations, list):
-        for loc in locations:
-            if not isinstance(loc, Mapping) or not isinstance(loc.get("path"), str):
-                continue
-            loc_id = str(loc.get("locationId") or "local").strip() or "local"
-            if loc_id == "cloud":
-                continue
-            kind = str(loc.get("kind") or "original").strip().lower() or "original"
-            if kind == "original":
-                orig_candidates.append((loc["path"], loc_id, ver_size))
-
-    if top_matches:
-        raw_top_size = asset.get("source_size")
-        top_size = raw_top_size if _is_int(raw_top_size) and raw_top_size >= 0 else ver_size
-        for field in ("source_relative_path", "icloud_copy"):
-            val = asset.get(field)
-            if isinstance(val, str) and val:
-                orig_candidates.append((val, "local", top_size))
-
-    saw_offline = False
-    for rel_raw, loc_id, size_hint in orig_candidates:
-        try:
-            safe_rel = asset_library_index.validate_relative_path(rel_raw, "asset_location")
-        except asset_library_index.AssetIndexError:
-            continue
-        if loc_id != "local":
-            ext_root = inbox_frame._resolve_external_root(app, loc_id)
-            if ext_root is None:
-                saw_offline = True
-                continue
-            found = inbox_frame._safe_regular_file(ext_root / safe_rel, [ext_root], expected_size=size_hint)
-            if found is not None:
-                return "ready", found
-        else:
-            for root in local_roots:
-                found = inbox_frame._safe_regular_file(root / safe_rel, [root], expected_size=size_hint)
-                if found is not None:
-                    return "ready", found
-
-    return ("offline" if saw_offline else "missing"), None
-
-
 def _infer_media_kind(asset_entry: Mapping[str, Any], ver_obj: Mapping[str, Any], path: Path) -> str:
     for obj in (ver_obj, asset_entry):
         mtype = str(obj.get("media_type") or obj.get("mediaType") or obj.get("type") or "").strip().lower()
@@ -256,10 +207,10 @@ def _infer_media_kind(asset_entry: Mapping[str, Any], ver_obj: Mapping[str, Any]
 
 
 def _reason_and_action(code: str, row_note: str | None) -> tuple[str, str]:
-    default_reason, action = _G7_REASON_MAP.get(code, _G7_REASON_MAP["missing"])
+    action = _GAP_ACTIONS.get(code, _GAP_ACTIONS["missing"])
     if row_note and code not in ("unselected",):
         return row_note, action
-    return default_reason, action
+    return _FALLBACK_REASONS.get(code, _FALLBACK_REASONS["missing"]), action
 
 
 def _gap_duration_ms(row: Mapping[str, Any], *, reason_code: str) -> int:
@@ -283,32 +234,26 @@ def _media_key(asset_id: str, version: int) -> str:
     return f"{cleaned}_v{version}"
 
 
-def _prepare_lookup_roots(app: Any, workspace: Path | None) -> tuple[dict[str, Path], list[Path], list[Path]]:
-    roots_by_name, project_roots = inbox_frame._project_workspace_roots(app, asset_id="-")
-    fallback_roots: list[Path] = []
-    if workspace is not None:
-        resolved_ws = Path(workspace).expanduser().resolve()
-        if resolved_ws not in project_roots:
-            project_roots = [resolved_ws, *project_roots]
-    media_root = local_media_root()
-    if isinstance(media_root, Path):
-        fallback_roots.append(media_root)
-    idx_path = storyboard._asset_index_path(app)
-    if idx_path is not None:
-        fallback_roots.append(idx_path.parent)
-    return roots_by_name, project_roots, fallback_roots
-
-
 def _read_handoff_identity(app: Any, project_id: str) -> tuple[str | None, int | None]:
     try:
-        if not has_delivered_record(app.store, project_id, device_id=None):
-            return None, None
+        delivered = bool(has_delivered_record(app.store, project_id, device_id=None))
+    except _HANDOFF_READ_ERRORS as exc:
+        raise RoughcutError("roughcut_state_unreadable") from exc
+    if not delivered:
+        return None, None
+    try:
         context = read_delivered_handoff(app.store, project_id, device_id=None)
-    except Exception:
-        return None, None
+    except _HANDOFF_READ_ERRORS as exc:
+        raise RoughcutError("roughcut_state_unreadable") from exc
     if not isinstance(context, Mapping):
-        return None, None
-    job_id = _clean_text(context.get("job_id")) or _clean_text((context.get("record") or {}).get("job_id"))
+        raise RoughcutError("roughcut_state_unreadable")
+    identity = context.get("identity") if isinstance(context.get("identity"), Mapping) else {}
+    run_record = context.get("run_record") if isinstance(context.get("run_record"), Mapping) else {}
+    job_id = (
+        _clean_text(identity.get("jobId"))
+        or _clean_text(run_record.get("job_id"))
+        or _clean_text(context.get("job_id"))
+    )
     descriptor = context.get("descriptor") if isinstance(context.get("descriptor"), Mapping) else {}
     rev = descriptor.get("storyboardRevision")
     handoff_rev = rev if _is_int(rev) and rev >= 1 else None
@@ -547,7 +492,13 @@ def build_board_context(
         raise RoughcutError("roughcut_state_unreadable") from exc
 
     handoff_job_id, handoff_revision = _read_handoff_identity(app, project_id)
-    roots_by_name, project_roots, fallback_roots = _prepare_lookup_roots(app, workspace)
+    if handoff_job_id is None:
+        handoff_job_id = _clean_text(board.get("handoffJobId"))
+    roots_by_name, project_roots, fallback_roots = _media_lookup_roots(app)
+    if workspace is not None:
+        resolved_ws = Path(workspace).expanduser().resolve()
+        if resolved_ws not in project_roots:
+            project_roots = [resolved_ws, *project_roots]
     media_root = local_media_root()
 
     raw_shots = list(board.get("shots") or [])
@@ -569,7 +520,7 @@ def build_board_context(
         shot_id = str(row.get("id") or f"shot-{no}")
         plan_item_ref = _clean_text(row.get("planItemRef"))
         footage_binding_id = _clean_text(row.get("footageBindingId"))
-        invalid_reason = _clean_text(row.get("footageInvalidReason"))
+        footage_reason = _clean_text(row.get("footageReason")) or _clean_text(row.get("footageInvalidReason"))
         title = str(row.get("title") or row.get("visual") or "")
         own_footage = row.get("ownFootage")
         asset = row.get("asset") if isinstance(row.get("asset"), Mapping) else None
@@ -583,11 +534,11 @@ def build_board_context(
             ))
             continue
 
-        if invalid_reason in ("withdrawn", "superseded", "out_of_range"):
+        if footage_reason in _G7_REASON_CODES:
             items.append(_make_gap_item(
                 no=no, shot_id=shot_id, plan_item_ref=plan_item_ref,
                 footage_binding_id=footage_binding_id, title=title, row=row,
-                reason_code=invalid_reason,
+                reason_code=footage_reason,
             ))
             continue
 
@@ -602,21 +553,7 @@ def build_board_context(
                 continue
 
         if asset_missing or (asset is None and own_footage is None):
-            row_note = _clean_text(row.get("note"))
-            if row_note == storyboard.DESK_OWN_FOOTAGE_INVALID_MESSAGE:
-                code = "invalid"
-            elif row_note == "素材盘没插上":
-                code = "offline"
-            elif row_note == "这段超出了片长":
-                code = "out_of_range"
-            elif row_note == "这段素材已撤回":
-                code = "withdrawn"
-            elif row_note == "这段素材已换新版":
-                code = "superseded"
-            elif asset_missing or row_note in (storyboard.DESK_OWN_FOOTAGE_MISSING_MESSAGE, "这台电脑上没找到原片"):
-                code = "missing"
-            else:
-                code = "unselected"
+            code = "missing" if asset_missing else "unselected"
             items.append(_make_gap_item(
                 no=no, shot_id=shot_id, plan_item_ref=plan_item_ref,
                 footage_binding_id=footage_binding_id, title=title, row=row,
@@ -665,10 +602,10 @@ def build_board_context(
             ))
             continue
 
-        media_status, media_path = _locate_version_media(
+        media_status, media_path = _resolve_version_media(
             app,
-            asset_entry,
-            ver_obj,
+            dict(asset_entry),
+            dict(ver_obj),
             roots_by_name=roots_by_name,
             project_roots=project_roots,
             fallback_roots=fallback_roots,

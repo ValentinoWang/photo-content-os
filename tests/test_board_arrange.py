@@ -851,3 +851,162 @@ def test_unselected_project_defaults_to_music_and_can_switch(tmp_path, monkeypat
             service.media(pid, board_preview_id)
     finally:
         service.close()
+
+
+def test_corrupt_handoff_reports_unreadable_instead_of_music(tmp_path, monkeypatch):
+    """Corrupt handoff/run files fail as unreadable on state() and cut.show; legacy projects without handoff default to music."""
+    from studio.direct.handoff_contract import selection_root
+    from tests.test_storyboard_table import _seed_delivered_handoff
+
+    app, workspace, project, _index_path = _make_app(tmp_path, monkeypatch)
+    media_root = tmp_path / "media"
+
+    # 1. Legacy project with no delivered handoff defaults to music mode cleanly.
+    service = RoughcutService(app, start_jobs=False)
+    app.roughcut = service
+    try:
+        legacy_state = service.state(project["id"])
+        assert legacy_state["mode"] == "music"
+        code, legacy_show = _call_desk(app, "cut.show", {"projectId": project["id"]})
+        assert code == 200 and legacy_show["ok"] is True
+        assert legacy_show["data"]["mode"] == "music"
+
+        # 2. Corrupt video.json descriptor on delivered handoff -> unreadable, NEVER music fallback.
+        corrupt_proj, _ = _seed_delivered_handoff(
+            app.store, media_root, corrupt_descriptor=True, job_id="job-corrupt-desc",
+        )
+        with pytest.raises(RoughcutError, match="roughcut_state_unreadable"):
+            service.state(corrupt_proj["id"])
+        code, bad_show = _call_desk(app, "cut.show", {"projectId": corrupt_proj["id"]})
+        assert code == 503 and bad_show["ok"] is False
+        assert bad_show["error"]["code"] == "cut_unreadable"
+
+        # 3. Corrupt runs/*.json journal file -> unreadable, NEVER music fallback.
+        runs_dir = selection_root(media_root) / "runs"
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        (runs_dir / "broken.json").write_text("{not-json", encoding="utf-8")
+        with pytest.raises(RoughcutError, match="roughcut_state_unreadable"):
+            service.state(project["id"])
+        code, bad_run_show = _call_desk(app, "cut.show", {"projectId": project["id"]})
+        assert code == 503 and bad_run_show["ok"] is False
+        assert bad_run_show["error"]["code"] == "cut_unreadable"
+    finally:
+        service.close()
+
+
+def test_six_g7_reasons_and_conflict_pending_from_real_read_shots(tmp_path, monkeypatch):
+    """All 6 G7 reasons flow through real C2 storyboard.read_shots() without hand-crafted rows, plus conflict_pending."""
+    from scripts.intake import inbox_frame
+    from tests.test_storyboard_table import (
+        _asset_entry_with_versions,
+        _handoff_shot,
+        _seed_delivered_handoff,
+        _version_entry,
+        _write_asset_index,
+        _write_media_clip,
+    )
+
+    app, _workspace, _project, _index_path = _make_app(tmp_path, monkeypatch)
+    media_root = tmp_path / "media"
+
+    fp_ready = hashlib.sha256(b"c3-real-ready").hexdigest()
+    fp_offline = hashlib.sha256(b"c3-real-offline").hexdigest()
+    fp_missing = hashlib.sha256(b"c3-real-missing").hexdigest()
+    fp_short = hashlib.sha256(b"c3-real-short").hexdigest()
+
+    _write_media_clip(media_root, "clips/ready.mp4", size=1024)
+    _write_media_clip(media_root, "clips/short.mp4", size=1024)
+    monkeypatch.setattr(inbox_frame, "_resolve_external_root", lambda _app, _loc_id: None)
+
+    assets = [
+        _asset_entry_with_versions(
+            "clip-ready", "可用素材",
+            [_version_entry(1, fp_ready, duration_ms=10000, size=1024, locations=[
+                {"locationId": "local", "kind": "original", "path": "clips/ready.mp4"},
+            ])],
+        ),
+        _asset_entry_with_versions(
+            "clip-offline", "离线素材",
+            [_version_entry(1, fp_offline, duration_ms=10000, size=1024, locations=[
+                {"locationId": "ext-drive-1", "kind": "original", "path": "ext/offline.mp4"},
+            ])],
+        ),
+        _asset_entry_with_versions(
+            "clip-missing", "丢失素材",
+            [_version_entry(1, fp_missing, duration_ms=10000, size=1024, locations=[
+                {"locationId": "local", "kind": "original", "path": "clips/does-not-exist.mp4"},
+            ])],
+        ),
+        _asset_entry_with_versions(
+            "clip-short", "短片素材",
+            [_version_entry(1, fp_short, duration_ms=3000, size=1024, locations=[
+                {"locationId": "local", "kind": "original", "path": "clips/short.mp4"},
+            ])],
+        ),
+    ]
+    _write_asset_index(app.asset_index_path, assets, revision=2)
+
+    shots = [
+        _handoff_shot(
+            "hs_1", 0.0, 2.0, "一", "已撤回",
+            plan_item_ref="pi_1", footage_binding_id="bind_c3_0000000001",
+            footage_invalid_reason="withdrawn",
+        ),
+        _handoff_shot(
+            "hs_2", 2.0, 4.0, "二", "已换版",
+            plan_item_ref="pi_2", footage_binding_id="bind_c3_0000000002",
+            footage_invalid_reason="superseded",
+        ),
+        _handoff_shot(
+            "hs_3", 4.0, 6.0, "三", "超片长",
+            plan_item_ref="pi_3", footage_binding_id="bind_c3_0000000003",
+            own_footage={"fingerprint": fp_short, "startMs": 1000, "endMs": 5000, "title": "超长片"},
+        ),
+        _handoff_shot(
+            "hs_4", 6.0, 8.0, "四", "盘离线",
+            plan_item_ref="pi_4", footage_binding_id="bind_c3_0000000004",
+            own_footage={"fingerprint": fp_offline, "startMs": 0, "endMs": 2000, "title": "离线片"},
+        ),
+        _handoff_shot(
+            "hs_5", 8.0, 10.0, "五", "原片丢",
+            plan_item_ref="pi_5", footage_binding_id="bind_c3_0000000005",
+            own_footage={"fingerprint": fp_missing, "startMs": 0, "endMs": 2000, "title": "丢文件"},
+        ),
+        _handoff_shot(
+            "hs_6", 10.0, 12.0, "六", "格式坏",
+            plan_item_ref="pi_6", footage_binding_id="bind_c3_0000000006",
+            own_footage={"fingerprint": fp_ready, "startMs": 3000, "endMs": 1000, "title": "起止倒挂"},
+        ),
+        _handoff_shot(
+            "hs_7", 12.0, 15.0, "七", "可用镜",
+            plan_item_ref="pi_7", footage_binding_id="bind_c3_0000000007",
+            own_footage={"fingerprint": fp_ready, "startMs": 1000, "endMs": 2500, "title": "正常可用"},
+        ),
+    ]
+    proj, _ = _seed_delivered_handoff(app.store, media_root, job_id="job-c3-g7-real", shots=shots)
+    proj_ws = app.store.local_workspace_path(proj["id"])
+
+    # Real storyboard.read_shots() end-to-end (no monkeypatch of read_shots!).
+    assert board_arrange.detect_board_default(app, proj["id"], project=proj) is True
+    ctx = board_arrange.build_board_context(app, proj["id"], project=proj, workspace=proj_ws)
+    plan = ctx["plan"]
+    assert plan["handoff_job_id"] == "job-c3-g7-real"
+    assert [(g["shot_no"], g["reason_code"], g["reason"], g["action"]) for g in plan["gaps"]] == [
+        (1, "withdrawn", storyboard.DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE, "换一段"),
+        (2, "superseded", storyboard.DESK_OWN_FOOTAGE_SUPERSEDED_MESSAGE, "重选新版"),
+        (3, "out_of_range", storyboard.DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE, "改起止或重选"),
+        (4, "offline", storyboard.DESK_OWN_FOOTAGE_OFFLINE_MESSAGE, "接上硬盘再试"),
+        (5, "missing", storyboard.DESK_OWN_FOOTAGE_MISSING_MESSAGE, "找回原片或换一段"),
+        (6, "invalid", storyboard.DESK_OWN_FOOTAGE_INVALID_MESSAGE, "重新交接"),
+    ]
+    assert len(plan["clips"]) == 1
+    assert plan["clips"][0]["shot_no"] == 7
+    assert plan["clips"][0]["timeline_start_ms"] == 12000
+    assert plan["clips"][0]["timeline_end_ms"] == 13500
+    assert plan["clips"][0]["source_start_ms"] == 1000
+    assert plan["clips"][0]["source_end_ms"] == 2500
+    assert plan["metrics"]["total_duration_ms"] == 13500
+
+    # Verify conflict_pending syncStatus is also treated as an unresolved conflict gap.
+    assert board_arrange._has_unresolved_conflict({"syncStatus": "conflict_pending", "conflict": None}) is True
+    assert board_arrange._has_unresolved_conflict({"syncStatus": "synced", "conflict": None}) is False
