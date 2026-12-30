@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 
 from scripts.runtime_paths import local_media_root, repository_root
 from scripts.creative.roughcut_planner import plan_roughcut
+from studio.roughcut.board_arrange import BOARD_PLAN_SCHEMA_VERSION, compile_board_plan
 
 # Frozen editing consumers use top-level imports and the project's fixed runtime.
 if __package__:
@@ -48,7 +49,7 @@ from creative.render_preview import build_plan, execute_plan
 from edit_backends.editors.kdenlive_adapter import Backend
 from edit_backends.editors.concat_adapter import Backend as ConcatBackend
 from edit_backends.editors.kdenlive_readback import audio_graph_differences
-from edit_backends.editors.otio_kdenlive import prepare_edl_audio
+from edit_backends.editors.otio_kdenlive import prepare_edl_audio, require_otio, write_kdenlive_project
 from edit_backends import handoff_pack
 
 
@@ -67,6 +68,18 @@ def _digest(value):
 
 def _ms(value):
     return float(Decimal(str(value)).quantize(Decimal('0.001'),rounding=ROUND_HALF_UP))
+
+
+def _ms_str(ms: int) -> str:
+    return f"{ms // 1000}.{ms % 1000:03d}"
+
+
+def _ms_range(start_ms: int, end_ms: int) -> str:
+    return f"{_ms_str(start_ms)}-{_ms_str(end_ms)}"
+
+
+def _is_board_plan(plan) -> bool:
+    return isinstance(plan, dict) and plan.get('schema_version') == BOARD_PLAN_SCHEMA_VERSION
 
 
 def _fade(duration, cap=0.03):
@@ -188,8 +201,77 @@ def compile_roughcut_edl(*, plan, planner_inputs, sources_by_media, music_source
         provenance=provenance,clips=clips,audio_beds=beds,music=music,missing_materials=[])))
 
 
-def readback_video(project_path):
-    """Read the saved XML picture playlist, not cached render-plan metadata."""
+def compile_board_edl(*, plan, board_inputs, sources_by_media, project_id, project_revision):
+    """Return normalized storyboard EDL with real clips at absolute positions and missing_materials."""
+    if not _is_board_plan(plan) or not isinstance(board_inputs, dict):
+        raise DraftError('roughcut_inputs_stale')
+    if plan != compile_board_plan(**copy.deepcopy(board_inputs)):
+        raise DraftError('roughcut_inputs_stale')
+    if not plan.get('clips'):
+        raise DraftError('draft_failed')
+    source_versions = {str(key): _sha(path) for key, path in sources_by_media.items()}
+    provenance = dict(
+        kind='media_first_planner',
+        planner='board_arrange',
+        planner_version=PLANNER_VERSION,
+        preset_id='board_arrange',
+        preset_name='按分镜摆',
+        input_digest=_digest(dict(
+            inputs=board_inputs,
+            sources=source_versions,
+            project_id=project_id,
+            project_revision=project_revision,
+        )),
+    )
+    clips = []
+    for item in plan['clips']:
+        start_ms = int(item['timeline_start_ms'])
+        end_ms = int(item['timeline_end_ms'])
+        source_start_ms = int(item['source_start_ms'])
+        source_end_ms = int(item['source_end_ms'])
+        if end_ms <= start_ms or source_end_ms <= source_start_ms or (end_ms - start_ms) != (source_end_ms - source_start_ms):
+            raise DraftError('roughcut_inputs_stale')
+        source_path = Path(sources_by_media[item['media_id']]).resolve()
+        label = str(item.get('label') or f"第 {item['shot_no']} 镜").strip() or f"第 {item['shot_no']} 镜"
+        clip = dict(
+            slot=int(item['shot_no']),
+            time_range=_ms_range(start_ms, end_ms),
+            source_start_sec=0.0 if item['kind'] == 'photo' else round(source_start_ms / 1000.0, 3),
+            source_file=str(source_path),
+            purpose=label,
+            visual_need=label,
+            caption='',
+            edit_note='按分镜顺序排列。',
+        )
+        if item['kind'] == 'photo':
+            clip['audio_mute'] = True
+        clips.append(clip)
+    missing_materials = [
+        dict(
+            slot=int(gap['shot_no']),
+            time_range=_ms_range(int(gap['timeline_start_ms']), int(gap['timeline_end_ms'])),
+            timeline_start_ms=int(gap['timeline_start_ms']),
+            timeline_end_ms=int(gap['timeline_end_ms']),
+            duration_ms=int(gap['duration_ms']),
+            reason_code=str(gap['reason_code']),
+            reason=str(gap['reason']),
+        )
+        for gap in plan.get('gaps') or []
+    ]
+    return normalise_edl(_millisecond_times(dict(
+        project_id=project_id,
+        project_revision=project_revision,
+        source_script_used=False,
+        provenance=provenance,
+        clips=clips,
+        audio_beds=[],
+        music=[],
+        missing_materials=missing_materials,
+    )))
+
+
+def _readback_video_with_duration(project_path):
+    """Read the saved XML picture playlist and total primary track duration in seconds."""
     root = ET.parse(project_path).getroot()
     profile=root.find('profile')
     if profile is None or int(profile.get('frame_rate_num'))/int(profile.get('frame_rate_den'))!=FPS:
@@ -209,11 +291,17 @@ def readback_video(project_path):
                 source=producer.findtext("property[@name='resource']"),
                 start=at/FPS,end=(at+hi-lo)/FPS,source_start=lo/FPS,source_end=hi/FPS))
             at += hi-lo
+    return rows, at/FPS
+
+
+def readback_video(project_path):
+    """Read the saved XML picture playlist, not cached render-plan metadata."""
+    rows, _ = _readback_video_with_duration(project_path)
     return rows
 
 
-def _check_pictures(path, edl):
-    rows = readback_video(path)
+def _check_pictures(path, edl, *, expected_duration_sec=None):
+    rows, total_duration = _readback_video_with_duration(path)
     if len(rows)!=len(edl['clips']):
         raise DraftError('draft_failed')
     for row, clip in zip(rows,edl['clips']):
@@ -225,13 +313,111 @@ def _check_pictures(path, edl):
         if row['slot']!=clip['slot'] or row['source']!=clip['source_file'] or any(
                 abs(row[key]*FPS-frame)>1e-6 for key,frame in expected.items()):
             raise DraftError('draft_failed')
+    if expected_duration_sec is not None and abs(total_duration - expected_duration_sec) > 1/FPS + .002:
+        raise DraftError('draft_failed')
     return rows
+
+
+def _extend_kdenlive_trailing_gap(kdenlive_dir: Path, *, project_id: str, project_revision: int,
+                                  expected_duration_sec: float) -> None:
+    """Append a trailing OTIO/MLT blank when the storyboard ends with a missing-material gap."""
+    target_frames = round(expected_duration_sec * FPS)
+    if target_frames <= 0:
+        return
+    otio = require_otio()
+    otio_path = kdenlive_dir / 'timeline.otio'
+    timeline = otio.adapters.read_from_file(str(otio_path))
+    primary = next(
+        (t for t in timeline.tracks if str((t.metadata.get('content_os') or {}).get('layer') or '') == 'primary'),
+        None,
+    )
+    if primary is None:
+        raise DraftError('draft_failed')
+    current_frames = int(primary.duration().to_frames())
+    if target_frames <= current_frames:
+        return
+    primary.append(otio.schema.Gap(source_range=otio.opentime.TimeRange(
+        start_time=otio.opentime.RationalTime(0, FPS),
+        duration=otio.opentime.RationalTime(target_frames - current_frames, FPS),
+    )))
+    otio.adapters.write_to_file(timeline, str(otio_path))
+    render_plan_path = kdenlive_dir / 'render-plan.json'
+    render_plan = json.loads(render_plan_path.read_text(encoding='utf-8'))
+    write_kdenlive_project(
+        kdenlive_dir / 'timeline.kdenlive',
+        timeline,
+        project_id,
+        project_revision,
+        width=int(render_plan['width']),
+        height=int(render_plan['height']),
+    )
+    render_plan['duration'] = expected_duration_sec
+    _json(render_plan_path, render_plan)
+
+
+def _build_contiguous_gap_edl(*, edl, plan, directory: Path, width: int, height: int):
+    """Derive a contiguous render EDL by filling positive-duration gaps with temporary black silent proxies."""
+    positive_gaps = [gap for gap in (plan.get('gaps') or []) if int(gap.get('duration_ms') or 0) > 0]
+    if not positive_gaps:
+        return None
+    gap_dir = directory / 'gap-sources'
+    gap_dir.mkdir(exist_ok=True)
+    combined_clips = copy.deepcopy(edl['clips'])
+    for gap in positive_gaps:
+        slot = int(gap['shot_no'])
+        start_ms = int(gap['timeline_start_ms'])
+        end_ms = int(gap['timeline_end_ms'])
+        dur_sec = (end_ms - start_ms) / 1000.0
+        proxy_dur = max(dur_sec, math.ceil(dur_sec * FPS) / FPS) + 1 / FPS
+        proxy = gap_dir / f'gap-{slot}.mp4'
+        _run([
+            'ffmpeg', '-nostdin', '-v', 'error', '-n',
+            '-f', 'lavfi', '-i', f'color=c=black:s={width}x{height}:r={FPS}:d={proxy_dur:.6f}',
+            '-f', 'lavfi', '-i', f'anullsrc=r=48000:cl=stereo:d={proxy_dur:.6f}',
+            '-shortest', '-r', str(FPS),
+            '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac', '-ar', '48000', '-ac', '2',
+            proxy,
+        ])
+        reason = str(gap.get('reason') or '缺素材').strip() or '缺素材'
+        combined_clips.append(dict(
+            slot=slot,
+            time_range=_ms_range(start_ms, end_ms),
+            source_start_sec=0.0,
+            source_file=str(proxy),
+            candidate_files=[str(proxy)],
+            audio_mute=True,
+            purpose=f'缺镜占位（第 {slot} 镜）',
+            visual_need=reason,
+            caption='',
+            edit_note=f'缺镜黑场占位：{reason}',
+        ))
+    combined_clips.sort(key=lambda c: (parse_time_range(c['time_range'])[0], int(c['slot'])))
+    derived = copy.deepcopy(edl)
+    derived['clips'] = combined_clips
+    return normalise_edl(_millisecond_times(derived))
 
 
 def _verify_binding(receipt, arguments):
     if any(_sha(b['original_source'])!=b['original_sha256'] for b in receipt['shot_bindings']):
         raise DraftError('roughcut_inputs_stale')
-    current=compile_roughcut_edl(**arguments)
+    if _is_board_plan(arguments['plan']):
+        current = compile_board_edl(
+            plan=arguments['plan'],
+            board_inputs=arguments['board_inputs'],
+            sources_by_media=arguments['sources_by_media'],
+            project_id=arguments['project_id'],
+            project_revision=arguments['project_revision'],
+        )
+    else:
+        current=compile_roughcut_edl(
+            plan=arguments['plan'],
+            planner_inputs=arguments['planner_inputs'],
+            sources_by_media=arguments['sources_by_media'],
+            music_sources=arguments['music_sources'],
+            project_id=arguments['project_id'],
+            project_revision=arguments['project_revision'],
+        )
     if current['provenance']['input_digest']!=receipt['input_digest']:
         raise DraftError('roughcut_inputs_stale')
 
@@ -262,15 +448,16 @@ def _record_failure(directory, receipt, exc, *, default_code):
     return DraftError(code,receipt_path=receipt_path)
 
 
-def generate_preview(*, workspace, plan, planner_inputs, sources_by_media, music_sources,
+def generate_preview(*, workspace, plan, planner_inputs=None, sources_by_media, music_sources=None,
                      project_id, project_revision, plan_revision,
-                     media_root=None, width=640, height=360) -> dict:
+                     board_inputs=None, media_root=None, width=640, height=360) -> dict:
     """Compile and render a workspace-local preview without an editing backend.
 
     Return artifacts/index in the same envelope as generate_draft, plus the
     probed duration_sec. The source EDL and audit receipt stay in directory;
     only the preview is indexed. The caller owns confirmation and publication.
     """
+    is_board = _is_board_plan(plan)
     root = Path(workspace).expanduser().resolve()
     media = local_media_root(media_root)
     if not root.is_dir() or not root.is_relative_to(media) or root.is_relative_to(repository_root()):
@@ -279,13 +466,20 @@ def generate_preview(*, workspace, plan, planner_inputs, sources_by_media, music
         raise DraftError('draft_failed')
     if any(type(n) is not int or n<=0 or n%2 for n in (width,height)):
         raise DraftError('preview_failed')
+    music_sources = {} if music_sources is None else music_sources
     try:
         sources = {k:Path(v).expanduser().resolve(strict=True) for k,v in sources_by_media.items()}
         songs = {k:Path(v).expanduser().resolve(strict=True) for k,v in music_sources.items()}
         if any(not p.is_file() or not p.is_relative_to(media) for p in [*sources.values(),*songs.values()]):
             raise DraftError('draft_failed')
-        edl = compile_roughcut_edl(plan=plan,planner_inputs=planner_inputs,sources_by_media=sources,
-            music_sources=songs,project_id=project_id,project_revision=project_revision)
+        if is_board:
+            if board_inputs is None or planner_inputs is not None or songs:
+                raise DraftError('draft_failed')
+            edl = compile_board_edl(plan=plan, board_inputs=board_inputs, sources_by_media=sources,
+                project_id=project_id, project_revision=project_revision)
+        else:
+            edl = compile_roughcut_edl(plan=plan,planner_inputs=planner_inputs,sources_by_media=sources,
+                music_sources=songs,project_id=project_id,project_revision=project_revision)
     except DraftError:
         raise
     except (OSError,KeyError,ValueError,TypeError) as exc:
@@ -307,10 +501,15 @@ def generate_preview(*, workspace, plan, planner_inputs, sources_by_media, music
         source_end_quantization_bound_sec=1.5/FPS,
         artifacts=[],checks=[],shot_bindings=[])
     _json(receipt_path,receipt)
-    arguments=dict(plan=plan,planner_inputs=planner_inputs,sources_by_media=sources,
+    arguments=dict(plan=plan,planner_inputs=planner_inputs,board_inputs=board_inputs,sources_by_media=sources,
         music_sources=songs,project_id=project_id,project_revision=project_revision)
     try:
-        for clip, item in zip(edl['clips'],plan['clips']):
+        if is_board:
+            plan_items_by_slot = {int(item['shot_no']): item for item in plan['clips']}
+            clip_pairs = [(clip, plan_items_by_slot[int(clip['slot'])]) for clip in edl['clips']]
+        else:
+            clip_pairs = list(zip(edl['clips'], plan['clips']))
+        for clip, item in clip_pairs:
             source=Path(clip['source_file'])
             original_hash=_sha(source)
             if item['kind']=='photo':
@@ -330,14 +529,23 @@ def generate_preview(*, workspace, plan, planner_inputs, sources_by_media, music
                     f'scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1',
                     '-r',str(FPS),'-c:v','libx264','-pix_fmt','yuv420p',proxy])
                 clip.update(source_file=str(proxy),candidate_files=[str(proxy)])
-            receipt['shot_bindings'].append(dict(shot_id=item['shot_id'],kind=item['kind'],
+            binding_row = dict(shot_id=item['shot_id'],kind=item['kind'],
                 original_source=str(source),original_sha256=original_hash,edl_source=clip['source_file'],
-                source_start_sec=clip['source_start_sec'],time_range=clip['time_range']))
+                source_start_sec=clip['source_start_sec'],time_range=clip['time_range'])
+            if is_board:
+                binding_row['shot_no'] = int(item['shot_no'])
+            receipt['shot_bindings'].append(binding_row)
         edl=normalise_edl(edl)
         edl_path=directory/'06_edit_decision_list.json';_json(edl_path,edl)
         receipt['edl_digest']=_sha(edl_path)
+        render_edl = edl
+        if is_board:
+            derived = _build_contiguous_gap_edl(edl=edl, plan=plan, directory=directory, width=width, height=height)
+            if derived is not None:
+                render_edl = derived
+                _json(directory/'preview-edl.json', render_edl)
         preview=directory/'preview.mp4'
-        preview_plan=build_plan(edl,project=media,output=preview,width=width,height=height)
+        preview_plan=build_plan(render_edl,project=media,output=preview,width=width,height=height)
         _json(directory/'preview-plan.json',preview_plan)
         execute_plan(preview_plan)
         probe=subprocess.run(['ffprobe','-v','error','-show_format','-show_streams','-of','json',str(preview)],
@@ -356,19 +564,20 @@ def generate_preview(*, workspace, plan, planner_inputs, sources_by_media, music
         raise _record_failure(directory,receipt,exc,default_code='preview_failed') from exc
 
 
-def generate_draft(*, workspace, plan, planner_inputs, sources_by_media, music_sources,
+def generate_draft(*, workspace, plan, planner_inputs=None, sources_by_media, music_sources=None,
                    project_id, project_revision, plan_revision, editor_choice,
-                   media_root=None, width=640, height=360, app=None):
+                   board_inputs=None, media_root=None, width=640, height=360, app=None):
     """Generate a preview and the selected draft in one workspace-local attempt.
 
     The choice is the saved snapshot from the service, never a client override.
     The caller owns confirmation, revision checks and artifact publication.
     """
+    is_board = _is_board_plan(plan)
     method,editor = editor_choice.get('method'),editor_choice.get('editor')
     if method!='guide' and (method!='external' or editor not in ('otio_kdenlive', 'concat')):
         raise DraftError('draft_backend_unsupported')
-    arguments=dict(plan=plan,planner_inputs=planner_inputs,sources_by_media=sources_by_media,
-        music_sources=music_sources,project_id=project_id,project_revision=project_revision)
+    arguments=dict(plan=plan,planner_inputs=planner_inputs,board_inputs=board_inputs,sources_by_media=sources_by_media,
+        music_sources={} if music_sources is None else music_sources,project_id=project_id,project_revision=project_revision)
     try:
         generated=generate_preview(workspace=workspace,plan_revision=plan_revision,media_root=media_root,
             width=width,height=height,**arguments)
@@ -392,8 +601,19 @@ def generate_draft(*, workspace, plan, planner_inputs, sources_by_media, music_s
         edl=json.loads(edl_path.read_text())
         if method=='guide':
             storyboard=directory/'05_storyboard.md'
-            atomic_write_text(storyboard, '\n'.join(f"- 第 {clip['slot']} 镜：{clip['time_range']}" for clip in edl['clips'])+'\n')
-            handoff_pack.generate(project_id=project_id,project_revision=project_revision,edl_path=edl_path,
+            guide_edl_path = directory/'preview-edl.json' if (is_board and (directory/'preview-edl.json').is_file()) else edl_path
+            if is_board:
+                sb_lines = []
+                for slot in plan.get('slots') or []:
+                    tr = _ms_range(int(slot['timeline_start_ms']), int(slot['timeline_end_ms']))
+                    if slot['status'] == 'gap':
+                        sb_lines.append(f"- 第 {slot['no']} 镜：{tr}（缺素材占位：{slot['reason']}）")
+                    else:
+                        sb_lines.append(f"- 第 {slot['no']} 镜：{tr}")
+                atomic_write_text(storyboard, '\n'.join(sb_lines) + '\n')
+            else:
+                atomic_write_text(storyboard, '\n'.join(f"- 第 {clip['slot']} 镜：{clip['time_range']}" for clip in edl['clips'])+'\n')
+            handoff_pack.generate(project_id=project_id,project_revision=project_revision,edl_path=guide_edl_path,
                 storyboard_path=storyboard,output_root=directory/'edit-handoff',materials_path=None,revision_basis_path=None)
             handoff_pack.validate(directory/'edit-handoff'/str(project_revision)/'manifest.json')
         elif editor=='concat':
@@ -418,7 +638,19 @@ def generate_draft(*, workspace, plan, planner_inputs, sources_by_media, music_s
         else:
             Backend().generate_from_edl(edl_path=edl_path,output_dir=directory/'kdenlive',media_root=media,
                 project_id=project_id,project_revision=project_revision)
-            rows=_check_pictures(directory/'kdenlive/timeline.kdenlive',edl)
+            if is_board:
+                _extend_kdenlive_trailing_gap(
+                    directory/'kdenlive',
+                    project_id=project_id,
+                    project_revision=project_revision,
+                    expected_duration_sec=float(plan['metrics']['duration_sec']),
+                )
+            rows=_check_pictures(
+                directory/'kdenlive/timeline.kdenlive',
+                edl,
+                expected_duration_sec=float(plan['metrics']['duration_sec']) if is_board else None,
+            )
+            _, total_video_duration = _readback_video_with_duration(directory/'kdenlive/timeline.kdenlive')
             # Compare saved audio entries, gain keyframes and mix routing with a
             # freshly compiled EDL plan, using the editor's explicit frame clock.
             _,_,audio_plan=prepare_edl_audio(edl,media)
@@ -426,11 +658,16 @@ def generate_draft(*, workspace, plan, planner_inputs, sources_by_media, music_s
             actual,mismatches=audio_graph_differences(ET.parse(directory/'kdenlive/timeline.kdenlive').getroot(),
                 directory/'kdenlive',audio_plan,render_plan.get('audio_sources'))
             audible_end=max((a['timeline_end_sec'] for a in actual),default=0)
-            if mismatches or abs(audible_end-audio_plan['duration_sec'])>1/FPS+.002:
+            expected_audible_end=max((s['timeline_end_sec'] for s in audio_plan['segments']),default=0) if is_board else audio_plan['duration_sec']
+            if mismatches or abs(audible_end-expected_audible_end)>1/FPS+.002:
                 raise DraftError('draft_failed')
-            receipt['readback']=dict(pictures=rows,audio=dict(audio_segments=actual,
+            readback_payload=dict(pictures=rows,audio=dict(audio_segments=actual,
                 audio_matches_plan=True,audio_mismatches=mismatches,duration=audible_end,
-                nominal_duration_sec=audio_plan['duration_sec'],frame_tolerance_sec=1/FPS))
+                nominal_duration_sec=expected_audible_end,frame_tolerance_sec=1/FPS))
+            if is_board:
+                readback_payload['total_duration_sec'] = total_video_duration
+                readback_payload['missing_slots'] = [int(g['shot_no']) for g in (plan.get('gaps') or [])]
+            receipt['readback']=readback_payload
         _verify_binding(receipt,arguments)
         checks=[dict(id=key,status='manual' if method=='guide' and key in ('audio','music','readback') else 'passed')
             for key in ('source_ranges','shot_identity','duration','photos','audio','music','readback')]

@@ -32,6 +32,7 @@ from scripts.runtime_paths import local_media_root
 from studio.desk.jobs import _publish_completion
 from studio.media_review import digest as review_digest
 from studio.project_store import ProjectStoreError
+from studio.roughcut import board_arrange
 from studio.roughcut.cloud_transcriber import CloudTranscriber
 from studio.roughcut.jobs import RoughcutJobs
 from studio.roughcut.store import (ROOT, CATALOG, RoughcutStore, RoughcutError, JsonReader, safe_path,
@@ -362,6 +363,78 @@ class RoughcutService:
             music.append(dict(song_instance_id=song['id'],track_id=song['track_id'],registry_version=None if beat is None else beat['registry_version'],beat_map_digest=None if beat is None else digest(beat)))
         return dict(project_revision=context['project']['revision'],selection_digest=context['summary']['selection_digest'],shots_digest=context['shots_digest'],transcripts_digest=context['transcripts_digest'],preset_digest=self._recipe_digest(preset,selection),settings_digest=digest(settings),music=music,editor_choice_revision=None,edl_digest=None)
 
+    @staticmethod
+    def _is_board_selection(selection):
+        return isinstance(selection, dict) and selection.get('mode') == 'board'
+
+    @staticmethod
+    def _board_selection():
+        return dict(mode='board', playlist=[])
+
+    @staticmethod
+    def _board_binding(context, *, editor_choice_revision=None, edl_digest=None):
+        return dict(
+            mode='board',
+            project_revision=context['project']['revision'],
+            board_digest=context['board_digest'],
+            selection_digest=context['board_digest'],
+            editor_choice_revision=editor_choice_revision,
+            edl_digest=edl_digest,
+        )
+
+    def _board_context(self, identity, *, project=None):
+        project = project or self._project(identity)
+        root = self._root(identity, project)
+        arranged = board_arrange.build_board_context(self.app, identity, project=project, workspace=root)
+        plan = arranged['plan']
+        video_count = sum(1 for c in plan['clips'] if c['kind'] == 'video')
+        photo_count = sum(1 for c in plan['clips'] if c['kind'] == 'photo')
+        summary = dict(
+            selected_shot_count=len(plan['clips']),
+            selected_video_count=video_count,
+            selected_photo_count=photo_count,
+            inventory_video_count=video_count,
+            inventory_photo_count=photo_count,
+            selection_confirmed=True,
+            selection_digest=arranged['board_digest'],
+        )
+        return dict(
+            mode='board',
+            root=root,
+            project=project,
+            plan=plan,
+            board_inputs=arranged['board_inputs'],
+            sources_by_media=arranged['sources_by_media'],
+            board_digest=arranged['board_digest'],
+            raw_board=arranged['raw_board'],
+            summary=summary,
+            confirmation_digest=arranged['board_digest'],
+            shots=[],
+            rows=[],
+        )
+
+    def _empty_board(self, identity, context):
+        selection = self._board_selection()
+        return dict(
+            schema_version='roughcut_store_v1',
+            piece_id=identity,
+            revision=1,
+            status='board_preview',
+            selection=selection,
+            input_binding=self._board_binding(context),
+            published=None,
+            job_id=None,
+            analysis=[],
+            failure=None,
+            preset_previews=[],
+            stop_revisions={},
+        )
+
+    def _resolve_mode(self, identity, saved, project):
+        if saved is not None:
+            return 'board' if self._is_board_selection(saved.get('selection')) else 'music'
+        return 'board' if board_arrange.detect_board_default(self.app, identity, project=project) else 'music'
+
     def _empty(self, identity, context):
         settings,builtins=self._config()
         selection=dict(playlist=[],preset_id='trip',preset_revision=1,technique_overrides={},occurrence_overrides={},swap_positions={})
@@ -419,9 +492,115 @@ class RoughcutService:
     def _custom_empty():
         return dict(changed=False,disabled=[],enabled=[],skipped_occurrence_ids=[])
 
+    def _board_state(self, identity, saved, project):
+        context = self._board_context(identity, project=project)
+        record = saved or self._empty_board(identity, context)
+        library = self.presets()
+        caps = self.capabilities(identity, project=project)
+        published = record['published'] if (record['published'] and record['published']['plan'].get('schema_version') == board_arrange.BOARD_PLAN_SCHEMA_VERSION) else None
+        plan = context['plan'] if published is None else published['plan']
+        failure = record['failure']
+        status = record['status']
+        stale = False
+        if published is not None:
+            if (published['binding'].get('mode') != 'board'
+                    or published['binding']['project_revision'] != context['project']['revision']
+                    or published['binding']['board_digest'] != context['board_digest']
+                    or published['binding'] != record['input_binding']):
+                stale = True
+                failure = RoughcutError('roughcut_inputs_stale').failure
+                status = 'failed'
+        elif status not in ('queued', 'arranging', 'stopping', 'failed'):
+            status = 'board_preview'
+        customization = self._custom_empty()
+        speech = dict(
+            eligible_video_count=0,
+            missing_video_count=0,
+            affected_techniques=[],
+            mode='none',
+            by_technique={t: dict(enabled=False, count=0, shot_ids=[], media_ids=[]) for t in ('pause', 'duck')},
+        )
+        notices = []
+        blockers = []
+        if published is None:
+            blockers.append('no_plan')
+        if not plan.get('clips'):
+            blockers.append('no_executable_clips')
+        if record['status'] in ('queued', 'arranging', 'stopping'):
+            blockers.append('busy')
+        if stale or failure or (published is not None and published['binding'] != record['input_binding']):
+            blockers.append('stale')
+        selected = caps['selected']
+        if selected is None:
+            blockers.append('editor_choice_unreadable')
+            notices.append(dict(code='editor_choice_unreadable', design_state='cut-editor-unreadable', count=None, techniques=[], failure=caps['failure']))
+        elif not selected['can_generate']:
+            reason = selected['block_reason']
+            blockers.append(reason)
+            choice = caps['choice']
+            state_name = 'cut-editor-openfilm' if choice['method'] == 'self' else 'cut-editor-unsupported'
+            code = 'draft_backend_unsupported'
+            if reason in ('editor_not_ready', 'editor_readiness_unknown'):
+                code = 'editor_not_ready'
+                state_name = 'cut-editor-chatcut' if choice['editor'] == 'chatcut' else 'cut-editor-kdenlive-missing' if choice['editor'] == 'otio_kdenlive' and reason == 'editor_not_ready' else 'cut-editor'
+            notices.append(dict(code=code, design_state=state_name, count=plan['metrics']['shot_count'], techniques=[], failure=RoughcutError(code, dict(block_reason=reason, editor=choice['editor'])).failure))
+        if library['mine_status'] == 'unreadable':
+            notices.append(dict(code='preset_store_unreadable', design_state='cut-presets-unreadable', count=None, techniques=[], failure=None))
+        if status in ('queued', 'arranging'):
+            base = 'cut-arranging'
+        elif failure and failure['design_state'] and published is None:
+            base = failure['design_state']
+        else:
+            base = 'cut-ready'
+        job = None
+        if record['job_id']:
+            raw_job = self.store.read_job(record['job_id'])['public']
+            job = {k: raw_job[k] for k in ('job_id', 'kind', 'revision')}
+            if raw_job['status'] in ('queued', 'running', 'stopping') and 'busy' not in blockers:
+                blockers.append('busy')
+        draft = self._draft_view(record, context, caps, stale or 'stale' in blockers)
+        playback = copy.deepcopy((published or {}).get('playback', dict(status='unavailable', preview_artifact_id=None, duration_sec=None, audio_verified=False, failure=None)))
+        if published and (stale or published['binding'] != record['input_binding']):
+            playback.update(status='unavailable', preview_artifact_id=None)
+        result = dict(
+            ok=True,
+            schema_version='roughcut_api_v1',
+            piece_id=identity,
+            project_revision=context['project']['revision'],
+            revision=record['revision'],
+            status=status,
+            mode='board',
+            available_modes=['board', 'music'],
+            source_summary=context['summary'],
+            selection=record['selection'],
+            input_binding=record['input_binding'] if saved is not None else self._board_binding(context),
+            plan=plan,
+            plan_revision=None if published is None else published['revision'],
+            plan_input_binding=None if published is None else published['binding'],
+            job=job,
+            analysis=[],
+            failure=failure,
+            recommendation=dict(preset_id='trip', scene_counts={}, dominant_scene=None, dominant_count=0, sports_count=0),
+            preset_previews=[],
+            warnings=None,
+            customization=customization,
+            display=dict(base_state=base, notices=notices, draft_allowed=not blockers, draft_blockers=list(dict.fromkeys(blockers)), speech=speech),
+            artifacts=[] if published is None else published['artifacts'],
+            playback=playback,
+            source_audio=[] if published is None else published['source_audio'],
+            draft=draft,
+        )
+        if record.get('draft_published'):
+            result['artifacts'] = list({a['id']: a for a in [*result['artifacts'], *record['draft_published']['artifacts']]}.values())
+        validate('state_response', result, code='roughcut_state_unreadable')
+        return result
+
     def state(self, identity):
         with self.store.locked('piece',identity):
             saved=self.store.read_state(identity)
+            project=self._project(identity)
+            if self._resolve_mode(identity, saved, project) == 'board':
+                return self._board_state(identity, saved, project)
             context=self._context(identity,transcripts=bool(saved and saved['selection']['playlist']))
             record=saved or self._empty(identity,context)
             library=self.presets()
@@ -518,7 +697,7 @@ class RoughcutService:
             playback=copy.deepcopy((published or {}).get('playback',dict(status='unavailable',preview_artifact_id=None,duration_sec=None,audio_verified=False,failure=None)))
             if published and (stale or published['binding']!=record['input_binding']):
                 playback.update(status='unavailable',preview_artifact_id=None)
-            result=dict(ok=True,schema_version='roughcut_api_v1',piece_id=identity,project_revision=context['project']['revision'],revision=record['revision'],status=status,source_summary=context['summary'],selection=record['selection'],input_binding=record['input_binding'],plan=plan,plan_revision=None if published is None else published['revision'],plan_input_binding=None if published is None else published['binding'],job=job,analysis=analysis,failure=failure,recommendation=dict(preset_id=recommended_preset,scene_counts=scene_counts,dominant_scene=dominant,dominant_count=0 if dominant is None else scene_counts[dominant],sports_count=action_count),preset_previews=record['preset_previews'],warnings=warnings,customization=customization,display=dict(base_state=base,notices=notices,draft_allowed=False,draft_blockers=list(dict.fromkeys(blockers)),speech=speech),artifacts=[] if published is None else published['artifacts'],playback=dict(status='unavailable',preview_artifact_id=None,duration_sec=None,audio_verified=False,failure=None),source_audio=[] if published is None else published['source_audio'])
+            result=dict(ok=True,schema_version='roughcut_api_v1',piece_id=identity,project_revision=context['project']['revision'],revision=record['revision'],status=status,mode='music',available_modes=['music','board'],source_summary=context['summary'],selection=record['selection'],input_binding=record['input_binding'],plan=plan,plan_revision=None if published is None else published['revision'],plan_input_binding=None if published is None else published['binding'],job=job,analysis=analysis,failure=failure,recommendation=dict(preset_id=recommended_preset,scene_counts=scene_counts,dominant_scene=dominant,dominant_count=0 if dominant is None else scene_counts[dominant],sports_count=action_count),preset_previews=record['preset_previews'],warnings=warnings,customization=customization,display=dict(base_state=base,notices=notices,draft_allowed=False,draft_blockers=list(dict.fromkeys(blockers)),speech=speech),artifacts=[] if published is None else published['artifacts'],playback=dict(status='unavailable',preview_artifact_id=None,duration_sec=None,audio_verified=False,failure=None),source_audio=[] if published is None else published['source_audio'])
             result.update(draft=draft,playback=playback)
             result['display']['draft_allowed']=not blockers
             if record.get('draft_published'):
@@ -527,73 +706,124 @@ class RoughcutService:
             return result
 
     @staticmethod
-    def _cas(record, value, context):
+    def _cas(record, value, context, *, allow_previous_digest=None):
         if type(value.get('expectedRevision')) is not int or value['expectedRevision']<1:
             raise RoughcutError('revision_invalid')
         if value['expectedRevision']!=record['revision']:
             raise RoughcutError('revision_conflict')
         if 'projectRevision' in value and value['projectRevision']!=context['project']['revision']:
             raise RoughcutError('roughcut_inputs_stale')
-        if 'selectionDigest' in value and value['selectionDigest']!=context['summary']['selection_digest']:
-            raise RoughcutError('roughcut_inputs_stale')
-        if not context['summary']['selection_confirmed']:
+        if 'selectionDigest' in value:
+            accepted_digests = {context['summary']['selection_digest']}
+            if allow_previous_digest:
+                accepted_digests.add(allow_previous_digest)
+            if value['selectionDigest'] not in accepted_digests:
+                raise RoughcutError('roughcut_inputs_stale')
+        if context.get('mode') != 'board' and not context['summary']['selection_confirmed']:
             raise RoughcutError('selection_not_confirmed')
 
     def command(self, identity, value):
         validate('command_request',value,code='roughcut_command_invalid')
+        command=value['command'];kind=command['type']
         with self.store.locked('piece',identity):
-            context=self._context(identity,transcripts=True)
-            record=self._current(identity,context)
-            replay=self._replay_command(record,context,value)
-            if replay is not None:return replay
-            self._cas(record,value,context)
-            selection=copy.deepcopy(record['selection'])
-            command=value['command'];kind=command['type']
-            playlist=selection['playlist']
-            published=record['published']
-            plan=None if published is None else published['plan']
-            if kind=='select_music':
-                selection['playlist']=[dict(id='song-'+secrets.token_hex(12),track_id=t) for t in command['track_ids']]
-                selection['swap_positions']={}
-            elif kind=='apply_preset':
-                selection.update(preset_id=command['preset_id'],preset_revision=command['preset_revision'],technique_overrides={},occurrence_overrides={})
-            elif kind=='set_technique':
-                selection['technique_overrides'][command['id']]=command['enabled']
-            elif kind=='set_occurrence':
-                candidates=[] if plan is None else plan['occurrences']+plan['warnings']['bed_short_occurrences']
-                if not any(o['id']==command['id'] for o in candidates):
-                    raise RoughcutError('occurrence_not_found')
-                selection['occurrence_overrides'][command['id']]=command['enabled']
-            elif kind=='reset_customization':
-                selection.update(technique_overrides={},occurrence_overrides={})
-            elif kind=='add_song':
-                playlist.append(dict(id='song-'+secrets.token_hex(12),track_id=command['track_id']))
-            elif kind in ('replace_song','remove_song'):
-                song=next((p for p in playlist if p['id']==command['song_instance_id']),None)
-                if song is None:raise RoughcutError('roughcut_command_invalid')
-                if kind=='replace_song':
-                    if song['track_id']==command['track_id']:raise RoughcutError('roughcut_command_invalid')
-                    song['track_id']=command['track_id']
+            if kind == 'arrange_board':
+                saved = self.store.read_state(identity)
+                context = self._board_context(identity)
+                prev_mode = self._resolve_mode(identity, saved, context['project'])
+                record = saved or self._empty_board(identity, context)
+                replay = self._replay_command(record, context, value)
+                if replay is not None:
+                    return replay
+                allow_prev = None
+                if prev_mode == 'music':
+                    if saved is not None:
+                        allow_prev = saved['input_binding']['selection_digest']
+                    elif value.get('selectionDigest') != context['summary']['selection_digest']:
+                        try:
+                            allow_prev = self._context(identity, transcripts=False)['summary']['selection_digest']
+                        except RoughcutError:
+                            allow_prev = None
+                self._cas(record, value, context, allow_previous_digest=allow_prev)
+                selection = self._board_selection()
+                binding = self._board_binding(context)
+                accepted = self._accept(
+                    record, context, 'arrange', selection, binding, [],
+                    command_request=value, mode_switched=(prev_mode != 'board'),
+                )
+            else:
+                saved = self.store.read_state(identity)
+                was_board = bool(saved is not None and self._is_board_selection(saved.get('selection')))
+                if was_board and kind != 'select_music':
+                    raise RoughcutError('roughcut_command_invalid')
+                context = self._context(identity, transcripts=True)
+                default_was_board = (saved is None and board_arrange.detect_board_default(self.app, identity, project=context['project']))
+                record = saved or self._empty(identity, context)
+                replay = self._replay_command(record, context, value)
+                if replay is not None:
+                    return replay
+                allow_prev = None
+                if was_board:
+                    allow_prev = saved['input_binding']['selection_digest']
+                elif default_was_board and kind == 'select_music' and value.get('selectionDigest') != context['summary']['selection_digest']:
+                    try:
+                        allow_prev = self._board_context(identity, project=context['project'])['board_digest']
+                    except RoughcutError:
+                        allow_prev = None
+                self._cas(record, value, context, allow_previous_digest=allow_prev)
+                if was_board:
+                    selection = dict(playlist=[], preset_id='trip', preset_revision=1, technique_overrides={}, occurrence_overrides={}, swap_positions={})
                 else:
-                    playlist.remove(song)
-                    selection['swap_positions'].pop(song['id'],None)
-            elif kind=='move_swap':
-                swap=next((s for s in (plan or {}).get('swaps',[]) if s['id']==command['swap_id']),None)
-                if swap is None or not any(c['before_shot_id']==command['before_shot_id'] for c in swap['alternatives']):
-                    raise RoughcutError('swap_boundary_invalid')
-                selection['swap_positions'][swap['song_id']]=command['before_shot_id']
-            tracks=[p['track_id'] for p in selection['playlist']]
-            if any('/' in track or '\\' in track or '\x00' in track or track in ('.','..') for track in tracks):
-                raise RoughcutError('roughcut_command_invalid')
-            if not 1<=len(tracks)<=3 or len(set(tracks))!=len(tracks):
-                raise RoughcutError('music_count_invalid')
-            settings,_=self._config()
-            preset=self._preset(selection)
-            analysis=self._analysis(selection['playlist'])
-            binding=self._binding(context,selection,preset,settings,analysis)
-            accepted=self._accept(record,context,'arrange',selection,binding,analysis,command_request=value)
+                    selection = copy.deepcopy(record['selection'])
+                playlist = selection['playlist']
+                published = None if was_board else record['published']
+                plan = None if published is None else published['plan']
+                if kind == 'select_music':
+                    selection['playlist'] = [dict(id='song-'+secrets.token_hex(12), track_id=t) for t in command['track_ids']]
+                    selection['swap_positions'] = {}
+                elif kind == 'apply_preset':
+                    selection.update(preset_id=command['preset_id'], preset_revision=command['preset_revision'], technique_overrides={}, occurrence_overrides={})
+                elif kind == 'set_technique':
+                    selection['technique_overrides'][command['id']] = command['enabled']
+                elif kind == 'set_occurrence':
+                    candidates = [] if plan is None else plan['occurrences'] + plan['warnings']['bed_short_occurrences']
+                    if not any(o['id'] == command['id'] for o in candidates):
+                        raise RoughcutError('occurrence_not_found')
+                    selection['occurrence_overrides'][command['id']] = command['enabled']
+                elif kind == 'reset_customization':
+                    selection.update(technique_overrides={}, occurrence_overrides={})
+                elif kind == 'add_song':
+                    playlist.append(dict(id='song-'+secrets.token_hex(12), track_id=command['track_id']))
+                elif kind in ('replace_song', 'remove_song'):
+                    song = next((p for p in playlist if p['id'] == command['song_instance_id']), None)
+                    if song is None:
+                        raise RoughcutError('roughcut_command_invalid')
+                    if kind == 'replace_song':
+                        if song['track_id'] == command['track_id']:
+                            raise RoughcutError('roughcut_command_invalid')
+                        song['track_id'] = command['track_id']
+                    else:
+                        playlist.remove(song)
+                        selection['swap_positions'].pop(song['id'], None)
+                elif kind == 'move_swap':
+                    swap = next((s for s in (plan or {}).get('swaps', []) if s['id'] == command['swap_id']), None)
+                    if swap is None or not any(c['before_shot_id'] == command['before_shot_id'] for c in swap['alternatives']):
+                        raise RoughcutError('swap_boundary_invalid')
+                    selection['swap_positions'][swap['song_id']] = command['before_shot_id']
+                tracks = [p['track_id'] for p in selection['playlist']]
+                if any('/' in track or '\\' in track or '\x00' in track or track in ('.', '..') for track in tracks):
+                    raise RoughcutError('roughcut_command_invalid')
+                if not 1 <= len(tracks) <= 3 or len(set(tracks)) != len(tracks):
+                    raise RoughcutError('music_count_invalid')
+                settings, _ = self._config()
+                preset = self._preset(selection)
+                analysis = self._analysis(selection['playlist'])
+                binding = self._binding(context, selection, preset, settings, analysis)
+                accepted = self._accept(
+                    record, context, 'arrange', selection, binding, analysis,
+                    command_request=value, mode_switched=was_board,
+                )
         self.jobs.submit(accepted['job_id'])
-        return dict(ok=True,revision=accepted['revision'],job_id=accepted['job_id'],status='queued',accepted_selection=selection,input_binding=binding)
+        return dict(ok=True, revision=accepted['revision'], job_id=accepted['job_id'], status='queued', accepted_selection=selection, input_binding=binding)
 
     def _replay_command(self, record, context, value):
         if record['job_id'] is None or record['status'] not in ('queued','arranging'):
@@ -606,20 +836,33 @@ class RoughcutService:
             value['expectedRevision'] not in (request['expectedRevision'],record['revision'])):
             return None
         self._cas(record,{**value,'expectedRevision':record['revision']},context)
-        settings,_=self._config()
-        self._check_inputs(context,job,settings,self._preset(job['selection']))
+        if self._is_board_selection(job['selection']):
+            self._check_inputs(context, job)
+        else:
+            settings,_=self._config()
+            self._check_inputs(context,job,settings,self._preset(job['selection']))
         return dict(ok=True,revision=job['public']['revision'],job_id=job['public']['job_id'],status='queued',accepted_selection=job['selection'],input_binding=job['accepted_binding'])
 
-    def _accept(self, record, context, kind, selection, binding, analysis, *, media_ids=None, shot_ids=None, command_request=None, extra=None):
+    def _accept(self, record, context, kind, selection, binding, analysis, *, media_ids=None, shot_ids=None, command_request=None, extra=None, mode_switched=False):
         job_id='cut-'+secrets.token_hex(16)
         revision=record['revision']+1
-        public=dict(ok=True,job_id=job_id,piece_id=record['piece_id'],revision=revision,kind=kind,status='queued',progress=dict(phase='transcribe' if kind=='transcribe' else 'draft' if kind=='draft' else 'beat',completed=0,total=None,unit='media' if kind=='transcribe' else 'artifacts' if kind=='draft' else 'beats',determinate=False),analysis=analysis,failure=None,result_revision=None,result=None)
+        is_board = self._is_board_selection(selection)
+        initial_phase = 'transcribe' if kind=='transcribe' else 'draft' if kind=='draft' else 'cuts' if is_board else 'beat'
+        initial_unit = 'media' if kind=='transcribe' else 'artifacts' if kind=='draft' else 'shots' if is_board else 'beats'
+        public=dict(ok=True,job_id=job_id,piece_id=record['piece_id'],revision=revision,kind=kind,status='queued',progress=dict(phase=initial_phase,completed=0,total=None,unit=initial_unit,determinate=False),analysis=analysis,failure=None,result_revision=None,result=None)
         job=dict(public=public,binding=binding,selection=copy.deepcopy(selection),confirmation_digest=context['confirmation_digest'],media_ids=media_ids or [],shot_ids=shot_ids or [])
         if extra:job.update(copy.deepcopy(extra))
         if command_request is not None:
             job.update(command_request=copy.deepcopy(command_request),accepted_binding=copy.deepcopy(binding))
         next_record=copy.deepcopy(record)
         next_record.update(revision=revision,status='queued',selection=selection,input_binding=binding,job_id=job_id,analysis=analysis,failure=None)
+        if mode_switched:
+            retired = set(next_record.get('retired_artifact_ids', []))
+            if next_record.get('published'):
+                retired.update(a['id'] for a in next_record['published'].get('artifacts', []) if a['kind'] != 'thumbnail')
+            next_record['retired_artifact_ids'] = sorted(retired)
+            next_record['published'] = None
+            next_record['preset_previews'] = []
         if kind=='draft':
             next_record.update(status='ready',input_binding=record['input_binding'],draft_failure=None)
         elif kind=='arrange':
@@ -698,14 +941,20 @@ class RoughcutService:
     def draft(self, identity, value):
         validate('draft_request',value,code='request_invalid')
         with self.store.locked('piece',identity):
-            context=self._context(identity,transcripts=True)
-            record=self._current(identity,context)
+            saved = self.store.read_state(identity)
+            if saved is not None and self._is_board_selection(saved.get('selection')):
+                context = self._board_context(identity)
+                record = saved
+            else:
+                context = self._context(identity, transcripts=True)
+                record = saved or self._empty(identity, context)
             self._cas(record,value,context)
-            self._require_plan_current(record,context)
+            published = self._require_plan_current(record,context)
+            if not published['plan'].get('clips') or published['binding'].get('edl_digest') is None:
+                raise RoughcutError('draft_failed')
             if record['job_id'] and self.store.read_job(record['job_id'])['public']['status'] in ('queued','running','stopping'):
                 raise RoughcutError('roughcut_job_action_invalid')
             choice=self._draft_choice(identity,value['editorChoiceRevision'])
-            published=record['published']
             if value['edlDigest']!=published['binding']['edl_digest']:
                 raise RoughcutError('roughcut_inputs_stale')
             if self.draft_generator is None:
@@ -771,6 +1020,15 @@ class RoughcutService:
 
     def _require_plan_current(self, record, context):
         published=record['published']
+        if context.get('mode') == 'board' or self._is_board_selection(record.get('selection')):
+            if (published is None
+                    or published['plan'].get('schema_version') != board_arrange.BOARD_PLAN_SCHEMA_VERSION
+                    or published['binding'].get('mode') != 'board'
+                    or published['binding'] != record['input_binding']
+                    or published['binding']['project_revision'] != context['project']['revision']
+                    or published['binding']['board_digest'] != context['board_digest']):
+                raise RoughcutError('roughcut_inputs_stale')
+            return published
         if (published is None or not self._source_matches(published['binding'],context) or
             published['binding']!=record['input_binding']):
             raise RoughcutError('roughcut_inputs_stale')
@@ -786,7 +1044,39 @@ class RoughcutService:
             raise RoughcutError('roughcut_inputs_stale')
         return published
 
+    def _compile_edl(self, args):
+        module = self._draft_module()
+        if args.get('board_inputs') is not None:
+            return module.compile_board_edl(
+                plan=args['plan'],
+                board_inputs=args['board_inputs'],
+                sources_by_media=args['sources_by_media'],
+                project_id=args['project_id'],
+                project_revision=args['project_revision'],
+            )
+        return module.compile_roughcut_edl(
+            plan=args['plan'],
+            planner_inputs=args['planner_inputs'],
+            sources_by_media=args['sources_by_media'],
+            music_sources=args['music_sources'],
+            project_id=args['project_id'],
+            project_revision=args['project_revision'],
+        )
+
     def _generator_args(self, context, plan, inputs, revision):
+        if plan.get('schema_version') == board_arrange.BOARD_PLAN_SCHEMA_VERSION:
+            return dict(
+                workspace=context['root'],
+                plan=plan,
+                planner_inputs=None,
+                board_inputs=inputs,
+                sources_by_media=context['sources_by_media'],
+                music_sources={},
+                project_id=context['project']['id'],
+                project_revision=context['project']['revision'],
+                plan_revision=revision,
+                media_root=local_media_root(),
+            )
         return dict(workspace=context['root'],plan=plan,planner_inputs=inputs,sources_by_media=context['sources_by_media'],music_sources=self._music_sources(inputs['playlist']),project_id=context['project']['id'],project_revision=context['project']['revision'],plan_revision=revision,media_root=local_media_root())
 
     def _generated_artifacts(self, identity, context, revision, generated):
@@ -816,31 +1106,48 @@ class RoughcutService:
         modes=capabilities_for_choice(choice,ready=True)
         names=dict(jcut='声音先进',bed='现场声连着',duck='说话时压低音乐',pause='停顿处切',action='动作做完再切')
         instructions=dict(jcut='让下一镜的现场声提前进入。',bed='让这几个镜头共用连续的现场声。',duck='按说话区间压低配乐，停顿时恢复。',pause='在逐字时间确定的停顿处切换镜头。',action='动作做完后再切换镜头。')
-        order={c['shot_id']:i+1 for i,c in enumerate(plan['clips'])}
         def clock(sec):return f'{int(sec)//60:02d}:{sec%60:06.3f}'
-        lines=['剪辑交接说明','',f"镜头：{len(plan['clips'])} 个；总时长：{plan['metrics']['duration_sec']:.2f} 秒。",'以下按时间码列出各处手法；标为人工处理的部分请在剪辑软件里核对并完成。','']
-        for i,clip in enumerate(plan['clips'],1):
-            source=context['sources_by_media'][clip['media_id']].name
-            span='照片按此时长显示' if clip['kind']=='photo' else f"原片 {clip['source_start']:.3f}–{clip['source_end']:.3f} 秒"
-            lines.append(f"第 {i} 个镜头 · {source} · {clock(clip['start'])}–{clock(clip['end'])} · {span}")
-        lines.append('')
-        for i,song in enumerate(plan['songs'],1):
-            lines.append(f"第 {i} 首 · {song['title']} · {clock(song['start'])}–{clock(song['end'])} · 原曲从 {song['offset']:.3f} 秒开始")
-        lines.append('')
-        for item in plan['occurrences']:
-            if not item['live']:continue
-            manual=modes['techniques'][item['technique']]['mode']=='manual'
-            slots='、'.join(str(order[s]) for s in item['shot_ids'])
-            lines.append(f"{clock(item['at'])} · 第 {slots} 个镜头 · {names[item['technique']]} · {'要你在剪辑软件里做' if manual else '已按排法放入时间线'}")
-            lines.append(instructions[item['technique']])
-            reason=item['reason_data']
-            if item['technique']=='jcut':lines.append(f"提前 {reason['lead_sec']:.3f} 秒进入下一镜的现场声。")
-            elif item['technique']=='bed':lines.append(f"使用第 {order[reason['source_shot_id']]} 个镜头的现场声，原片从 {reason['source_start_sec']:.3f} 秒起，覆盖 {clock(item['at'])}–{clock(item['end'])}。")
-            elif item['technique']=='duck':
-                for region in reason['regions']:
-                    lines.append(f"{clock(region['start'])}–{clock(region['end'])}：配乐调至 {20*math.log10(region['gain']):.1f} dB，过渡 {region['ramp_sec']:.3f} 秒。")
-        for swap in plan['swaps']:
-            lines.append(f"{clock(swap['at'])} · 换歌 · {'要你在剪辑软件里做' if modes['swap']['mode']=='manual' else '已按排法放入时间线'}")
+        if plan.get('schema_version') == board_arrange.BOARD_PLAN_SCHEMA_VERSION:
+            lines = [
+                '分镜粗剪交接说明',
+                '',
+                f"镜头：{plan['metrics']['shot_count']} 个（可用 {plan['metrics']['clip_count']} 个，缺素材 {plan['metrics']['gap_count']} 个）；总时长：{plan['metrics']['duration_sec']:.2f} 秒。",
+                '',
+            ]
+            for slot in plan.get('slots') or []:
+                if slot['status'] == 'gap':
+                    lines.append(
+                        f"第 {slot['no']} 镜 · 缺素材占位 · {clock(slot['start'])}–{clock(slot['end'])} · {slot['reason']}（{slot['action']}）"
+                    )
+                else:
+                    source = context['sources_by_media'][slot['media_id']].name
+                    span = '照片按此时长显示' if slot['kind'] == 'photo' else f"原片 {slot['source_start']:.3f}–{slot['source_end']:.3f} 秒"
+                    lines.append(f"第 {slot['no']} 镜 · {source} · {clock(slot['start'])}–{clock(slot['end'])} · {span}")
+        else:
+            order={c['shot_id']:i+1 for i,c in enumerate(plan['clips'])}
+            lines=['剪辑交接说明','',f"镜头：{len(plan['clips'])} 个；总时长：{plan['metrics']['duration_sec']:.2f} 秒。",'以下按时间码列出各处手法；标为人工处理的部分请在剪辑软件里核对并完成。','']
+            for i,clip in enumerate(plan['clips'],1):
+                source=context['sources_by_media'][clip['media_id']].name
+                span='照片按此时长显示' if clip['kind']=='photo' else f"原片 {clip['source_start']:.3f}–{clip['source_end']:.3f} 秒"
+                lines.append(f"第 {i} 个镜头 · {source} · {clock(clip['start'])}–{clock(clip['end'])} · {span}")
+            lines.append('')
+            for i,song in enumerate(plan['songs'],1):
+                lines.append(f"第 {i} 首 · {song['title']} · {clock(song['start'])}–{clock(song['end'])} · 原曲从 {song['offset']:.3f} 秒开始")
+            lines.append('')
+            for item in plan['occurrences']:
+                if not item['live']:continue
+                manual=modes['techniques'][item['technique']]['mode']=='manual'
+                slots='、'.join(str(order[s]) for s in item['shot_ids'])
+                lines.append(f"{clock(item['at'])} · 第 {slots} 个镜头 · {names[item['technique']]} · {'要你在剪辑软件里做' if manual else '已按排法放入时间线'}")
+                lines.append(instructions[item['technique']])
+                reason=item['reason_data']
+                if item['technique']=='jcut':lines.append(f"提前 {reason['lead_sec']:.3f} 秒进入下一镜的现场声。")
+                elif item['technique']=='bed':lines.append(f"使用第 {order[reason['source_shot_id']]} 个镜头的现场声，原片从 {reason['source_start_sec']:.3f} 秒起，覆盖 {clock(item['at'])}–{clock(item['end'])}。")
+                elif item['technique']=='duck':
+                    for region in reason['regions']:
+                        lines.append(f"{clock(region['start'])}–{clock(region['end'])}：配乐调至 {20*math.log10(region['gain']):.1f} dB，过渡 {region['ramp_sec']:.3f} 秒。")
+            for swap in plan['swaps']:
+                lines.append(f"{clock(swap['at'])} · 换歌 · {'要你在剪辑软件里做' if modes['swap']['mode']=='manual' else '已按排法放入时间线'}")
         note=directory/'剪辑手法交接说明.txt'
         with note.open('x',encoding='utf-8') as handle:handle.write('\n'.join(lines)+'\n')
         identity='guide-'+digest(dict(attempt=directory.name,note=note.name))[:32]
@@ -858,7 +1165,9 @@ class RoughcutService:
                 raise RoughcutError('roughcut_inputs_stale')
             snapshot=copy.deepcopy(published)
         self._progress(job,'draft',0,None,'artifacts')
-        args=self._generator_args(context,snapshot['plan'],snapshot['planner_inputs'],snapshot['revision'])
+        is_board = (context.get('mode') == 'board')
+        inputs = snapshot['board_inputs'] if is_board else snapshot['planner_inputs']
+        args=self._generator_args(context,snapshot['plan'],inputs,snapshot['revision'])
         generator=self.draft_generator or self._draft_module().generate_draft
         extra = {'app': self.app} if self.draft_generator is None else {}
         try:generated=generator(**args,editor_choice=choice,**extra)
@@ -886,15 +1195,15 @@ class RoughcutService:
             duration=receipt.get('preview_duration_sec')
         if preview_asset is None or type(duration) not in (int,float) or not math.isfinite(duration) or abs(duration-snapshot['plan']['metrics']['duration_sec'])>1/30+.02:
             raise RoughcutError('draft_failed')
-        fresh=self._context(identity,transcripts=True)
+        fresh=self._board_context(identity) if is_board else self._context(identity,transcripts=True)
         with self.store.locked('piece',identity):
             record=self.store.read_state(identity)
             if not self._active(record,job) or event.is_set():self._stopped(job);return
             published=self._require_plan_current(record,fresh)
             if self._draft_choice(identity,choice['revision'])!=choice or published['revision']!=snapshot['revision']:
                 raise RoughcutError('roughcut_inputs_stale')
-            current_args=self._generator_args(fresh,snapshot['plan'],snapshot['planner_inputs'],snapshot['revision'])
-            edl=self._draft_module().compile_roughcut_edl(**{k:current_args[k] for k in ('plan','planner_inputs','sources_by_media','music_sources','project_id','project_revision')})
+            current_args=self._generator_args(fresh,snapshot['plan'],inputs,snapshot['revision'])
+            edl=self._compile_edl(current_args)
             if digest(edl)!=job['binding']['edl_digest']:raise RoughcutError('roughcut_inputs_stale')
             self._progress(job,'draft',len(artifacts),len(artifacts),'artifacts')
             previous=copy.deepcopy(record)
@@ -914,8 +1223,14 @@ class RoughcutService:
     def open_draft(self, identity, value, opener=None):
         validate('open_draft_request',value,code='request_invalid')
         with self.store.locked('piece',identity):
-            context=self._context(identity,transcripts=True)
-            record=self._current(identity,context);self._cas(record,value,context)
+            saved = self.store.read_state(identity)
+            if saved is not None and self._is_board_selection(saved.get('selection')):
+                context = self._board_context(identity)
+                record = saved
+            else:
+                context = self._context(identity, transcripts=True)
+                record = saved or self._empty(identity, context)
+            self._cas(record,value,context)
             self._require_plan_current(record,context)
             draft=record.get('draft_published')
             choice=self._draft_choice(identity,value['editorChoiceRevision'])
@@ -1077,8 +1392,15 @@ class RoughcutService:
                 record.update(status='failed',failure=error.failure)
             self.store.write_state(identity,record)
 
-    def _check_inputs(self, context, job, settings, preset, *, ignore_transcripts=False):
+    def _check_inputs(self, context, job, settings=None, preset=None, *, ignore_transcripts=False):
         binding=job['binding']
+        if self._is_board_selection(job.get('selection')) or context.get('mode') == 'board':
+            if (binding.get('mode') != 'board'
+                    or binding['project_revision'] != context['project']['revision']
+                    or binding['board_digest'] != context['board_digest']
+                    or job['confirmation_digest'] != context['confirmation_digest']):
+                raise RoughcutError('roughcut_inputs_stale')
+            return
         candidate=copy.deepcopy(binding)
         if ignore_transcripts:candidate['transcripts_digest']=context['transcripts_digest']
         if (not self._source_matches(candidate,context) or job['confirmation_digest']!=context['confirmation_digest'] or
@@ -1099,6 +1421,14 @@ class RoughcutService:
                 job['public']['status']='running'
                 record['status']='ready' if job['public']['kind']=='draft' else 'arranging'
                 self.store.write_job(job);self.store.write_state(identity,record)
+            if self._is_board_selection(job.get('selection')):
+                context = self._board_context(identity)
+                self._check_inputs(context, job)
+                if job['public']['kind'] == 'draft':
+                    self._run_draft(job, event, context)
+                else:
+                    self._run_board_arrangement(job, event, context)
+                return
             context=self._context(identity,transcripts=True)
             settings,_=self._config()
             preset=self._preset(job['selection'])
@@ -1112,6 +1442,116 @@ class RoughcutService:
         except Exception as exc:
             if self._cancelled(job,event):self._stopped(job)
             else:self._fail_job(job,exc)
+
+    def _render_preview_artifacts(self, identity, context, plan, args, revision):
+        module = self._draft_module()
+        renderer = self.preview_renderer or getattr(module, 'generate_preview', None)
+        preview_error = None
+        preview_artifacts = []
+        preview_index = {}
+        preview_asset = None
+        duration = None
+        try:
+            if not callable(renderer):
+                raise RoughcutError('preview_failed', dict(dependency='roughcut_preview_renderer'))
+            generated = renderer(**args)
+            preview_artifacts, preview_index = self._generated_artifacts(identity, context, revision, generated)
+            preview_asset = next((a for a in preview_artifacts if a['kind'] == 'preview' and a['content_type'] == 'video/mp4'), None)
+            duration = generated.get('duration_sec')
+            if preview_asset is None or type(duration) not in (int, float) or not math.isfinite(duration) or abs(duration - plan['metrics']['duration_sec']) > 1 / 30 + .02:
+                raise RoughcutError('preview_failed')
+        except Exception as exc:
+            if getattr(exc, 'code', None) == 'roughcut_inputs_stale':
+                raise RoughcutError('roughcut_inputs_stale') from exc
+            preview_error = exc if isinstance(exc, RoughcutError) and exc.code == 'preview_failed' else RoughcutError('preview_failed')
+            preview_artifacts = []
+            preview_index = {}
+            preview_asset = None
+            duration = None
+        return preview_artifacts, preview_index, preview_asset, duration, preview_error
+
+    def _run_board_arrangement(self, job, event, context):
+        identity = job['public']['piece_id']
+        plan = context['plan']
+        board_inputs = context['board_inputs']
+        binding = copy.deepcopy(job['binding'])
+        self._progress(job, 'cuts', len(plan['slots']), len(plan['slots']) or None, 'shots')
+        if self._cancelled(job, event):
+            self._stopped(job)
+            return
+
+        preview_artifacts = []
+        preview_index = {}
+        preview_asset = None
+        duration = None
+        preview_error = None
+        edl_digest = None
+
+        if plan['clips']:
+            args = self._generator_args(context, plan, board_inputs, job['public']['revision'])
+            edl = self._compile_edl(args)
+            edl_digest = digest(edl)
+            self._progress(job, 'preview', 0, None, 'artifacts')
+            preview_artifacts, preview_index, preview_asset, duration, preview_error = self._render_preview_artifacts(
+                identity, context, plan, args, job['public']['revision'],
+            )
+            if self._cancelled(job, event):
+                self._stopped(job)
+                return
+
+        fresh = self._board_context(identity)
+        self._check_inputs(fresh, job)
+        binding = {**binding, 'edl_digest': edl_digest}
+        artifacts = list(preview_artifacts)
+        index = dict(preview_index)
+        if preview_error is None and artifacts:
+            self._progress(job, 'preview', len(artifacts), len(artifacts), 'artifacts')
+
+        playback = dict(
+            status='ready' if (preview_asset is not None and preview_error is None) else 'unavailable',
+            preview_artifact_id=None if preview_asset is None else preview_asset['id'],
+            duration_sec=duration,
+            audio_verified=False,
+            failure=None if preview_error is None else preview_error.failure,
+        )
+        with self.store.locked('piece', identity):
+            record = self.store.read_state(identity)
+            if not self._active(record, job) or event.is_set():
+                self._stopped(job)
+                return
+            previous = copy.deepcopy(record)
+            retired = set(record.get('retired_artifact_ids', []))
+            if record['published']:
+                retired.update(a['id'] for a in record['published']['artifacts'] if a['kind'] != 'thumbnail')
+            record.update(
+                status='ready',
+                failure=None,
+                preset_previews=[],
+                analysis=[],
+                input_binding=binding,
+                retired_artifact_ids=sorted(retired),
+                published=dict(
+                    plan=plan,
+                    revision=job['public']['revision'],
+                    binding=binding,
+                    artifacts=artifacts,
+                    artifact_index=index,
+                    source_audio=[],
+                    preset=None,
+                    board_inputs=board_inputs,
+                    playback=playback,
+                ),
+            )
+            self.store.write_state(identity, record)
+            if preview_error:
+                job['public'].update(status='failed', failure=preview_error.failure, result_revision=None, result=None)
+            else:
+                job['public'].update(status='done', failure=None, result_revision=job['public']['revision'], result=dict(kind='arrange', result_revision=job['public']['revision']))
+            try:
+                self.store.write_job(job)
+            except RoughcutError:
+                self.store.write_state(identity, previous)
+                raise
 
     def _run_arrangement(self, job, event, context, settings, preset):
         identity=job['public']['piece_id']
@@ -1167,24 +1607,12 @@ class RoughcutService:
             raise RoughcutError('roughcut_inputs_stale')
         inputs=dict(shots=context['shots'],beat_maps=beat_maps,playlist=job['selection']['playlist'],preset=dict(id=preset['id'],name=preset['name'],category=preset['category'],description=preset['description'],**preset['recipe']),settings=settings,transcripts=context['transcripts'],technique_overrides=job['selection']['technique_overrides'],occurrence_overrides=job['selection']['occurrence_overrides'],swap_positions=job['selection']['swap_positions'])
         args=self._generator_args(context,plan,inputs,job['public']['revision'])
-        module=self._draft_module()
-        edl=module.compile_roughcut_edl(**{k:args[k] for k in ('plan','planner_inputs','sources_by_media','music_sources','project_id','project_revision')})
+        edl=self._compile_edl(args)
         music_facts=self._music_facts(args['music_sources'])
         self._progress(job,'preview',0,None,'artifacts')
-        renderer=self.preview_renderer or getattr(module,'generate_preview',None)
-        preview_error=None;preview_artifacts=[];preview_index={};preview_asset=None;duration=None
-        try:
-            if not callable(renderer):raise RoughcutError('preview_failed',dict(dependency='roughcut_preview_renderer'))
-            generated=renderer(**args)
-            preview_artifacts,preview_index=self._generated_artifacts(identity,context,job['public']['revision'],generated)
-            preview_asset=next((a for a in preview_artifacts if a['kind']=='preview' and a['content_type']=='video/mp4'),None)
-            duration=generated.get('duration_sec')
-            if preview_asset is None or type(duration) not in (int,float) or not math.isfinite(duration) or abs(duration-plan['metrics']['duration_sec'])>1/30+.02:
-                raise RoughcutError('preview_failed')
-        except Exception as exc:
-            if getattr(exc,'code',None)=='roughcut_inputs_stale':raise RoughcutError('roughcut_inputs_stale') from exc
-            preview_error=exc if isinstance(exc,RoughcutError) and exc.code=='preview_failed' else RoughcutError('preview_failed')
-            preview_artifacts=[];preview_index={};preview_asset=None;duration=None
+        preview_artifacts,preview_index,preview_asset,duration,preview_error=self._render_preview_artifacts(
+            identity,context,plan,args,job['public']['revision'],
+        )
         fresh=self._context(identity,transcripts=True)
         fresh_settings,_=self._config()
         self._check_inputs(fresh,job,fresh_settings,self._preset(job['selection']))
@@ -1308,7 +1736,10 @@ class RoughcutService:
             if item is None:
                 if artifact_id in record.get('retired_artifact_ids',[]):raise RoughcutError('roughcut_inputs_stale')
                 raise RoughcutError('roughcut_media_not_found')
-            context=self._context(identity,transcripts=True)
+            if self._is_board_selection(record.get('selection')):
+                context = self._board_context(identity)
+            else:
+                context = self._context(identity, transcripts=True)
             self._require_plan_current(record,context)
             saved_choice=self.app._video_editor_choice(identity) if from_draft else None
             if from_draft and (draft['plan_revision']!=published['revision'] or {k:saved_choice[k] for k in ('editor','method','revision')}!=draft['choice']):

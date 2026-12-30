@@ -214,6 +214,43 @@ def _has_selected_music(selection: Any) -> bool:
     return isinstance(playlist, list) and len(playlist) > 0
 
 
+def _is_board_mode_data(selection: Any, plan: Any, mode: Any = None) -> bool:
+    if mode == "board":
+        return True
+    if isinstance(selection, dict) and selection.get("mode") == "board":
+        return True
+    if isinstance(plan, dict) and plan.get("schema_version") == "roughcut_board_plan_v1":
+        return True
+    return False
+
+
+def _board_cut_step(
+    status: Any,
+    plan: Any,
+    *,
+    published: bool,
+) -> tuple[str, bool, bool, str | None]:
+    if status in _ROUGH_BUSY_STATUSES:
+        return ("正在排", False, False, None)
+    if isinstance(plan, dict):
+        if plan.get("empty"):
+            return ("还没有分镜", False, False, None)
+        if plan.get("all_missing"):
+            return ("缺素材", False, False, None)
+        metrics = plan.get("metrics") if isinstance(plan.get("metrics"), dict) else {}
+        clip_count = int(metrics.get("clip_count") or 0)
+        gap_count = int(metrics.get("gap_count") or 0)
+        done_note = f"{clip_count} 镜" if gap_count == 0 else f"{clip_count} 镜，缺 {gap_count} 镜"
+        if published:
+            return ("按分镜排好了", status == "ready", False, done_note)
+        if status == "failed":
+            return ("没排出来", False, False, None)
+        return ("按分镜待排", False, False, done_note)
+    if status == "failed":
+        return ("没排出来", False, False, None)
+    return ("按分镜待排", False, False, None)
+
+
 def _cut_edit_from_record(
     record: dict[str, Any] | None,
     latest_film: dict[str, Any] | None,
@@ -226,15 +263,19 @@ def _cut_edit_from_record(
     published = record.get("published")
     plan = published.get("plan") if isinstance(published, dict) else None
     plan_rev = published.get("revision") if isinstance(published, dict) else None
-    done_note = _song_done_note(plan)
-    if status in _ROUGH_BUSY_STATUSES:
-        cut_step = ("正在排", False, False, done_note)
-    elif published is not None:
-        cut_step = ("按拍子排好了", status == "ready", False, done_note)
-    elif status == "failed" and _has_selected_music(record.get("selection")):
-        cut_step = ("没排出来", False, False, None)
+    is_board = _is_board_mode_data(record.get("selection"), plan)
+    if is_board:
+        cut_step = _board_cut_step(status, plan, published=published is not None)
     else:
-        cut_step = ("还没选歌", False, False, None)
+        done_note = _song_done_note(plan)
+        if status in _ROUGH_BUSY_STATUSES:
+            cut_step = ("正在排", False, False, done_note)
+        elif published is not None:
+            cut_step = ("按拍子排好了", status == "ready", False, done_note)
+        elif status == "failed" and _has_selected_music(record.get("selection")):
+            cut_step = ("没排出来", False, False, None)
+        else:
+            cut_step = ("还没选歌", False, False, None)
 
     draft = record.get("draft_published")
     if isinstance(draft, dict):
@@ -258,16 +299,16 @@ def _cut_and_edit_steps(
     project: dict[str, Any],
     project_id: str,
     latest_film: dict[str, Any] | None,
-) -> tuple[tuple[str, bool, bool, str | None], tuple[str, bool, bool]]:
-    """Return ((cut_note, cut_done, cut_bad, cut_done_note), (edit_note, edit_done, edit_bad))."""
+) -> tuple[tuple[str, bool, bool, str | None], tuple[str, bool, bool], bool]:
+    """Return ((cut_note, cut_done, cut_bad, cut_done_note), (edit_note, edit_done, edit_bad), is_board)."""
     connected = bool((project.get("local_workspace") or {}).get("connected"))
     if not connected:
-        return ("还没选歌", False, False, None), ("还没开始", False, False)
+        return ("还没选歌", False, False, None), ("还没开始", False, False), False
 
     try:
         service = roughcut_application.for_application(app)
     except Exception:
-        return (_UNREADABLE_NOTE, False, True, None), (_UNREADABLE_NOTE, False, True)
+        return (_UNREADABLE_NOTE, False, True, None), (_UNREADABLE_NOTE, False, True), False
 
     try:
         rc_state = service.state(project_id)
@@ -278,30 +319,37 @@ def _cut_and_edit_steps(
             try:
                 record = service.store.read_state(project_id)
             except Exception:
-                return (_UNREADABLE_NOTE, False, True, None), (_UNREADABLE_NOTE, False, True)
-            return _cut_edit_from_record(record, latest_film)
-        return (_UNREADABLE_NOTE, False, True, None), (_UNREADABLE_NOTE, False, True)
+                return (_UNREADABLE_NOTE, False, True, None), (_UNREADABLE_NOTE, False, True), False
+            cut_step, edit_step = _cut_edit_from_record(record, latest_film)
+            pub_plan = (record.get("published") or {}).get("plan") if isinstance(record, dict) else None
+            rec_board = isinstance(record, dict) and _is_board_mode_data(record.get("selection"), pub_plan)
+            return cut_step, edit_step, rec_board
+        return (_UNREADABLE_NOTE, False, True, None), (_UNREADABLE_NOTE, False, True), False
 
     if not isinstance(rc_state, dict):
-        return (_UNREADABLE_NOTE, False, True, None), (_UNREADABLE_NOTE, False, True)
+        return (_UNREADABLE_NOTE, False, True, None), (_UNREADABLE_NOTE, False, True), False
 
     status = rc_state.get("status")
     plan = rc_state.get("plan")
     plan_rev = rc_state.get("plan_revision")
-    done_note = _song_done_note(plan)
-    if status in _ROUGH_BUSY_STATUSES:
-        cut_step = ("正在排", False, False, done_note)
-    elif plan is not None:
-        cut_step = ("按拍子排好了", status == "ready", False, done_note)
-    elif status == "failed" and _has_selected_music(rc_state.get("selection")):
-        cut_step = ("没排出来", False, False, None)
+    is_board = _is_board_mode_data(rc_state.get("selection"), plan, rc_state.get("mode"))
+    if is_board:
+        cut_step = _board_cut_step(status, plan, published=plan_rev is not None)
     else:
-        cut_step = ("还没选歌", False, False, None)
+        done_note = _song_done_note(plan)
+        if status in _ROUGH_BUSY_STATUSES:
+            cut_step = ("正在排", False, False, done_note)
+        elif plan is not None:
+            cut_step = ("按拍子排好了", status == "ready", False, done_note)
+        elif status == "failed" and _has_selected_music(rc_state.get("selection")):
+            cut_step = ("没排出来", False, False, None)
+        else:
+            cut_step = ("还没选歌", False, False, None)
 
     draft = rc_state.get("draft") if isinstance(rc_state.get("draft"), dict) else {}
     draft_status = draft.get("status")
     edit_note, edit_done = _edit_step_from(draft_status, plan_rev, latest_film)
-    return cut_step, (edit_note, edit_done, False)
+    return cut_step, (edit_note, edit_done, False), is_board
 
 
 def _read_films(
@@ -391,9 +439,13 @@ def desk_steps(app: Any, project: dict[str, Any]) -> dict[str, Any]:
 
     shots_note, shots_done, shots_bad, shots_thumb = _shots_step(app, project, project_id)
     latest_film, film_count, film_label, film_thumb, film_bad, final_matches = _read_films(app, project_id)
-    (cut_note, cut_done, cut_bad, cut_done_note), (edit_note, edit_done, edit_bad) = _cut_and_edit_steps(
+    (cut_note, cut_done, cut_bad, cut_done_note), (edit_note, edit_done, edit_bad), cut_is_board = _cut_and_edit_steps(
         app, project, project_id, latest_film
     )
+    if cut_is_board and not assets_done and not assets_bad and assets_note == "还没有素材":
+        assets_note, assets_done = "分镜已关联", True
+    if cut_is_board and not shots_done and not shots_bad and shots_note == "还没挑":
+        shots_note, shots_done = "分镜已选", True
 
     if film_bad:
         film_note, film_done = _UNREADABLE_NOTE, False
@@ -415,7 +467,7 @@ def desk_steps(app: Any, project: dict[str, Any]) -> dict[str, Any]:
     raw_steps = [
         ("assets", "素材", assets_note, assets_done, assets_bad, assets_extra),
         ("shots", "挑镜头", shots_note, shots_done, shots_bad, shots_extra),
-        ("cut", "配乐卡点", cut_note, cut_done, cut_bad, cut_extra),
+        ("cut", "按分镜摆" if cut_is_board else "配乐卡点", cut_note, cut_done, cut_bad, cut_extra),
         ("edit", "精修", edit_note, edit_done, edit_bad, edit_extra),
         ("film", "成片", film_note, film_done, film_bad, film_extra),
     ]

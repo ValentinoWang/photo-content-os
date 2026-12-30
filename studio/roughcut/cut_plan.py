@@ -156,13 +156,23 @@ def _failure_reason(failure: Mapping[str, Any] | None) -> dict[str, Any] | None:
 
 def _stage_from_roughcut(rc_state: Mapping[str, Any]) -> str:
     status = rc_state.get("status")
-    summary = rc_state.get("source_summary") or {}
-    confirmed = bool(summary.get("selection_confirmed"))
     plan = rc_state.get("plan")
-    selection = rc_state.get("selection") or {}
-    playlist = selection.get("playlist") or []
     job = rc_state.get("job")
     failure = rc_state.get("failure")
+
+    if rc_state.get("mode") == "board":
+        if status in _BUSY_STATUSES:
+            return "arranging"
+        if isinstance(job, Mapping) and job.get("status") in _ACTIVE_JOB_STATUSES:
+            return "arranging"
+        if status == "failed" or (failure is not None and status not in ("ready", "board_preview")):
+            return "failed"
+        return "ready"
+
+    summary = rc_state.get("source_summary") or {}
+    confirmed = bool(summary.get("selection_confirmed"))
+    selection = rc_state.get("selection") or {}
+    playlist = selection.get("playlist") or []
 
     if status == "prerequisite" or (not confirmed and plan is None):
         return "need_shots"
@@ -475,8 +485,10 @@ def _record_arrange_usage(app: Any, receipt: Mapping[str, Any]) -> None:
                 continue
             sid = clip.get("shot_id")
             mid = clip.get("media_id")
+            direct_aid = clip.get("asset_id")
             candidate = (
-                (by_shot.get(sid) if isinstance(sid, str) else None)
+                (direct_aid if isinstance(direct_aid, str) and direct_aid in canonical_by_token else None)
+                or (by_shot.get(sid) if isinstance(sid, str) else None)
                 or (by_media.get(mid) if isinstance(mid, str) else None)
                 or (mid if isinstance(mid, str) and mid in canonical_by_token else None)
             )
@@ -612,6 +624,23 @@ def _map_draft_error(exc: RoughcutError) -> tuple[int, dict[str, Any]]:
     return _failure(503, "cut_unreadable", "配乐卡点没读到，请稍后再试")
 
 
+def _board_show_view(rc_state: Mapping[str, Any]) -> dict[str, Any] | None:
+    plan = rc_state.get("plan")
+    if not isinstance(plan, Mapping) or plan.get("schema_version") != "roughcut_board_plan_v1":
+        return None
+    return {
+        "version": plan.get("board_version"),
+        "handoffJobId": plan.get("handoff_job_id"),
+        "empty": bool(plan.get("empty")),
+        "allMissing": bool(plan.get("all_missing")),
+        "emptyMessage": plan.get("empty_message"),
+        "slots": list(plan.get("slots") or []),
+        "clips": list(plan.get("clips") or []),
+        "gaps": list(plan.get("gaps") or []),
+        "metrics": dict(plan.get("metrics") or {}),
+    }
+
+
 def _handle_show(ctx: Any, op: str, value: dict[str, Any]):
     app = ctx.app
     project_id = value["projectId"]
@@ -621,20 +650,34 @@ def _handle_show(ctx: Any, op: str, value: dict[str, Any]):
         rc_state = service.state(project_id)
         presets = service.presets()
         capabilities = service.capabilities(project_id, project=project)
-        shots = _selected_shots(app, project_id)
+        mode = rc_state.get("mode") or "music"
+        is_board = mode == "board"
         stage = _stage_from_roughcut(rc_state)
         failure = rc_state.get("failure")
         reason = _failure_reason(failure) if (stage == "failed" or failure is not None) else None
+        if is_board:
+            shots: list[dict[str, Any]] = []
+            track = None
+            speech = {"done": 0, "missing": 0, "minutes": 0.0}
+            board_view = _board_show_view(rc_state)
+        else:
+            shots = _selected_shots(app, project_id)
+            track = _current_track(app, rc_state)
+            speech = _speech_summary(service, project_id, rc_state)
+            board_view = None
         data = {
             "desk": desk_steps(app, project),
+            "mode": mode,
+            "availableModes": list(rc_state.get("available_modes") or [mode]),
             "stage": stage,
             "roughcut": rc_state,
+            "board": board_view,
             "presets": presets,
             "capabilities": capabilities,
             "shots": shots,
-            "track": _current_track(app, rc_state),
+            "track": track,
             "job": _active_job_view(service, rc_state),
-            "speech": _speech_summary(service, project_id, rc_state),
+            "speech": speech,
             "reason": reason,
         }
         return 200, {"ok": True, "data": data}

@@ -813,176 +813,252 @@
       ]
     },
     "selection": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "playlist": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/playlist_item"
-          },
-          "maxItems": 3
-        },
-        "preset_id": {
-          "type": "string",
-          "minLength": 1
-        },
-        "preset_revision": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "technique_overrides": {
+      "oneOf": [
+        {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "jcut": {
-              "type": "boolean"
-            },
-            "bed": {
-              "type": "boolean"
-            },
-            "duck": {
-              "type": "boolean"
-            },
-            "pause": {
-              "type": "boolean"
-            },
-            "action": {
-              "type": "boolean"
-            }
-          },
-          "required": []
-        },
-        "occurrence_overrides": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "boolean"
-          }
-        },
-        "swap_positions": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "string",
-            "minLength": 1
-          }
-        }
-      },
-      "required": [
-        "playlist",
-        "preset_id",
-        "preset_revision",
-        "technique_overrides",
-        "occurrence_overrides",
-        "swap_positions"
-      ]
-    },
-    "input_binding": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "project_revision": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "selection_digest": {
-          "type": "string",
-          "pattern": "^[a-f0-9]{64}$"
-        },
-        "shots_digest": {
-          "type": "string",
-          "pattern": "^[a-f0-9]{64}$"
-        },
-        "transcripts_digest": {
-          "type": "string",
-          "pattern": "^[a-f0-9]{64}$"
-        },
-        "preset_digest": {
-          "type": "string",
-          "pattern": "^[a-f0-9]{64}$"
-        },
-        "settings_digest": {
-          "type": "string",
-          "pattern": "^[a-f0-9]{64}$"
-        },
-        "music": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "song_instance_id": {
-                "type": "string",
-                "minLength": 1
+            "playlist": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/playlist_item"
               },
-              "track_id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "registry_version": {
-                "anyOf": [
-                  {
-                    "type": "integer",
-                    "minimum": 1
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "beat_map_digest": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "pattern": "^[a-f0-9]{64}$"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
+              "maxItems": 3
             },
-            "required": [
-              "song_instance_id",
-              "track_id",
-              "registry_version",
-              "beat_map_digest"
-            ]
-          },
-          "maxItems": 3
-        },
-        "editor_choice_revision": {
-          "anyOf": [
-            {
+            "preset_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "preset_revision": {
               "type": "integer",
               "minimum": 1
             },
-            {
-              "type": "null"
+            "technique_overrides": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "jcut": {
+                  "type": "boolean"
+                },
+                "bed": {
+                  "type": "boolean"
+                },
+                "duck": {
+                  "type": "boolean"
+                },
+                "pause": {
+                  "type": "boolean"
+                },
+                "action": {
+                  "type": "boolean"
+                }
+              },
+              "required": []
+            },
+            "occurrence_overrides": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "boolean"
+              }
+            },
+            "swap_positions": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
             }
+          },
+          "required": [
+            "playlist",
+            "preset_id",
+            "preset_revision",
+            "technique_overrides",
+            "occurrence_overrides",
+            "swap_positions"
           ]
         },
-        "edl_digest": {
-          "anyOf": [
-            {
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "board"
+            },
+            "playlist": {
+              "type": "array",
+              "maxItems": 0
+            }
+          },
+          "required": [
+            "mode",
+            "playlist"
+          ]
+        }
+      ]
+    },
+    "input_binding": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "project_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "selection_digest": {
               "type": "string",
               "pattern": "^[a-f0-9]{64}$"
             },
-            {
-              "type": "null"
+            "shots_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "transcripts_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "preset_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "settings_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "music": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "song_instance_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "track_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "registry_version": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "beat_map_digest": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "song_instance_id",
+                  "track_id",
+                  "registry_version",
+                  "beat_map_digest"
+                ]
+              },
+              "maxItems": 3
+            },
+            "editor_choice_revision": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "edl_digest": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
+          },
+          "required": [
+            "project_revision",
+            "selection_digest",
+            "shots_digest",
+            "transcripts_digest",
+            "preset_digest",
+            "settings_digest",
+            "music",
+            "editor_choice_revision",
+            "edl_digest"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "board"
+            },
+            "project_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "board_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "selection_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "editor_choice_revision": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "edl_digest": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "mode",
+            "project_revision",
+            "board_digest",
+            "selection_digest",
+            "editor_choice_revision",
+            "edl_digest"
           ]
         }
-      },
-      "required": [
-        "project_revision",
-        "selection_digest",
-        "shots_digest",
-        "transcripts_digest",
-        "preset_digest",
-        "settings_digest",
-        "music",
-        "editor_choice_revision",
-        "edl_digest"
       ]
     },
     "customization": {
@@ -2177,168 +2253,761 @@
         "preview_shot_ids"
       ]
     },
-    "plan": {
+    "board_slot": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "schema_version": {
-          "const": "roughcut_plan_v1"
+        "no": {
+          "type": "integer",
+          "minimum": 1
         },
-        "preset_id": {
+        "shot_id": {
           "type": "string",
           "minLength": 1
         },
-        "clips": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/clip"
-          },
-          "minItems": 1
-        },
-        "cuts": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/cut"
-          },
-          "minItems": 1
-        },
-        "techniques": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/technique"
-          },
-          "minItems": 5,
-          "maxItems": 5
-        },
-        "occurrences": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/occurrence"
-          }
-        },
-        "songs": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/song"
-          },
-          "minItems": 1,
-          "maxItems": 3
-        },
-        "swaps": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/swap"
-          },
-          "maxItems": 2
-        },
-        "swap_candidates": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/swap_candidate"
-          }
-        },
-        "mapped_sections": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "song_id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "kind": {
-                "enum": [
-                  "quiet",
-                  "build",
-                  "peak"
-                ]
-              },
-              "start": {
-                "type": "number",
-                "minimum": 0
-              },
-              "end": {
-                "type": "number",
-                "exclusiveMinimum": 0
-              }
+        "plan_item_ref": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
             },
-            "required": [
-              "song_id",
-              "kind",
-              "start",
-              "end"
-            ]
-          }
-        },
-        "mapped_downbeats": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "song_id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "bar": {
-                "type": "integer",
-                "minimum": 1
-              },
-              "t": {
-                "type": "number",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "song_id",
-              "bar",
-              "t"
-            ]
-          }
-        },
-        "metrics": {
-          "$ref": "#/$defs/metrics"
-        },
-        "warnings": {
-          "$ref": "#/$defs/warnings"
-        },
-        "customization": {
-          "$ref": "#/$defs/customization"
-        },
-        "audio_settings": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "cut_fade_sec": {
-              "const": 0.03
-            },
-            "duck_db": {
-              "const": -12
+            {
+              "type": "null"
             }
-          },
-          "required": [
-            "cut_fade_sec",
-            "duck_db"
+          ]
+        },
+        "footage_binding_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "clip",
+            "gap"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "timeline_start_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timeline_end_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "start": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end": {
+          "type": "number",
+          "minimum": 0
+        },
+        "duration": {
+          "type": "number",
+          "minimum": 0
+        },
+        "media_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "asset_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "asset_version": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fingerprint": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "video",
+                "photo"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_start_ms": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_end_ms": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_start": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_end": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason_code": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "action": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
       "required": [
+        "no",
+        "shot_id",
+        "plan_item_ref",
+        "footage_binding_id",
+        "status",
+        "title",
+        "timeline_start_ms",
+        "timeline_end_ms",
+        "duration_ms",
+        "start",
+        "end",
+        "duration",
+        "media_id",
+        "asset_id",
+        "asset_version",
+        "fingerprint",
+        "kind",
+        "label",
+        "source_start_ms",
+        "source_end_ms",
+        "source_start",
+        "source_end",
+        "reason_code",
+        "reason",
+        "action"
+      ]
+    },
+    "board_clip": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "shot_no": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "shot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "plan_item_ref": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "footage_binding_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "media_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "asset_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "asset_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "fingerprint": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "enum": [
+            "video",
+            "photo"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timeline_start_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timeline_end_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source_start_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source_end_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "start": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "duration": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "source_start": {
+          "type": "number",
+          "minimum": 0
+        },
+        "source_end": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "shot_no",
+        "shot_id",
+        "plan_item_ref",
+        "footage_binding_id",
+        "media_id",
+        "asset_id",
+        "asset_version",
+        "fingerprint",
+        "kind",
+        "label",
+        "index",
+        "timeline_start_ms",
+        "timeline_end_ms",
+        "duration_ms",
+        "source_start_ms",
+        "source_end_ms",
+        "start",
+        "end",
+        "duration",
+        "source_start",
+        "source_end"
+      ]
+    },
+    "board_gap": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "shot_no": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "shot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "plan_item_ref": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "footage_binding_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "timeline_start_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timeline_end_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "start": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end": {
+          "type": "number",
+          "minimum": 0
+        },
+        "duration": {
+          "type": "number",
+          "minimum": 0
+        },
+        "reason_code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "shot_no",
+        "shot_id",
+        "plan_item_ref",
+        "footage_binding_id",
+        "title",
+        "timeline_start_ms",
+        "timeline_end_ms",
+        "duration_ms",
+        "start",
+        "end",
+        "duration",
+        "reason_code",
+        "reason",
+        "action"
+      ]
+    },
+    "board_metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "total_duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duration_sec": {
+          "type": "number",
+          "minimum": 0
+        },
+        "shot_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "clip_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gap_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "song_count": {
+          "const": 0
+        }
+      },
+      "required": [
+        "total_duration_ms",
+        "duration_sec",
+        "shot_count",
+        "clip_count",
+        "gap_count",
+        "song_count"
+      ]
+    },
+    "board_plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "roughcut_board_plan_v1"
+        },
+        "mode": {
+          "const": "board"
+        },
+        "board_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "handoff_job_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "empty": {
+          "type": "boolean"
+        },
+        "all_missing": {
+          "type": "boolean"
+        },
+        "empty_message": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "slots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/board_slot"
+          }
+        },
+        "clips": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/board_clip"
+          }
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/board_gap"
+          }
+        },
+        "songs": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "metrics": {
+          "$ref": "#/$defs/board_metrics"
+        }
+      },
+      "required": [
         "schema_version",
-        "preset_id",
+        "mode",
+        "board_version",
+        "handoff_job_id",
+        "empty",
+        "all_missing",
+        "empty_message",
+        "slots",
         "clips",
-        "cuts",
-        "techniques",
-        "occurrences",
+        "gaps",
         "songs",
-        "swaps",
-        "swap_candidates",
-        "mapped_sections",
-        "mapped_downbeats",
-        "metrics",
-        "warnings",
-        "customization",
-        "audio_settings"
+        "metrics"
+      ]
+    },
+    "plan": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "schema_version": {
+              "const": "roughcut_plan_v1"
+            },
+            "preset_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "clips": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/clip"
+              },
+              "minItems": 1
+            },
+            "cuts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/cut"
+              },
+              "minItems": 1
+            },
+            "techniques": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/technique"
+              },
+              "minItems": 5,
+              "maxItems": 5
+            },
+            "occurrences": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/occurrence"
+              }
+            },
+            "songs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/song"
+              },
+              "minItems": 1,
+              "maxItems": 3
+            },
+            "swaps": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/swap"
+              },
+              "maxItems": 2
+            },
+            "swap_candidates": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/swap_candidate"
+              }
+            },
+            "mapped_sections": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "song_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "enum": [
+                      "quiet",
+                      "build",
+                      "peak"
+                    ]
+                  },
+                  "start": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "end": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  }
+                },
+                "required": [
+                  "song_id",
+                  "kind",
+                  "start",
+                  "end"
+                ]
+              }
+            },
+            "mapped_downbeats": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "song_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "bar": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "t": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "song_id",
+                  "bar",
+                  "t"
+                ]
+              }
+            },
+            "metrics": {
+              "$ref": "#/$defs/metrics"
+            },
+            "warnings": {
+              "$ref": "#/$defs/warnings"
+            },
+            "customization": {
+              "$ref": "#/$defs/customization"
+            },
+            "audio_settings": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "cut_fade_sec": {
+                  "const": 0.03
+                },
+                "duck_db": {
+                  "const": -12
+                }
+              },
+              "required": [
+                "cut_fade_sec",
+                "duck_db"
+              ]
+            }
+          },
+          "required": [
+            "schema_version",
+            "preset_id",
+            "clips",
+            "cuts",
+            "techniques",
+            "occurrences",
+            "songs",
+            "swaps",
+            "swap_candidates",
+            "mapped_sections",
+            "mapped_downbeats",
+            "metrics",
+            "warnings",
+            "customization",
+            "audio_settings"
+          ]
+        },
+        {
+          "$ref": "#/$defs/board_plan"
+        }
       ]
     },
     "design_state": {
@@ -3843,7 +4512,7 @@
           }
         },
         "mapped_sections": {
-          "$ref": "#/$defs/plan/properties/mapped_sections"
+          "$ref": "#/$defs/plan/oneOf/0/properties/mapped_sections"
         }
       },
       "required": [
@@ -4048,6 +4717,7 @@
           "items": {
             "enum": [
               "no_plan",
+              "no_executable_clips",
               "busy",
               "stale",
               "editor_choice_unreadable",
@@ -4183,6 +4853,7 @@
           "enum": [
             "prerequisite",
             "no_music",
+            "board_preview",
             "queued",
             "arranging",
             "ready",
@@ -4190,6 +4861,22 @@
             "stopping",
             "stopped"
           ]
+        },
+        "mode": {
+          "enum": [
+            "music",
+            "board"
+          ]
+        },
+        "available_modes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "music",
+              "board"
+            ]
+          },
+          "uniqueItems": true
         },
         "source_summary": {
           "$ref": "#/$defs/source_summary"
@@ -5105,6 +5792,16 @@
               "status": {
                 "const": "ready"
               }
+            },
+            "not": {
+              "properties": {
+                "mode": {
+                  "const": "board"
+                }
+              },
+              "required": [
+                "mode"
+              ]
             }
           },
           "then": {
@@ -5149,6 +5846,41 @@
                     }
                   }
                 ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "ready"
+              },
+              "mode": {
+                "const": "board"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "properties": {
+              "plan": {
+                "$ref": "#/$defs/board_plan"
+              },
+              "plan_revision": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "plan_input_binding": {
+                "$ref": "#/$defs/input_binding"
+              },
+              "warnings": {
+                "type": "null"
+              },
+              "failure": {
+                "type": "null"
               }
             }
           }
@@ -5248,6 +5980,18 @@
         },
         "command": {
           "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "arrange_board"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
             {
               "type": "object",
               "additionalProperties": false,

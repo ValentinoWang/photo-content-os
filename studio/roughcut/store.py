@@ -302,12 +302,23 @@ class RoughcutStore:
                 validate('input_binding', published['binding'], code='roughcut_state_unreadable')
                 if type(published['revision']) is not int or published['revision'] < 1:
                     raise RoughcutError('roughcut_state_unreadable')
-                validate('preset', published['preset'], presets=True, code='roughcut_state_unreadable')
-                self.validate_artifacts(published['artifacts'],published['artifact_index'],published['revision'])
-                if 'playback' in published:
-                    validate('playback',published['playback'],code='roughcut_state_unreadable')
-                    if not isinstance(published.get('planner_inputs'),dict) or not isinstance(published.get('music_facts'),dict):
+                if published['plan'].get('schema_version') == 'roughcut_board_plan_v1':
+                    if published.get('preset') is not None or published['binding'].get('mode') != 'board':
                         raise RoughcutError('roughcut_state_unreadable')
+                    self.validate_artifacts(published['artifacts'], published['artifact_index'], published['revision'])
+                    if 'playback' in published:
+                        validate('playback', published['playback'], code='roughcut_state_unreadable')
+                        if not isinstance(published.get('board_inputs'), dict):
+                            raise RoughcutError('roughcut_state_unreadable')
+                else:
+                    if published['binding'].get('mode') == 'board':
+                        raise RoughcutError('roughcut_state_unreadable')
+                    validate('preset', published['preset'], presets=True, code='roughcut_state_unreadable')
+                    self.validate_artifacts(published['artifacts'],published['artifact_index'],published['revision'])
+                    if 'playback' in published:
+                        validate('playback',published['playback'],code='roughcut_state_unreadable')
+                        if not isinstance(published.get('planner_inputs'),dict) or not isinstance(published.get('music_facts'),dict):
+                            raise RoughcutError('roughcut_state_unreadable')
                 for row in published['source_audio']:
                     validate('source_audio', row, code='roughcut_state_unreadable')
             if (not isinstance(value['analysis'], list) or not isinstance(value['preset_previews'], list) or
