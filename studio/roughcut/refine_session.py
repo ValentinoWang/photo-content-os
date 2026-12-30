@@ -902,6 +902,34 @@ def _draft_changed_and_saved_at(
 _STALE_BOARD_MESSAGE = "分镜改过了，先重新排一次"
 
 
+def _uses_board(service: Any, record: dict[str, Any] | None, draft_pub: dict[str, Any] | None = None) -> bool:
+    """True when the current arrangement or the saved draft follows the storyboard, not the music."""
+    if isinstance(record, dict):
+        if service._is_board_selection(record.get("selection")):
+            return True
+        published = record.get("published")
+        pub_binding = published.get("binding") if isinstance(published, dict) else None
+        if isinstance(pub_binding, dict) and pub_binding.get("mode") == "board":
+            return True
+        if draft_pub is None:
+            draft_pub = record.get("draft_published")
+    binding = draft_pub.get("binding") if isinstance(draft_pub, dict) else None
+    return isinstance(binding, dict) and binding.get("mode") == "board"
+
+
+def _retired_from_board(service: Any, record: dict[str, Any] | None) -> bool:
+    """True when retired artifacts belong to a storyboard arrangement or a board-to-music switch."""
+    if not isinstance(record, dict) or not record.get("retired_artifact_ids"):
+        return False
+    if _uses_board(service, record):
+        return True
+    job_id = record.get("job_id")
+    if not isinstance(job_id, str) or not job_id:
+        return False
+    job = service.store.read_job(job_id)
+    return isinstance(job, dict) and job.get("previous_mode") == "board"
+
+
 def _board_inputs_stale(service: Any, project_id: str, record: dict[str, Any] | None) -> bool:
     if not isinstance(record, dict) or not service._is_board_selection(record.get("selection")):
         return False
@@ -1441,7 +1469,7 @@ def _open_editor_project(
     relink_moves: Any = None,
 ) -> tuple[int, dict[str, Any]]:
     mode, embed_app = _embed_mode_info()
-    if _draft_stale(record, draft_pub, choice):
+    if _uses_board(service, record, draft_pub) and _draft_stale(record, draft_pub, choice):
         return _failure(409, "cut_not_ready", _STALE_BOARD_MESSAGE)
     try:
         if _board_inputs_stale(service, project_id, record):
@@ -1542,7 +1570,9 @@ def _open_editor_project(
         board_stale = False
         if exc.code == "roughcut_inputs_stale":
             try:
-                board_stale = _draft_stale(record, draft_pub, choice) or _board_inputs_stale(service, project_id, record)
+                board_stale = _uses_board(service, record, draft_pub) and (
+                    _draft_stale(record, draft_pub, choice) or _board_inputs_stale(service, project_id, record)
+                )
             except RoughcutError:
                 return _failure(503, "editor_unavailable", "分镜状态暂时读不到，先没打开")
         if board_stale:
@@ -1729,8 +1759,10 @@ def _handle_edit_show(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, di
         if not stale:
             try:
                 stale = _board_inputs_stale(service, project_id, record)
-            except RoughcutError:
-                pass
+            except RoughcutError as exc:
+                logger.warning("refine_session.board_state_unreadable project=%s code=%s", project_id, exc.code)
+                if unreadable_reason is None:
+                    unreadable_reason = {"code": exc.code, "message": "分镜状态暂时读不到，请稍后再试"}
         draft_info = {
             "label": f"第 {draft_pub.get('plan_revision')} 版草稿",
             "savedAt": saved_at,
@@ -2098,7 +2130,12 @@ def _handle_cut_open(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dic
         editor = str(choice.get("editor") or "concat")
 
         if not isinstance(record, dict) or not isinstance(record.get("published"), dict):
-            msg = _STALE_BOARD_MESSAGE if (isinstance(record, dict) and record.get("retired_artifact_ids")) else "还没排好粗剪，先选歌排一版再打开"
+            try:
+                from_board = _retired_from_board(service, record)
+            except (RoughcutError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                logger.warning("refine_session.retired_job_unreadable project=%s error=%s", project_id, type(exc).__name__)
+                return _failure(503, "job_unreadable", "草稿进度没读到，先没打开")
+            msg = _STALE_BOARD_MESSAGE if from_board else "还没排好粗剪，先选歌排一版再打开"
             return _failure(409, "cut_not_ready", msg)
 
         try:
@@ -2383,9 +2420,14 @@ def _handle_edit_export(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, 
 
         draft_pub, _, project_file, project_dir = _locate_draft(workspace, record)
         if draft_pub is None or project_file is None or project_dir is None or not project_file.exists():
-            msg = _STALE_BOARD_MESSAGE if (isinstance(record, dict) and record.get("retired_artifact_ids")) else "还没有粗剪草稿，先生成草稿再导出"
+            try:
+                from_board = _retired_from_board(service, record)
+            except (RoughcutError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                logger.warning("refine_session.retired_job_unreadable project=%s error=%s", project_id, type(exc).__name__)
+                return _failure(503, "job_unreadable", "草稿进度没读到，先没导出")
+            msg = _STALE_BOARD_MESSAGE if from_board else "还没有粗剪草稿，先生成草稿再导出"
             return _failure(409, "cut_not_ready", msg)
-        if _draft_stale(record, draft_pub, None):
+        if _uses_board(service, record, draft_pub) and _draft_stale(record, draft_pub, None):
             return _failure(409, "cut_not_ready", _STALE_BOARD_MESSAGE)
         try:
             if _board_inputs_stale(service, project_id, record):

@@ -1126,6 +1126,136 @@ def test_export_while_editor_open_returns_409_no_new_file(tmp_path, monkeypatch)
     assert focuses  # Attempted to bring editor window to front
 
 
+def test_music_rearrange_stale_draft_export_and_open_ignore_board_gate(tmp_path, monkeypatch):
+    """After a music-only rearrange, stale draft export/open keep pre-board behavior and never mention 分镜."""
+    env = _build_env(tmp_path, monkeypatch, width=320, height=180, fps=30)
+    _install_fake_concat_mcp(monkeypatch, lambda: env.state_ref["concat_json"], width=320, height=180, fps=30)
+    launches, _, _ = _install_fake_open_script(monkeypatch, tmp_path)
+
+    # Simulate a pure-music rearrange: published advances to rev 2 while draft_published remains rev 1.
+    record = env.service.store.read_state(env.project_id)
+    assert record is not None
+    music_job_id = "cut-music-" + secrets.token_hex(6)
+    new_binding = {**record["published"]["binding"], "edl_digest": "b" * 64}
+    env.service.store.write_job({
+        "public": {
+            "ok": True, "job_id": music_job_id, "piece_id": env.project_id,
+            "revision": record["revision"] + 1, "kind": "arrange", "status": "done",
+            "progress": {"phase": "preview", "completed": 1, "total": 1, "unit": "artifacts", "determinate": True},
+            "analysis": [], "failure": None, "result_revision": 2,
+            "result": {"kind": "arrange", "result_revision": 2},
+        },
+        "binding": new_binding,
+        "selection": record["selection"],
+        "confirmation_digest": "x",
+        "media_ids": [],
+        "shot_ids": [],
+    })
+    record["revision"] += 1
+    record["job_id"] = music_job_id
+    record["input_binding"] = new_binding
+    record["published"]["revision"] = 2
+    record["published"]["binding"] = new_binding
+    record["retired_artifact_ids"] = ["old-music-preview-1"]
+    env.service.store.write_state(env.project_id, record)
+
+    # 1. edit.export on a stale music draft proceeds (202) and registers film, never mentioning 分镜.
+    before_films = list_films(env.store.state_dir, project_id=env.project_id)["versions"]
+    s_exp, b_exp = env.call_op("edit.export", {"projectId": env.project_id})
+    assert s_exp == 202, b_exp
+    assert "分镜" not in json.dumps(b_exp, ensure_ascii=False)
+    assert _wait_until(
+        lambda: len(list_films(env.store.state_dir, project_id=env.project_id)["versions"]) == len(before_films) + 1,
+        timeout=20.0,
+    )
+
+    # 2. _open_editor_project on a stale music draft keeps 383eaeef behavior (opens owned draft, no 分镜 block).
+    stale_record = env.service.store.read_state(env.project_id)
+    assert stale_record is not None
+    choice = env.app._video_editor_choice(env.project_id)
+    s_direct, b_direct = refine_session._open_editor_project(
+        env.app, env.service, env.project_id, env.project, env.workspace, stale_record,
+        stale_record["draft_published"], env.state_ref["proj_dir"], "concat", choice,
+    )
+    assert s_direct == 200 and b_direct["data"]["opened"] is True, b_direct
+    assert "分镜" not in json.dumps(b_direct, ensure_ascii=False)
+
+    # 3. cut.open on a stale music draft auto-drafts the new music revision (202) and opens it, never mentioning 分镜.
+    def _direct_music_draft(pid, req):
+        rec = env.service.store.read_state(pid)
+        proj = env.app.store.get_project(pid)
+        ch = env.app._video_editor_choice(pid)
+        _, new_proj_dir, new_concat_json, new_info = _seed_concat_attempt(
+            env.workspace, project_id=pid, project_revision=proj["revision"], plan_revision=2,
+            source_video=env.source_video, include_sources=True, width=320, height=180, fps=30,
+        )
+        env.state_ref["proj_dir"] = new_proj_dir
+        env.state_ref["concat_json"] = new_concat_json
+        jid = "cut-redraft-" + secrets.token_hex(6)
+        draft_result = {
+            "editor": ch["editor"], "method": ch["method"], "project_revision": proj["revision"],
+            "edl_digest": new_info["edl_digest"],
+            "checks": [{"id": k, "status": "passed"} for k in ("source_ranges", "shot_identity", "duration", "photos", "audio", "music", "readback")],
+            "artifact_ids": [a["id"] for a in new_info["artifacts"]],
+        }
+        job_binding = {**rec["published"]["binding"], "editor_choice_revision": ch["revision"]}
+        env.service.store.write_job({
+            "public": {
+                "ok": True, "job_id": jid, "piece_id": pid,
+                "revision": rec["revision"] + 1, "kind": "draft", "status": "done",
+                "progress": {"phase": "draft", "completed": 4, "total": 4, "unit": "artifacts", "determinate": True},
+                "analysis": [], "failure": None, "result_revision": None,
+                "result": {"kind": "draft", "draft": draft_result},
+            },
+            "binding": job_binding, "selection": rec["selection"], "choice": ch,
+            "plan_revision": 2, "confirmation_digest": "x", "media_ids": [], "shot_ids": [],
+        })
+        rec["revision"] += 1
+        rec["job_id"] = jid
+        rec["draft_published"] = {
+            "job_id": jid, "plan_revision": 2, "choice": ch, "binding": job_binding,
+            "result": draft_result, "artifacts": new_info["artifacts"], "artifact_index": new_info["artifact_index"],
+            "guide_artifact_id": new_info["guide_artifact_id"], "project_artifact_id": new_info["project_artifact_id"],
+        }
+        env.service.store.write_state(pid, rec)
+        return {"ok": True, "job_id": jid, "revision": rec["revision"]}
+
+    env.service.draft = _direct_music_draft
+    launches_before = len(launches)
+    s_open, b_open = env.call_op("cut.open", {"projectId": env.project_id})
+    assert s_open == 202 and b_open["data"]["jobId"].startswith("cut-redraft-"), b_open
+    assert "分镜" not in json.dumps(b_open, ensure_ascii=False)
+    assert _wait_until(lambda: len(launches) == launches_before + 1, timeout=10.0)
+
+    # 4. Music project without draft (or without published) + retired music artifacts never mentions 分镜;
+    #    corrupt job record reports 503 job_unreadable instead of treating unreadable as absent (BE-11).
+    rec_nodraft = env.service.store.read_state(env.project_id)
+    assert rec_nodraft is not None
+    rec_nodraft["job_id"] = music_job_id
+    rec_nodraft["draft_published"] = None
+    rec_nodraft["retired_artifact_ids"] = ["old-music-preview-1"]
+    env.service.store.write_state(env.project_id, rec_nodraft)
+
+    s_nd, b_nd = env.call_op("edit.export", {"projectId": env.project_id})
+    assert s_nd == 409 and b_nd["error"]["message"] == "还没有粗剪草稿，先生成草稿再导出", b_nd
+    assert "分镜" not in b_nd["error"]["message"]
+
+    rec_nopub = env.service.store.read_state(env.project_id)
+    assert rec_nopub is not None
+    rec_nopub["published"] = None
+    env.service.store.write_state(env.project_id, rec_nopub)
+
+    s_np, b_np = env.call_op("cut.open", {"projectId": env.project_id})
+    assert s_np == 409 and b_np["error"]["message"] == "还没排好粗剪，先选歌排一版再打开", b_np
+    assert "分镜" not in b_np["error"]["message"]
+
+    env.service.store.job_path(music_job_id).write_text("{corrupt", encoding="utf-8")
+    s_bad_exp, b_bad_exp = env.call_op("edit.export", {"projectId": env.project_id})
+    assert s_bad_exp == 503 and b_bad_exp["error"]["code"] == "job_unreadable", b_bad_exp
+    s_bad_open, b_bad_open = env.call_op("cut.open", {"projectId": env.project_id})
+    assert s_bad_open == 503 and b_bad_open["error"]["code"] == "job_unreadable", b_bad_open
+
+
 def test_edit_show_while_open_does_not_call_mcp_and_reports_user_change(tmp_path, monkeypatch):
     env = _build_env(tmp_path, monkeypatch)
     _install_fake_concat_mcp(monkeypatch, lambda: env.state_ref["concat_json"], fail_on_call=True)
