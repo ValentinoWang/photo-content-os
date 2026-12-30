@@ -1352,6 +1352,22 @@
     "acceptance/human/2026-W52/未-2026-12-26-Pho_R35-footage-text-to-planning/evidence/H-03-c67e78af64d4.png": {
       "reason": "Pho_R35 验收卡的参考截图，示例素材拍摄的真实界面，无人像、无私人素材",
       "sha256": "c67e78af64d44cd72f70956b10d7882000ca6c6265dd081dce6cdf8c2725f727"
+    },
+    "acceptance/human/2026-W53/未-2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/evidence/H-01-503e91a566db.png": {
+      "reason": "Pho_R34 验收卡的参考截图，合成示例画面，无人像、无私人素材",
+      "sha256": "503e91a566db56aeec084a7177f0fcab3bf03441903576f233306ea4c1fadd33"
+    },
+    "acceptance/human/2026-W53/未-2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/evidence/H-02-95c654153708.png": {
+      "reason": "Pho_R34 验收卡的参考截图，合成示例画面，无人像、无私人素材",
+      "sha256": "95c654153708eb56e95bd6b7823d71120bcae8e9b6b4e4b951748b7ba1781f51"
+    },
+    "acceptance/human/2026-W53/未-2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/evidence/H-03-17f86aa1852a.png": {
+      "reason": "Pho_R34 验收卡的参考截图，合成示例画面，无人像、无私人素材",
+      "sha256": "17f86aa1852abe2b16f326cc326a813ced555bb15fcbbacde24e759711622a0c"
+    },
+    "acceptance/human/2026-W53/未-2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/evidence/H-04-9dbd95c07606.png": {
+      "reason": "Pho_R34 验收卡的参考截图，合成示例画面，无人像、无私人素材",
+      "sha256": "9dbd95c07606570defb13462efacfad005f4b54cf29f175a90d8aef5446c4ab9"
     }
   }
 }
