@@ -1653,3 +1653,34 @@ def test_p11_sent_local_ids_and_triage_sent_check_be11(tmp_path: Path):
     assert ids_bad is None and err_bad == "transfer_state_unreadable"
     has_bad, err_has_bad = phone_transfer._has_sent_or_pending_triage_batch(media_root, "triage-sent")
     assert has_bad is False and err_has_bad == "transfer_state_unreadable"
+
+
+def test_send_with_old_cli_without_photos_stops_without_marking_sent(tmp_path: Path):
+    """Old CLI (e.g. 0.5.0) without ``photos`` stops with DeskUnsupported, not network error, and is not recorded as sent."""
+    _load_verified_contract()
+    media_root = tmp_path / "media-root"
+    media_root.mkdir()
+    triage_id = _write_synthetic_triage_batch(media_root)
+    cmd, state_path = _make_fake_cli(tmp_path)
+    _update_fake_state(
+        state_path,
+        lambda s: s["faults"].setdefault("send", []).append({"kind": "stderr_unsupported"}),
+    )
+
+    with pytest.raises(DeskUnsupported) as exc_info:
+        phone_transfer.send_pack(
+            triage_id,
+            trip_id="trip-20261228-01",
+            command=cmd,
+            media_root=media_root,
+        )
+
+    assert not isinstance(exc_info.value, DeskAway)
+    assert exc_info.value.code == "unsupported_operation"
+    assert "版本太旧" in str(exc_info.value)
+    assert _read_fake_state(state_path)["batches"] == {}
+    transfer_root = media_root / ".desk-state" / "phone-transfers"
+    assert list((transfer_root / "batches").glob("*.json")) == []
+    assert list((transfer_root / "trips").glob("*.json")) == []
+    has_sent, err_sent = phone_transfer._has_sent_or_pending_triage_batch(media_root, triage_id)
+    assert err_sent is None and has_sent is False
