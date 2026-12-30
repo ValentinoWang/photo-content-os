@@ -2,7 +2,18 @@
 from __future__ import annotations
 
 SCRIPT_DOC = "script"
+BOARD_DOC = "storyboard"
 PAGES = ("script", "board", "plan")
+
+DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE = "这段素材已撤回"
+DESK_OWN_FOOTAGE_SUPERSEDED_MESSAGE = "这段素材已换新版"
+DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE = "选的这段超出片长"
+DESK_OWN_FOOTAGE_OFFLINE_MESSAGE = "素材盘没插上"
+DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE = "素材盘的记录读不了"
+DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE = "这块盘还没登记"
+DESK_OWN_FOOTAGE_MISSING_MESSAGE = "原片不在这台电脑"
+DESK_OWN_FOOTAGE_INVALID_MESSAGE = "选的这段读不出来"
+DESK_OWN_FOOTAGE_KEYS = frozenset({"fingerprint", "startMs", "endMs", "title"})
 CHARS_PER_SECOND = 5.1
 LINK_STATES = ("same", "waiting", "both_changed", "local_only")
 AI_STATES = ("off", "idle", "running", "ask", "cap", "done", "stopped", "failed")

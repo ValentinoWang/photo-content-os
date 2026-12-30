@@ -8,7 +8,7 @@ import re
 from typing import Any, Mapping
 
 from scripts.constants import TRIP_TEXT_OPEN_FINGERPRINT_PATTERN
-from scripts.intake import asset_library_index
+from scripts.intake import asset_library_index, trip_text
 from scripts.intake.trip_text_open import (
     _duration_ms_of,
     _match_version_by_fingerprint,
@@ -21,8 +21,18 @@ from scripts.runtime_paths import local_media_root
 from studio._project_paths import ProjectStoreError
 from studio.direct.handoff_contract import has_delivered_record, read_delivered_handoff
 from studio.roughcut.store import RoughcutError, digest
-from studio.script_sheet.service import ScriptSheetError
-from studio.script_tables import storyboard
+from studio.script_sheet.constants import (
+    BOARD_DOC,
+    DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE,
+    DESK_OWN_FOOTAGE_INVALID_MESSAGE,
+    DESK_OWN_FOOTAGE_KEYS,
+    DESK_OWN_FOOTAGE_MISSING_MESSAGE,
+    DESK_OWN_FOOTAGE_OFFLINE_MESSAGE,
+    DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE,
+    DESK_OWN_FOOTAGE_SUPERSEDED_MESSAGE,
+    DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE,
+    DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE,
+)
 
 BOARD_PLAN_SCHEMA_VERSION = "roughcut_board_plan_v1"
 EMPTY_BOARD_MESSAGE = "还没有分镜"
@@ -66,14 +76,14 @@ _GAP_ACTIONS: dict[str, str] = {
 }
 
 _FALLBACK_REASONS: dict[str, str] = {
-    "withdrawn": storyboard.DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE,
-    "superseded": storyboard.DESK_OWN_FOOTAGE_SUPERSEDED_MESSAGE,
-    "out_of_range": storyboard.DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE,
-    "offline": storyboard.DESK_OWN_FOOTAGE_OFFLINE_MESSAGE,
-    "archive_config_unreadable": storyboard.DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE,
-    "location_unregistered": storyboard.DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE,
-    "missing": storyboard.DESK_OWN_FOOTAGE_MISSING_MESSAGE,
-    "invalid": storyboard.DESK_OWN_FOOTAGE_INVALID_MESSAGE,
+    "withdrawn": DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE,
+    "superseded": DESK_OWN_FOOTAGE_SUPERSEDED_MESSAGE,
+    "out_of_range": DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE,
+    "offline": DESK_OWN_FOOTAGE_OFFLINE_MESSAGE,
+    "archive_config_unreadable": DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE,
+    "location_unregistered": DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE,
+    "missing": DESK_OWN_FOOTAGE_MISSING_MESSAGE,
+    "invalid": DESK_OWN_FOOTAGE_INVALID_MESSAGE,
     "conflict": "网页和电脑都改了这一镜，请先在分镜表里选一个",
     "unselected": "还没有选素材",
 }
@@ -149,12 +159,13 @@ def _shot_has_web_selection_or_invalidation(row: Mapping[str, Any]) -> bool:
 
 
 def _read_board_safe(app: Any, project_id: str, *, project: dict[str, Any] | None = None) -> dict[str, Any]:
-    try:
-        return storyboard.read_shots(app, project_id, project=project)
-    except ScriptSheetError as exc:
-        if exc.code == "project_not_found":
-            raise RoughcutError("project_not_found") from exc
-        raise RoughcutError("roughcut_state_unreadable") from exc
+    reader = getattr(app, "read_storyboard_shots", None)
+    if not callable(reader):
+        raise RoughcutError("roughcut_state_unreadable")
+    board = reader(project_id, project=project)
+    if not isinstance(board, Mapping):
+        raise RoughcutError("roughcut_state_unreadable")
+    return dict(board)
 
 
 def detect_board_default(app: Any, project_id: str, *, project: dict[str, Any] | None = None) -> bool:
@@ -171,7 +182,7 @@ def detect_board_default(app: Any, project_id: str, *, project: dict[str, Any] |
     except _HANDOFF_READ_ERRORS as exc:
         raise RoughcutError("roughcut_state_unreadable") from exc
     docs = proj.get("documents") if isinstance(proj, Mapping) else None
-    if not delivered and (not isinstance(docs, Mapping) or storyboard.BOARD_DOC not in docs):
+    if not delivered and (not isinstance(docs, Mapping) or BOARD_DOC not in docs):
         return False
     board = _read_board_safe(app, proj["id"], project=proj)
     shots = board.get("shots") if isinstance(board, Mapping) else None
@@ -312,7 +323,7 @@ def _validate_own_footage_shape(raw: Any) -> str | None:
     """Return None if ownFootage is valid 4-key object, else 'invalid'."""
     if not isinstance(raw, Mapping):
         return "invalid"
-    if set(raw.keys()) != storyboard.DESK_OWN_FOOTAGE_KEYS:
+    if set(raw.keys()) != DESK_OWN_FOOTAGE_KEYS:
         return "invalid"
     fp = raw.get("fingerprint")
     if not isinstance(fp, str) or not TRIP_TEXT_OPEN_FINGERPRINT_PATTERN.fullmatch(fp):
@@ -535,8 +546,8 @@ def build_board_context(
     """Read storyboard once, resolve exact local versions/paths, and compile board plan."""
     board = _read_board_safe(app, project_id, project=project)
     try:
-        asset_index = storyboard._load_asset_index(app)
-    except ScriptSheetError as exc:
+        asset_index = trip_text._load_index(app)
+    except trip_text.TripTextError as exc:
         raise RoughcutError("roughcut_state_unreadable") from exc
 
     handoff_job_id, handoff_revision = _read_handoff_identity(app, project_id)
@@ -614,14 +625,6 @@ def build_board_context(
         asset_entry: Mapping[str, Any] | None = None
         ver_num: int | None = None
         ver_obj: Mapping[str, Any] | None = None
-
-        if asset_index is None:
-            items.append(_make_gap_item(
-                no=no, shot_id=shot_id, plan_item_ref=plan_item_ref,
-                footage_binding_id=footage_binding_id, title=title, row=row,
-                reason_code="missing",
-            ))
-            continue
 
         if asset is not None and _clean_text(asset.get("assetId")):
             aid = str(asset["assetId"]).strip()

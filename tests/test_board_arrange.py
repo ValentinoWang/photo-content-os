@@ -37,6 +37,8 @@ from studio.roughcut.drafts import (
 )
 from studio.roughcut.store import RoughcutError
 from studio.routes import RequestContext
+from studio.script_sheet import constants as sheet_constants
+from studio.script_sheet.service import ScriptSheetError
 from studio.script_tables import storyboard
 from studio.server import StudioApplication
 
@@ -1000,12 +1002,12 @@ def test_six_g7_reasons_and_conflict_pending_from_real_read_shots(tmp_path, monk
     plan = ctx["plan"]
     assert plan["handoff_job_id"] == "job-c3-g7-real"
     assert [(g["shot_no"], g["reason_code"], g["reason"], g["action"]) for g in plan["gaps"]] == [
-        (1, "withdrawn", storyboard.DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE, "换一段"),
-        (2, "superseded", storyboard.DESK_OWN_FOOTAGE_SUPERSEDED_MESSAGE, "重选新版"),
-        (3, "out_of_range", storyboard.DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE, "改起止或重选"),
-        (4, "offline", storyboard.DESK_OWN_FOOTAGE_OFFLINE_MESSAGE, "接上硬盘再试"),
-        (5, "missing", storyboard.DESK_OWN_FOOTAGE_MISSING_MESSAGE, "找回原片或换一段"),
-        (6, "invalid", storyboard.DESK_OWN_FOOTAGE_INVALID_MESSAGE, "重新交接"),
+        (1, "withdrawn", sheet_constants.DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE, "换一段"),
+        (2, "superseded", sheet_constants.DESK_OWN_FOOTAGE_SUPERSEDED_MESSAGE, "重选新版"),
+        (3, "out_of_range", sheet_constants.DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE, "改起止或重选"),
+        (4, "offline", sheet_constants.DESK_OWN_FOOTAGE_OFFLINE_MESSAGE, "接上硬盘再试"),
+        (5, "missing", sheet_constants.DESK_OWN_FOOTAGE_MISSING_MESSAGE, "找回原片或换一段"),
+        (6, "invalid", sheet_constants.DESK_OWN_FOOTAGE_INVALID_MESSAGE, "重新交接"),
     ]
     assert len(plan["clips"]) == 1
     assert plan["clips"][0]["shot_no"] == 7
@@ -2169,3 +2171,67 @@ def test_c3_fix12_gap_sources_cleaned_on_preview_fail_cancel_and_guide_replace(t
         handoff_pack.validate(guide2_root / f"edit-handoff/{project['revision']}/manifest.json")
     finally:
         service.close()
+
+
+def test_c5_missing_storyboard_reader_and_index_errors_fail_loudly(tmp_path, monkeypatch):
+    """BE-11: Unwired app.read_storyboard_shots, ScriptSheetError, and corrupt index fail loudly instead of empty board."""
+    app, workspace, project, index_path = _make_app(tmp_path, monkeypatch)
+    pid = project["id"]
+
+    # 1. Missing or non-callable read_storyboard_shots raises roughcut_state_unreadable (never empty board).
+    broken_app = type("BrokenApp", (), {"store": app.store, "asset_index_path": index_path})()
+    with pytest.raises(RoughcutError, match="roughcut_state_unreadable"):
+        board_arrange.build_board_context(broken_app, pid, project=project, workspace=workspace)
+
+    # Project with storyboard document also fails loudly in detect_board_default instead of returning False.
+    project_with_board = {**project, "documents": {**project.get("documents", {}), sheet_constants.BOARD_DOC: {"blocks": []}}}
+    with pytest.raises(RoughcutError, match="roughcut_state_unreadable"):
+        board_arrange.detect_board_default(broken_app, pid, project=project_with_board)
+
+    # 2. ScriptSheetError translation via StudioApplication.read_storyboard_shots.
+    monkeypatch.setattr(
+        storyboard,
+        "read_shots",
+        lambda *_a, **_kw: (_ for _ in ()).throw(ScriptSheetError(404, "project_not_found", "找不到作品")),
+    )
+    with pytest.raises(RoughcutError, match="project_not_found"):
+        board_arrange.build_board_context(app, pid, project=project, workspace=workspace)
+
+    monkeypatch.setattr(
+        storyboard,
+        "read_shots",
+        lambda *_a, **_kw: (_ for _ in ()).throw(ScriptSheetError(503, "board_overlay_unreadable", "分镜读不了")),
+    )
+    with pytest.raises(RoughcutError, match="roughcut_state_unreadable"):
+        board_arrange.build_board_context(app, pid, project=project, workspace=workspace)
+
+    # 3. Uninitialized index file yields missing gap; corrupt index JSON raises roughcut_state_unreadable (BE-11).
+    sample_board = {
+        "version": 1,
+        "followsScript": 1,
+        "seconds": 2.0,
+        "missing": [],
+        "due": [],
+        "shots": [
+            {
+                "no": 1,
+                "id": "S1",
+                "planItemRef": "r1",
+                "footageBindingId": "b1",
+                "seconds": 2.0,
+                "title": "一",
+                "asset": {"assetId": "a1", "version": 1, "label": "片", "startMs": 0, "endMs": 2000, "by": "desk"},
+            },
+        ],
+    }
+    monkeypatch.setattr(storyboard, "read_shots", lambda *_a, **_kw: copy.deepcopy(sample_board))
+    assert not index_path.exists()
+    ctx_uninit = board_arrange.build_board_context(app, pid, project=project, workspace=workspace)
+    assert ctx_uninit["plan"]["clips"] == []
+    assert ctx_uninit["plan"]["gaps"][0]["reason_code"] == "missing"
+
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    index_path.write_text("{corrupt-json", encoding="utf-8")
+    with pytest.raises(RoughcutError, match="roughcut_state_unreadable"):
+        board_arrange.build_board_context(app, pid, project=project, workspace=workspace)
+

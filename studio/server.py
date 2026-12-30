@@ -113,6 +113,9 @@ from studio.settings.onboarding_state import (  # type: ignore  # noqa: E402
     VersionedOnboardingStateStore,
 )
 from studio.project_store import DOCUMENT_NAMES, ProjectStore, ProjectStoreError  # type: ignore  # noqa: E402
+from studio.roughcut.store import RoughcutError  # type: ignore  # noqa: E402
+from studio.script_sheet.service import ScriptSheetError  # type: ignore  # noqa: E402
+from studio.script_tables import storyboard  # type: ignore  # noqa: E402
 from studio.settings.upstream_session import UpstreamSessionConsumer, UpstreamSessionContractError  # type: ignore  # noqa: E402
 from llm import LLMError, load_creator_context, register_studio_choice_reader  # type: ignore  # noqa: E402
 from media_ops.footage_models import FootageText, FootageVision  # type: ignore  # noqa: E402
@@ -283,6 +286,18 @@ class StudioApplication:
         self.video_workflow = VideoWorkflow(self)
         from studio.direct.video import DirectVideo
         self.direct_video = DirectVideo(self.store)
+        def _read_storyboard_shots(
+            project_id: str,
+            *,
+            project: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
+            try:
+                return storyboard.read_shots(self, project_id, project=project)
+            except ScriptSheetError as exc:
+                if exc.code == "project_not_found":
+                    raise RoughcutError("project_not_found") from exc
+                raise RoughcutError("roughcut_state_unreadable") from exc
+        self.read_storyboard_shots = _read_storyboard_shots
         self.server = None
         self.registry = Registry()
         self.managed_desk = desk_hooks is None

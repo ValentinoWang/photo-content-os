@@ -39,11 +39,22 @@ from studio.direct.handoff_contract import (
 )
 from studio.script_sheet import desk_port as dp
 from studio.script_sheet import service
-from studio.script_sheet.constants import SCRIPT_DOC
+from studio.script_sheet.constants import (
+    BOARD_DOC,
+    DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE,
+    DESK_OWN_FOOTAGE_INVALID_MESSAGE,
+    DESK_OWN_FOOTAGE_KEYS,
+    DESK_OWN_FOOTAGE_MISSING_MESSAGE,
+    DESK_OWN_FOOTAGE_OFFLINE_MESSAGE,
+    DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE,
+    DESK_OWN_FOOTAGE_SUPERSEDED_MESSAGE,
+    DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE,
+    DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE,
+    SCRIPT_DOC,
+)
 from studio.script_sheet.segments import estimate_seconds, runs, split_blocks
 from studio.script_sheet.service import ScriptSheetError
 
-BOARD_DOC = "storyboard"
 OVERLAY_DIRNAME = "script-boards"
 OVERLAY_SCHEMA_V1 = "script_board_overlay_v1"
 OVERLAY_SCHEMA = "script_board_overlay_v2"
@@ -62,15 +73,6 @@ WRITABLE_FIELDS = (*TEXT_FIELDS, "asset", "reshoot")
 
 ASSET_LOST_MESSAGE = "这段素材找不到了"
 UNMATCHED_MESSAGE = "还没对上"
-DESK_OWN_FOOTAGE_WITHDRAWN_MESSAGE = "这段素材已撤回"
-DESK_OWN_FOOTAGE_SUPERSEDED_MESSAGE = "这段素材已换新版"
-DESK_OWN_FOOTAGE_OUT_OF_RANGE_MESSAGE = "选的这段超出片长"
-DESK_OWN_FOOTAGE_OFFLINE_MESSAGE = "素材盘没插上"
-DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE = "素材盘的记录读不了"
-DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE = "这块盘还没登记"
-DESK_OWN_FOOTAGE_MISSING_MESSAGE = "原片不在这台电脑"
-DESK_OWN_FOOTAGE_INVALID_MESSAGE = "选的这段读不出来"
-DESK_OWN_FOOTAGE_KEYS = frozenset({"fingerprint", "startMs", "endMs", "title"})
 SKIPPED_UNKNOWN_REASON_MESSAGE = "策划台没收这一段"
 
 STALE_HANDOFF_APPLIED_MESSAGE = "已写回，请刷新交接"
