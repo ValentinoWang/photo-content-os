@@ -2525,10 +2525,10 @@ def test_g7_out_of_range_note(tmp_path, monkeypatch):
     project, _ = _seed_delivered_handoff(store, media_root, job_id="job-g7-oor", shots=shots)
     board = sb.read_shots(app, project["id"])
     assert board["shots"][0]["asset"] is None
-    assert board["shots"][0]["note"] == "这段超出了片长"
+    assert board["shots"][0]["note"] == "选的这段超出片长"
     assert board["shots"][0]["footageReason"] == "out_of_range"
     assert board["shots"][1]["asset"] is None
-    assert board["shots"][1]["note"] == "这段超出了片长"
+    assert board["shots"][1]["note"] == "选的这段超出片长"
     assert board["shots"][1]["footageReason"] == "out_of_range"
 
 
@@ -2611,10 +2611,10 @@ def test_g7_offline_missing_malformed_and_duration_are_distinct(tmp_path, monkey
     assert board["shots"][0]["asset"]["assetId"] == "clip-multi"
     assert board["shots"][0].get("note") is None
     assert board["shots"][1]["asset"] is None and board["shots"][1]["note"] == "素材盘没插上" and board["shots"][1]["footageReason"] == "offline"
-    assert board["shots"][2]["asset"] is None and board["shots"][2]["note"] == "这台电脑上没找到原片" and board["shots"][2]["footageReason"] == "missing"
-    assert board["shots"][3]["asset"] is None and board["shots"][3]["note"] == "这台电脑上没找到原片" and board["shots"][3]["footageReason"] == "missing"
-    assert board["shots"][4]["asset"] is None and board["shots"][4]["note"] == "这段超出了片长" and board["shots"][4]["footageReason"] == "out_of_range"
-    assert board["shots"][5]["asset"] is None and board["shots"][5]["note"] == "策划台选的那段读不懂" and board["shots"][5]["footageReason"] == "invalid"
+    assert board["shots"][2]["asset"] is None and board["shots"][2]["note"] == "原片不在这台电脑" and board["shots"][2]["footageReason"] == "missing"
+    assert board["shots"][3]["asset"] is None and board["shots"][3]["note"] == "原片不在这台电脑" and board["shots"][3]["footageReason"] == "missing"
+    assert board["shots"][4]["asset"] is None and board["shots"][4]["note"] == "选的这段超出片长" and board["shots"][4]["footageReason"] == "out_of_range"
+    assert board["shots"][5]["asset"] is None and board["shots"][5]["note"] == "选的这段读不出来" and board["shots"][5]["footageReason"] == "invalid"
 
     # Distinctness across all 6 G7 reasons
     all_notes = {
@@ -3400,10 +3400,10 @@ def test_r329_fix11_malformed_footage_invalid_reason_type_does_not_crash_board(t
     proj, _ = _seed_delivered_handoff(store, media_root, job_id="job-f11-1", shots=shots)
     board = sb.read_shots(app, proj["id"])
     assert board["shots"][0]["asset"] is None
-    assert board["shots"][0]["note"] == "策划台选的那段读不懂"
+    assert board["shots"][0]["note"] == "选的这段读不出来"
     assert board["shots"][0]["footageReason"] == "invalid"
     assert board["shots"][0]["footageInvalidReason"] is None
-    assert board["shots"][1]["note"] == "策划台选的那段读不懂"
+    assert board["shots"][1]["note"] == "选的这段读不出来"
     assert board["shots"][2]["asset"]["assetId"] == "c-f11"
     assert board["shots"][2]["selectedSpan"] == {"startMs": 100, "endMs": 2100}
 
@@ -3455,7 +3455,7 @@ def test_r329_fix12_external_drive_offline_config_unreadable_and_unregistered_di
     assert b1["shots"][0]["note"] == "素材盘没插上"
     assert b1["shots"][0]["footageReason"] == "offline"
     assert b1["shots"][0]["selectedSpan"] == {"startMs": 200, "endMs": 2700}
-    assert b1["shots"][1]["note"] == "这块盘还没在这台电脑登记"
+    assert b1["shots"][1]["note"] == "这块盘还没登记"
     assert b1["shots"][1]["footageReason"] == "location_unregistered"
     assert b1["shots"][1]["selectedSpan"] == {"startMs": 500, "endMs": 3000}
     assert b1["shots"][2]["note"] == "这段素材已撤回"

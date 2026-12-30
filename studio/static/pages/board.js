@@ -149,6 +149,82 @@ dialog.desk-sheet:has(.bd-swap-body) button.bd-link{display:inline-flex;align-it
   dialog.desk-sheet:has(.bd-swap-body) .bd-cand-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   dialog.desk-sheet:has(.bd-swap-body) .bd-swap-foot{justify-content:space-between}
 }
+.sf-root .bd-asset-lbl b{display:block;color:var(--ink-2);font-weight:inherit}
+.sf-root .bd-links{display:flex;flex-wrap:wrap;gap:0 16px}
+.sf-root .bd-asset .bd-links .btn,.sf-root .bd-asset>.bd-sent+.btn{margin:0;padding-left:0;padding-right:0}
+.sf-root .bd-sent{display:block;margin-top:2px;color:var(--ink-3)}
+.sf-root .bd-sent.is-warn{color:var(--warn-ink)}
+.sf-root .bd-pick{grid-column:2/-1;margin-top:12px;display:grid;gap:10px}
+.sf-root .bd-pick>p{margin:0;color:var(--warn-ink)}
+.sf-root .bd-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.sf-root .bd-opt{display:grid;grid-template-columns:104px minmax(0,1fr) auto;gap:4px 12px;align-items:center;padding:10px;border-radius:12px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--rule-2)}
+.sf-root .bd-opt .bd-opt-im{width:104px;height:65px;border-radius:9px;overflow:hidden;background:var(--raise);display:grid;place-items:center;color:var(--ink-3)}
+.sf-root .bd-opt .bd-opt-im img{width:100%;height:100%;object-fit:cover;display:block}
+.sf-root .bd-opt .bd-opt-tx{display:grid;gap:1px;min-width:0}
+.sf-root .bd-opt .bd-opt-tx b{color:var(--ink);word-break:break-word}
+.sf-root .bd-opt .bd-opt-tx small{color:var(--ink-3);word-break:break-word}
+.sf-root .bd-row-pick{background:var(--warn-bg)}
+.sf-root .bd-pic-pick{background:var(--panel);border:1.5px dashed var(--warn-line);color:var(--warn-ink)}
+.sf-root .bd-old{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;margin:0 20px 14px;padding:10px 10px 10px 14px;border-radius:12px;background:var(--panel-2);color:var(--ink-2)}
+.sf-root .bd-old p{margin:0;flex:1 1 220px}
+dialog.desk-sheet:has(.bd-c4-body){inset:0;margin:auto;height:fit-content;max-height:calc(100dvh - 32px);max-width:none;width:min(720px,calc(100vw - 32px));border:0;border-radius:18px;padding:22px 24px 18px;background:var(--panel);color:var(--ink);box-shadow:var(--shadow-modal);overflow:auto;font-family:var(--f-ui)}
+dialog.desk-sheet:has(.bd-c4-body)::backdrop{background:var(--scrim)}
+dialog.desk-sheet:has(.bd-c4-body)>header{margin-bottom:14px}
+dialog.desk-sheet:has(.bd-c4-body)>header h2{margin:0}
+dialog.desk-sheet:has(.bd-c4-body)>header .icon-button{min-width:40px;min-height:40px;border:0;background:none;color:var(--ink-3);font-size:var(--ty-secondary-page-title-size);cursor:pointer}
+dialog.desk-sheet:has(.bd-c4-body) .bd-foot{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
+dialog.desk-sheet:has(.bd-c4-body) .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:7px 14px;border-radius:var(--r-md);border:1px solid var(--rule-2);background:var(--panel);color:var(--ink-2);white-space:nowrap;cursor:pointer;font-family:inherit}
+dialog.desk-sheet:has(.bd-c4-body) .btn.pri{background:var(--ac-soft);border-color:var(--ac-soft);color:var(--on-ac)}
+dialog.desk-sheet:has(.bd-c4-body) .btn:disabled{background:var(--panel-2);border-color:var(--rule);color:var(--ink-3);cursor:not-allowed}
+.bd-trim-v{position:relative;aspect-ratio:16/9;border-radius:14px;overflow:hidden;background:var(--media-bg);display:grid;place-items:center;color:var(--media-muted)}
+.bd-trim-v img,.bd-trim-v video{width:100%;height:100%;object-fit:cover;display:block}
+.bd-trim-v span{position:absolute;left:12px;top:12px;padding:3px 8px;border-radius:var(--r-sm);background:var(--media-scrim);color:var(--on-ac);font-variant-numeric:tabular-nums}
+.bd-trim-b{position:relative;height:56px;margin:16px 10px 0;touch-action:none}
+.bd-trim-b .bd-trim-film{display:flex;height:100%;border-radius:8px;overflow:hidden;background:var(--raise)}
+.bd-trim-b .bd-trim-film img{flex:1;min-width:0;height:100%;object-fit:cover}
+.bd-trim-b .bd-trim-dim{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--panel) 72%,transparent);pointer-events:none}
+.bd-trim-b .bd-trim-win{position:absolute;top:-3px;bottom:-3px;border:3px solid var(--ac);border-radius:10px;pointer-events:none}
+.bd-trim-b button{position:absolute;top:-6px;bottom:-6px;width:20px;margin-left:-10px;padding:0;border:0;border-radius:7px;background:var(--ac);cursor:ew-resize;touch-action:none}
+.bd-trim-b button::after{content:"";position:absolute;inset:-4px -12px}
+.bd-trim-b button::before{content:"";position:absolute;left:9px;top:24px;height:20px;width:2px;border-radius:1px;background:var(--on-ac)}
+.bd-trim-n{display:grid;grid-template-columns:1fr auto 1fr;gap:12px;align-items:center;margin-top:16px}
+.bd-trim-n>div{display:flex;align-items:center;gap:6px}
+.bd-trim-n>div:last-child{justify-content:flex-end}
+.bd-trim-n small{color:var(--ink-3)}
+.bd-trim-n output{min-width:52px;text-align:center;font-variant-numeric:tabular-nums}
+.bd-trim-n .btn{min-width:40px;min-height:40px;padding:0}
+.bd-trim-n p{margin:0;text-align:center;color:var(--ink)}
+.bd-trim-n p small{display:block}
+.bd-old-intro{margin:0 0 12px;color:var(--ink-2)}
+.bd-oldl{list-style:none;margin:0;padding:0}
+.bd-oldl li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px 10px;align-items:center;padding:12px 0;border-top:1px solid var(--rule)}
+.bd-oldl li small{display:block;color:var(--ink-3);word-break:break-word}
+.bd-oldl select{min-height:40px;padding:6px 10px;border:1px solid var(--rule-2);border-radius:var(--r-md);background:var(--panel);color:var(--ink);font:inherit;max-width:100%}
+.bd-oldl .btn{min-height:40px}
+@media (max-width:1180px){.sf-root .bd-two{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:860px){
+  .sf-root .bd-card .bd-seg button::after{content:"";position:absolute;inset:-6px 0}
+  .sf-root .bd-card .bd-head-acts .btn.sm{min-height:44px}
+  .sf-root .bd-pick{grid-column:1/-1}
+  .sf-root .bd-opt{grid-template-columns:86px minmax(0,1fr)}
+  .sf-root .bd-opt .bd-opt-im{width:86px;height:58px}
+  .sf-root .bd-card .bd-opt .btn.sm{min-height:44px;width:100%;margin-top:4px;grid-column:1/-1;justify-self:stretch}
+  .sf-root .bd-old{margin:0 16px 12px}
+  .sf-root .bd-card .bd-links .btn.sm,.sf-root .bd-card .bd-old .btn.sm,.sf-root .bd-card .bd-asset-acts .btn.sm,.sf-root .bd-card .bd-asset>.btn.sm{min-height:44px}
+  .sf-root .bd-dock .btn{min-height:44px}
+  dialog.desk-sheet:has(.bd-c4-body){width:calc(100vw - 16px);padding:16px 16px 14px}
+  dialog.desk-sheet:has(.bd-c4-body)>header .icon-button{min-width:44px;min-height:44px}
+  dialog.desk-sheet:has(.bd-c4-body) .bd-foot .btn{flex:1;min-height:44px}
+  .bd-trim-n{grid-template-columns:1fr 1fr}
+  .bd-trim-n p{grid-column:1/-1;grid-row:1}
+  .bd-trim-n>div{flex-wrap:wrap;gap:4px}
+  .bd-trim-n>div small{flex:1 0 100%}
+  .bd-trim-n>div:last-child{justify-content:flex-start;justify-self:end}
+  dialog.desk-sheet:has(.bd-c4-body) .bd-trim-n .btn{min-width:44px;min-height:44px}
+  .bd-oldl li{grid-template-columns:minmax(0,1fr) auto}
+  .bd-oldl li>div{grid-column:1/-1}
+  dialog.desk-sheet:has(.bd-c4-body) .bd-oldl select,dialog.desk-sheet:has(.bd-c4-body) .bd-oldl .btn{min-height:44px}
+}
 `;
 
 function ensureBoardStyles() {
@@ -192,24 +268,155 @@ function parseCellKey(key) {
   return {shotId: key.slice(0, idx), field: key.slice(idx + 1)};
 }
 
-function formatStart(ms) {
-  if (ms == null || !Number.isFinite(Number(ms)) || Number(ms) < 0) return '';
-  const totalSec = Math.floor(Number(ms) / 1000);
+function formatTenths(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return '';
+  const tenths = Math.round(n / 100);
+  const totalSec = Math.floor(tenths / 10);
+  const frac = tenths % 10;
   const m = Math.floor(totalSec / 60);
   const s = totalSec % 60;
-  return `${m}:${String(s).padStart(2, '0')} 起`;
+  return `${m}:${String(s).padStart(2, '0')}.${frac}`;
 }
 
-function formatAssetLabel(asset) {
-  if (!asset) return '';
-  const label = asset.label || asset.title || '已选素材';
-  const start = formatStart(asset.startMs);
-  return start ? `${label}，${start}` : label;
+function spanOf(asset, fallbackSpan) {
+  for (const src of [asset, fallbackSpan]) {
+    if (!src || typeof src !== 'object') continue;
+    const a = src.startMs;
+    const b = src.endMs;
+    if (a != null && b != null && Number.isFinite(Number(a)) && Number.isFinite(Number(b))) {
+      const startMs = Math.round(Number(a));
+      const endMs = Math.round(Number(b));
+      if (startMs >= 0 && endMs > startMs) return {startMs, endMs};
+    }
+  }
+  return null;
+}
+
+function formatSpanText(asset, fallbackSpan) {
+  const sp = spanOf(asset, fallbackSpan);
+  if (sp) return `${formatTenths(sp.startMs)} 到 ${formatTenths(sp.endMs)}`;
+  if (asset?.startMs != null && Number.isFinite(Number(asset.startMs)) && Number(asset.startMs) >= 0) {
+    return `${formatTenths(asset.startMs)} 起`;
+  }
+  return '';
+}
+
+function formatLocalWhen(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime())) return '';
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  const now = new Date();
+  const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  if (sameDay(dt, now)) return `今天 ${hh}:${mm}`;
+  const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (sameDay(dt, yest)) return `昨天 ${hh}:${mm}`;
+  if (dt.getFullYear() === now.getFullYear()) return `${dt.getMonth() + 1}月${dt.getDate()}日 ${hh}:${mm}`;
+  return `${dt.getFullYear()}/${dt.getMonth() + 1}/${dt.getDate()} ${hh}:${mm}`;
+}
+
+function isSideEmpty(opt) {
+  if (!opt || typeof opt !== 'object') return true;
+  return opt.publicSourceId == null && opt.startMs == null && opt.endMs == null && !opt.title;
+}
+
+function formatSideWho(opt, side, empty) {
+  const onWeb = (opt?.decidedOn || side) === 'web';
+  const isAuto = opt?.decidedBy === 'auto' || opt?.decidedBy === 'ai';
+  let base;
+  if (empty) {
+    base = isAuto
+      ? (onWeb ? '网页上自动清空的' : '这台电脑自动清空的')
+      : (onWeb ? '你在网页上清空的' : '你在这台电脑清空的');
+  } else {
+    base = isAuto
+      ? (onWeb ? '网页上自动选的' : '这台电脑自动选的')
+      : (onWeb ? '你在网页上选的' : '你在这台电脑上选的');
+  }
+  const when = formatLocalWhen(opt?.updatedAt);
+  return when ? `${base}，${when}` : base;
+}
+
+const UNLINKED_SYNC_CODES = new Set([
+  'unauthenticated',
+  'unauthorized',
+  'auth_expired',
+  'token_expired',
+  'expired',
+  'revoked',
+  'unpaired',
+  'pairing_revoked',
+  'not_paired',
+  'not_connected',
+  'desk_not_connected',
+  'forbidden',
+  'scope_denied',
+  'denied',
+  'permission_denied',
+  'access_denied',
+  'missing_account_id',
+  'auth_required',
+]);
+
+const NOID_SYNC_CODES = new Set([
+  'missing_public_source_id',
+  'not_uploaded',
+  'source_unavailable',
+  'clip_unavailable',
+]);
+
+const MISSING_REASON_SPEC = {
+  withdrawn: {text: '这段素材已撤回', actions: [{kind: 'swap', label: '换一段'}]},
+  superseded: {text: '这段素材已换新版', actions: [{kind: 'swap', label: '选新版'}]},
+  out_of_range: {text: '选的这段超出片长', actions: [{kind: 'trim', label: '改起止'}, {kind: 'swap', label: '换一段'}]},
+  offline: {text: '素材盘没插上', actions: [{kind: 'refresh', label: '插好了'}]},
+  missing: {text: '原片不在这台电脑', actions: [{kind: 'swap', label: '换一段'}]},
+  invalid: {text: '选的这段读不出来', actions: [{kind: 'swap', label: '换一段'}]},
+  archive_config_unreadable: {text: '素材盘的记录读不了', actions: [{kind: 'settings', label: '去设置'}]},
+  location_unregistered: {text: '这块盘还没登记', actions: [{kind: 'settings', label: '去设置'}]},
+};
+
+function isRefBoard(b) {
+  return Boolean(
+    b?.handoffJobId &&
+    Array.isArray(b?.shots) &&
+    b.shots.some(s => typeof s?.planItemRef === 'string' && s.planItemRef)
+  );
+}
+
+function hasDualPick(b, shot) {
+  return Boolean(
+    isRefBoard(b) &&
+    shot?.syncStatus === 'conflict' &&
+    shot?.conflict &&
+    (shot.conflict.web !== undefined || shot.conflict.desk !== undefined)
+  );
+}
+
+function sentStatusInfo(b, shot) {
+  if (!isRefBoard(b) || !shot?.syncStatus || hasDualPick(b, shot)) return null;
+  const st = shot.syncStatus;
+  if (st === 'synced' || st === 'stale_handoff') {
+    return {text: '策划台也换好了', warn: false, action: null};
+  }
+  const code = String(shot?.syncError?.code || '');
+  if (UNLINKED_SYNC_CODES.has(code)) {
+    return {text: '没连上策划台', warn: true, action: {kind: 'connect', label: '连上策划台'}};
+  }
+  if (NOID_SYNC_CODES.has(code)) {
+    return {text: '策划台还没有这条', warn: true, action: {kind: 'upload', label: '先传过去'}};
+  }
+  if (st === 'pending' || st === 'error' || st === 'conflict_pending' || st === 'needs_confirm' || st === 'skipped') {
+    return {text: '还没送到策划台', warn: true, action: {kind: 'retry', label: '现在送'}};
+  }
+  return null;
 }
 
 function formatSeconds(sec) {
   const n = Number(sec ?? 0);
-  if (!Number.isFinite(n)) return '0 秒';
+  if (!Number.isFinite(n)) return '0.0 秒';
   return `${n.toFixed(1)} 秒`;
 }
 
@@ -220,6 +427,8 @@ function actionErrorText(error) {
   if (code === 'block_locked') return '这一镜已锁住，不能改文字';
   if (code === 'shots_already_exist') return '已经有分镜了，不能重排覆盖';
   if (code === 'invalid_parameters') return '这段文字太长或格式不对，改短再试';
+  if (code === 'handoff_changed') return '分镜刚更新过，已重新读取；刚才的改动还在';
+  if (code === 'shot_ref_mismatch') return '镜头顺序刚变过，已重新读取；刚才的改动还没提交';
   if (code === 'version_conflict') return '这一镜刚被改过，重新读回来再试';
   return '没存上，你的字还在格子里';
 }
@@ -277,7 +486,7 @@ function saveStoredView(projectId, draftBag, view) {
   } catch { /* ignore storage issues */ }
 }
 
-function shotSignature(shot, viewMode, canEditBoard, showOrig) {
+function shotSignature(shot, viewMode, canEditBoard, showOrig, handoffJobId) {
   return JSON.stringify([
     shot.id,
     shot.no,
@@ -294,7 +503,16 @@ function shotSignature(shot, viewMode, canEditBoard, showOrig) {
     shot.unread || [],
     shot.image || '',
     shot.asset || null,
+    shot.selectedSpan || null,
+    shot.planItemRef || null,
+    shot.footageBindingId || null,
+    shot.footageReason || null,
+    shot.footageInvalidReason || null,
+    shot.syncStatus || null,
+    shot.syncError || null,
+    shot.conflict || null,
     shot.proposal || null,
+    handoffJobId || null,
     viewMode,
     canEditBoard,
     showOrig,
@@ -346,6 +564,44 @@ export async function mount(ctx) {
   const thumbInflight = new Set();
   const rowCache = new Map(); // shotId -> {el, sig}
   const shownWas = new Set();
+  const cellMeta = new Map(); // cellKey -> {handoffJobId, planItemRef}
+  const busyShotActions = new Set();
+  let activeTrimAbort = null;
+  let activeUnmatchedDialog = null;
+  let reloadSeq = 0;
+
+  function captureCellMeta(key, shot) {
+    if (isRefBoard(board) && shot?.planItemRef) {
+      cellMeta.set(key, {handoffJobId: board.handoffJobId, planItemRef: shot.planItemRef});
+    } else {
+      cellMeta.delete(key);
+    }
+  }
+
+  function snapshotShotMeta(shot) {
+    if (isRefBoard(board) && shot?.planItemRef) {
+      return {shotId: shot.id, handoffJobId: board.handoffJobId, planItemRef: shot.planItemRef};
+    }
+    return {shotId: shot.id, handoffJobId: null, planItemRef: null};
+  }
+
+  async function reloadBoardPreservingDrafts(noticeText) {
+    const seq = ++reloadSeq;
+    try {
+      const res = await deskRun('script.show', {projectId, page: 'board'});
+      const data = res?.data ?? res;
+      if (disposed || seq !== reloadSeq) return null;
+      if (data?.board && Array.isArray(data.board.shots)) {
+        sheet = data;
+        board = data.board;
+        if (Number(data.board.version) > 0) boardVersion = Number(data.board.version);
+        applyBoardData(data.board);
+        if (noticeText) frame?.say(noticeText);
+        return data.board;
+      }
+    } catch { /* ignore reload errors here; caller handles primary error */ }
+    return null;
+  }
 
   function findShot(shotId) {
     const shots = Array.isArray(board?.shots) ? board.shots : [];
@@ -399,6 +655,7 @@ export async function mount(ctx) {
 
     // If cell was cleared (e.g. saved or chose 'theirs') and not focused, align UI to server.
     if (cells.value(key) === undefined && cells.state(key) === null) {
+      cellMeta.delete(key);
       if ((field === 'asset' || field === 'reshoot') && board) {
         renderBoardIncremental(board);
         return;
@@ -421,10 +678,24 @@ export async function mount(ctx) {
 
   const cells = createCellSave({
     op: 'script.shot',
-    run: deskRun,
+    run: async (op, body, opts) => {
+      try {
+        return await deskRun(op, body, opts);
+      } catch (err) {
+        if (err?.status === 409 && (err?.code === 'handoff_changed' || err?.code === 'shot_ref_mismatch')) {
+          void reloadBoardPreservingDrafts(actionErrorText(err));
+        }
+        throw err;
+      }
+    },
+    errorText: actionErrorText,
     payload: (key, value) => {
       const {shotId, field} = parseCellKey(key);
-      return {projectId, shotId, change: {[field]: value}};
+      const out = {projectId, shotId, change: {[field]: value}};
+      const meta = cellMeta.get(key);
+      if (meta?.handoffJobId) out.handoffJobId = meta.handoffJobId;
+      if (meta?.planItemRef) out.planItemRef = meta.planItemRef;
+      return out;
     },
     version: () => boardVersion,
     serverValue: key => {
@@ -482,13 +753,23 @@ export async function mount(ctx) {
   headActs.append(segWrap, followBtn);
   cardHead.append(headInfo, headActs);
 
-  const colsHead = el('div', 'bd-cols ty-label');
+  const unmatchedBar = el('div', 'bd-old');
+  unmatchedBar.hidden = true;
+  unmatchedBar.dataset.designId = 'bd-old';
+  const unmatchedText = el('p', 'ty-body', '');
+  const unmatchedBtn = el('button', 'btn sm ty-note', '');
+  unmatchedBtn.type = 'button';
+  unmatchedBtn.dataset.bdUnmatchedOpen = '';
+  unmatchedBtn.addEventListener('click', () => openUnmatchedDialog(unmatchedBtn));
+  unmatchedBar.append(unmatchedText, unmatchedBtn);
+
+  const colsHead = el('div', 'bd-cols ty-body');
   for (const label of ['镜', '画面', '拍什么', '旁白', '用哪段素材']) {
     colsHead.append(el('span', '', label));
   }
 
   const listEl = el('ol', 'bd-list');
-  card.append(cardHead, colsHead, listEl);
+  card.append(cardHead, unmatchedBar, colsHead, listEl);
 
   // Bottom dock
   const dockBar = el('div', 'bd-dock');
@@ -551,13 +832,28 @@ export async function mount(ctx) {
       followBtn.dataset.followMode = 'all';
     }
 
+    const unmatched = isRefBoard(board) && Array.isArray(board.unmatched) ? board.unmatched : [];
+    if (unmatched.length > 0) {
+      unmatchedBar.hidden = false;
+      unmatchedText.textContent = `有 ${unmatched.length} 处以前改的，对不上现在的分镜。`;
+      unmatchedBtn.textContent = `看看是哪 ${unmatched.length} 处`;
+    } else {
+      unmatchedBar.hidden = true;
+    }
+
+    const pickNos = isRefBoard(board)
+      ? shots.filter(s => hasDualPick(board, s)).map(s => s.no)
+      : [];
     const missing = Array.isArray(board.missing) ? board.missing : [];
-    if (missing.length > 0) {
+    if (pickNos.length > 0) {
+      dockStrong.textContent = `第 ${pickNos.join('、')} 镜等你选一个`;
+      dockNote.textContent = '没选的先空着，别的镜头照样能剪';
+    } else if (missing.length > 0) {
       dockStrong.textContent = `还缺第 ${missing.join('、')} 镜的画面`;
-      dockNote.textContent = '缺着也能往下走，出初版时那一镜先留空';
+      dockNote.textContent = '缺着也能往下走，粗剪里会留出这一镜的时间';
     } else {
       dockStrong.textContent = '画面都齐了';
-      dockNote.textContent = '可以接着看剪辑方案';
+      dockNote.textContent = '可以去看粗剪';
     }
   }
 
@@ -594,12 +890,25 @@ export async function mount(ctx) {
 
   async function runFollow(payload) {
     followBtn.disabled = true;
+    const req = {
+      projectId,
+      baseVersion: boardVersion,
+      ...payload,
+    };
+    if (isRefBoard(board)) {
+      req.handoffJobId = board.handoffJobId;
+      const targetIds = Array.isArray(payload.shotIds)
+        ? payload.shotIds
+        : (board.shots || []).map(s => s.id);
+      const refs = {};
+      for (const sid of targetIds) {
+        const hit = findShot(sid);
+        if (hit?.planItemRef) refs[sid] = hit.planItemRef;
+      }
+      if (Object.keys(refs).length > 0) req.planItemRefs = refs;
+    }
     try {
-      const res = await deskRun('script.follow', {
-        projectId,
-        baseVersion: boardVersion,
-        ...payload,
-      });
+      const res = await deskRun('script.follow', req);
       const nextBoard = res?.data ?? res;
       if (disposed) return;
       if (nextBoard && Array.isArray(nextBoard.shots)) {
@@ -608,9 +917,48 @@ export async function mount(ctx) {
         await frame?.refresh({silent: true});
       }
     } catch (error) {
-      if (!disposed) frame?.say(actionErrorText(error));
+      if (disposed) return;
+      if (error?.status === 409) {
+        await reloadBoardPreservingDrafts(actionErrorText(error));
+      } else {
+        frame?.say(actionErrorText(error));
+      }
     } finally {
       if (!disposed) followBtn.disabled = false;
+    }
+  }
+
+  async function runShotAction(reqBody, {lockKey = null, controls = []} = {}) {
+    if (disposed) return null;
+    if (lockKey && busyShotActions.has(lockKey)) return null;
+    if (lockKey) busyShotActions.add(lockKey);
+    for (const c of controls) if (c) c.disabled = true;
+    try {
+      const res = await deskRun('script.shot', {
+        projectId,
+        baseVersion: boardVersion,
+        ...reqBody,
+      });
+      const nextBoard = res?.data ?? res;
+      if (disposed) return null;
+      if (nextBoard && Array.isArray(nextBoard.shots)) {
+        applyBoardData(nextBoard);
+        return nextBoard;
+      }
+      return await reloadBoardPreservingDrafts();
+    } catch (error) {
+      if (disposed) return null;
+      if (error?.status === 409) {
+        await reloadBoardPreservingDrafts(actionErrorText(error));
+      } else {
+        frame?.say(error?.told || actionErrorText(error));
+      }
+      return null;
+    } finally {
+      if (lockKey) busyShotActions.delete(lockKey);
+      if (!disposed) {
+        for (const c of controls) if (c && c.isConnected) c.disabled = false;
+      }
     }
   }
 
@@ -634,17 +982,16 @@ export async function mount(ctx) {
   }
 
   function shotSegment(shot) {
-    const start = shot?.asset?.startMs;
+    const start = shot?.asset?.startMs ?? shot?.selectedSpan?.startMs;
     if (start == null || !Number.isFinite(Number(start)) || Number(start) < 0) return null;
     const startMs = Math.round(Number(start));
+    const rawEnd = shot?.asset?.endMs ?? shot?.selectedSpan?.endMs;
+    if (rawEnd != null && Number.isFinite(Number(rawEnd)) && Math.round(Number(rawEnd)) > startMs) {
+      return {startMs, endMs: Math.round(Number(rawEnd))};
+    }
     const sec = Number(shot?.seconds ?? 0);
     const durMs = Number.isFinite(sec) && sec > 0 ? Math.round(sec * 1000) : 0;
-    const endMs = durMs > 0
-      ? startMs + durMs
-      : (shot?.asset?.endMs != null && Number.isFinite(Number(shot.asset.endMs))
-        ? Math.round(Number(shot.asset.endMs))
-        : startMs);
-    return {startMs, endMs};
+    return {startMs, endMs: startMs + durMs};
   }
 
   function findShotLookBtn(shotId) {
@@ -855,6 +1202,11 @@ export async function mount(ctx) {
   }
 
   function paintThumbBox(box, shot) {
+    if (hasDualPick(board, shot)) {
+      box.className = 'bd-pic bd-pic-pick';
+      box.innerHTML = PHOTO_SVG;
+      return;
+    }
     if (!shot.asset || shot.assetMissing) {
       box.className = 'bd-pic bd-pic-empty';
       box.innerHTML = PHOTO_SVG;
@@ -967,6 +1319,7 @@ export async function mount(ctx) {
       node.classList.add('bd-edit');
       node.setAttribute('contenteditable', 'plaintext-only');
       node.addEventListener('focus', () => {
+        captureCellMeta(key, findShot(shot.id) || shot);
         if (emptyLabel && node.classList.contains('bd-narration-empty')) {
           node.textContent = '';
           node.classList.remove('bd-narration-empty');
@@ -979,6 +1332,7 @@ export async function mount(ctx) {
           node.textContent = emptyLabel;
           node.classList.add('bd-narration-empty');
         }
+        if (!cellMeta.has(key)) captureCellMeta(key, findShot(shot.id) || shot);
         cells.set(key, nextText);
         if (nextText === curSrv && cells.value(key) === undefined && !nextText && emptyLabel) {
           node.textContent = emptyLabel;
@@ -1017,10 +1371,92 @@ export async function mount(ctx) {
     return node;
   }
 
+  function paintSideThumb(imgBox, opt, side, shot) {
+    imgBox.replaceChildren();
+    const empty = isSideEmpty(opt);
+    if (empty) {
+      imgBox.innerHTML = PHOTO_SVG;
+      return;
+    }
+    const primarySrc = safeImageUrl(opt?.thumbUrl);
+    const localSrc = side === 'desk' ? shotThumbUrl(shot) : safeImageUrl(shot?.image);
+    const fallbackSrc = primarySrc && localSrc && primarySrc !== localSrc ? localSrc : null;
+    const firstSrc = primarySrc || localSrc;
+    if (!firstSrc) {
+      imgBox.innerHTML = PHOTO_SVG;
+      return;
+    }
+    const img = new Image();
+    img.alt = '';
+    let triedFallback = false;
+    img.onerror = () => {
+      if (!triedFallback && fallbackSrc) {
+        triedFallback = true;
+        img.src = fallbackSrc;
+        return;
+      }
+      imgBox.innerHTML = PHOTO_SVG;
+    };
+    img.src = firstSrc;
+    imgBox.append(img);
+  }
+
+  function buildDualPickBlock(shot, snap) {
+    const pick = el('div', 'bd-pick');
+    pick.dataset.designId = 'bd-pick';
+    pick.append(el('p', 'ty-body', '网页和这台电脑都改了这一镜，选一个。'));
+    if (shot?.syncError?.message) {
+      pick.append(el('p', 'bd-miss-txt ty-body', String(shot.syncError.message)));
+    }
+    const two = el('div', 'bd-two');
+    const actionButtons = [];
+    for (const side of ['web', 'desk']) {
+      const opt = shot.conflict?.[side] ?? null;
+      const empty = isSideEmpty(opt);
+      const cardEl = el('div', 'bd-opt');
+      cardEl.dataset.bdPickSide = side;
+      const im = el('span', 'bd-opt-im');
+      im.dataset.bdOptThumb = side;
+      paintSideThumb(im, opt, side, shot);
+      const tx = el('div', 'bd-opt-tx');
+      tx.append(el('b', 'ty-row-title', empty ? '不放素材' : String(opt.title || '已选素材')));
+      if (!empty) {
+        const sp = spanOf(opt);
+        if (sp) {
+          tx.append(el('small', 'ty-body', `${formatTenths(sp.startMs)} 到 ${formatTenths(sp.endMs)}，${formatSeconds((sp.endMs - sp.startMs) / 1000)}`));
+        }
+      }
+      tx.append(el('small', 'ty-body', formatSideWho(opt, side, empty)));
+      const btnLabel = side === 'web' ? (empty ? '用网页的，空着' : '用网页这段') : '用电脑这段';
+      const btn = el('button', 'btn sm ty-body', btnLabel);
+      btn.type = 'button';
+      btn.dataset.bdUseSide = side;
+      actionButtons.push(btn);
+      cardEl.append(im, tx, btn);
+      two.append(cardEl);
+    }
+    for (const btn of actionButtons) {
+      const side = btn.dataset.bdUseSide;
+      btn.addEventListener('click', () => {
+        const req = {
+          shotId: snap.shotId,
+          action: side === 'web' ? 'choose_web' : 'choose_desk',
+        };
+        if (snap.handoffJobId) req.handoffJobId = snap.handoffJobId;
+        if (snap.planItemRef) req.planItemRef = snap.planItemRef;
+        void runShotAction(req, {lockKey: `pick:${snap.shotId}`, controls: actionButtons});
+      });
+    }
+    pick.append(two);
+    return pick;
+  }
+
   function buildRow(shot) {
     const editable = canEditBoard();
     const propFields = proposalFieldsMap(shot);
     const hasProp = Boolean(propFields);
+    const dualPick = hasDualPick(board, shot);
+    const snap = snapshotShotMeta(shot);
     const showOrig = shownWas.has(shot.id);
     const titleTrim = String(shot.title ?? '').trim();
     const visualTrim = String(shot.visual ?? '').trim();
@@ -1028,7 +1464,8 @@ export async function mount(ctx) {
 
     const li = el('li', 'bd-row');
     li.dataset.shotId = shot.id;
-    if (shot.due) li.classList.add('bd-row-due');
+    if (dualPick) li.classList.add('bd-row-pick');
+    else if (shot.due) li.classList.add('bd-row-due');
     else if (hasProp) li.classList.add('bd-row-ai');
 
     // Col 1: shot number & seconds
@@ -1050,9 +1487,9 @@ export async function mount(ctx) {
     }
 
     if (propFields?.visual) {
-      colWhat.append(buildProposalFieldEl('p', 'bd-visual ty-note', propFields.visual));
+      colWhat.append(buildProposalFieldEl('p', 'bd-visual ty-body', propFields.visual));
     } else if (!dedupeVisual) {
-      colWhat.append(makeEditableCell(el('p', 'bd-visual ty-note'), shot, 'visual', ''));
+      colWhat.append(makeEditableCell(el('p', 'bd-visual ty-body'), shot, 'visual', ''));
     }
 
     // Col 4: narration (+ due tip + unread notice)
@@ -1104,40 +1541,120 @@ export async function mount(ctx) {
       }
     }
 
-    // Col 5: asset / missing actions
+    // Col 5: asset / missing / sent actions
     const colAsset = el('div', 'bd-asset');
     colAsset.dataset.bdCellHost = cellKey(shot.id, 'asset');
-    if (!shot.asset || shot.assetMissing) {
-      colAsset.append(el('span', 'bd-miss-txt ty-note', shot.assetMissing && shot.note ? shot.note : '还没有这个画面'));
-      const findBtn = el('button', 'btn sm ty-note', '去找素材');
-      findBtn.type = 'button';
-      findBtn.dataset.bdSwap = '';
-      findBtn.addEventListener('click', () => openSwapDialog(shot, findBtn));
-      const acts = el('div', 'bd-asset-acts');
-      acts.append(findBtn);
-      const reshootBtn = el('button', 'btn ty-note bare sm bd-link', shot.reshoot ? '记到补拍了' : '记到补拍');
-      reshootBtn.type = 'button';
-      reshootBtn.dataset.bdReshoot = '';
-      reshootBtn.addEventListener('click', () => {
-        cells.set(cellKey(shot.id, 'reshoot'), !shot.reshoot);
-      });
-      acts.append(reshootBtn);
-      if (shot.reshoot) {
-        const cancelBtn = el('button', 'btn ty-note bare sm bd-link', '取消');
-        cancelBtn.type = 'button';
-        cancelBtn.addEventListener('click', () => {
-          cells.set(cellKey(shot.id, 'reshoot'), false);
+    if (dualPick) {
+      // Col 5 stays blank when two-sided picker is displayed underneath.
+    } else if (!shot.asset || shot.assetMissing) {
+      const reasonSpec = shot.footageReason ? MISSING_REASON_SPEC[shot.footageReason] : null;
+      if (reasonSpec) {
+        colAsset.append(el('span', 'bd-miss-txt ty-body', shot.note || reasonSpec.text));
+        const acts = el('div', 'bd-asset-acts');
+        reasonSpec.actions.forEach((act, idx) => {
+          const cls = idx === 0 ? 'btn sm ty-note' : 'btn ty-body bare sm bd-link';
+          const btn = el('button', cls, act.label);
+          btn.type = 'button';
+          if (act.kind === 'swap') {
+            btn.dataset.bdSwap = '';
+            btn.addEventListener('click', () => openSwapDialog(shot, btn));
+          } else if (act.kind === 'trim') {
+            btn.dataset.bdTrim = '';
+            btn.addEventListener('click', () => {
+              if (shot.asset?.assetId) openTrimDialog(shot, btn);
+              else openSwapDialog(shot, btn);
+            });
+          } else if (act.kind === 'refresh') {
+            btn.dataset.bdRefresh = '';
+            btn.addEventListener('click', () => { void frame?.refresh({silent: true}); });
+          } else if (act.kind === 'settings') {
+            btn.dataset.bdSettings = '';
+            btn.addEventListener('click', () => ctx.go?.('settings'));
+          }
+          acts.append(btn);
         });
-        acts.append(cancelBtn);
+        colAsset.append(acts);
+      } else {
+        colAsset.append(el('span', 'bd-miss-txt ty-body', shot.note || '还没有这个画面'));
+        const findBtn = el('button', 'btn sm ty-note', '去找素材');
+        findBtn.type = 'button';
+        findBtn.dataset.bdSwap = '';
+        findBtn.addEventListener('click', () => openSwapDialog(shot, findBtn));
+        const acts = el('div', 'bd-asset-acts');
+        acts.append(findBtn);
+        const reshootBtn = el('button', 'btn ty-note bare sm bd-link', shot.reshoot ? '记到补拍了' : '记到补拍');
+        reshootBtn.type = 'button';
+        reshootBtn.dataset.bdReshoot = '';
+        reshootBtn.addEventListener('click', () => {
+          const rk = cellKey(shot.id, 'reshoot');
+          if (snap.handoffJobId && snap.planItemRef) {
+            cellMeta.set(rk, {handoffJobId: snap.handoffJobId, planItemRef: snap.planItemRef});
+          }
+          cells.set(rk, !shot.reshoot);
+        });
+        acts.append(reshootBtn);
+        if (shot.reshoot) {
+          const cancelBtn = el('button', 'btn ty-note bare sm bd-link', '取消');
+          cancelBtn.type = 'button';
+          cancelBtn.addEventListener('click', () => {
+            const rk = cellKey(shot.id, 'reshoot');
+            if (snap.handoffJobId && snap.planItemRef) {
+              cellMeta.set(rk, {handoffJobId: snap.handoffJobId, planItemRef: snap.planItemRef});
+            }
+            cells.set(rk, false);
+          });
+          acts.append(cancelBtn);
+        }
+        colAsset.append(acts);
       }
-      colAsset.append(acts);
+      const sent = sentStatusInfo(board, shot);
+      if (sent && !shot.footageReason) {
+        colAsset.append(el('span', `bd-sent ty-body${sent.warn ? ' is-warn' : ''}`, sent.text));
+      }
     } else {
-      colAsset.append(el('span', 'bd-asset-lbl ty-note', formatAssetLabel(shot.asset)));
-      const swapBtn = el('button', 'btn ty-note bare sm bd-link', '换一段');
+      const lbl = el('span', 'bd-asset-lbl ty-body');
+      lbl.append(el('b', '', shot.asset.label || shot.asset.title || '已选素材'));
+      const spanTxt = formatSpanText(shot.asset, shot.selectedSpan);
+      if (spanTxt) lbl.append(el('span', '', spanTxt));
+      colAsset.append(lbl);
+
+      const links = el('div', 'bd-links');
+      const swapBtn = el('button', 'btn ty-body bare sm bd-link', '换一段');
       swapBtn.type = 'button';
       swapBtn.dataset.bdSwap = '';
       swapBtn.addEventListener('click', () => openSwapDialog(shot, swapBtn));
-      colAsset.append(swapBtn);
+      const trimBtn = el('button', 'btn ty-body bare sm bd-link', '改起止');
+      trimBtn.type = 'button';
+      trimBtn.dataset.bdTrim = '';
+      trimBtn.addEventListener('click', () => openTrimDialog(shot, trimBtn));
+      links.append(swapBtn, trimBtn);
+      colAsset.append(links);
+
+      const sent = sentStatusInfo(board, shot);
+      if (sent) {
+        colAsset.append(el('span', `bd-sent ty-body${sent.warn ? ' is-warn' : ''}`, sent.text));
+        if (sent.action) {
+          const actBtn = el('button', 'btn ty-body bare sm bd-link', sent.action.label);
+          actBtn.type = 'button';
+          actBtn.dataset.bdSentAct = sent.action.kind;
+          actBtn.addEventListener('click', () => {
+            if (sent.action.kind === 'retry') {
+              const req = {shotId: snap.shotId, action: 'retry'};
+              if (snap.handoffJobId) req.handoffJobId = snap.handoffJobId;
+              if (snap.planItemRef) req.planItemRef = snap.planItemRef;
+              void runShotAction(req, {lockKey: `retry:${snap.shotId}`, controls: [actBtn]});
+            } else if (sent.action.kind === 'connect') {
+              // Parallel line builds studio/static/ui/deskconnect.js; route to settings until merged.
+              ctx.go?.('settings');
+            } else if (sent.action.kind === 'upload') {
+              ctx.go?.('library', {tab: 'text'});
+            }
+          });
+          colAsset.append(actBtn);
+        }
+      } else if (shot.note) {
+        colAsset.append(el('span', 'bd-sent ty-body is-warn', String(shot.note)));
+      }
     }
     const assetMsg = buildCellMsgEl(cellKey(shot.id, 'asset'));
     if (assetMsg) colAsset.append(assetMsg);
@@ -1145,6 +1662,10 @@ export async function mount(ctx) {
     if (reshootMsg) colAsset.append(reshootMsg);
 
     li.append(colNo, pic, colWhat, colSay, colAsset);
+
+    if (dualPick) {
+      li.append(buildDualPickBlock(shot, snap));
+    }
 
     // Extra row for 全部 view: 屏幕字 & 声音
     if (viewMode === 'full') {
@@ -1201,6 +1722,12 @@ export async function mount(ctx) {
       if (!entry?.el) continue;
       const box = entry.el.querySelector('[data-bd-thumb]');
       if (box) paintThumbBox(box, shot);
+      if (hasDualPick(board, shot)) {
+        const deskIm = entry.el.querySelector('[data-bd-opt-thumb="desk"]');
+        if (deskIm && !deskIm.querySelector('img')) {
+          paintSideThumb(deskIm, shot.conflict?.desk ?? null, 'desk', shot);
+        }
+      }
     }
   }
 
@@ -1221,7 +1748,7 @@ export async function mount(ctx) {
 
     shots.forEach((shot, idx) => {
       seenIds.add(shot.id);
-      const sig = shotSignature(shot, viewMode, editable, shownWas.has(shot.id));
+      const sig = shotSignature(shot, viewMode, editable, shownWas.has(shot.id), data?.handoffJobId);
       const cached = rowCache.get(shot.id);
       const focusedInside = Boolean(cached?.el && activeEl && cached.el.contains(activeEl) && activeEl.matches?.('[contenteditable="plaintext-only"],[contenteditable="true"],input,textarea'));
       const hasDirty = rowHasDirtyCell(shot.id);
@@ -1253,7 +1780,7 @@ export async function mount(ctx) {
 
     // FE-01: table renders FIRST; thumbnails load asynchronously in batches.
     const refs = shots
-      .filter(s => s.asset && !s.assetMissing && !safeImageUrl(s.image))
+      .filter(s => s.asset && !s.assetMissing && (!safeImageUrl(s.image) || hasDualPick(data, s)))
       .map(s => ({assetId: s.asset.assetId, version: Number(s.asset.version ?? 1)}));
     if (refs.length) {
       void loadThumbsBatched(refs, refreshAllThumbs);
@@ -1292,10 +1819,430 @@ export async function mount(ctx) {
     card.hidden = false;
     dockBar.hidden = false;
     renderBoardIncremental(nextBoard);
+    activeUnmatchedDialog?.refresh?.();
+    if (draftBag.focusShotId || draftBag.focusShotNo != null) {
+      const target = draftBag.focusShotId
+        ? shots.find(s => s.id === draftBag.focusShotId)
+        : shots.find(s => s.no === Number(draftBag.focusShotNo));
+      delete draftBag.focusShotId;
+      delete draftBag.focusShotNo;
+      const rowEl = target ? rowCache.get(target.id)?.el : null;
+      if (rowEl) {
+        rowEl.scrollIntoView?.({block: 'center'});
+        const focusable = rowEl.querySelector('[data-bd-use-side], [data-bd-swap], [data-bd-trim], [data-bd-refresh], [data-bd-settings]');
+        if (focusable && typeof focusable.focus === 'function') {
+          try { focusable.focus({preventScroll: true}); } catch {}
+        }
+      }
+    }
     cells.resume();
   }
 
+  function openTrimDialog(shot, trigger) {
+    if (disposed || !shot?.asset?.assetId) return;
+    const snap = snapshotShotMeta(shot);
+    const asset = shot.asset;
+    const assetId = String(asset.assetId);
+    const version = Number(asset.version ?? 1);
+    const label = String(asset.label || asset.title || '已选素材');
+    const scriptMs = Math.max(0, Math.round(Number(shot.seconds || 0) * 1000));
+    const initSpan = spanOf(asset, shot.selectedSpan);
+    let totalMs = Math.max(
+      initSpan ? initSpan.endMs : 0,
+      scriptMs > 0 ? scriptMs * 2 : 0,
+      10000
+    );
+    let minSpan = Math.min(300, totalMs);
+    const stateTrim = {
+      a: initSpan ? initSpan.startMs : 0,
+      b: initSpan ? initSpan.endMs : Math.min(totalMs, Math.max(minSpan, scriptMs || 3000)),
+    };
+    let activeHandle = 'a';
+
+    const body = el('div', 'bd-c4-body');
+    const previewBox = el('div', 'bd-trim-v');
+    const tcBadge = el('span', 'ty-note', '');
+    let previewImg = null;
+    let previewVideo = null;
+    const initialThumb = shotThumbUrl(shot);
+    if (initialThumb) {
+      previewImg = new Image();
+      previewImg.alt = label;
+      previewImg.src = initialThumb;
+      previewBox.append(previewImg);
+    } else {
+      previewBox.innerHTML = PHOTO_SVG;
+    }
+    previewBox.append(tcBadge);
+
+    const bar = el('div', 'bd-trim-b');
+    const film = el('div', 'bd-trim-film');
+    function fillFilmstrip(src) {
+      film.replaceChildren();
+      if (!src) return;
+      for (let i = 0; i < 8; i += 1) {
+        const im = new Image();
+        im.alt = '';
+        im.src = src;
+        film.append(im);
+      }
+    }
+    fillFilmstrip(initialThumb);
+    const dimLeft = el('i', 'bd-trim-dim');
+    const dimRight = el('i', 'bd-trim-dim');
+    const win = el('i', 'bd-trim-win');
+    const handleA = document.createElement('button');
+    handleA.type = 'button';
+    handleA.setAttribute('role', 'slider');
+    handleA.setAttribute('aria-label', '从哪里开始');
+    handleA.dataset.bdTrimHandle = 'a';
+    const handleB = document.createElement('button');
+    handleB.type = 'button';
+    handleB.setAttribute('role', 'slider');
+    handleB.setAttribute('aria-label', '到哪里结束');
+    handleB.dataset.bdTrimHandle = 'b';
+    bar.append(film, dimLeft, dimRight, win, handleA, handleB);
+
+    const controls = el('div', 'bd-trim-n');
+    const startGroup = el('div');
+    startGroup.append(el('small', 'ty-note', '从'));
+    const aMinus = el('button', 'btn', '−');
+    aMinus.type = 'button';
+    aMinus.setAttribute('aria-label', '起点往前 0.1 秒');
+    aMinus.dataset.bdTrimStep = 'a:-100';
+    const outA = el('output', 'ty-body', '');
+    outA.dataset.bdTrimOut = 'a';
+    const aPlus = el('button', 'btn', '+');
+    aPlus.type = 'button';
+    aPlus.setAttribute('aria-label', '起点往后 0.1 秒');
+    aPlus.dataset.bdTrimStep = 'a:100';
+    startGroup.append(aMinus, outA, aPlus);
+
+    const midInfo = el('p', 'ty-row-title');
+    const lenSpan = el('span', '', '');
+    const diffSmall = el('small', 'ty-note', '');
+    midInfo.append(lenSpan, diffSmall);
+
+    const endGroup = el('div');
+    endGroup.append(el('small', 'ty-note', '到'));
+    const bMinus = el('button', 'btn', '−');
+    bMinus.type = 'button';
+    bMinus.setAttribute('aria-label', '终点往前 0.1 秒');
+    bMinus.dataset.bdTrimStep = 'b:-100';
+    const outB = el('output', 'ty-body', '');
+    outB.dataset.bdTrimOut = 'b';
+    const bPlus = el('button', 'btn', '+');
+    bPlus.type = 'button';
+    bPlus.setAttribute('aria-label', '终点往后 0.1 秒');
+    bPlus.dataset.bdTrimStep = 'b:100';
+    endGroup.append(bMinus, outB, bPlus);
+    controls.append(startGroup, midInfo, endGroup);
+
+    const foot = el('div', 'bd-foot');
+    const cancelBtn = el('button', 'btn ty-body', '不改了');
+    cancelBtn.type = 'button';
+    cancelBtn.dataset.bdTrimCancel = '';
+    const saveBtn = el('button', 'btn pri ty-body', '就用这段');
+    saveBtn.type = 'button';
+    saveBtn.dataset.bdTrimSave = '';
+    foot.append(cancelBtn, saveBtn);
+    body.append(previewBox, bar, controls, foot);
+
+    const dialog = openSheet({
+      title: `第 ${shot.no} 镜，改起止`,
+      body,
+      trigger,
+    });
+
+    let closed = false;
+    activeTrimAbort?.abort();
+    const trimController = new AbortController();
+    activeTrimAbort = trimController;
+    dialog.addEventListener('close', () => {
+      closed = true;
+      trimController.abort();
+      if (activeTrimAbort === trimController) activeTrimAbort = null;
+    }, {once: true});
+
+    function clampValues() {
+      minSpan = Math.min(300, totalMs);
+      stateTrim.a = Math.max(0, Math.min(stateTrim.a, Math.max(0, totalMs - minSpan)));
+      stateTrim.b = Math.min(totalMs, Math.max(stateTrim.b, stateTrim.a + minSpan));
+    }
+
+    function seekPreview(ms) {
+      if (previewVideo && previewVideo.isConnected && previewVideo.readyState >= 1) {
+        try {
+          previewVideo.currentTime = Math.max(0, Math.min(ms / 1000, Number.isFinite(previewVideo.duration) ? previewVideo.duration : ms / 1000));
+        } catch { /* ignore seek errors */ }
+      }
+    }
+
+    function paintTrim(which = activeHandle) {
+      activeHandle = which === 'b' ? 'b' : 'a';
+      const denom = Math.max(1, totalMs);
+      const pctA = (stateTrim.a / denom) * 100;
+      const pctB = (stateTrim.b / denom) * 100;
+      handleA.style.left = `${pctA}%`;
+      handleB.style.left = `${pctB}%`;
+      handleA.setAttribute('aria-valuemin', '0');
+      handleA.setAttribute('aria-valuemax', String(Math.max(0, stateTrim.b - minSpan)));
+      handleA.setAttribute('aria-valuenow', String(stateTrim.a));
+      handleB.setAttribute('aria-valuemin', String(Math.min(totalMs, stateTrim.a + minSpan)));
+      handleB.setAttribute('aria-valuemax', String(totalMs));
+      handleB.setAttribute('aria-valuenow', String(stateTrim.b));
+      win.style.left = `${pctA}%`;
+      win.style.width = `${Math.max(0, pctB - pctA)}%`;
+      dimLeft.style.left = '0';
+      dimLeft.style.width = `${pctA}%`;
+      dimRight.style.left = `${pctB}%`;
+      dimRight.style.right = '0';
+      outA.textContent = formatTenths(stateTrim.a);
+      outB.textContent = formatTenths(stateTrim.b);
+      const activeMs = activeHandle === 'b' ? stateTrim.b : stateTrim.a;
+      tcBadge.textContent = formatTenths(activeMs);
+      const durMs = Math.max(0, stateTrim.b - stateTrim.a);
+      lenSpan.textContent = formatSeconds(durMs / 1000);
+      if (scriptMs > 0) {
+        const df = durMs - scriptMs;
+        diffSmall.textContent = Math.abs(df) < 50
+          ? '和分镜写的一样长'
+          : `比分镜写的${df > 0 ? '长' : '短'} ${formatSeconds(Math.abs(df) / 1000)}`;
+      } else {
+        diffSmall.textContent = '';
+      }
+      seekPreview(activeMs);
+    }
+
+    function setTrimVal(side, rawMs) {
+      const snapped = Math.round(Number(rawMs) / 100) * 100;
+      if (side === 'a') {
+        stateTrim.a = Math.max(0, Math.min(snapped, stateTrim.b - minSpan));
+      } else {
+        stateTrim.b = Math.min(totalMs, Math.max(snapped, stateTrim.a + minSpan));
+      }
+      paintTrim(side);
+    }
+
+    for (const [btn, side] of [[handleA, 'a'], [handleB, 'b']]) {
+      btn.addEventListener('pointerdown', e => {
+        e.stopPropagation();
+        btn.setPointerCapture?.(e.pointerId);
+        const onMove = m => {
+          const rect = bar.getBoundingClientRect();
+          if (rect.width > 0) {
+            setTrimVal(side, ((m.clientX - rect.left) / rect.width) * totalMs);
+          }
+        };
+        const onUp = () => {
+          btn.removeEventListener('pointermove', onMove);
+          btn.removeEventListener('pointerup', onUp);
+          btn.removeEventListener('pointercancel', onUp);
+        };
+        btn.addEventListener('pointermove', onMove);
+        btn.addEventListener('pointerup', onUp);
+        btn.addEventListener('pointercancel', onUp);
+      });
+      btn.addEventListener('keydown', e => {
+        const delta = e.key === 'ArrowLeft' ? (e.shiftKey ? -1000 : -100) : e.key === 'ArrowRight' ? (e.shiftKey ? 1000 : 100) : 0;
+        if (delta) {
+          e.preventDefault();
+          setTrimVal(side, stateTrim[side] + delta);
+        }
+      });
+    }
+
+    bar.addEventListener('click', e => {
+      if (e.target.closest('button')) return;
+      const rect = bar.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const targetMs = Math.max(0, Math.min(totalMs, ((e.clientX - rect.left) / rect.width) * totalMs));
+      const nearest = Math.abs(targetMs - stateTrim.a) <= Math.abs(targetMs - stateTrim.b) ? 'a' : 'b';
+      setTrimVal(nearest, targetMs);
+    });
+
+    for (const btn of [aMinus, aPlus, bMinus, bPlus]) {
+      const [side, stepStr] = btn.dataset.bdTrimStep.split(':');
+      const step = Number(stepStr);
+      btn.addEventListener('click', () => setTrimVal(side, stateTrim[side] + step));
+    }
+
+    cancelBtn.addEventListener('click', () => dialog.close());
+    saveBtn.addEventListener('click', () => {
+      if (snap.handoffJobId && (board?.handoffJobId !== snap.handoffJobId || findShot(snap.shotId)?.planItemRef !== snap.planItemRef)) {
+        dialog.close();
+        void reloadBoardPreservingDrafts('镜头顺序刚变过，已重新读取；刚才的改动还没提交');
+        return;
+      }
+      saveBtn.disabled = true;
+      const key = cellKey(snap.shotId, 'asset');
+      if (snap.handoffJobId && snap.planItemRef) {
+        cellMeta.set(key, {handoffJobId: snap.handoffJobId, planItemRef: snap.planItemRef});
+      } else {
+        cellMeta.delete(key);
+      }
+      cells.set(key, {
+        assetId,
+        version,
+        label,
+        startMs: Math.round(stateTrim.a),
+        endMs: Math.round(stateTrim.b),
+      });
+      dialog.close();
+      void cells.flush();
+    });
+
+    clampValues();
+    paintTrim('a');
+
+    // Fetch real durationMs & clipUrl/frame from assets.show.
+    const reqSignal = ctx.signal && typeof AbortSignal?.any === 'function'
+      ? AbortSignal.any([ctx.signal, trimController.signal])
+      : trimController.signal;
+    void ctx.run('assets.show', {assetId, version}, {signal: reqSignal}).then(res => {
+      if (closed || disposed || reqSignal.aborted) return;
+      const detail = res?.data?.asset || res?.asset;
+      if (!detail) return;
+      const realDur = Number(detail.durationMs);
+      if (Number.isFinite(realDur) && realDur > 0) {
+        totalMs = Math.round(realDur);
+        clampValues();
+      }
+      const frameSrc = safeImageUrl(detail.frame) || initialThumb;
+      if (frameSrc) fillFilmstrip(frameSrc);
+      const clipSrc = safeImageUrl(detail.clipUrl);
+      if (clipSrc) {
+        const video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'metadata';
+        if (frameSrc) video.poster = frameSrc;
+        video.src = clipSrc;
+        video.addEventListener('loadedmetadata', () => {
+          if (closed || disposed) return;
+          if (Number.isFinite(video.duration) && video.duration > 0 && (!Number.isFinite(realDur) || realDur <= 0)) {
+            totalMs = Math.round(video.duration * 1000);
+            clampValues();
+          }
+          previewVideo = video;
+          previewBox.replaceChildren(video, tcBadge);
+          paintTrim(activeHandle);
+        }, {once: true});
+        video.addEventListener('error', () => {
+          previewVideo = null;
+        }, {once: true});
+      } else if (frameSrc && !previewImg) {
+        previewImg = new Image();
+        previewImg.alt = label;
+        previewImg.src = frameSrc;
+        previewBox.replaceChildren(previewImg, tcBadge);
+      }
+      paintTrim(activeHandle);
+    }).catch(() => { /* keep initial fallback bounds and thumbnail */ });
+  }
+
+  function formatUnmatchedDetail(item) {
+    if (item?.asset && typeof item.asset === 'object') {
+      const name = String(item.asset.label || item.asset.title || '已选素材');
+      const sp = formatSpanText(item.asset);
+      return sp ? `${name}，${sp}` : name;
+    }
+    if (item?.hasAsset && item?.asset === null) return '清空了素材';
+    if (typeof item?.narration === 'string' && item.narration.trim()) return `写了旁白：${item.narration.trim()}`;
+    if (item?.reshoot) return '记了补拍';
+    return String(item?.reasonText || '以前的改动');
+  }
+
+  function openUnmatchedDialog(trigger) {
+    if (disposed || !isRefBoard(board)) return;
+    const body = el('div', 'bd-c4-body');
+    const intro = el('p', 'ty-body bd-old-intro', '');
+    const list = el('ol', 'bd-oldl');
+    body.append(intro, list);
+
+    const dialog = openSheet({
+      title: '以前改的，对不上了',
+      body,
+      trigger,
+    });
+
+    function paintUnmatchedList() {
+      if (disposed || !dialog.open) return;
+      const items = isRefBoard(board) && Array.isArray(board.unmatched) ? board.unmatched : [];
+      if (!items.length) {
+        dialog.close();
+        return;
+      }
+      const snapHandoffJobId = board.handoffJobId;
+      const curShots = Array.isArray(board.shots) ? board.shots : [];
+      intro.textContent = `分镜重新交过来以后，这 ${items.length} 处找不到原来那一镜。`;
+      list.replaceChildren();
+      for (const item of items) {
+        const li = document.createElement('li');
+        li.dataset.bdLegacyKey = item.legacyKey;
+        const origLabel = item.shotNo != null ? `原来第 ${item.shotNo} 镜` : '原来有一镜';
+        const info = document.createElement('div');
+        info.append(el('b', 'ty-row-title', origLabel));
+        info.append(el('small', 'ty-note', formatUnmatchedDetail(item)));
+
+        const sel = document.createElement('select');
+        sel.className = 'ty-body';
+        sel.setAttribute('aria-label', `${origLabel}放到哪一镜`);
+        sel.dataset.bdUnmatchedSelect = item.legacyKey;
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = '放到哪一镜';
+        sel.append(placeholder);
+        const shotById = new Map();
+        for (const s of curShots) {
+          shotById.set(s.id, {shotId: s.id, planItemRef: s.planItemRef});
+          const opt = document.createElement('option');
+          opt.value = s.id;
+          opt.textContent = `第 ${s.no} 镜，${s.title || s.visual || ''}`;
+          sel.append(opt);
+        }
+
+        const dropBtn = el('button', 'btn ty-body', '不要了');
+        dropBtn.type = 'button';
+        dropBtn.dataset.bdUnmatchedDismiss = item.legacyKey;
+
+        sel.addEventListener('change', () => {
+          const picked = shotById.get(sel.value);
+          if (!picked) return;
+          const req = {
+            shotId: picked.shotId,
+            action: 'reassign_unmatched',
+            legacyKey: item.legacyKey,
+            handoffJobId: snapHandoffJobId,
+          };
+          if (picked.planItemRef) req.planItemRef = picked.planItemRef;
+          void runShotAction(req, {lockKey: `unmatched:${item.legacyKey}`, controls: [sel, dropBtn]});
+        });
+
+        dropBtn.addEventListener('click', () => {
+          const req = {
+            shotId: curShots[0]?.id || item.legacyKey,
+            action: 'dismiss_unmatched',
+            legacyKey: item.legacyKey,
+            handoffJobId: snapHandoffJobId,
+          };
+          void runShotAction(req, {lockKey: `unmatched:${item.legacyKey}`, controls: [sel, dropBtn]});
+        });
+
+        li.append(info, sel, dropBtn);
+        list.append(li);
+      }
+    }
+
+    activeUnmatchedDialog = {dialog, refresh: paintUnmatchedList};
+    dialog.addEventListener('close', () => {
+      if (activeUnmatchedDialog?.dialog === dialog) activeUnmatchedDialog = null;
+    }, {once: true});
+    paintUnmatchedList();
+  }
+
   function openSwapDialog(shot, trigger) {
+    const snap = snapshotShotMeta(shot);
     const body = el('div', 'bd-swap-body');
     const grid = el('div', 'bd-swap-grid');
 
@@ -1345,7 +2292,11 @@ export async function mount(ctx) {
     dialog.addEventListener('close', () => { dialogClosed = true; }, {once: true});
 
     reshootBtn.addEventListener('click', () => {
-      cells.set(cellKey(shot.id, 'reshoot'), true);
+      const rk = cellKey(snap.shotId, 'reshoot');
+      if (snap.handoffJobId && snap.planItemRef) {
+        cellMeta.set(rk, {handoffJobId: snap.handoffJobId, planItemRef: snap.planItemRef});
+      }
+      cells.set(rk, true);
       dialog.close();
     });
     libBtn.addEventListener('click', () => {
@@ -1443,8 +2394,19 @@ export async function mount(ctx) {
           const fitEl = el('small', `ty-note ${fit.cls}`, fit.text);
           btn.append(th, lbl, fitEl);
           btn.addEventListener('click', () => {
+            if (snap.handoffJobId && (board?.handoffJobId !== snap.handoffJobId || findShot(snap.shotId)?.planItemRef !== snap.planItemRef)) {
+              dialog.close();
+              void reloadBoardPreservingDrafts('镜头顺序刚变过，已重新读取；刚才的改动还没提交');
+              return;
+            }
             btn.disabled = true;
-            cells.set(cellKey(shot.id, 'asset'), {
+            const ak = cellKey(snap.shotId, 'asset');
+            if (snap.handoffJobId && snap.planItemRef) {
+              cellMeta.set(ak, {handoffJobId: snap.handoffJobId, planItemRef: snap.planItemRef});
+            } else {
+              cellMeta.delete(ak);
+            }
+            cells.set(ak, {
               assetId: seg.assetId,
               version: Number(seg.version ?? 1),
               label: seg.title || seg.label || '已选素材',
@@ -1559,6 +2521,10 @@ export async function mount(ctx) {
     if (disposed) return;
     flushActiveCell();
     disposed = true;
+    activeTrimAbort?.abort();
+    activeTrimAbort = null;
+    if (activeUnmatchedDialog?.dialog?.open) activeUnmatchedDialog.dialog.close();
+    activeUnmatchedDialog = null;
     closeActiveClipView();
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('pagehide', onPageHide);

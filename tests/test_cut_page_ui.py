@@ -727,7 +727,7 @@ def test_cut_real_server_schema_and_browser_walkthrough(tmp_path: Path, monkeypa
         sample_empty = show_res["data"]
         assert sample_empty["desk"]["steps"][2]["note"] == "还没选歌", sample_empty["desk"]["steps"][2]
         assert sample_empty["desk"]["steps"][2]["note"] != "按拍子排好了"
-        expected_top = sorted(["desk", "stage", "roughcut", "presets", "capabilities", "shots", "track", "job", "speech", "reason"])
+        expected_top = sorted(["desk", "mode", "availableModes", "stage", "roughcut", "board", "presets", "capabilities", "shots", "track", "job", "speech", "reason"])
         assert sorted(sample_empty.keys()) == expected_top
         assert sample_empty["stage"] == "need_music"
 
@@ -2240,7 +2240,7 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
         assert out["ok"] is True
         assert out["uMetrics"]["pageH"] == 1312, f"u pageH changed: {out['uMetrics']['pageH']}"
         assert out["dMetrics"]["pageH"] == 1417, f"d pageH changed: {out['dMetrics']['pageH']}"
-        assert out["mMetrics"]["pageH"] == 1755, f"m pageH changed: {out['mMetrics']['pageH']}"
+        assert out["mMetrics"]["pageH"] == 1815, f"m pageH changed: {out['mMetrics']['pageH']}"
         _assert_four_corner_colors(evidence_dir / "cut-portrait-u.png", out["portraitBoxU"], "cut-portrait-u")
         _assert_four_corner_colors(evidence_dir / "cut-landscape-u.png", out["landscapeBoxU"], "cut-landscape-u")
         _assert_four_corner_colors(evidence_dir / "cut-portrait-m.png", out["portraitBoxM"], "cut-portrait-m")
@@ -2256,3 +2256,463 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
             "cut-error-u.png", "cut-error-m.png",
         ):
             assert (evidence_dir / name).is_file(), f"missing screenshot {name}"
+
+
+def test_cut_mode_switch_and_gap_positions():
+    node, module, executable = _resolve_playwright()
+    js = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import {createRequire} from 'node:module';
+
+const require = createRequire(import.meta.url);
+const {chromium} = require(process.argv[2]);
+const execPath = process.argv[3] || undefined;
+
+const STATIC = path.resolve('studio/static');
+const TY_TOKENS = path.resolve('design/generated/typography-tokens.css');
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.json': 'application/json',
+};
+
+function makeThumb(bg, fg, label) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270">` +
+    `<rect width="480" height="270" fill="${bg}"/>` +
+    `<rect x="20" y="20" width="440" height="230" rx="14" fill="${fg}" fill-opacity="0.22"/>` +
+    `<text x="240" y="148" font-family="sans-serif" font-size="30" fill="${fg}" text-anchor="middle">${label}</text>` +
+    `</svg>`;
+  return 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
+}
+
+const THUMBS = {
+  'c-1': makeThumb('#3c4f44', '#f3ead9', '沿山脊往上走'),
+  'c-2': makeThumb('#2d4a5c', '#e6f2fa', '山谷和河'),
+  'c-3': makeThumb('#344e5e', '#e7f4fb', '湖边推车'),
+  'c-4': makeThumb('#2a555e', '#dff5f8', '湖上划船'),
+  'c-5': makeThumb('#8a4b2c', '#ffe6c2', '码头日落'),
+  'c-6': makeThumb('#36523a', '#e4f4de', '林间路'),
+  'c-7': makeThumb('#43546b', '#ebf2fa', '云从山口过'),
+};
+
+const RAW_INDEX = fs.readFileSync(path.join(STATIC, 'index.html'), 'utf-8');
+const SHELL_HTML = RAW_INDEX.replace(/<script\s+type="module"\s+src="\/app\.js"><\/script>\s*/i, '');
+
+const server = http.createServer((req, res) => {
+  const urlPath = (req.url || '/').split('?')[0];
+  if (urlPath === '/' || urlPath === '/index.html') {
+    res.writeHead(200, {'Content-Type': MIME['.html']});
+    res.end(SHELL_HTML);
+    return;
+  }
+  if (urlPath === '/typography-tokens.css') {
+    res.writeHead(200, {'Content-Type': MIME['.css']});
+    res.end(fs.readFileSync(TY_TOKENS));
+    return;
+  }
+  if (urlPath === '/favicon.ico') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+  const safe = path.normalize(urlPath).replace(/^(\.\.(\/|\\|$))+/, '');
+  const full = path.join(STATIC, safe);
+  if (full.startsWith(STATIC) && fs.existsSync(full) && fs.statSync(full).isFile()) {
+    const ext = path.extname(full);
+    res.writeHead(200, {'Content-Type': MIME[ext] || 'application/octet-stream'});
+    fs.createReadStream(full).pipe(res);
+    return;
+  }
+  res.writeHead(404);
+  res.end('not found');
+});
+
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const {port} = server.address();
+const BASE_URL = `http://127.0.0.1:${port}`;
+
+const CATALOG = [
+  'cut.show', 'cut.draft', 'cut.open', 'edit.show', 'jobs.show', 'jobs.stop', 'assets.thumbnail',
+].map(op => ({op, authorization: 'browser', cost: false, stoppable: false, resumable: false}));
+
+function makeBoardShow({status = 'ready', planRevision = 2, gapMap = {}, allMissing = false, stage = 'ready', job = null} = {}) {
+  const base = [
+    {no: 1, id: 'hs_1', title: '天刚亮就出门', aid: 'c-1', label: '沿山脊往上走', a: 1200, b: 5400, len: 4200},
+    {no: 2, id: 'hs_2', title: '第一眼看见河', aid: 'c-2', label: '山谷和河', a: 3000, b: 9000, len: 6000},
+    {no: 3, id: 'hs_3', title: '在湖边停下', aid: 'c-3', label: '湖边推车', a: 0, b: 5100, len: 5100},
+    {no: 4, id: 'hs_4', title: '有人划船过来', aid: 'c-4', label: '湖上划船', a: 2000, b: 5800, len: 3800},
+    {no: 5, id: 'hs_5', title: '天黑前赶到码头', aid: 'c-5', label: '码头日落', a: 0, b: 4600, len: 4600},
+    {no: 6, id: 'hs_6', title: '第二天走林子', aid: 'c-6', label: '林间路', a: 1000, b: 6000, len: 5000},
+    {no: 7, id: 'hs_7', title: '回头再看一眼', aid: 'c-7', label: '云从山口过', a: 2000, b: 5400, len: 3400},
+  ];
+  let cursor = 0;
+  const slots = [];
+  const clips = [];
+  const gaps = [];
+  for (const s of base) {
+    const g = allMissing ? (gapMap[s.no] || {code: 'unselected', reason: '还没有选素材'}) : gapMap[s.no];
+    if (g) {
+      const dur = s.len;
+      const entry = {
+        no: s.no, shot_no: s.no, shot_id: s.id, status: 'gap', title: s.title,
+        timeline_start_ms: cursor, timeline_end_ms: cursor + dur, duration_ms: dur,
+        start: cursor / 1000, end: (cursor + dur) / 1000, duration: dur / 1000,
+        reason_code: g.code, reason: g.reason, action: g.action || '换一段',
+      };
+      slots.push(entry);
+      gaps.push(entry);
+      cursor += dur;
+    } else {
+      const dur = s.b - s.a;
+      const entry = {
+        no: s.no, shot_no: s.no, shot_id: s.id, status: 'clip', title: s.title,
+        asset_id: s.aid, asset_version: 1, label: s.label,
+        source_start_ms: s.a, source_end_ms: s.b,
+        timeline_start_ms: cursor, timeline_end_ms: cursor + dur, duration_ms: dur,
+        start: cursor / 1000, end: (cursor + dur) / 1000, duration: dur / 1000,
+      };
+      slots.push(entry);
+      clips.push(entry);
+      cursor += dur;
+    }
+  }
+  const board = {
+    version: 3,
+    handoffJobId: 'job-c4-1',
+    empty: false,
+    allMissing: allMissing || clips.length === 0,
+    emptyMessage: null,
+    slots,
+    clips,
+    gaps,
+    metrics: {total_duration_ms: cursor, duration_sec: cursor / 1000, shot_count: slots.length, clip_count: clips.length, gap_count: gaps.length, song_count: 0},
+  };
+  return {
+    desk: {
+      projectId: 'proj-cut-c4',
+      title: '两天一夜进山',
+      workspaceLabel: '周末去山里',
+      sourceMode: 'workspace',
+      steps: [
+        {id: 'assets', title: '素材', note: '12 段视频', state: 'done'},
+        {id: 'shots', title: '挑镜头', note: '分镜里选好了', state: 'done'},
+        {id: 'cut', title: '按分镜摆', note: gaps.length ? `7 镜，空 ${gaps.length} 镜` : '7 镜都有画面', state: 'now'},
+        {id: 'edit', title: '精修', note: '还没开始', state: 'todo'},
+        {id: 'film', title: '成片', note: '还没出片', state: 'todo'},
+      ],
+    },
+    mode: 'board',
+    availableModes: ['board', 'music'],
+    stage,
+    board,
+    roughcut: {
+      revision: 3,
+      project_revision: 1,
+      status,
+      mode: 'board',
+      available_modes: ['board', 'music'],
+      plan_revision: planRevision,
+      source_summary: {selection_digest: 'a'.repeat(64), selection_confirmed: true, selected_shot_count: 7},
+      plan: {schema_version: 'roughcut_board_plan_v1', mode: 'board', ...board},
+      playback: {status: 'unavailable', preview_artifact_id: null},
+      artifacts: [],
+      display: {draft_allowed: clips.length > 0 && planRevision != null, draft_blockers: []},
+    },
+    presets: null,
+    capabilities: {selected: {can_generate: true}},
+    shots: [],
+    track: null,
+    job,
+    speech: {done: 0, missing: 0, minutes: 0},
+    reason: null,
+  };
+}
+
+async function checkLayoutAndCapture(page, name, width, height, {checkMobile44 = false} = {}) {
+  await page.setViewportSize({width, height});
+  await page.waitForTimeout(200);
+  const audit = await page.evaluate((need44) => {
+    const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+    const shortBtns = [];
+    if (need44) {
+      const scope = document.querySelector('#desk-page');
+      for (const el of scope.querySelectorAll('button')) {
+        if (el.disabled || el.offsetParent === null) continue;
+        if (el.closest('.wf-head') || el.closest('.wf-steps')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        let h = r.height;
+        const aft = getComputedStyle(el, '::after');
+        if (aft && aft.content && aft.content !== 'none' && aft.position === 'absolute') {
+          const ah = parseFloat(aft.height);
+          if (Number.isFinite(ah) && ah > h) h = ah;
+        }
+        if (h < 43.5) {
+          shortBtns.push({text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 20), h: Math.round(h), cls: el.className});
+        }
+      }
+    }
+    return {overflow, shortBtns};
+  }, checkMobile44);
+  assert.equal(audit.overflow, false, `${name}: horizontal overflow at ${width}px`);
+  if (checkMobile44) {
+    assert.deepEqual(audit.shortBtns, [], `${name}: mobile buttons < 44px: ${JSON.stringify(audit.shortBtns)}`);
+  }
+  const buf = await page.screenshot({animations: 'disabled', fullPage: true});
+  console.log(`PNG ${name} ${buf.toString('base64')}`);
+}
+
+const errors = [];
+let browser;
+try {
+  browser = await chromium.launch({headless: true, executablePath: execPath});
+  const ctx = await browser.newContext({viewport: {width: 1440, height: 900}, reducedMotion: 'reduce'});
+  const page = await ctx.newPage();
+  page.on('pageerror', e => errors.push(`pageerror:${e.message}`));
+  page.on('console', m => { if (m.type() === 'error' && !m.text().includes('status of 409')) errors.push(`console:${m.text()}`); });
+
+  let curData = makeBoardShow({
+    gapMap: {
+      2: {code: 'conflict', reason: '网页和电脑选的不一样'},
+      4: {code: 'withdrawn', reason: '这段素材已撤回'},
+      6: {code: 'offline', reason: '素材盘没插上'},
+    },
+  });
+  let showCount = 0;
+  const draftCalls = [];
+  let failOpenStale = false;
+  let failDraftStale = false;
+
+  await page.route('**/api/desk/run/*', async route => {
+    const op = new URL(route.request().url()).pathname.split('/').pop();
+    const body = route.request().postDataJSON() || {};
+    if (op === 'cut.show') {
+      showCount += 1;
+      return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: curData})});
+    }
+    if (op === 'edit.show') {
+      return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: {window: 'embedded'}})});
+    }
+    if (op === 'assets.thumbnail') {
+      const imgs = (body.assetVersions || []).map(r => ({assetId: r.assetId, version: r.version, state: THUMBS[r.assetId] ? 'ready' : 'missing', src: THUMBS[r.assetId]}));
+      return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: {images: imgs}})});
+    }
+    if (op === 'cut.draft') {
+      draftCalls.push(body);
+      if (failDraftStale) {
+        failDraftStale = false;
+        curData.roughcut.revision += 1;
+        return route.fulfill({status: 409, contentType: 'application/json', body: JSON.stringify({ok: false, error: {code: 'roughcut_inputs_stale', message: '分镜有更新，请重新排'}})});
+      }
+      curData.roughcut.status = 'ready';
+      curData.roughcut.plan_revision = 3;
+      curData.roughcut.revision += 1;
+      return route.fulfill({status: 202, contentType: 'application/json', body: JSON.stringify({ok: true, data: {jobId: 'job-cut-1', revision: curData.roughcut.revision, status: 'queued'}})});
+    }
+    if (op === 'cut.open') {
+      if (failOpenStale) {
+        failOpenStale = false;
+        return route.fulfill({status: 409, contentType: 'application/json', body: JSON.stringify({ok: false, error: {code: 'cut_not_ready', message: '分镜改过了，先重新排一次'}})});
+      }
+      return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: {opening: true}})});
+    }
+    return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, data: {}})});
+  });
+
+  await page.goto(BASE_URL, {waitUntil: 'networkidle'});
+
+  async function mountCut() {
+    await page.evaluate(async ({catalog}) => {
+      const {configureDesk, run} = await import('/ui/desk.js');
+      configureDesk('tok-cut', catalog);
+      document.querySelector('.topbar')?.setAttribute('hidden', '');
+      document.querySelector('#review-screen')?.setAttribute('hidden', '');
+      const deskPage = document.querySelector('#desk-page');
+      deskPage.hidden = false;
+      deskPage.replaceChildren();
+      if (window.__ctDispose) { try { window.__ctDispose(); } catch {} }
+      const mod = await import('/pages/cut.js');
+      const ac = new AbortController();
+      window.__ctNav = [];
+      const h = await mod.mount({
+        root: deskPage,
+        projectId: 'proj-cut-c4',
+        catalog,
+        signal: ac.signal,
+        draft: {},
+        run,
+        go: (target, params) => { window.__ctNav.push({target, params}); },
+      });
+      window.__ctDispose = () => { ac.abort(); h?.dispose?.(); };
+    }, {catalog: CATALOG});
+    await page.waitForTimeout(250);
+  }
+
+  // 1. State: gaps & onegap
+  await mountCut();
+  const subTxt = await page.locator('[data-design-id="cut-sub"]').innerText();
+  assert.ok(subTxt.includes('按分镜摆好了，一共 0:32'));
+  assert.ok(subTxt.includes('7 镜，3 镜先空着，时间给它留着。'));
+  assert.equal(await page.locator('.ct-board-gaps li').count(), 3);
+  assert.equal(await page.locator('.ct-fs.ct-bd button.ct-gap').count(), 3);
+  await checkLayoutAndCapture(page, '1440-cut-gaps', 1440, 900);
+  await checkLayoutAndCapture(page, '390-cut-gaps', 390, 844, {checkMobile44: true});
+
+  // Click gap slot 4 -> onegap state
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.locator('[data-ct-board-slot="4"]').click();
+  await page.waitForTimeout(150);
+  assert.ok((await page.locator('[data-ct-stage-gap]').innerText()).includes('第 4 镜先空着'));
+  assert.ok((await page.locator('[data-ct-stage-gap]').innerText()).includes('这段素材已撤回，留 3.8 秒'));
+  assert.ok((await page.locator('[data-ct-tc]').innerText()).includes('第 4 镜'));
+  assert.ok((await page.locator('[data-ct-board-tl-title]').innerText()).includes('第 4 镜，有人划船过来'));
+  await checkLayoutAndCapture(page, '1440-cut-onegap', 1440, 900);
+  await checkLayoutAndCapture(page, '390-cut-onegap', 390, 844, {checkMobile44: true});
+
+  // Test gap list buttons: 去选一个 -> board(shot 2), 再看一次 -> cut.show (0 cut.draft writes!)
+  await page.setViewportSize({width: 1440, height: 900});
+  const showsBefore = showCount;
+  const draftsBefore = draftCalls.length;
+  await page.locator('[data-ct-gap-act="refresh"]').click();
+  await page.waitForTimeout(200);
+  assert.ok(showCount > showsBefore, '再看一次 must re-read cut.show');
+  assert.equal(draftCalls.length, draftsBefore, '再看一次 must not write');
+  await page.locator('[data-ct-gap-shot-no="2"]').click();
+  const nav1 = await page.evaluate(() => window.__ctNav);
+  assert.equal(nav1.at(-1).target, 'board');
+  assert.equal(nav1.at(-1).params.draft.focusShotNo, 2);
+
+  // Test archive_config_unreadable / location_unregistered -> 去设置 -> settings
+  curData = makeBoardShow({
+    gapMap: {
+      1: {code: 'archive_config_unreadable', reason: '素材盘的记录读不了'},
+      2: {code: 'location_unregistered', reason: '这块盘还没登记'},
+      3: {code: 'unselected', reason: '还没有选素材'},
+    },
+  });
+  await mountCut();
+  await page.locator('[data-ct-gap-act="settings"]').first().click();
+  const navSet = await page.evaluate(() => window.__ctNav);
+  assert.equal(navSet.at(-1).target, 'settings');
+  assert.ok((await page.locator('.ct-board-gaps').innerText()).includes('去选'));
+
+  // 2. State: before (board_preview) + clicking 开始粗剪 sends arrange_board with live selectionDigest
+  curData = makeBoardShow({
+    status: 'board_preview',
+    planRevision: null,
+    gapMap: {
+      2: {code: 'conflict', reason: '网页和电脑选的不一样'},
+      4: {code: 'withdrawn', reason: '这段素材已撤回'},
+      6: {code: 'offline', reason: '素材盘没插上'},
+    },
+  });
+  await mountCut();
+  assert.ok((await page.locator('[data-design-id="cut-sub"]').innerText()).includes('照分镜摆好了，一共 0:32'));
+  assert.ok((await page.locator('[data-design-id="cut-bar"]').innerText()).includes('开始粗剪'));
+  await checkLayoutAndCapture(page, '1440-cut-before', 1440, 900);
+  await checkLayoutAndCapture(page, '390-cut-before', 390, 844, {checkMobile44: true});
+
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.locator('[data-wf-action="start-board"]').click();
+  await page.waitForTimeout(200);
+  assert.equal(draftCalls.at(-1).command.type, 'arrange_board');
+  assert.equal(draftCalls.at(-1).selectionDigest, 'a'.repeat(64));
+
+  // 3. State: ok (0 gaps -> no right column, full width player) + cut.open 409 cut_not_ready
+  curData = makeBoardShow({gapMap: {}});
+  await mountCut();
+  assert.equal(await page.locator('.ct-board-gaps').count(), 0, 'ok state must hide gap list');
+  assert.equal(await page.locator('.ct-two.ct-full').count(), 1, 'ok state must expand player');
+  assert.ok((await page.locator('[data-design-id="cut-sub"]').innerText()).includes('7 镜都有画面，起止和分镜里选的一样。'));
+  await checkLayoutAndCapture(page, '1440-cut-ok', 1440, 900);
+  await checkLayoutAndCapture(page, '390-cut-ok', 390, 844, {checkMobile44: true});
+
+  await page.setViewportSize({width: 1440, height: 900});
+  failOpenStale = true;
+  await page.locator('[data-wf-action="open-edit"]').click();
+  await page.waitForTimeout(200);
+  assert.ok((await page.locator('[data-ct-notice]').innerText()).includes('分镜改过了，先重新排一次'));
+
+  // 4. State: all (all missing -> no dock / no export button)
+  curData = makeBoardShow({allMissing: true});
+  await mountCut();
+  assert.equal(await page.locator('[data-design-id="cut-bar"]').count(), 0, 'all-missing must not show dock/export');
+  assert.ok((await page.locator('#desk-page').innerText()).includes('先在分镜里选素材'));
+  await checkLayoutAndCapture(page, '1440-cut-all', 1440, 900);
+  await checkLayoutAndCapture(page, '390-cut-all', 390, 844, {checkMobile44: true});
+
+  // 5. State: arranging -> mode switch disabled!
+  curData = makeBoardShow({stage: 'arranging', status: 'arranging', job: {jobId: 'j-1', phase: 'cuts'}});
+  await mountCut();
+  assert.equal(await page.locator('[data-ct-mode="music"]').isDisabled(), true, 'mode switch disabled while arranging');
+  assert.equal(await page.locator('[data-ct-mode="board"]').isDisabled(), true, 'mode switch disabled while arranging');
+
+  // 6. State: music (switch from board -> music -> board, plus 409 roughcut_inputs_stale reload)
+  curData = makeBoardShow({gapMap: {}});
+  await mountCut();
+  await page.locator('[data-ct-mode="music"]').click();
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('[data-ct-mode="music"]').getAttribute('aria-pressed'), 'true');
+  assert.ok((await page.locator('#desk-page').innerText()).includes('先选一首歌'));
+  await checkLayoutAndCapture(page, '1440-cut-music', 1440, 900);
+  await checkLayoutAndCapture(page, '390-cut-music', 390, 844, {checkMobile44: true});
+
+  // Switching from real server music mode -> board dispatches arrange_board with live selectionDigest
+  await page.setViewportSize({width: 1440, height: 900});
+  curData.mode = 'music';
+  curData.stage = 'need_music';
+  curData.roughcut.mode = 'music';
+  curData.roughcut.plan = null;
+  curData.board = null;
+  await mountCut();
+  failDraftStale = true;
+  await page.locator('[data-ct-mode="board"]').click();
+  await page.waitForTimeout(250);
+  assert.equal(draftCalls.at(-1).command.type, 'arrange_board');
+  assert.ok((await page.locator('[data-ct-notice]').innerText()).includes('内容刚刚变了'));
+
+  console.log('REPORT ' + JSON.stringify({errors}));
+} finally {
+  if (browser) await browser.close();
+  server.close();
+}
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-", module, executable],
+        input=js,
+        text=True,
+        capture_output=True,
+        cwd=ROOT,
+        timeout=180,
+    )
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout[-2500:]}\nSTDERR:\n{proc.stderr[-3000:]}"
+    out_dir = Path.home() / ".photo-content-os/evidence/r329-c4-page"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    saved = set()
+    report = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("PNG "):
+            _, name, b64 = line.split(" ", 2)
+            out_dir.joinpath(f"{name}.png").write_bytes(base64.b64decode(b64))
+            saved.add(name)
+        elif line.startswith("REPORT "):
+            report = json.loads(line[7:])
+    assert report is not None, f"missing REPORT:\n{proc.stdout[-1500:]}"
+    assert report["errors"] == [], f"console/page errors: {report['errors']}"
+    expected = {
+        "1440-cut-gaps", "390-cut-gaps",
+        "1440-cut-onegap", "390-cut-onegap",
+        "1440-cut-before", "390-cut-before",
+        "1440-cut-ok", "390-cut-ok",
+        "1440-cut-all", "390-cut-all",
+        "1440-cut-music", "390-cut-music",
+    }
+    assert expected.issubset(saved), f"missing captures: {sorted(expected - saved)}"

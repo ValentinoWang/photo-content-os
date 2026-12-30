@@ -41,6 +41,21 @@ const ARRANGE_STEPS = [
   ['techniques', '加剪辑手法'],
 ];
 
+const BOARD_GAP_COPY = {
+  conflict: ['网页和电脑选的不一样', '去选一个', 'board'],
+  unselected: ['还没有选素材', '去选', 'board'],
+  offline: ['素材盘没插上', '再看一次', 'refresh'],
+  archive_config_unreadable: ['素材盘的记录读不了', '去设置', 'settings'],
+  location_unregistered: ['这块盘还没登记', '去设置', 'settings'],
+  withdrawn: ['这段素材已撤回', '换一段', 'board'],
+  superseded: ['这段素材已换新版', '换一段', 'board'],
+  out_of_range: ['选的这段超出片长', '换一段', 'board'],
+  missing: ['原片不在这台电脑', '换一段', 'board'],
+  invalid: ['选的这段读不出来', '换一段', 'board'],
+};
+
+const BOARD_THUMB_BATCH = 6;
+
 // Keep per-project save chains, latest revisions, and consumed picker tokens across remounts.
 const saveChains = new Map();
 const latestRevisionByProject = new Map();
@@ -285,6 +300,41 @@ const STYLES = `
   .ct-icon-x{width:40px;height:40px}
   .ct-pill{min-height:40px}
 }
+.ct-seg{display:inline-flex;gap:2px;padding:3px;border-radius:12px;background:var(--raise)}
+.ct-seg button{min-height:32px;padding:5px 12px;border:0;border-radius:9px;background:none;color:var(--ink-3);white-space:nowrap;cursor:pointer;font-family:inherit}
+.ct-seg button[aria-pressed=true]{background:var(--panel);color:var(--ink);box-shadow:var(--shadow-btn)}
+.ct-seg button:disabled{opacity:.48;cursor:not-allowed}
+.ct-two.ct-full{grid-template-columns:minmax(0,1fr)}
+.ct-full .ct-pic{aspect-ratio:auto;height:min(40vh,360px)}
+.ct-hole{flex:0 0 32px;width:32px;height:32px;border-radius:8px;border:1.5px dashed var(--warn-line);background:var(--warn-bg);color:var(--warn-ink);display:grid;place-items:center;font-variant-numeric:tabular-nums}
+.ct-fs.ct-bd{height:56px}
+.ct-fs.ct-bd button{background:color-mix(in srgb,var(--media-ink) 8%,transparent)}
+.ct-fs.ct-bd button.ct-gap{border:1.5px dashed var(--warn-line);background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--warn-line) 20%,transparent) 0 6px,transparent 6px 12px);color:var(--warn-line)}
+.ct-nos{display:flex;gap:2px;color:var(--media-muted)}
+.ct-nos span{flex:var(--ct-w,1) 1 0;min-width:0;text-align:center;font-variant-numeric:tabular-nums}
+.ct-nos .ct-g{color:var(--warn-line)}
+.ct-ln.ct-b3{grid-template-columns:minmax(0,1fr);gap:0;min-height:0}
+.ct-ln.ct-b3>div{grid-column:1;grid-row:auto}
+.ct-ln.ct-axis.ct-b3{margin-bottom:6px}
+.ct-tick-track{position:relative;height:18px;display:block}
+.ct-tick{position:absolute;white-space:nowrap;left:var(--ct-left,0%)}
+.ct-tick.ct-tick-end{left:auto;right:0}
+.ct-ln.ct-nos-l{margin-top:4px}
+.ct-tl-inner.ct-bdi{position:relative}
+.ct-stage-gap{position:absolute;inset:0;z-index:1;display:grid;place-content:center;gap:4px;text-align:center;color:var(--media-ink);background:var(--media-bg);padding:16px}
+.ct-stage-gap small{color:var(--media-muted)}
+.ct-page .ct-tc{white-space:normal}
+@media (max-width:860px){
+  .ct-full .ct-pic{height:auto;aspect-ratio:21/10}
+  .ct-seg{display:flex;width:100%}
+  .ct-seg button{flex:1;min-height:44px}
+  .ct-ln.ct-axis.ct-b3{display:grid}
+  .ct-board-gaps .ct-lines .btn.ct-sm{min-height:44px}
+  .ct-tline.ct-board-tl>header .btn{min-height:44px}
+  .ct-page .ct-stage-acts .btn{min-height:44px}
+  .ct-page [data-design-id="cut-bar"] .btn{min-height:44px}
+  .ct-fs.ct-bd{height:52px}
+}
 `;
 
 const PLAY_SVG = '<svg class="ct-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>';
@@ -303,6 +353,33 @@ const mmss = seconds => {
 };
 
 const s1 = value => (Math.round((Number(value) || 0) * 10) / 10).toFixed(1);
+
+const formatTenthsMs = ms => {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return '0:00.0';
+  const tenths = Math.round(n / 100);
+  const totalSec = Math.floor(tenths / 10);
+  const frac = tenths % 10;
+  return `${Math.floor(totalSec / 60)}:${String(totalSec % 60).padStart(2, '0')}.${frac}`;
+};
+
+function boardGapReasonText(item) {
+  const code = String(item?.reason_code || '');
+  if (code === 'conflict') return '网页和电脑选的不一样';
+  if (typeof item?.reason === 'string' && item.reason.trim()) return item.reason.trim();
+  return BOARD_GAP_COPY[code]?.[0] || '原片不在这台电脑';
+}
+
+function boardGapActionMeta(code) {
+  const entry = BOARD_GAP_COPY[String(code || '')];
+  return entry ? {label: entry[1], target: entry[2]} : {label: '换一段', target: 'board'};
+}
+
+function safeThumbSrc(raw) {
+  if (typeof raw !== 'string' || !raw) return '';
+  if (raw.startsWith('data:image/') || /^\/(?![\\/])/.test(raw)) return raw;
+  return '';
+}
 
 function attachStyles() {
   if (typeof document === 'undefined' || !('adoptedStyleSheets' in document)) return () => {};
@@ -385,7 +462,7 @@ function errorText(error, fallback) {
 
 function buildPlanModel(rc, shotsList, extraPeaks) {
   const raw = rc?.plan;
-  if (!raw) return null;
+  if (!raw || rc?.mode === 'board' || raw.schema_version === 'roughcut_board_plan_v1') return null;
   const byShotId = new Map((shotsList || []).map(s => [s.id, s]));
   const clips = (raw.clips || []).map(c => ({
     ...c,
@@ -640,6 +717,7 @@ function focusDescriptor(el) {
   if (!el || el === document.body) return null;
   for (const attr of [
     'data-ct-sw', 'data-ct-occ', 'data-ct-first', 'data-ct-preset', 'data-ct-clip',
+    'data-ct-board-slot', 'data-ct-mode', 'data-ct-gap-act',
     'data-ct-open-lib', 'data-ct-change-song', 'data-ct-add-song', 'data-ct-transcribe',
     'data-ct-reset', 'data-wf-action', 'data-ct-play',
   ]) {
@@ -700,6 +778,12 @@ export async function mount(ctx) {
   let renderGen = 0;
   let videoDuration = null;
   let videoDurationArtifactId = null;
+  let selectedBoardShotNo = null;
+  let viewModeOverride = null; // null | 'music'
+  let lastMusicTrackIds = null;
+  let modeSwitching = false;
+  const boardThumbs = new Map();
+  const boardThumbInflight = new Set();
 
   function validDuration(value) {
     if (value === null || value === undefined || value === '') return null;
@@ -707,7 +791,77 @@ export async function mount(ctx) {
     return Number.isFinite(n) && n > 0 ? n : null;
   }
 
+  function serverMode() {
+    return data?.mode === 'board' || data?.roughcut?.mode === 'board' ? 'board' : 'music';
+  }
+
+  function uiMode() {
+    return viewModeOverride || serverMode();
+  }
+
+  function canSwitchMode() {
+    const modes = Array.isArray(data?.availableModes)
+      ? data.availableModes
+      : (Array.isArray(data?.roughcut?.available_modes) ? data.roughcut.available_modes : []);
+    return modes.includes('board') && modes.includes('music');
+  }
+
+  function isModeBusy() {
+    return data?.stage === 'arranging' || Boolean(data?.job?.jobId) || Boolean(openJobId) || modeSwitching;
+  }
+
+  function boardPlan() {
+    if (data?.board && typeof data.board === 'object') return data.board;
+    const raw = data?.roughcut?.plan;
+    if (raw && raw.schema_version === 'roughcut_board_plan_v1') return raw;
+    return null;
+  }
+
+  function isBoardBefore() {
+    return data?.roughcut?.status === 'board_preview' || data?.roughcut?.plan_revision == null;
+  }
+
+  function boardSlots() {
+    const bp = boardPlan();
+    return Array.isArray(bp?.slots) ? bp.slots : [];
+  }
+
+  function boardSlotAt(tSec) {
+    const slots = boardSlots();
+    if (!slots.length) return null;
+    const ms = Math.max(0, Number(tSec || 0) * 1000);
+    return slots.find(s => ms >= Number(s.timeline_start_ms || 0) && ms < Number(s.timeline_end_ms || 0)) || slots.at(-1);
+  }
+
+  function activeBoardSlot() {
+    const slots = boardSlots();
+    if (!slots.length) return null;
+    if (selectedBoardShotNo != null) {
+      const hit = slots.find(s => s.no === selectedBoardShotNo);
+      if (hit) return hit;
+    }
+    return boardSlotAt(currentTime) || slots[0];
+  }
+
+  function boardThumbKey(assetId, version) {
+    return `${assetId}@${Number(version ?? 1)}`;
+  }
+
+  function boardThumbOf(slot) {
+    if (!slot || slot.status !== 'clip' || !slot.asset_id) return '';
+    const info = boardThumbs.get(boardThumbKey(slot.asset_id, slot.asset_version));
+    return info?.state === 'ready' ? safeThumbSrc(info.src) : '';
+  }
+
   function effectiveTotal() {
+    if (uiMode() === 'board') {
+      const bp = boardPlan();
+      const ms = Number(bp?.metrics?.total_duration_ms);
+      if (Number.isFinite(ms) && ms > 0) return ms / 1000;
+      const art = previewArtifactOf(data?.roughcut, failedPreviewIds);
+      if (art && videoDurationArtifactId === art.id) return validDuration(videoDuration);
+      return null;
+    }
     const fromPlan = validDuration(plan?.total);
     if (fromPlan !== null) return fromPlan;
     const art = previewArtifactOf(data?.roughcut, failedPreviewIds);
@@ -958,7 +1112,7 @@ export async function mount(ctx) {
         if (disposed) return;
         await refreshAfterMutation();
       } catch (err) {
-        if (err?.code === 'revision_conflict' || err?.code === 'stale_selection') {
+        if (err?.code === 'revision_conflict' || err?.code === 'stale_selection' || err?.code === 'roughcut_inputs_stale') {
           try {
             const freshRes = await rawRun('cut.show', {projectId});
             const fresh = freshRes?.data;
@@ -970,7 +1124,9 @@ export async function mount(ctx) {
               showNotice({
                 tone: 'info',
                 title: '内容刚刚变了，已经重新读了最新结果',
-                body: err?.code === 'stale_selection' ? errorText(err, '挑镜头或作品有变化，请回去确认后再排') : '已同步到最新版。',
+                body: err?.code === 'stale_selection' || err?.code === 'roughcut_inputs_stale'
+                  ? errorText(err, '分镜或镜头有变化，请确认后再排')
+                  : '已同步到最新版。',
               });
             }
             if (err.code === 'revision_conflict' && command.type === 'set_technique' && fresh?.roughcut?.revision != null) {
@@ -1024,8 +1180,21 @@ export async function mount(ctx) {
     const savedFocus = focusDescriptor(document.activeElement);
 
     data = nextData;
+    if (serverMode() === 'music') {
+      viewModeOverride = null;
+      const plist = data?.roughcut?.selection?.playlist || [];
+      const ids = plist.map(p => p?.track_id).filter(Boolean);
+      if (ids.length) lastMusicTrackIds = ids;
+    }
     plan = buildPlanModel(data.roughcut, data.shots, musicPeaksByTrack);
-    if (plan) {
+    if (serverMode() === 'board') {
+      const slots = boardSlots();
+      if (!slots.some(s => s.no === selectedBoardShotNo)) {
+        selectedBoardShotNo = slots[0]?.no ?? null;
+      }
+      const knownTotal = effectiveTotal();
+      currentTime = knownTotal !== null ? Math.min(currentTime, knownTotal) : 0;
+    } else if (plan) {
       const knownTotal = effectiveTotal();
       currentTime = knownTotal !== null ? Math.min(currentTime, knownTotal) : 0;
     } else {
@@ -1087,7 +1256,9 @@ export async function mount(ctx) {
         if (data?.stage === 'arranging' && fresh.stage === 'arranging') {
           data = fresh;
           arrangeProgress = fresh.job || arrangeProgress;
-          if (plan) {
+          if (serverMode() === 'board') {
+            // Board arranging keeps existing preview layout cleanly.
+          } else if (plan) {
             patchRearrangeHeading();
           } else {
             patchArrangeProgress();
@@ -1142,7 +1313,72 @@ export async function mount(ctx) {
     applyLayoutVars(host);
   }
 
+  function renderModeSwitchHtml() {
+    if (!canSwitchMode()) return '';
+    const mode = uiMode();
+    const disabled = isModeBusy() ? ' disabled' : '';
+    return `<div class="ct-seg" role="group" aria-label="怎么排" data-design-id="ct-seg">` +
+      `<button type="button" class="ty-body" data-ct-mode="board" aria-pressed="${mode === 'board' ? 'true' : 'false'}"${disabled}>按分镜摆</button>` +
+      `<button type="button" class="ty-body" data-ct-mode="music" aria-pressed="${mode === 'music' ? 'true' : 'false'}"${disabled}>按音乐卡点</button>` +
+      `</div>`;
+  }
+
+  function renderBoardDockHtml(bp) {
+    if (!bp) return '';
+    const isEmpty = Boolean(bp.empty) || !boardSlots().length;
+    const isAllMissing = Boolean(bp.allMissing || bp.all_missing);
+    if (isEmpty || isAllMissing) return '';
+    const stage = data?.stage;
+    const rc = data?.roughcut || {};
+    const totalMs = Number(bp.metrics?.total_duration_ms ?? 0);
+    const durLabel = mmss(totalMs / 1000);
+    const gaps = Array.isArray(bp.gaps) ? bp.gaps : [];
+    const before = isBoardBefore();
+
+    if (stage === 'arranging') {
+      const secondary = data?.job?.jobId ? [{label: '停下', action: 'stop-arrange'}] : [];
+      return workDock({
+        title: `正在按分镜排粗剪，${durLabel}`,
+        note: '排好以后就能去精修',
+        secondary,
+        primary: {label: '正在排…', action: 'noop', disabled: true},
+        designId: 'cut-bar',
+      });
+    }
+
+    if (before) {
+      return workDock({
+        title: `照分镜摆好了，${durLabel}`,
+        note: '点开始，做一版能播的粗剪',
+        secondary: [],
+        primary: {label: '开始粗剪', action: 'start-board'},
+        designId: 'cut-bar',
+      });
+    }
+
+    const hasPreview = Boolean(previewArtifactOf(rc, failedPreviewIds));
+    const note = openProgress
+      ? openProgress
+      : gaps.length > 0
+      ? '空着的镜头，精修时也留着位置'
+      : dockNoteText(stage, editWindow, '');
+    const primary = !hasCutOpen
+      ? {label: '精修还没接上', action: 'open-edit', disabled: true}
+      : {label: openJobId ? '正在打开…' : '去精修', action: 'open-edit', disabled: Boolean(openJobId)};
+    return workDock({
+      title: `粗剪排好了，${durLabel}`,
+      note,
+      secondary: [{label: '从头播一遍', action: 'play-start', disabled: !hasPreview}],
+      primary,
+      designId: 'cut-bar',
+    });
+  }
+
   function renderDockHtml() {
+    if (uiMode() === 'board') {
+      return renderBoardDockHtml(boardPlan());
+    }
+    if (viewModeOverride === 'music') return '';
     const stage = data?.stage;
     if (!shouldShowDock(stage, plan)) return '';
     const rc = data?.roughcut || {};
@@ -1234,8 +1470,283 @@ export async function mount(ctx) {
     return `<div class="ct-sub" data-design-id="cut-sub">` +
       `<div><h2 class="ty-secondary-page-title" data-ct-sub-title>${heading}</h2>` +
       `<small class="ct-sub-note ct-pp ty-note">${esc(reason)}</small></div>` +
-      `<div class="ct-sub-acts"><button type="button" class="btn ty-body" data-ct-change-song${lockAttr}>换一首</button>${addBtn}</div>` +
+      `<div class="ct-sub-acts">${renderModeSwitchHtml()}<button type="button" class="btn ty-body" data-ct-change-song${lockAttr}>换一首</button>${addBtn}</div>` +
       `</div>${chips}`;
+  }
+
+  function renderBoardSubHtml(bp) {
+    const stage = data?.stage;
+    const before = isBoardBefore();
+    const totalMs = Number(bp?.metrics?.total_duration_ms ?? 0);
+    const slots = boardSlots();
+    const shotCount = Number(bp?.metrics?.shot_count ?? slots.length);
+    const gapCount = Number(bp?.metrics?.gap_count ?? (bp?.gaps?.length || 0));
+    const heading = stage === 'arranging'
+      ? '正在按分镜排粗剪'
+      : `${before ? '照分镜摆好了' : '按分镜摆好了'}，一共 ${mmss(totalMs / 1000)}`;
+    const note = stage === 'arranging'
+      ? '排好后会自动换过来'
+      : gapCount > 0
+      ? `${shotCount} 镜，${gapCount} 镜先空着，时间给它留着。`
+      : `${shotCount} 镜都有画面，起止和分镜里选的一样。`;
+    return `<div class="ct-sub" data-design-id="cut-sub">` +
+      `<div><h2 class="ty-secondary-page-title" data-ct-sub-title>${esc(heading)}</h2>` +
+      `<small class="ct-sub-note ct-pp ty-note">${esc(note)}</small></div>` +
+      `<div class="ct-sub-acts">${renderModeSwitchHtml()}</div>` +
+      `</div>`;
+  }
+
+  function renderBoardPlayerHtml(bp) {
+    const cur = activeBoardSlot();
+    const hasPreview = Boolean(previewArtifactOf(data?.roughcut, failedPreviewIds));
+    const isGap = cur?.status === 'gap';
+    const thumb = isGap ? '' : boardThumbOf(cur);
+    const badge = cur ? `${mmss(currentTime)}，第 ${cur.no} 镜` : mmss(currentTime);
+    const gapHtml = isGap
+      ? `<div class="ct-stage-gap" data-ct-stage-gap><b class="ty-secondary-page-title">第 ${cur.no} 镜先空着</b><small class="ty-note">${esc(boardGapReasonText(cur))}，留 ${s1((cur.duration_ms || 0) / 1000)} 秒</small></div>`
+      : `<div class="ct-stage-gap" data-ct-stage-gap hidden></div>`;
+    const mediaHtml = thumb
+      ? `<img src="${esc(thumb)}" alt="${esc(cur?.label || cur?.title || '当前镜头')}" data-ct-board-poster>`
+      : `<div class="ct-player-empty" data-ct-board-poster><span class="ty-note">${isGap ? '' : '预览准备中'}</span></div>`;
+    const playHidden = isGap ? ' hidden' : '';
+    return `<div class="ct-player" data-design-id="cut-player">` +
+      `<div class="ct-pic" data-ct-stage>` +
+      `${mediaHtml}${gapHtml}` +
+      `<small class="ct-tc ty-label" data-ct-tc>${esc(badge)}</small>` +
+      `<button type="button" class="ct-big${playing ? ' ct-playing' : ''}" data-ct-play aria-label="${playing ? '暂停' : '播放'}"${hasPreview ? '' : ' disabled'}${playHidden}>${playing ? PAUSE_SVG : PLAY_SVG}</button>` +
+      `</div></div>`;
+  }
+
+  function renderBoardGapsHtml(bp) {
+    const gaps = Array.isArray(bp?.gaps) ? bp.gaps : [];
+    if (!gaps.length) return '';
+    const items = gaps.map(g => {
+      const act = boardGapActionMeta(g.reason_code);
+      return `<li>` +
+        `<span class="ct-hole ty-body">${g.shot_no}</span>` +
+        `<div><b class="ty-row-title">${esc(g.title || `第 ${g.shot_no} 镜`)}</b>` +
+        `<small class="ct-note ct-pp ty-note">${esc(boardGapReasonText(g))}</small></div>` +
+        `<button type="button" class="btn ct-sm ty-note" data-ct-gap-act="${esc(act.target)}" data-ct-gap-shot-id="${esc(g.shot_id || '')}" data-ct-gap-shot-no="${g.shot_no}">${esc(act.label)}</button>` +
+        `</li>`;
+    }).join('');
+    return `<aside class="ct-presets ct-board-gaps" data-design-id="ct-gaps">` +
+      `<div class="ct-pad2"><h3 class="ty-card-title">空着的 ${gaps.length} 镜</h3></div>` +
+      `<ul class="ct-lines">${items}</ul>` +
+      `</aside>`;
+  }
+
+  function renderBoardTimelineHtml(bp) {
+    const slots = boardSlots();
+    const cur = activeBoardSlot() || slots[0];
+    const totalMs = Math.max(1, Number(bp?.metrics?.total_duration_ms ?? 0));
+    const totalSec = totalMs / 1000;
+    const stepMs = totalSec > 90 ? 15000 : 10000;
+    const ticks = [];
+    for (let x = 0; x <= totalMs; x += stepMs) {
+      const pct = x / totalMs;
+      const cls = pct > 0.88 ? 'ct-tick ct-tick-end ty-label' : 'ct-tick ty-label';
+      ticks.push(`<small class="${cls}" data-ct-left="${(pct * 100).toFixed(2)}%">${mmss(x / 1000)}</small>`);
+    }
+    const blocks = slots.map(s => {
+      const w = Math.max(0.2, Number(s.duration_ms || 0) / 1000).toFixed(2);
+      const isGap = s.status === 'gap';
+      const thumb = isGap ? '' : boardThumbOf(s);
+      const ariaDesc = isGap ? boardGapReasonText(s) : (s.label || s.title || '');
+      return `<button type="button" class="${isGap ? 'ct-gap' : ''}${cur && s.no === cur.no ? ' ct-on' : ''}" data-ct-board-slot="${s.no}" data-ct-w="${w}" aria-label="第 ${s.no} 镜，${esc(ariaDesc)}">` +
+        (thumb ? `<img src="${esc(thumb)}" alt="" loading="lazy">` : '') +
+        `</button>`;
+    }).join('');
+    const nos = slots.map(s => {
+      const w = Math.max(0.2, Number(s.duration_ms || 0) / 1000).toFixed(2);
+      return `<span class="${s.status === 'gap' ? 'ct-g' : ''}" data-ct-w="${w}">${s.no}</span>`;
+    }).join('');
+    const curTitle = cur ? `第 ${cur.no} 镜，${cur.title || `第 ${cur.no} 镜`}` : '分镜时间轴';
+    const curNote = !cur
+      ? ''
+      : cur.status === 'gap'
+      ? `${boardGapReasonText(cur)}，空 ${s1((cur.duration_ms || 0) / 1000)} 秒`
+      : `${cur.label || cur.title || '已选素材'}，${formatTenthsMs(cur.source_start_ms)} 到 ${formatTenthsMs(cur.source_end_ms)}`;
+    return `<section class="ct-tline ct-board-tl" aria-label="粗剪时间轴" data-design-id="cut-timeline">` +
+      `<header>` +
+      `<h3 class="ty-card-title" data-ct-board-tl-title>${esc(curTitle)}</h3>` +
+      `<small class="ct-note ct-pp ty-note" data-ct-board-tl-note>${esc(curNote)}</small>` +
+      `<button type="button" class="btn ct-sm ct-glass ty-note" data-ct-go-board-shot="${esc(cur?.shot_id || '')}" data-ct-go-board-no="${cur?.no ?? ''}">去分镜里改</button>` +
+      `</header>` +
+      `<div class="ct-tl-inner ct-bdi">` +
+      `<div class="ct-ln ct-axis ct-b3" aria-hidden="true"><div class="ct-tick-track">${ticks.join('')}</div></div>` +
+      `<div class="ct-ln ct-b3"><div class="ct-fs ct-bd">${blocks}</div></div>` +
+      `<div class="ct-ln ct-b3 ct-nos-l" aria-hidden="true"><div class="ct-nos ty-label">${nos}</div></div>` +
+      `</div></section>`;
+  }
+
+  function paintBoardThumbs() {
+    if (disposed || uiMode() !== 'board') return;
+    const slots = boardSlots();
+    for (const s of slots) {
+      if (s.status !== 'clip') continue;
+      const src = boardThumbOf(s);
+      if (!src) continue;
+      const btn = pageEl.querySelector(`[data-ct-board-slot="${s.no}"]`);
+      if (btn && !btn.querySelector('img')) {
+        const img = document.createElement('img');
+        img.src = src;
+        img.alt = '';
+        btn.replaceChildren(img);
+      }
+    }
+    const cur = activeBoardSlot();
+    if (cur && cur.status === 'clip') {
+      const src = boardThumbOf(cur);
+      const stage = pageEl.querySelector('[data-ct-stage]');
+      if (src && stage && !stage.querySelector('video')) {
+        const poster = stage.querySelector('[data-ct-board-poster]');
+        if (poster && poster.tagName !== 'IMG') {
+          const img = document.createElement('img');
+          img.src = src;
+          img.alt = cur.label || cur.title || '当前镜头';
+          img.dataset.ctBoardPoster = '';
+          poster.replaceWith(img);
+        }
+      }
+    }
+  }
+
+  async function loadBoardThumbs(slots, gen) {
+    const missing = [];
+    const seen = new Set();
+    for (const s of slots || []) {
+      if (s?.status !== 'clip' || !s.asset_id) continue;
+      const norm = {assetId: s.asset_id, version: Number(s.asset_version ?? 1)};
+      const key = boardThumbKey(norm.assetId, norm.version);
+      if (boardThumbs.has(key) || boardThumbInflight.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      missing.push(norm);
+    }
+    if (!missing.length) return;
+    for (let i = 0; i < missing.length; i += BOARD_THUMB_BATCH) {
+      if (disposed || gen !== renderGen) return;
+      const chunk = missing.slice(i, i + BOARD_THUMB_BATCH);
+      for (const item of chunk) boardThumbInflight.add(boardThumbKey(item.assetId, item.version));
+      try {
+        const res = await run('assets.thumbnail', {assetVersions: chunk}, {signal});
+        const images = res?.data?.images || [];
+        const returned = new Set();
+        for (const img of images) {
+          const k = boardThumbKey(img.assetId, img.version);
+          boardThumbs.set(k, img);
+          returned.add(k);
+        }
+        for (const item of chunk) {
+          const k = boardThumbKey(item.assetId, item.version);
+          if (!returned.has(k)) {
+            boardThumbs.set(k, {assetId: item.assetId, version: item.version, state: 'missing'});
+          }
+        }
+      } catch {
+        // Non-blocking: retry on next render.
+      } finally {
+        for (const item of chunk) boardThumbInflight.delete(boardThumbKey(item.assetId, item.version));
+      }
+      if (!disposed && gen === renderGen) paintBoardThumbs();
+    }
+  }
+
+  function paintBoardSlotSelection() {
+    if (uiMode() !== 'board') return;
+    const cur = activeBoardSlot();
+    if (!cur) return;
+    const tcEl = pageEl.querySelector('[data-ct-tc]');
+    if (tcEl) tcEl.textContent = `${mmss(currentTime)}，第 ${cur.no} 镜`;
+    for (const btn of pageEl.querySelectorAll('[data-ct-board-slot]')) {
+      btn.classList.toggle('ct-on', Number(btn.dataset.ctBoardSlot) === cur.no);
+    }
+    const tlTitle = pageEl.querySelector('[data-ct-board-tl-title]');
+    if (tlTitle) tlTitle.textContent = `第 ${cur.no} 镜，${cur.title || `第 ${cur.no} 镜`}`;
+    const tlNote = pageEl.querySelector('[data-ct-board-tl-note]');
+    if (tlNote) {
+      tlNote.textContent = cur.status === 'gap'
+        ? `${boardGapReasonText(cur)}，空 ${s1((cur.duration_ms || 0) / 1000)} 秒`
+        : `${cur.label || cur.title || '已选素材'}，${formatTenthsMs(cur.source_start_ms)} 到 ${formatTenthsMs(cur.source_end_ms)}`;
+    }
+    const goBoardBtn = pageEl.querySelector('[data-ct-go-board-shot]');
+    if (goBoardBtn) {
+      goBoardBtn.dataset.ctGoBoardShot = cur.shot_id || '';
+      goBoardBtn.dataset.ctGoBoardNo = String(cur.no);
+    }
+    const gapEl = pageEl.querySelector('[data-ct-stage-gap]');
+    const playBtn = pageEl.querySelector('[data-ct-play]');
+    if (cur.status === 'gap') {
+      if (gapEl) {
+        gapEl.hidden = false;
+        gapEl.innerHTML = `<b class="ty-secondary-page-title">第 ${cur.no} 镜先空着</b>` +
+          `<small class="ty-note">${esc(boardGapReasonText(cur))}，留 ${s1((cur.duration_ms || 0) / 1000)} 秒</small>`;
+      }
+      if (playBtn) playBtn.hidden = !playing;
+    } else {
+      if (gapEl) gapEl.hidden = true;
+      if (playBtn) playBtn.hidden = false;
+      const stage = pageEl.querySelector('[data-ct-stage]');
+      if (stage && !stage.querySelector('video')) {
+        const src = boardThumbOf(cur);
+        const poster = stage.querySelector('[data-ct-board-poster]');
+        if (src && poster) {
+          if (poster.tagName === 'IMG') {
+            poster.src = src;
+            poster.alt = cur.label || cur.title || '当前镜头';
+          } else {
+            const img = document.createElement('img');
+            img.src = src;
+            img.alt = cur.label || cur.title || '当前镜头';
+            img.dataset.ctBoardPoster = '';
+            poster.replaceWith(img);
+          }
+        }
+      }
+    }
+  }
+
+  async function switchMode(target) {
+    if (isModeBusy() || target === uiMode()) return;
+    if (target === 'board') {
+      if (serverMode() === 'board') {
+        viewModeOverride = null;
+        render();
+        return;
+      }
+      const plist = data?.roughcut?.selection?.playlist || [];
+      const ids = plist.map(p => p?.track_id).filter(Boolean);
+      if (ids.length) lastMusicTrackIds = ids;
+      viewModeOverride = null;
+      modeSwitching = true;
+      render();
+      try {
+        await dispatchCommand({type: 'arrange_board'});
+      } finally {
+        modeSwitching = false;
+        if (!disposed) render();
+      }
+      return;
+    }
+    if (target === 'music') {
+      if (serverMode() === 'music') {
+        viewModeOverride = null;
+        render();
+        return;
+      }
+      if (Array.isArray(lastMusicTrackIds) && lastMusicTrackIds.length > 0) {
+        modeSwitching = true;
+        render();
+        try {
+          await dispatchCommand({type: 'select_music', track_ids: lastMusicTrackIds});
+        } finally {
+          modeSwitching = false;
+          if (!disposed) render();
+        }
+        return;
+      }
+      viewModeOverride = 'music';
+      render();
+    }
   }
 
   function renderPlayerHtml() {
@@ -1506,23 +2017,74 @@ export async function mount(ctx) {
     const gen = ++renderGen;
     const desk = data.desk || {projectId};
     const stage = data.stage;
+    const mode = uiMode();
     let bodyHtml = '';
-    if (stage === 'need_shots') {
-      bodyHtml = `<div class="ct-stage-card" data-ct-stage="need_shots">` +
+
+    if (mode === 'board') {
+      const bp = boardPlan();
+      const slots = boardSlots();
+      const isEmpty = !bp || Boolean(bp.empty) || !slots.length;
+      const isAllMissing = Boolean(bp && (bp.allMissing || bp.all_missing));
+      if (stage === 'failed' && !bp) {
+        const reason = data.reason || {message: '这次没排出来，可以重试', actions: ['retry']};
+        const actions = (Array.isArray(reason.actions) ? reason.actions : []).map((action, idx) => {
+          const label = REASON_ACTION_LABELS[action] || '';
+          const cls = idx === 0 ? 'btn pri ty-row-title' : 'btn ty-body';
+          return label ? `<button type="button" class="${cls}" data-ct-reason-act="${esc(action)}">${esc(label)}</button>` : '';
+        }).filter(Boolean).join('');
+        bodyHtml = `<div class="ct-sub" data-design-id="cut-sub"><div><h2 class="ty-secondary-page-title">粗剪没排出来</h2></div><div class="ct-sub-acts">${renderModeSwitchHtml()}</div></div>` +
+          `<div class="ct-stage-card" data-ct-stage="failed"><h2 class="ty-secondary-page-title">粗剪没排出来</h2>` +
+          `<p class="ty-note">${esc(reason.message || '请稍后再试一次')}</p><div class="ct-stage-acts">${actions}</div></div>`;
+      } else if (isEmpty) {
+        bodyHtml = `<div class="ct-sub" data-design-id="cut-sub"><div><h2 class="ty-secondary-page-title">还没有分镜</h2><small class="ct-sub-note ct-pp ty-note">先在分镜里排好镜头，再回来粗剪。</small></div><div class="ct-sub-acts">${renderModeSwitchHtml()}</div></div>` +
+          `<div class="ct-stage-card" data-ct-stage="board_empty"><h2 class="ty-secondary-page-title">先在分镜里选素材</h2>` +
+          `<p class="ty-note">选好一镜，这里就摆上一镜。</p>` +
+          `<div class="ct-stage-acts"><button type="button" class="btn pri ty-row-title" data-ct-go-board>去分镜里选</button></div></div>`;
+      } else if (isAllMissing) {
+        const shotCount = Number(bp.metrics?.shot_count ?? slots.length);
+        bodyHtml = `<div class="ct-sub" data-design-id="cut-sub"><div><h2 class="ty-secondary-page-title">还没有能摆的画面</h2><small class="ct-sub-note ct-pp ty-note">${shotCount} 镜都还没有能用的素材。</small></div><div class="ct-sub-acts">${renderModeSwitchHtml()}</div></div>` +
+          `<div class="ct-stage-card" data-ct-stage="board_all_missing"><h2 class="ty-secondary-page-title">先在分镜里选素材</h2>` +
+          `<p class="ty-note">选好一镜，这里就摆上一镜。</p>` +
+          `<div class="ct-stage-acts"><button type="button" class="btn pri ty-row-title" data-ct-go-board>去分镜里选</button></div></div>`;
+      } else {
+        const gaps = Array.isArray(bp.gaps) ? bp.gaps : [];
+        bodyHtml = (stage === 'failed' ? renderFailedBannerHtml() : '') +
+          renderBoardSubHtml(bp) +
+          `<div class="ct-two${gaps.length ? '' : ' ct-full'}">${renderBoardPlayerHtml(bp)}${renderBoardGapsHtml(bp)}</div>` +
+          renderBoardTimelineHtml(bp);
+      }
+    } else if (viewModeOverride === 'music') {
+      bodyHtml = `<div class="ct-sub" data-design-id="cut-sub"><div><h2 class="ty-secondary-page-title">还没选歌</h2></div><div class="ct-sub-acts">${renderModeSwitchHtml()}</div></div>` +
+        `<div class="ct-stage-card" data-ct-stage="need_music">` +
+        `<h2 class="ty-secondary-page-title">先选一首歌</h2>` +
+        `<p class="ty-note">去音乐库挑一首，回来就按拍子排好切点。</p>` +
+        `<div class="ct-stage-acts"><button type="button" class="btn pri ty-row-title" data-ct-pick-music>去音乐库选歌</button></div>` +
+        `</div>`;
+    } else if (stage === 'need_shots') {
+      const modeBar = canSwitchMode()
+        ? `<div class="ct-sub" data-design-id="cut-sub"><div><h2 class="ty-secondary-page-title">还没挑镜头</h2></div><div class="ct-sub-acts">${renderModeSwitchHtml()}</div></div>`
+        : '';
+      bodyHtml = modeBar + `<div class="ct-stage-card" data-ct-stage="need_shots">` +
         `<h2 class="ty-secondary-page-title">先定好精选，再来排</h2>` +
         `<p class="ty-note">回「挑镜头」确认你要用的画面，再来按配乐卡点。</p>` +
         `<div class="ct-stage-acts"><button type="button" class="btn pri ty-row-title" data-ct-go-shots>去挑镜头</button></div>` +
         `</div>`;
     } else if (stage === 'need_music') {
       const n = data.roughcut?.source_summary?.selected_shot_count || data.shots?.length || 0;
-      bodyHtml = `<div class="ct-stage-card" data-ct-stage="need_music">` +
+      const modeBar = canSwitchMode()
+        ? `<div class="ct-sub" data-design-id="cut-sub"><div><h2 class="ty-secondary-page-title">还没选歌</h2></div><div class="ct-sub-acts">${renderModeSwitchHtml()}</div></div>`
+        : '';
+      bodyHtml = modeBar + `<div class="ct-stage-card" data-ct-stage="need_music">` +
         `<h2 class="ty-secondary-page-title">先给这 ${n} 个镜头选一首歌</h2>` +
         `<p class="ty-note">去音乐库挑一首，回来就按拍子排好切点和手法。原素材不会被改动。</p>` +
         `<div class="ct-stage-acts"><button type="button" class="btn pri ty-row-title" data-ct-pick-music>去音乐库选歌</button></div>` +
         `</div>`;
     } else if (stage === 'arranging' && !plan) {
       const songTitle = data.track?.title || '这首歌';
-      bodyHtml = `<div class="ct-stage-card" data-ct-stage="arranging">` +
+      const modeBar = canSwitchMode()
+        ? `<div class="ct-sub" data-design-id="cut-sub"><div><h2 class="ty-secondary-page-title">正在排粗剪</h2></div><div class="ct-sub-acts">${renderModeSwitchHtml()}</div></div>`
+        : '';
+      bodyHtml = modeBar + `<div class="ct-stage-card" data-ct-stage="arranging">` +
         `<h2 class="ty-secondary-page-title">正在按《${esc(songTitle)}》排粗剪</h2>` +
         `<p class="ty-note">排好后会自动换过来；也可以先去做别的。</p>` +
         `<div class="ct-prog" data-ct-prog></div>` +
@@ -1534,7 +2096,10 @@ export async function mount(ctx) {
         const cls = idx === 0 ? 'btn pri ty-row-title' : 'btn ty-body';
         return label ? `<button type="button" class="${cls}" data-ct-reason-act="${esc(action)}">${esc(label)}</button>` : '';
       }).filter(Boolean).join('');
-      bodyHtml = `<div class="ct-stage-card" data-ct-stage="failed">` +
+      const modeBar = canSwitchMode()
+        ? `<div class="ct-sub" data-design-id="cut-sub"><div><h2 class="ty-secondary-page-title">粗剪没排出来</h2></div><div class="ct-sub-acts">${renderModeSwitchHtml()}</div></div>`
+        : '';
+      bodyHtml = modeBar + `<div class="ct-stage-card" data-ct-stage="failed">` +
         `<h2 class="ty-secondary-page-title">粗剪没排出来</h2>` +
         `<p class="ty-note">${esc(reason.message || '请稍后再试一次')}</p>` +
         `<div class="ct-stage-acts">${actions}</div>` +
@@ -1568,11 +2133,18 @@ export async function mount(ctx) {
 
     applyLayoutVars(pageEl);
     paintNoticeRegion();
-    if (stage === 'arranging' && !plan) {
+    if (mode !== 'board' && stage === 'arranging' && !plan) {
       patchArrangeProgress();
     }
     bindEvents();
-    if (plan) {
+    if (mode === 'board') {
+      const bp = boardPlan();
+      if (bp && !bp.empty && !(bp.allMissing || bp.all_missing)) {
+        syncPlayerMedia(reuseVideo, wasPlaying);
+        paintTime();
+        void loadBoardThumbs(bp.slots, gen);
+      }
+    } else if (plan) {
       syncPlayerMedia(reuseVideo, wasPlaying);
       paintTime();
       void mountWaveform(gen);
@@ -1581,6 +2153,7 @@ export async function mount(ctx) {
     unbindFrame?.();
     unbindFrame = bindWorkframe(pageEl, ctx, desk, {
       'play-start': () => { seek(0); togglePlay(true); },
+      'start-board': () => { void dispatchCommand({type: 'arrange_board'}); },
       'stop-arrange': () => { void stopArrange(); },
       'go-shots': () => ctx.go('shots'),
       'pick-music': () => startPicker('select_music'),
@@ -1656,6 +2229,50 @@ export async function mount(ctx) {
   }
 
   function bindEvents() {
+    for (const btn of pageEl.querySelectorAll('[data-ct-mode]')) {
+      btn.addEventListener('click', () => { void switchMode(btn.dataset.ctMode); });
+    }
+    pageEl.querySelector('[data-ct-go-board]')?.addEventListener('click', () => ctx.go('board', {projectId}));
+    pageEl.querySelector('[data-ct-go-board-shot]')?.addEventListener('click', event => {
+      const shotId = event.currentTarget.dataset.ctGoBoardShot || '';
+      const shotNo = event.currentTarget.dataset.ctGoBoardNo;
+      ctx.go('board', {
+        projectId,
+        draft: {
+          ...(shotId ? {focusShotId: shotId} : {}),
+          ...(shotNo ? {focusShotNo: Number(shotNo)} : {}),
+        },
+      });
+    });
+    for (const btn of pageEl.querySelectorAll('[data-ct-board-slot]')) {
+      btn.addEventListener('click', () => {
+        const no = Number(btn.dataset.ctBoardSlot);
+        const slot = boardSlots().find(s => s.no === no);
+        if (!slot) return;
+        selectedBoardShotNo = slot.no;
+        seek((slot.timeline_start_ms || 0) / 1000);
+      });
+    }
+    for (const btn of pageEl.querySelectorAll('[data-ct-gap-act]')) {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.ctGapAct;
+        if (target === 'refresh') {
+          void refreshAfterMutation();
+        } else if (target === 'settings') {
+          ctx.go('settings');
+        } else {
+          const shotId = btn.dataset.ctGapShotId || '';
+          const shotNo = btn.dataset.ctGapShotNo;
+          ctx.go('board', {
+            projectId,
+            draft: {
+              ...(shotId ? {focusShotId: shotId} : {}),
+              ...(shotNo ? {focusShotNo: Number(shotNo)} : {}),
+            },
+          });
+        }
+      });
+    }
     pageEl.querySelector('[data-ct-go-shots]')?.addEventListener('click', () => ctx.go('shots'));
     pageEl.querySelector('[data-ct-pick-music]')?.addEventListener('click', () => startPicker('select_music'));
     pageEl.querySelector('[data-ct-change-song]')?.addEventListener('click', () => {
@@ -1791,6 +2408,10 @@ export async function mount(ctx) {
       return;
     }
     if (action === 'restart') {
+      if (serverMode() === 'board') {
+        void dispatchCommand({type: 'arrange_board'});
+        return;
+      }
       const trackIds = (data?.roughcut?.selection?.playlist || []).map(p => p.track_id).filter(Boolean);
       const cmd = lastCommand || (trackIds.length ? {type: 'select_music', track_ids: trackIds} : null);
       if (cmd) void dispatchCommand(cmd);
@@ -1800,6 +2421,8 @@ export async function mount(ctx) {
     if (action === 'retry') {
       if (lastCommand) {
         void dispatchCommand(lastCommand);
+      } else if (serverMode() === 'board') {
+        void dispatchCommand({type: 'arrange_board'});
       } else {
         void loadInitial();
       }
@@ -1833,10 +2456,11 @@ export async function mount(ctx) {
 
   function syncPlayerMedia(reuseVideo, wasPlaying = false) {
     const stage = pageEl.querySelector('[data-ct-stage]');
-    if (!stage || !plan) return;
+    if (!stage || (!plan && uiMode() !== 'board')) return;
     const artifact = previewArtifactOf(data.roughcut, failedPreviewIds);
     const tcEl = stage.querySelector('[data-ct-tc]');
     const playBtn = stage.querySelector('[data-ct-play]');
+    const posterSelector = uiMode() === 'board' ? '[data-ct-board-poster]' : 'img';
     if (!artifact) {
       stage.querySelector('video')?.remove();
       hasPlayed = false;
@@ -1859,10 +2483,12 @@ export async function mount(ctx) {
     let video = reuseVideo;
     if (video) {
       if (wasPlaying) hasPlayed = true;
-      const existingImg = stage.querySelector('img');
-      if (existingImg) {
-        if (existingImg.getAttribute('src')) video.poster = existingImg.getAttribute('src');
-        existingImg.replaceWith(video);
+      const existingPoster = stage.querySelector(posterSelector);
+      if (existingPoster) {
+        if (existingPoster.tagName === 'IMG' && existingPoster.getAttribute('src')) {
+          video.poster = existingPoster.getAttribute('src');
+        }
+        existingPoster.replaceWith(video);
       } else if (tcEl) stage.insertBefore(video, tcEl);
       if (wasPlaying && video.paused) {
         video.play().catch(() => {});
@@ -1875,15 +2501,21 @@ export async function mount(ctx) {
       video.dataset.ctArtifactId = artifact.id;
       video.playsInline = true;
       video.preload = 'metadata';
-      const existingImg = stage.querySelector('img');
-      if (existingImg) {
-        if (existingImg.getAttribute('src')) video.poster = existingImg.getAttribute('src');
-        existingImg.replaceWith(video);
+      const existingPoster = stage.querySelector(posterSelector);
+      if (existingPoster) {
+        if (existingPoster.tagName === 'IMG' && existingPoster.getAttribute('src')) {
+          video.poster = existingPoster.getAttribute('src');
+        }
+        existingPoster.replaceWith(video);
       } else if (tcEl) stage.insertBefore(video, tcEl);
       video.addEventListener('timeupdate', () => {
         if (!video.isConnected || video.dataset.ctArtifactId !== previewArtifactOf(data?.roughcut, failedPreviewIds)?.id) return;
         currentTime = video.currentTime;
         playing = !video.paused;
+        if (uiMode() === 'board') {
+          const hit = boardSlotAt(currentTime);
+          if (hit) selectedBoardShotNo = hit.no;
+        }
         paintTime();
       });
       video.addEventListener('play', () => { playing = true; hasPlayed = true; paintTime(); });
@@ -1968,6 +2600,17 @@ export async function mount(ctx) {
   }
 
   function paintTime() {
+    if (uiMode() === 'board') {
+      syncPicFit();
+      const playBtn = pageEl.querySelector('[data-ct-play]');
+      if (playBtn) {
+        playBtn.classList.toggle('ct-playing', playing);
+        playBtn.setAttribute('aria-label', playing ? '暂停' : '播放');
+        playBtn.innerHTML = playing ? PAUSE_SVG : PLAY_SVG;
+      }
+      paintBoardSlotSelection();
+      return;
+    }
     if (!plan) return;
     syncPicFit();
     const tcEl = pageEl.querySelector('[data-ct-tc]');
@@ -1997,11 +2640,15 @@ export async function mount(ctx) {
   }
 
   function seek(t) {
-    if (!plan) return;
+    if (!plan && uiMode() !== 'board') return;
     const total = effectiveTotal();
     currentTime = total !== null
       ? Math.max(0, Math.min(total, Number(t) || 0))
       : Math.max(0, Number(t) || 0);
+    if (uiMode() === 'board') {
+      const hit = boardSlotAt(currentTime);
+      if (hit && selectedBoardShotNo == null) selectedBoardShotNo = hit.no;
+    }
     const video = pageEl.querySelector('video');
     if (video && Number.isFinite(video.duration)) {
       video.currentTime = Math.min(currentTime, video.duration);
@@ -2150,6 +2797,17 @@ export async function mount(ctx) {
       if (disposed) return;
       if (err?.code === 'missing_media') {
         ctx.go('edit');
+        return;
+      }
+      if (err?.code === 'cut_not_ready') {
+        showNotice({
+          tone: 'warn',
+          title: errorText(err, '分镜改过了，先重新排一次'),
+          body: '重新排好后再进精修，原工程文件不会删。',
+          actions: serverMode() === 'board'
+            ? [{id: 'rearrange-board', label: '重新排', run: () => { void dispatchCommand({type: 'arrange_board'}); }}]
+            : [],
+        });
         return;
       }
       if (err?.code === 'export_in_progress' || err?.code === 'ambiguous_source') {
