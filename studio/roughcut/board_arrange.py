@@ -51,7 +51,6 @@ _G7_REASON_CODES = frozenset({
 })
 _BOARD_SYNC_STATUSES = frozenset({
     "synced",
-    "stale_handoff",
     "pending",
     "conflict",
     "conflict_pending",

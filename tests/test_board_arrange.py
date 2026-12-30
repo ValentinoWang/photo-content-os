@@ -2332,3 +2332,105 @@ def test_c6_known_reason_codes_ignore_row_note_and_unknown_uses_note(tmp_path, m
         board_arrange._GAP_ACTIONS["missing"],
     )
 
+
+def test_c8_writeback_confirmed_asset_arranges_into_timeline_and_reports_moved_file(tmp_path, monkeypatch):
+    """After writeback succeeds, fresh read feeds confirmedAsset straight into roughcut timeline; moved file becomes gap."""
+    from studio.script_sheet import desk_port as dp
+    from tests.test_storyboard_table import (
+        _FakeWritebackPort,
+        _asset_entry_with_versions,
+        _handoff_shot,
+        _seed_delivered_handoff,
+        _seed_sent_trip,
+        _version_entry,
+        _write_asset_index,
+        _write_media_clip,
+    )
+
+    app, workspace, _project, _index_path = _make_app(tmp_path, monkeypatch)
+    media_root = tmp_path / "media"
+
+    clip1_path = _write_media_clip(media_root, "clips/clip-c8-a.mp4", size=1024)
+    clip1_path.write_bytes(b"A" * 1024)
+    clip2_path = _write_media_clip(media_root, "clips/clip-c8-b.mp4", size=1024)
+    clip2_path.write_bytes(b"B" * 1024)
+    fp1 = file_sha256(clip1_path)
+    fp2 = file_sha256(clip2_path)
+
+    assets = [
+        _asset_entry_with_versions(
+            "clip-c8-a", "旧片段",
+            [_version_entry(1, fp1, duration_ms=10000, size=1024, locations=[
+                {"locationId": "local", "kind": "original", "path": "clips/clip-c8-a.mp4"},
+            ])],
+        ),
+        _asset_entry_with_versions(
+            "clip-c8-b", "刚换的片段",
+            [_version_entry(1, fp2, duration_ms=10000, size=1024, locations=[
+                {"locationId": "local", "kind": "original", "path": "clips/clip-c8-b.mp4"},
+            ])],
+        ),
+    ]
+    _write_asset_index(app.asset_index_path, assets, revision=2)
+
+    trip_id = "c8abc8abc8abc8ab"
+    pub_ref = "ftg_" + "f" * 32
+    _seed_sent_trip(
+        app, trip_id=trip_id, revision=1,
+        clips={
+            "clip-c8-a:1": {"fingerprint": fp1, "sendTitle": "旧片段", "who": ""},
+            "clip-c8-b:1": {"fingerprint": fp2, "sendTitle": "刚换的片段", "who": ""},
+        },
+    )
+    fake_port = _FakeWritebackPort(
+        shows={
+            trip_id: {
+                "tripId": trip_id, "publicRef": pub_ref, "revision": 1,
+                "clips": [
+                    {"fingerprint": fp1, "publicSourceId": f"{pub_ref}_{fp1[:32]}", "live": True},
+                    {"fingerprint": fp2, "publicSourceId": f"{pub_ref}_{fp2[:32]}", "live": True},
+                ],
+            }
+        },
+        handler=lambda _call: {
+            "applied": [{"planItemRef": "pi_c8_arr", "footageBindingId": "bind_c8_arr_000002"}],
+            "skipped": [],
+            "conflicts": [],
+        },
+    )
+    monkeypatch.setattr(dp, "port_for", lambda _app: fake_port)
+
+    shots = [
+        _handoff_shot(
+            "hs_1", 0.0, 4.0, "第一句", "镜一",
+            plan_item_ref="pi_c8_arr", footage_binding_id="bind_c8_arr_000001",
+            own_footage={"fingerprint": fp1, "startMs": 0, "endMs": 3000, "title": "旧片段"},
+        ),
+    ]
+    proj, _ = _seed_delivered_handoff(app.store, media_root, job_id="job-c8-arr-1", shots=shots)
+    pid = proj["id"]
+    b0 = storyboard.read_shots(app, pid)
+    storyboard.write_shot(
+        app, pid, "hs_1",
+        {"asset": {"assetId": "clip-c8-b", "version": 1, "label": "刚换的片段", "startMs": 500, "endMs": 3500}},
+        base_version=b0["version"], plan_item_ref="pi_c8_arr", handoff_job_id="job-c8-arr-1",
+    )
+
+    assert board_arrange.detect_board_default(app, pid, project=proj) is True
+    ctx = board_arrange.build_board_context(app, pid, project=proj, workspace=workspace)
+    assert ctx["plan"]["gaps"] == []
+    assert len(ctx["plan"]["clips"]) == 1
+    clip = ctx["plan"]["clips"][0]
+    assert clip["shot_no"] == 1
+    assert clip["source_start_ms"] == 500
+    assert clip["source_end_ms"] == 3500
+    assert clip["duration_ms"] == 3000
+
+    # Moving the local original file turns the shot into an explicit missing gap
+    clip2_path.unlink()
+    ctx_missing = board_arrange.build_board_context(app, pid, project=proj, workspace=workspace)
+    assert ctx_missing["plan"]["clips"] == []
+    assert len(ctx_missing["plan"]["gaps"]) == 1
+    assert ctx_missing["plan"]["gaps"][0]["reason_code"] == "missing"
+    assert ctx_missing["plan"]["gaps"][0]["reason"] == sheet_constants.DESK_OWN_FOOTAGE_MISSING_MESSAGE
+

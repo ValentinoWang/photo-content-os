@@ -75,7 +75,6 @@ ASSET_LOST_MESSAGE = "这段素材找不到了"
 UNMATCHED_MESSAGE = "还没对上"
 SKIPPED_UNKNOWN_REASON_MESSAGE = "策划台没收这一段"
 
-STALE_HANDOFF_APPLIED_MESSAGE = "已写回，请刷新交接"
 REFRESH_HANDOFF_FOR_DESK_MESSAGE = "请刷新交接后再选电脑这段"
 WEB_CHANGED_AGAIN_MESSAGE = "网页又改了这段，请重新核对两边选法"
 REHANDOFF_DIVERGED_MESSAGE = "网页已换了另一段，请点重试核对两边选法"
@@ -137,6 +136,12 @@ _ASSET_OVERRIDE_KEYS = (
     "skippedReason",
     "needsConfirmation",
     "clearedLocally",
+)
+_CONFIRMED_WRITEBACK_KEYS = (
+    "confirmedBindingId",
+    "confirmedHandoffJobId",
+    "confirmedAsset",
+    "confirmedSupersededBindingIds",
 )
 
 _SEND_LOCKS_GUARD = threading.Lock()
@@ -349,26 +354,81 @@ def _load_asset_index(app: Any) -> dict[str, Any] | None:
         raise ScriptSheetError(503, "asset_library_unavailable", "素材索引读不出来，请稍后再试。") from exc
 
 
-def _resolve_asset(asset_raw: Any, index: dict[str, Any] | None) -> tuple[dict[str, Any] | None, bool, str | None]:
-    """Return (public_asset, is_lost, note)."""
+def _resolve_asset(
+    asset_raw: Any,
+    index: dict[str, Any] | None,
+    *,
+    app: Any = None,
+    media_roots: tuple[dict[str, Path], list[Path], list[Path]] | None = None,
+) -> tuple[dict[str, Any] | None, bool, str | None, str | None]:
+    """Return (public_asset, is_lost, note, reason_code)."""
     if asset_raw is None:
-        return None, False, None
+        return None, False, None, None
     try:
         asset = _normalize_asset(asset_raw)
     except ScriptSheetError:
-        return None, False, None
+        return None, False, None, None
     if asset is None:
-        return None, False, None
+        return None, False, None, None
+    if app is not None and media_roots is not None:
+        if index is None:
+            msg = DESK_OWN_FOOTAGE_MISSING_MESSAGE
+            return {**asset, "missing": True, "message": msg}, True, msg, "missing"
+        matched = _find_exact_asset_version(index, asset["assetId"], asset["version"])
+        if matched is None:
+            return {**asset, "missing": True, "message": ASSET_LOST_MESSAGE}, True, ASSET_LOST_MESSAGE, "missing"
+        found, ver_obj, _fp = matched
+        if not asset["label"]:
+            asset["label"] = str(found.get("title") or "").strip()
+        roots_by_name, project_roots, fallback_roots = media_roots
+        media_state, _found_path = _resolve_version_media(
+            app,
+            found,
+            ver_obj,
+            roots_by_name=roots_by_name,
+            project_roots=project_roots,
+            fallback_roots=fallback_roots,
+        )
+        if media_state == "archive_config_unreadable":
+            msg = DESK_OWN_FOOTAGE_CONFIG_UNREADABLE_MESSAGE
+            return {**asset, "missing": True, "message": msg}, True, msg, "archive_config_unreadable"
+        if media_state == "offline":
+            msg = DESK_OWN_FOOTAGE_OFFLINE_MESSAGE
+            return {**asset, "missing": True, "message": msg}, True, msg, "offline"
+        if media_state == "location_unregistered":
+            msg = DESK_OWN_FOOTAGE_UNREGISTERED_MESSAGE
+            return {**asset, "missing": True, "message": msg}, True, msg, "location_unregistered"
+        if media_state != "ready":
+            msg = DESK_OWN_FOOTAGE_MISSING_MESSAGE
+            return {**asset, "missing": True, "message": msg}, True, msg, "missing"
+        return asset, False, None, None
     if index is not None:
         try:
             found = get_asset(index, asset["assetId"])
         except (AssetIndexError, ValueError, TypeError) as exc:
             raise ScriptSheetError(503, "asset_library_unavailable", "素材索引读不出来，请稍后再试。") from exc
         if found is None:
-            return {**asset, "missing": True, "message": ASSET_LOST_MESSAGE}, True, ASSET_LOST_MESSAGE
+            return {**asset, "missing": True, "message": ASSET_LOST_MESSAGE}, True, ASSET_LOST_MESSAGE, "missing"
+        versions = found.get("versions")
+        if isinstance(versions, list) and versions:
+            has_ver = any(
+                isinstance(ver, Mapping)
+                and (
+                    (ver.get("version") if type(ver.get("version")) is int and ver.get("version") >= 1 else idx)
+                    == asset["version"]
+                )
+                for idx, ver in enumerate(versions, start=1)
+            )
+            if not has_ver:
+                return {**asset, "missing": True, "message": ASSET_LOST_MESSAGE}, True, ASSET_LOST_MESSAGE, "missing"
+        else:
+            top_v = found.get("version")
+            actual = top_v if type(top_v) is int and top_v >= 1 else 1
+            if actual != asset["version"]:
+                return {**asset, "missing": True, "message": ASSET_LOST_MESSAGE}, True, ASSET_LOST_MESSAGE, "missing"
         if not asset["label"]:
             asset["label"] = str(found.get("title") or "").strip()
-    return asset, False, None
+    return asset, False, None, None
 
 
 def _extract_out_of_range_trim(
@@ -967,6 +1027,11 @@ def _ensure_overlay_ready(
 
 def _clear_asset_override_fields(entry: dict[str, Any]) -> None:
     for key in _ASSET_OVERRIDE_KEYS:
+        entry.pop(key, None)
+
+
+def _clear_confirmed_fields(entry: dict[str, Any]) -> None:
+    for key in _CONFIRMED_WRITEBACK_KEYS:
         entry.pop(key, None)
 
 
@@ -1621,17 +1686,11 @@ def _send_writeback_batch(
                         and cur_meta["bindingKnown"]
                         and cur_meta["footageBindingId"] == new_bid
                     )
-                    if handoff_already_matches:
-                        entry.pop("confirmedBindingId", None)
-                        entry.pop("confirmedHandoffJobId", None)
-                        entry.pop("confirmedSpan", None)
-                        entry.pop("confirmedSupersededBindingIds", None)
-                    else:
+                    _clear_confirmed_fields(entry)
+                    if not handoff_already_matches:
                         entry["confirmedBindingId"] = new_bid
                         entry["confirmedHandoffJobId"] = handoff_job_id
-                        span_val = _valid_span_dict(snap["asset"])
-                        if span_val is not None:
-                            entry["confirmedSpan"] = span_val
+                        entry["confirmedAsset"] = copy.deepcopy(dict(snap["asset"]))
                         if prev_sup:
                             entry["confirmedSupersededBindingIds"] = prev_sup
                     if _entry_is_empty(entry):
@@ -1964,7 +2023,7 @@ def _read_local_board(
             link=link,
             script_segments=script_segments,
         )
-        asset, asset_lost, asset_note = _resolve_asset(link.get("asset") if link else None, asset_index)
+        asset, asset_lost, asset_note, _ = _resolve_asset(link.get("asset") if link else None, asset_index)
         if asset is None:
             missing.append(no)
         if is_due:
@@ -2109,11 +2168,8 @@ def _read_upstream_board(
                     mutated = False
                     for ref in cleanup_confirmed:
                         entry = f_shots.get(ref)
-                        if isinstance(entry, dict) and "confirmedBindingId" in entry:
-                            entry.pop("confirmedBindingId", None)
-                            entry.pop("confirmedHandoffJobId", None)
-                            entry.pop("confirmedSpan", None)
-                            entry.pop("confirmedSupersededBindingIds", None)
+                        if isinstance(entry, dict) and any(k in entry for k in _CONFIRMED_WRITEBACK_KEYS):
+                            _clear_confirmed_fields(entry)
                             if _entry_is_empty(entry):
                                 f_shots.pop(ref, None)
                             mutated = True
@@ -2201,7 +2257,12 @@ def _read_upstream_board(
 
         if ref is not None and ref in applied_map:
             applied_asset, applied_bid = applied_map[ref]
-            asset, asset_lost, asset_note = _resolve_asset(applied_asset, asset_index)
+            asset, asset_lost, asset_note, footage_reason = _resolve_asset(
+                applied_asset,
+                asset_index,
+                app=app,
+                media_roots=media_roots,
+            )
             selected_span = _valid_span_dict(applied_asset)
             effective_binding_id = applied_bid
             sync_status = "synced"
@@ -2212,7 +2273,7 @@ def _read_upstream_board(
                 if uses_refs:
                     sync_status = "local_cleared"
             else:
-                asset, asset_lost, asset_note = _resolve_asset(ov.get("asset"), asset_index)
+                asset, asset_lost, asset_note, _ = _resolve_asset(ov.get("asset"), asset_index)
                 selected_span = _valid_span_dict(ov.get("asset"))
                 if uses_refs:
                     if isinstance(ov.get("conflict"), Mapping):
@@ -2266,12 +2327,17 @@ def _read_upstream_board(
             elif isinstance(adopted.get("side"), Mapping) and adopted["side"].get("publicSourceId") is None:
                 effective_binding_id = None
         elif uses_refs and ov.get("confirmedBindingId"):
-            # Confirmed writeback on frozen snapshot: never revert to stale old ownFootage.
-            asset = None
-            selected_span = _valid_span_dict(ov.get("confirmedSpan"))
+            # Confirmed writeback on frozen snapshot: keep confirmed local asset until new handoff arrives.
+            conf_asset = ov.get("confirmedAsset")
+            asset, asset_lost, asset_note, footage_reason = _resolve_asset(
+                conf_asset,
+                asset_index,
+                app=app,
+                media_roots=media_roots,
+            )
+            selected_span = _valid_span_dict(conf_asset)
             effective_binding_id = str(ov["confirmedBindingId"])
-            sync_status = "stale_handoff"
-            sync_note = STALE_HANDOFF_APPLIED_MESSAGE
+            sync_status = "synced"
         else:
             asset = web_asset
             desk_note = web_note
@@ -2630,10 +2696,7 @@ def write_shot(
                             if isinstance(prev_conflict.get("webFingerprint"), str):
                                 adopted_web["fingerprint"] = prev_conflict["webFingerprint"]
                         _clear_asset_override_fields(entry)
-                        entry.pop("confirmedBindingId", None)
-                        entry.pop("confirmedHandoffJobId", None)
-                        entry.pop("confirmedSpan", None)
-                        entry.pop("confirmedSupersededBindingIds", None)
+                        _clear_confirmed_fields(entry)
                         next_gen = _next_edit_gen(overlay, lock_ref, entry)
                         if adopted_web is not None:
                             entry["adoptedWeb"] = adopted_web
@@ -2933,10 +2996,7 @@ def write_shot(
                     # Explicit local clear: never write back, never treat as choose_web.
                     _clear_asset_override_fields(entry)
                     entry.pop("adoptedWeb", None)
-                    entry.pop("confirmedBindingId", None)
-                    entry.pop("confirmedHandoffJobId", None)
-                    entry.pop("confirmedSpan", None)
-                    entry.pop("confirmedSupersededBindingIds", None)
+                    _clear_confirmed_fields(entry)
                     entry["asset"] = None
                     entry["assetOrigin"] = "manual"
                     entry["clearedLocally"] = True
@@ -2992,10 +3052,7 @@ def write_shot(
                     entry.pop("needsConfirmation", None)
                     entry.pop("clearedLocally", None)
                     entry.pop("adoptedWeb", None)
-                    entry.pop("confirmedBindingId", None)
-                    entry.pop("confirmedHandoffJobId", None)
-                    entry.pop("confirmedSpan", None)
-                    entry.pop("confirmedSupersededBindingIds", None)
+                    _clear_confirmed_fields(entry)
                     should_writeback = True
                     send_job_id_norm = cur_job_id
             if "reshoot" in change:

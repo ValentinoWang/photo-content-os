@@ -1892,13 +1892,17 @@ def test_writeback_applied_clears_overlay(tmp_path, monkeypatch):
     ov_after = json.loads(sb._overlay_path(app, pid).read_text(encoding="utf-8"))
     assert "asset" not in ov_after["shots"]["pi_w1"]
     assert ov_after["shots"]["pi_w1"]["confirmedBindingId"] == "bind_new_0000000002"
+    assert ov_after["shots"]["pi_w1"]["confirmedAsset"] == picked
+    assert "confirmedSpan" not in ov_after["shots"]["pi_w1"]
 
-    # Reopen before handoff refresh: shows stale-handoff notice, does NOT revert to old ownFootage, zero resend
+    # Reopen before handoff refresh: keeps confirmed asset and span as synced, does NOT revert to old ownFootage, zero resend
     reopen = sb.read_shots(app, pid)
     assert len(fake_port.writeback_calls) == 2
-    assert reopen["shots"][0]["asset"] is None
-    assert reopen["shots"][0]["syncStatus"] == "stale_handoff"
-    assert reopen["shots"][0]["note"] == sb.STALE_HANDOFF_APPLIED_MESSAGE
+    assert reopen["shots"][0]["asset"] == picked
+    assert reopen["shots"][0]["selectedSpan"] == {"startMs": 500, "endMs": 3500}
+    assert reopen["shots"][0]["syncStatus"] == "synced"
+    assert reopen["shots"][0].get("note") is None
+    assert reopen["missing"] == []
     assert reopen["shots"][0]["footageBindingId"] == "bind_new_0000000002"
 
     # Subsequent manual edit chains baseBindingId from the newly applied binding id
@@ -2014,11 +2018,14 @@ def test_conflict_keeps_local_and_other_shot_applies(tmp_path, monkeypatch):
     assert s3["syncStatus"] == "skipped"
     assert s3["asset"]["assetId"] == "c-3"
     assert s3["syncError"]["code"] == "shot_deleted"
-    # Fresh read without _just_applied has s2 as stale_handoff (asset=None -> 1 missing) plus s1 conflict -> tab reports 2.
+    # Fresh read without _just_applied keeps s2 synced with c-2 (0 missing shots); only s1 conflict counts -> tab reports 1.
     fresh_board = sb.read_shots(app, pid)
-    assert len(fresh_board["missing"]) == 1
+    assert fresh_board["missing"] == []
+    assert fresh_board["shots"][1]["syncStatus"] == "synced"
+    assert fresh_board["shots"][1]["asset"]["assetId"] == "c-2"
+    assert fresh_board["shots"][1]["selectedSpan"] == {"startMs": 100, "endMs": 2100}
     tab_sheet = sb.add_part(app, store.get_project(pid), "board", {})
-    assert tab_sheet["tabs"]["board"] == {"shots": 3, "missing": 2, "due": 0}
+    assert tab_sheet["tabs"]["board"] == {"shots": 3, "missing": 1, "due": 0}
 
 
 def test_choose_web_clears_without_writeback(tmp_path, monkeypatch):
@@ -3561,4 +3568,184 @@ def test_r329_fix13_skipped_reasons_localized_and_unknown_hides_english_code(tmp
             assert msg == "这一段在策划台没有可用画面"
         elif reason == "brand_new_server_code":
             assert msg == "策划台没收这一段"
+
+
+def test_c8_confirmed_asset_persists_across_reopen_rehandoff_and_missing_local_file(tmp_path, monkeypatch):
+    from studio.script_sheet import desk_port as dp
+    from studio.settings import archive_location_config as alc
+
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    alc_store = alc.ArchiveLocationConfigStore(store.state_dir / "archive-cfg")
+    app.archive_location_store = alc_store
+    app.archive_roots = {}
+    app.resolve_archive_location = lambda loc_id: alc.resolve_archive_location_path(app, loc_id)
+    alc_store.initialize()
+    alc._save_bindings(
+        alc_store,
+        {
+            "schema_version": alc.BINDINGS_SCHEMA_VERSION,
+            "revision": 1,
+            "bindings": {
+                "ext-c8-off": {
+                    "location_id": "ext-c8-off",
+                    "bound_path": str(tmp_path / "unmounted-c8-drive"),
+                    "volume_id": "VOL-C8-OFF-1",
+                },
+            },
+        },
+    )
+
+    fp1 = hashlib.sha256(b"c8-clip-1").hexdigest()
+    fp2 = hashlib.sha256(b"c8-clip-2").hexdigest()
+    fp3 = hashlib.sha256(b"c8-clip-3").hexdigest()
+    clip1 = _asset_entry_with_versions("clip-c8-1", "旧素材", [_version_entry(1, fp1, duration_ms=10000)], media_root=media_root)
+    clip2 = _asset_entry_with_versions("clip-c8-2", "新换素材", [_version_entry(1, fp2, duration_ms=10000)], media_root=media_root)
+    clip3 = _asset_entry_with_versions("clip-c8-3", "网页新交接", [_version_entry(1, fp3, duration_ms=10000)], media_root=media_root)
+    _write_asset_index(app.asset_index_path, [clip1, clip2, clip3], revision=2)
+
+    trip_id = "c8c8c8c8c8c8c8c8"
+    pub_ref = "ftg_" + "e" * 32
+    _seed_sent_trip(
+        app, trip_id=trip_id, revision=1,
+        clips={
+            "clip-c8-1:1": {"fingerprint": fp1, "sendTitle": "旧素材", "who": ""},
+            "clip-c8-2:1": {"fingerprint": fp2, "sendTitle": "新换素材", "who": ""},
+            "clip-c8-3:1": {"fingerprint": fp3, "sendTitle": "网页新交接", "who": ""},
+        },
+    )
+    fake_port = _FakeWritebackPort(
+        shows={
+            trip_id: {
+                "tripId": trip_id, "publicRef": pub_ref, "revision": 1,
+                "clips": [
+                    {"fingerprint": fp1, "publicSourceId": f"{pub_ref}_{fp1[:32]}", "live": True},
+                    {"fingerprint": fp2, "publicSourceId": f"{pub_ref}_{fp2[:32]}", "live": True},
+                    {"fingerprint": fp3, "publicSourceId": f"{pub_ref}_{fp3[:32]}", "live": True},
+                ],
+            }
+        },
+        handler=lambda _call: {
+            "applied": [{"planItemRef": "pi_c8_1", "footageBindingId": "bind_c8_new_000001"}],
+            "skipped": [],
+            "conflicts": [],
+        },
+    )
+    monkeypatch.setattr(dp, "port_for", lambda _app: fake_port)
+
+    shots_v1 = [
+        _handoff_shot(
+            "hs_1", 0.0, 4.0, "第一句", "镜一",
+            plan_item_ref="pi_c8_1", footage_binding_id="bind_c8_old_000001",
+            own_footage={"fingerprint": fp1, "startMs": 0, "endMs": 3000, "title": "旧素材"},
+        ),
+    ]
+    project, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-c8-1", shots=shots_v1,
+        delivered_at="2026-12-25T10:00:00Z", storyboard_revision=1,
+    )
+    pid = project["id"]
+    b0 = sb.read_shots(app, pid)
+
+    picked = {"assetId": "clip-c8-2", "version": 1, "label": "新换素材", "startMs": 500, "endMs": 3500}
+    b_written = sb.write_shot(
+        app, pid, "hs_1", {"asset": picked},
+        base_version=b0["version"], plan_item_ref="pi_c8_1", handoff_job_id="job-c8-1",
+    )
+    assert len(fake_port.writeback_calls) == 1
+    assert b_written["shots"][0]["asset"] == picked
+    assert b_written["shots"][0]["syncStatus"] == "synced"
+
+    ov = json.loads(sb._overlay_path(app, pid).read_text(encoding="utf-8"))
+    ov_shot = ov["shots"]["pi_c8_1"]
+    assert ov_shot["confirmedBindingId"] == "bind_c8_new_000001"
+    assert ov_shot["confirmedAsset"] == picked
+    assert "confirmedSpan" not in ov_shot
+
+    # Fresh read TWICE without _just_applied: asset, span, synced intact; not missing; 0 extra writebacks
+    for _ in range(2):
+        reopened = sb.read_shots(app, pid)
+        assert len(fake_port.writeback_calls) == 1
+        s0 = reopened["shots"][0]
+        assert s0["asset"] == picked
+        assert s0["selectedSpan"] == {"startMs": 500, "endMs": 3500}
+        assert s0["syncStatus"] == "synced"
+        assert s0["footageBindingId"] == "bind_c8_new_000001"
+        assert s0.get("note") is None
+        assert s0.get("assetMissing") is None
+        assert reopened["missing"] == []
+    tab_sheet = sb.add_part(app, store.get_project(pid), "board", {})
+    assert tab_sheet["tabs"]["board"] == {"shots": 1, "missing": 0, "due": 0}
+
+    # Superseded stale snapshot arrives with old binding -> must NOT overwrite confirmed writeback
+    _seed_delivered_handoff(
+        store, media_root, job_id="job-c8-stale-replay", shots=shots_v1,
+        delivered_at="2026-12-25T10:05:00Z", storyboard_revision=1, project=project,
+    )
+    after_stale = sb.read_shots(app, pid)
+    assert after_stale["shots"][0]["asset"] == picked
+    assert after_stale["shots"][0]["syncStatus"] == "synced"
+    assert after_stale["shots"][0]["footageBindingId"] == "bind_c8_new_000001"
+
+    # Local original file moved away -> assetMissing + clear local-missing reason
+    clip2_file = media_root / "clips" / "clip-c8-2.mp4"
+    saved_bytes = clip2_file.read_bytes()
+    clip2_file.unlink()
+    moved_board = sb.read_shots(app, pid)
+    s_moved = moved_board["shots"][0]
+    assert s_moved.get("assetMissing") is True
+    assert s_moved["asset"]["missing"] is True
+    assert s_moved["note"] == sb.DESK_OWN_FOOTAGE_MISSING_MESSAGE
+    assert s_moved["footageReason"] == "missing"
+    assert s_moved["selectedSpan"] == {"startMs": 500, "endMs": 3500}
+    assert s_moved["syncStatus"] == "synced"
+    clip2_file.write_bytes(saved_bytes)
+
+    # Version removed from index -> assetMissing + lost message
+    clip2_v2_only = _asset_entry_with_versions(
+        "clip-c8-2", "新换素材", [_version_entry(2, fp2, duration_ms=10000)], media_root=media_root,
+    )
+    _write_asset_index(app.asset_index_path, [clip1, clip2_v2_only, clip3], revision=3)
+    ver_gone = sb.read_shots(app, pid)
+    assert ver_gone["shots"][0].get("assetMissing") is True
+    assert ver_gone["shots"][0]["note"] == sb.ASSET_LOST_MESSAGE
+    assert ver_gone["shots"][0]["footageReason"] == "missing"
+
+    # Offline external drive -> distinct offline reason (BE-11)
+    clip2_offline = _asset_entry_with_versions(
+        "clip-c8-2", "新换素材",
+        [_version_entry(1, fp2, duration_ms=10000, locations=[{"locationId": "ext-c8-off", "kind": "original", "path": "ext/c8.mp4"}])],
+    )
+    clip2_offline["source_relative_path"] = "clips/nonexistent-c8.mp4"
+    _write_asset_index(app.asset_index_path, [clip1, clip2_offline, clip3], revision=4)
+    off_board = sb.read_shots(app, pid)
+    assert off_board["shots"][0].get("assetMissing") is True
+    assert off_board["shots"][0]["footageReason"] == "offline"
+    assert off_board["shots"][0]["note"] == sb.DESK_OWN_FOOTAGE_OFFLINE_MESSAGE
+
+    # Restore clip2 index, then new handoff arrives -> new handoff wins & confirmed fields cleared
+    _write_asset_index(app.asset_index_path, [clip1, clip2, clip3], revision=5)
+    shots_v2 = [
+        _handoff_shot(
+            "hs_1", 0.0, 4.0, "第一句", "镜一",
+            plan_item_ref="pi_c8_1", footage_binding_id="bind_c8_web_000002",
+            own_footage={"fingerprint": fp3, "startMs": 1000, "endMs": 4000, "title": "网页新交接"},
+        ),
+    ]
+    _seed_delivered_handoff(
+        store, media_root, job_id="job-c8-2", shots=shots_v2,
+        delivered_at="2026-12-25T11:00:00Z", storyboard_revision=2, project=project,
+    )
+    after_new = sb.read_shots(app, pid)
+    assert after_new["shots"][0]["syncStatus"] is None
+    assert after_new["shots"][0]["footageBindingId"] == "bind_c8_web_000002"
+    assert after_new["shots"][0]["asset"] == {
+        "assetId": "clip-c8-3",
+        "version": 1,
+        "label": "网页新交接",
+        "startMs": 1000,
+        "endMs": 4000,
+        "by": "desk",
+    }
+    ov_clean = json.loads(sb._overlay_path(app, pid).read_text(encoding="utf-8"))
+    assert ov_clean["shots"] == {}
 

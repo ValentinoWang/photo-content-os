@@ -405,7 +405,7 @@ function hasDualPick(b, shot) {
 function sentStatusInfo(b, shot) {
   if (!isRefBoard(b) || !shot?.syncStatus || hasDualPick(b, shot)) return null;
   const st = shot.syncStatus;
-  if (st === 'synced' || st === 'stale_handoff') {
+  if (st === 'synced') {
     return {text: '策划台也换好了', warn: false, action: null};
   }
   const code = String(shot?.syncError?.code || '');
