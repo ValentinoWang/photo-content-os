@@ -377,7 +377,42 @@ class FileRemote:
                         if hasattr(_vx, 'HANDOFF_LINE_CAPABILITY')
                         else ['video_project_selection_v1'])
         assert request['capabilities'] == expected
+        if cfg.get('validate_video_tools'):
+            import typing
+            from datetime import datetime, timezone
+            _safe_request = import_module('mediapilot.remote_client')._safe_request
+            gpc = import_module('mediapilot.generated_product_contract')
+            _safe_request(request)
+            vt = request.get('video_tools')
+            assert isinstance(vt, dict), f'missing video_tools in heartbeat: {request}'
+            tools_hints = typing.get_type_hints(gpc.CreationVideoTools, include_extras=True)
+            req_tools = {k for k, v in tools_hints.items() if typing.get_origin(v) is typing.Required}
+            assert req_tools <= set(vt.keys()), f'missing required CreationVideoTools keys: {req_tools - set(vt.keys())}'
+            assert set(vt.keys()) <= set(tools_hints.keys()), f'unknown CreationVideoTools keys: {set(vt.keys()) - set(tools_hints.keys())}'
+            conn_inner = typing.get_args(tools_hints['connection'])[0]
+            assert vt['connection'] in typing.get_args(conn_inner), vt['connection']
+            assert isinstance(vt['tools'], list) and len(vt['tools']) == 1, vt['tools']
+            tool_hints = typing.get_type_hints(gpc.CreationVideoTool, include_extras=True)
+            req_tool = {k for k, v in tool_hints.items() if typing.get_origin(v) is typing.Required}
+            tool = vt['tools'][0]
+            assert isinstance(tool, dict)
+            assert req_tool <= set(tool.keys()), f'missing required CreationVideoTool keys: {req_tool - set(tool.keys())}'
+            assert set(tool.keys()) <= set(tool_hints.keys()), f'unknown CreationVideoTool keys: {set(tool.keys()) - set(tool_hints.keys())}'
+            status_inner = typing.get_args(tool_hints['status'])[0]
+            evidence_inner = typing.get_args(tool_hints['evidenceKind'])[0]
+            assert tool['status'] in typing.get_args(status_inner), tool['status']
+            assert tool['evidenceKind'] in typing.get_args(evidence_inner), tool['evidenceKind']
+            assert isinstance(tool['toolId'], str) and isinstance(tool['displayName'], str) and isinstance(tool['reasonCode'], str)
+            assert isinstance(tool['installed'], bool)
+            now = datetime.now(timezone.utc)
+            checked = datetime.fromisoformat(vt['reportCheckedAt'].replace('Z', '+00:00'))
+            expires = datetime.fromisoformat(vt['reportExpiresAt'].replace('Z', '+00:00'))
+            assert checked.tzinfo == timezone.utc and expires.tzinfo == timezone.utc
+            assert checked <= now
+            ttl = (expires - checked).total_seconds()
+            assert 0 < ttl <= 120, ttl
         s = load(); s['device_revision'] += 1; s['heartbeats'] = s.get('heartbeats', 0) + 1
+        s.setdefault('heartbeat_video_tools', []).append(request.get('video_tools'))
         job = s['job']
         claim = {'job_id': job['job_id'], 'state': 'queued'} if job and job['state'] == 'queued' else None
         save(s)
@@ -618,11 +653,11 @@ class World:
         path = self.out / name
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def watch(self, installed, *, cycles=3, decision=None, mutation=None, crash_once=False, timeout=240):
+    def watch(self, installed, *, cycles=3, decision=None, mutation=None, crash_once=False, validate_video_tools=False, timeout=240):
         config = {'repo': str(ROOT), 'scripts': str(ROOT / 'scripts'), 'tests': str(ROOT / 'tests'), 'media': str(self.media),
                   'agent_dir': str(self.agent_dir), 'workspace': str(self.workspace), 'state_dir': str(self.state_dir),
                   'remote_file': str(self.remote_file), 'out': str(self.out), 'cycles': cycles, 'decision': decision,
-                  'mutation': mutation, 'crash_once': crash_once, 'twin_id': self.twin['id']}
+                  'mutation': mutation, 'crash_once': crash_once, 'validate_video_tools': validate_video_tools, 'twin_id': self.twin['id']}
         (self.root / 'driver-config.json').write_text(json.dumps(config))
         (self.root / 'driver.py').write_text(_DRIVER)
         poison = self.root / 'poison-binding.json'
@@ -662,6 +697,26 @@ def test_installed_wheel_is_the_u13_build(installed):
     assert installed.evidence['wheel_version'] == wheel_version
     assert installed.evidence['installed_files_checked'] > 10
     assert len(installed.evidence['wheel_sha256']) == 64
+
+
+def test_default_watch_heartbeat_carries_contract_valid_video_tools(installed, world, monkeypatch):
+    monkeypatch.delenv('MEDIAPILOT_VIDEO_TOOLS_REPORT', raising=False)
+    done = world.watch(installed, cycles=2, decision=None, validate_video_tools=True)
+    assert 'DRIVER-RC 0' in done.stdout, (done.stdout[-1500:], done.stderr[-1500:])
+    reports = world.remote().get('heartbeat_video_tools') or []
+    assert len(reports) >= 2
+    for report in reports:
+        assert isinstance(report, dict)
+        assert report['deviceId'] == DEVICE
+        assert report['connection'] in ('online', 'unavailable')
+        assert len(report['tools']) == 1
+        tool = report['tools'][0]
+        assert tool['toolId'] == 'photo_studio'
+        assert tool['status'] == report['connection']
+        if report['connection'] == 'online':
+            assert tool['evidenceKind'] == 'command_probe'
+            assert report['blockerCode'] is None
+    assert reports[1]['reportCheckedAt'] > reports[0]['reportCheckedAt']
 
 
 def test_ordinary_watch_confirms_stages_and_reads_back_the_same_project(installed, world):

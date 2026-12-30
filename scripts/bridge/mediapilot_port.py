@@ -1,12 +1,91 @@
 """Boundary for the optional MediaPilot wheel. Import it only on device operations."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from importlib import import_module, metadata
 from inspect import signature
+import os
 from pathlib import Path
+import shutil
 from typing import Any, Callable, Mapping
 
 from bridge.openclaw_product_contract import ProductContractError, assert_compatible
+
+
+def _probe_media_binary(executable: str) -> tuple[bool, str | None, bool, str]:
+    """Check one media binary via ffmpeg_capabilities; failures stay uncached."""
+    from video_tools.ffmpeg_capabilities import FFmpegCapabilityError, _build_fingerprint, _identity
+
+    found = shutil.which(executable)
+    if not found:
+        return False, f"{executable}_missing", False, "none"
+    try:
+        binary_id = _identity(found)
+    except FFmpegCapabilityError:
+        return False, f"{executable}_unavailable", False, "none"
+    try:
+        _build_fingerprint(binary_id)
+    except FFmpegCapabilityError:
+        return False, f"{executable}_probe_failed", True, "command_probe"
+    return True, None, True, "command_probe"
+
+
+def build_video_tools_report(*, device_id: str | None = None) -> dict[str, Any]:
+    """Build a fresh UTC video_tools report by probing local ffmpeg and ffprobe.
+
+    Never raises so Agent heartbeats cannot fail on an unhandled probe error.
+    """
+    ttl_seconds = 115
+    normalized_device_id = device_id if isinstance(device_id, str) and device_id else None
+    status = "online"
+    reason_code = "probe_ok"
+    installed = True
+    version: str | None = "1"
+    evidence_kind = "command_probe"
+    blocker_code: str | None = None
+    try:
+        for binary in ("ffmpeg", "ffprobe"):
+            ok, reason, binary_installed, evidence = _probe_media_binary(binary)
+            if not ok:
+                status = "unavailable"
+                reason_code = reason or f"{binary}_probe_failed"
+                installed = binary_installed
+                version = None
+                evidence_kind = evidence
+                blocker_code = reason_code
+                break
+    except Exception:
+        status = "unavailable"
+        reason_code = "probe_error"
+        installed = False
+        version = None
+        evidence_kind = "none"
+        blocker_code = "probe_error"
+
+    now = datetime.now(timezone.utc)
+    checked_at = now.isoformat().replace("+00:00", "Z")
+    expires_at = (now + timedelta(seconds=ttl_seconds)).isoformat().replace("+00:00", "Z")
+    return {
+        "deviceId": normalized_device_id,
+        "connection": status,
+        "heartbeatAt": None,
+        "reportCheckedAt": checked_at,
+        "reportExpiresAt": expires_at,
+        "tools": [
+            {
+                "toolId": "photo_studio",
+                "displayName": "Photo Studio",
+                "status": status,
+                "reasonCode": reason_code,
+                "checkedAt": checked_at,
+                "expiresAt": expires_at,
+                "installed": installed,
+                "version": version,
+                "evidenceKind": evidence_kind,
+            }
+        ],
+        "blockerCode": blocker_code,
+    }
 
 
 def _component(module: str, name: str) -> Any:
@@ -88,4 +167,7 @@ def _installed_agent(opts, store, confirmation_provider):
     except Exception:
         remote.close()
         raise
+    if not os.environ.get("MEDIAPILOT_VIDEO_TOOLS_REPORT") and getattr(agent, "video_tools_provider", None) is None:
+        device_id = state.device_id
+        agent.video_tools_provider = lambda: build_video_tools_report(device_id=device_id)
     return agent, remote
