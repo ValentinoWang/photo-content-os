@@ -1,21 +1,16 @@
 {
-  "source_commit": "fb06d2efcb05f2d56f2e47c4c8cad3bfa9b0979f",
+  "source_commit": "ba5fa16142f7ea6851a11d63258cb08b0cbee955",
   "machine_evidence": [
     {
       "result_path": "agents-results/2026-12-31/2026-12-31-Pho_R40-compare-fixes/acceptance/unit/result.md",
-      "result_sha256": "07215ff0bbc15047b71e67e45ec87c6bae34ac9c39b41ace46b6f3d845f009fa",
-      "source_identity": "fb06d2efcb05f2d56f2e47c4c8cad3bfa9b0979f",
+      "result_sha256": "bca45cbc66eb321ffb5fd7614fbc5cb903d3fe6c84a9aaf7896ed7203ea58273",
+      "source_identity": "ba5fa16142f7ea6851a11d63258cb08b0cbee955",
       "layer": "machine/unit",
-      "run_id": "20261230T222000Z-rbox-40abcd"
+      "run_id": "20261230T223100Z-rbox-40abce"
     }
   ],
-  "patch_id": "0b85f834506ba90029a65192456accc109f32390",
+  "patch_id": "7e9c5a72f13a51156771e9c318baa7c6c045bf82",
   "preimage": {
-    "studio/routes/base.py": "8a62dd106f43f46ed95765894dd2401b035e19df",
-    "studio/static/pages/library-text.js": "ceda9792b158c910d2a828d5b8f514e694b08ab0",
-    "studio/static/ui/deskconnect.js": "6ebbf7649f4da2797a633862a102ec6b51a13b63",
-    "tests/test_board_page_ui.py": "3d622e856f34fae540d3089b7ced748665460110",
-    "tests/test_desk_connect.py": "d23dfa8ce89ca85826ea3f8334f10b4a587c8c2f",
-    "tests/test_library_text_page_ui.py": "2725bcd4b4dc4eda164ce6145051749f15ae89e4"
+    "scripts/repository-safety-media-allowlist.json": "d052d1e16f6c9f88d5b534613cabf2985d7635b1"
   }
 }
