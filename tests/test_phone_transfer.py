@@ -323,7 +323,17 @@ FAKE_PHOTOS_CLI_SOURCE = textwrap.dedent(
             sys.stdout.flush()
             return 0
 
-        if args[0] == "whoami":
+        if args == ["whoami"]:
+            return _emit_ok({
+                "tenant_id": "t_plain",
+                "user_id": "u_plain",
+                "grant_id": "g_plain",
+                "device_name": "普通连接",
+                "expires_at": "2027-12-31T00:00:00+00:00",
+                "scopes": ["photos:read"],
+            })
+
+        if args == ["whoami", "--studio"]:
             with _lock(state_path):
                 state = _read_state(state_path)
                 fault = _consume_fault(state, "whoami")
@@ -334,7 +344,7 @@ FAKE_PHOTOS_CLI_SOURCE = textwrap.dedent(
                 if rc is not None:
                     return rc
             if not isinstance(account, dict):
-                return _emit_err("unauthenticated", "请先连接简序衍化")
+                return _emit_err("unauthenticated", "请先连接制作台")
             return _emit_ok(account)
 
         if len(args) < 2 or args[0] != "photos":
@@ -1766,3 +1776,17 @@ def test_send_with_old_cli_without_photos_stops_without_marking_sent(tmp_path: P
     assert srv_exc.value.code == "unsupported_operation"
     assert str(srv_exc.value) == "策划台还没更新到能收照片的版本"
     assert _read_fake_state(srv_state)["batches"] == {}
+
+
+def test_whoami_uses_studio_connection_not_plain(tmp_path: Path):
+    """PhonePort.whoami() must pass --studio and never read the plain connection account."""
+    cli_dir = tmp_path / "studio_whoami_cli"
+    cli_dir.mkdir()
+    cmd, state_path = _make_fake_cli(cli_dir)
+    port = phone_port.PhonePort(cmd)
+    acct = port.whoami()
+    assert acct["tenantId"] != "t_plain"
+    assert acct["userId"] != "u_plain"
+    calls = _read_fake_state(state_path).get("calls", [])
+    assert calls == [{"argv": ["whoami", "--studio", "--json"]}]
+    assert phone_port.PHOTO_COMMANDS["whoami"] == ("whoami", "--studio")

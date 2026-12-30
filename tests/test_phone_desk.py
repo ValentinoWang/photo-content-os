@@ -287,12 +287,22 @@ class _FakeDeskPort:
         self.reports: list[dict[str, Any]] = []
         self.error_on_version: Exception | None = None
         self.error_on_whoami: Exception | None = None
+        self.error_on_login: Exception | None = None
         self.error_on_send: Exception | None = None
         self.error_on_decisions: Exception | None = None
+        self.login_response: dict[str, Any] | None = None
+        self.login_calls: list[dict[str, Any]] = []
 
     def ensure_photos_supported(self, *, timeout: float | None = None) -> None:
         if self.error_on_version is not None:
             raise self.error_on_version
+
+    def login_studio(self, *, agent_dir: str | Path, name: str | None = "制作台", timeout: float | None = None) -> dict[str, Any]:
+        self.login_calls.append({"agent_dir": str(agent_dir), "name": name})
+        if self.error_on_login is not None:
+            raise self.error_on_login
+        assert self.login_response is not None
+        return dict(self.login_response)
 
     def whoami(self, *, timeout: float | None = None) -> dict[str, Any]:
         if self.error_on_whoami is not None:
@@ -649,7 +659,7 @@ def test_single_run_lock_and_distinct_errors_and_status_be11(tmp_path: Path) -> 
 
     assert d_err["code"] == "disk_disconnected" and "外接盘" in d_err["message"]
     assert a_err["code"] == "auth_denied" and "权限" in a_err["message"]
-    assert st_unpaired["deskErrorCode"] == "unauthenticated" and st_unpaired["waitingExecuteTrips"] is None and "配对" in st_unpaired["message"]
+    assert st_unpaired["deskErrorCode"] == "unauthenticated" and st_unpaired["waitingExecuteTrips"] is None and "phone_desk.py connect" in st_unpaired["message"] and "配对" not in st_unpaired["message"]
     assert st_timeout["deskErrorCode"] == "timeout" and st_timeout["waitingExecuteTrips"] is None and "超时" in st_timeout["message"]
     assert st_unreadable["deskErrorCode"] == "response_unreadable" and st_unreadable["waitingExecuteTrips"] is None and "读不懂" in st_unreadable["message"]
     assert len({d_err["message"], a_err["message"], st_unpaired["message"], st_timeout["message"], st_unreadable["message"]}) == 5
@@ -708,6 +718,15 @@ if args == ["--version"]:
     print(json.dumps({{"name": "mediapilot", "version": "0.6.0", "capabilities": ["footage_text_v1", "desk_photos_v1"]}}, ensure_ascii=False))
     sys.exit(0)
 if args == ["whoami"]:
+    ok({{
+        "tenant_id": "t_plain",
+        "user_id": "u_plain",
+        "grant_id": "g_plain",
+        "device_name": "普通连接",
+        "expires_at": "2027-12-29T00:00:00+00:00",
+        "scopes": ["photos:read"],
+    }})
+if args == ["whoami", "--studio"]:
     ok({{
         "tenant_id": "t1",
         "user_id": "u1",
@@ -2353,3 +2372,313 @@ def test_desktop_version_gate_for_run_sync_and_dry_run(tmp_path: Path) -> None:
         assert phone_desk.main(["--media-root", str(media_root), "sync"]) == 1
     with patch.object(phone_desk, "run_once", return_value=res_run):
         assert phone_desk.main(["--media-root", str(media_root), "run"]) == 1
+
+
+def _make_fake_studio_connect_cli(tmp_path: Path, state_path: Path) -> list[str]:
+    wrapper = tmp_path / "fake_mediapilot_connect.py"
+    wrapper.write_text(
+        f"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+
+state_path = Path({str(state_path)!r})
+state = json.loads(state_path.read_text(encoding="utf-8"))
+raw_args = sys.argv[1:]
+args = [a for a in raw_args if a != "--json"]
+calls = state.setdefault("calls", [])
+calls.append(raw_args)
+state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+
+if args == ["--version"]:
+    print(json.dumps({{
+        "name": "mediapilot",
+        "version": state.get("version", "0.6.0"),
+        "capabilities": state.get("capabilities", ["footage_text_v1", "desk_photos_v1"]),
+    }}, ensure_ascii=False))
+    sys.exit(0)
+
+if args == ["whoami"]:
+    print(json.dumps({{
+        "ok": True,
+        "data": {{
+            "tenant_id": "t_plain_secret",
+            "user_id": "u_plain_secret",
+            "grant_id": "g_plain_secret",
+            "device_name": "普通连接",
+            "expires_at": "2027-12-29T00:00:00+00:00",
+            "scopes": ["photos:read"],
+        }},
+        "next": [],
+        "waiting": None,
+        "cost": None,
+    }}, ensure_ascii=False))
+    sys.exit(0)
+
+if args == ["whoami", "--studio"]:
+    mode = state.get("whoami_mode", "connected")
+    if mode == "expired":
+        print(json.dumps({{
+            "ok": False,
+            "error": {{"code": "expired", "say": "连接过期"}},
+            "next": [{{"cmd": "mediapilot login --studio"}}],
+        }}, ensure_ascii=False))
+        sys.exit(3)
+    if mode == "unauthenticated":
+        print(json.dumps({{
+            "ok": False,
+            "error": {{"code": "unauthenticated", "say": "请先连接制作台"}},
+            "next": [{{"cmd": "mediapilot login --studio"}}],
+        }}, ensure_ascii=False))
+        sys.exit(3)
+    if mode == "device_not_paired":
+        print(json.dumps({{
+            "ok": False,
+            "error": {{"code": "device_not_paired", "say": "这台电脑还没和策划台配对，请先在制作台里填配对码"}},
+            "next": [],
+        }}, ensure_ascii=False))
+        sys.exit(3)
+    if mode == "old_flag":
+        sys.stderr.write("usage: mediapilot whoami\\nmediapilot: error: unrecognized arguments: --studio\\n")
+        sys.exit(2)
+    print(json.dumps({{
+        "ok": True,
+        "data": {{
+            "tenant_id": "t_studio_secret",
+            "user_id": "u_studio_secret",
+            "grant_id": "g_studio_secret",
+            "device_name": "制作台",
+            "expires_at": state.get("expires_at", "2027-12-29T20:00:00+00:00"),
+            "scopes": ["photos:read", "photos:write"],
+        }},
+        "next": [],
+        "waiting": None,
+        "cost": None,
+    }}, ensure_ascii=False))
+    sys.exit(0)
+
+if args[:1] == ["login"]:
+    mode = state.get("login_mode", "waiting")
+    if mode == "old_flag":
+        sys.stderr.write("usage: mediapilot login\\nmediapilot: error: unrecognized arguments: --studio\\n")
+        sys.exit(2)
+    if mode == "old_json_unsupported":
+        print(json.dumps({{
+            "ok": False,
+            "error": {{"code": "unsupported_operation", "say": "unknown option --studio"}},
+            "next": [],
+        }}, ensure_ascii=False))
+        sys.exit(2)
+    if mode == "device_not_paired":
+        print(json.dumps({{
+            "ok": False,
+            "error": {{"code": "device_not_paired", "say": "这台电脑还没和策划台配对，请先在制作台里填配对码"}},
+            "next": [],
+        }}, ensure_ascii=False))
+        sys.exit(3)
+    if mode == "expired":
+        print(json.dumps({{
+            "ok": False,
+            "error": {{"code": "expired", "say": "连接已过期"}},
+            "next": [{{"cmd": "mediapilot login --studio"}}],
+        }}, ensure_ascii=False))
+        sys.exit(3)
+    if mode in ("waiting", "waiting_exit0"):
+        exit_code = 4 if mode == "waiting" else 0
+        print(json.dumps({{
+            "ok": True if mode == "waiting_exit0" else False,
+            "data": {{"user_code": "123456"}},
+            "waiting": {{"on": "user", "url": "https://desk.example/pair?code=verify-9988"}},
+            "next": [],
+            "cost": None,
+        }}, ensure_ascii=False))
+        sys.exit(exit_code)
+    print(json.dumps({{
+        "ok": True,
+        "data": {{
+            "tenant_id": "t_studio_secret",
+            "user_id": "u_studio_secret",
+            "grant_id": "g_studio_secret",
+            "device_name": "制作台",
+            "expires_at": state.get("expires_at", "2027-12-29T20:00:00+00:00"),
+            "scopes": ["photos:read", "photos:write"],
+        }},
+        "next": [],
+        "waiting": None,
+        "cost": None,
+    }}, ensure_ascii=False))
+    sys.exit(0)
+
+print(json.dumps({{"ok": False, "error": {{"code": "unsupported_operation", "say": "unknown"}}}}, ensure_ascii=False))
+sys.exit(2)
+""",
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    return [sys.executable, str(wrapper)]
+
+
+def test_p24_connect_and_studio_connection_matrix(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Cover plain-vs-studio whoami, not-paired, corrupt binding, waiting, connected, expired, old CLI, and --agent-dir."""
+    from studio.script_sheet import desk_port as _desk_port
+
+    state_file = tmp_path / "cli_state.json"
+    state_file.write_text(json.dumps({"calls": [], "login_mode": "waiting"}), encoding="utf-8")
+    cli_cmd = _make_fake_studio_connect_cli(tmp_path, state_file)
+
+    studio_state = tmp_path / "studio-state"
+    agent_dir = (tmp_path / "agent-pair-dir").resolve()
+    agent_dir.mkdir(parents=True)
+    workspace_dir = (tmp_path / "agent-workspace").resolve()
+    workspace_dir.mkdir(parents=True)
+    device_id = "dev_secret_machine_9876"
+
+    def _write_binding(payload: str | bytes) -> Path:
+        binding_path = studio_state / "device" / "binding.json"
+        binding_path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(payload, bytes):
+            binding_path.write_bytes(payload)
+        else:
+            binding_path.write_text(payload, encoding="utf-8")
+        return binding_path
+
+    def _assert_no_secrets(text: str) -> None:
+        for secret in ("t_studio_secret", "u_studio_secret", "g_studio_secret", "t_plain_secret", "u_plain_secret", device_id, str(agent_dir)):
+            assert secret not in text
+
+    # 1) whoami uses --studio and never returns the plain connection account.
+    _desk_port.clear_footage_caches()
+    port = phone_port.PhonePort(cli_cmd)
+    acct = port.whoami()
+    assert acct["tenantId"] == "t_studio_secret"
+    assert acct["userId"] == "u_studio_secret"
+    assert json.loads(state_file.read_text(encoding="utf-8"))["calls"][-1] == ["whoami", "--studio", "--json"]
+
+    # 2) Not paired: missing binding.json -> exit 1, exact guidance to fill pairing code.
+    res_unpaired = phone_desk.connect(state_dir=studio_state, desk_command=cli_cmd)
+    assert res_unpaired["ok"] is False
+    assert res_unpaired["exitCode"] == 1
+    assert res_unpaired["code"] == "device_not_paired"
+    assert res_unpaired["message"] == "先在制作台设置里填配对码。"
+    _assert_no_secrets(json.dumps(res_unpaired, ensure_ascii=False))
+
+    # 3) Corrupt / invalid / non-UTF8 / symlink binding.json -> binding_unreadable (never "not paired").
+    for bad in ("{broken json", b"\xff\xfe", json.dumps({"agentDir": "relative"})):
+        _write_binding(bad)
+        res_bad = phone_desk.connect(state_dir=studio_state, desk_command=cli_cmd)
+        assert res_bad["ok"] is False
+        assert res_bad["exitCode"] == 1
+        assert res_bad["code"] == "binding_unreadable"
+        assert "读不了" in res_bad["message"]
+        assert "没配对" not in res_bad["message"]
+        assert "配对码" not in res_bad["message"]
+        _assert_no_secrets(json.dumps(res_bad, ensure_ascii=False))
+
+    real_binding = tmp_path / "real_binding.json"
+    real_binding.write_text("{}", encoding="utf-8")
+    link_binding = studio_state / "device" / "binding.json"
+    link_binding.unlink()
+    link_binding.symlink_to(real_binding)
+    res_sym = phone_desk.connect(state_dir=studio_state, desk_command=cli_cmd)
+    assert res_sym["ok"] is False
+    assert res_sym["code"] == "binding_unreadable"
+    assert "配对码" not in res_sym["message"]
+    link_binding.unlink()
+
+    # Write valid binding.json for subsequent connect tests.
+    _write_binding(json.dumps({
+        "agentDir": str(agent_dir),
+        "workspace": str(workspace_dir),
+        "destination": "https://desk.example",
+        "deviceId": device_id,
+        "enabled": True,
+    }))
+
+    # 4a) Waiting for approval (exit 4): exit 3, prints URL + 3-3 grouped code + instruction, no secrets.
+    _real_phone_port = phone_port.PhonePort
+    _desk_port.clear_footage_caches()
+    state_file.write_text(json.dumps({"calls": [], "login_mode": "waiting"}), encoding="utf-8")
+    with patch.object(phone_port, "PhonePort", side_effect=lambda *a, **kw: _real_phone_port(cli_cmd)):
+        rc_wait = phone_desk.main(["connect", "--state-dir", str(studio_state)])
+    out_wait = capsys.readouterr().out
+    assert rc_wait == 3
+    assert "https://desk.example/pair?code=verify-9988" in out_wait
+    assert "123 456" in out_wait
+    assert "在手机上核对后点允许，再跑一次这条命令" in out_wait
+    _assert_no_secrets(out_wait)
+    calls = json.loads(state_file.read_text(encoding="utf-8"))["calls"]
+    assert ["login", "--studio", "--agent-dir", str(agent_dir), "--name", "制作台", "--json"] in calls
+
+    # 4b) Waiting for approval (exit 0 envelope) also returns exit 3 and JSON omits secrets.
+    _desk_port.clear_footage_caches()
+    state_file.write_text(json.dumps({"calls": [], "login_mode": "waiting_exit0"}), encoding="utf-8")
+    with patch.object(phone_port, "PhonePort", side_effect=lambda *a, **kw: _real_phone_port(cli_cmd)):
+        rc_wait_json = phone_desk.main(["connect", "--state-dir", str(studio_state), "--json"])
+    out_wait_json = capsys.readouterr().out
+    assert rc_wait_json == 3
+    parsed_wait = json.loads(out_wait_json)
+    assert parsed_wait["userCode"] == "123 456"
+    assert parsed_wait["url"] == "https://desk.example/pair?code=verify-9988"
+    _assert_no_secrets(out_wait_json)
+
+    # 5) Connected after approval: UTC 2027-12-29T20:00:00+00:00 -> Taipei 2027-12-30, exit 0, no secrets.
+    _desk_port.clear_footage_caches()
+    state_file.write_text(json.dumps({"calls": [], "login_mode": "connected", "expires_at": "2027-12-29T20:00:00+00:00"}), encoding="utf-8")
+    with patch.object(phone_port, "PhonePort", side_effect=lambda *a, **kw: _real_phone_port(cli_cmd)):
+        rc_ok = phone_desk.main(["connect", "--state-dir", str(studio_state)])
+    out_ok = capsys.readouterr().out
+    assert rc_ok == 0
+    assert "已连接" in out_ok
+    assert "2027-12-30" in out_ok
+    _assert_no_secrets(out_ok)
+
+    # 6) Expired and unauthenticated say "先运行 phone_desk.py connect" (distinct from not paired).
+    _desk_port.clear_footage_caches()
+    state_file.write_text(json.dumps({"calls": [], "login_mode": "expired", "whoami_mode": "expired"}), encoding="utf-8")
+    res_exp = phone_desk.connect(state_dir=studio_state, desk_command=cli_cmd)
+    assert res_exp["ok"] is False
+    assert res_exp["exitCode"] == 1
+    assert res_exp["code"] == "expired"
+    assert "先运行 phone_desk.py connect" in res_exp["message"]
+    assert "配对码" not in res_exp["message"]
+    _assert_no_secrets(json.dumps(res_exp, ensure_ascii=False))
+
+    media_root = tmp_path / "media"
+    media_root.mkdir()
+    res_sync_exp = phone_desk.sync(media_root=media_root, desk_command=cli_cmd)
+    assert res_sync_exp["ok"] is False
+    assert res_sync_exp["code"] == "expired"
+    assert "先运行 phone_desk.py connect" in res_sync_exp["message"]
+    assert "配对码" not in res_sync_exp["message"]
+
+    # Remote device_not_paired (exit 3) stays distinct from expired.
+    _desk_port.clear_footage_caches()
+    state_file.write_text(json.dumps({"calls": [], "login_mode": "device_not_paired"}), encoding="utf-8")
+    res_remote_unpaired = phone_desk.connect(agent_dir=agent_dir, desk_command=cli_cmd)
+    assert res_remote_unpaired["ok"] is False
+    assert res_remote_unpaired["exitCode"] == 1
+    assert res_remote_unpaired["code"] == "device_not_paired"
+    assert res_remote_unpaired["message"] == "先在制作台设置里填配对码。"
+
+    # 7) Old desktop CLI that does not recognize --studio (stderr and JSON forms) and missing desk_photos_v1.
+    for old_state in (
+        {"calls": [], "login_mode": "old_flag", "whoami_mode": "old_flag"},
+        {"calls": [], "login_mode": "old_json_unsupported"},
+        {"calls": [], "version": "0.5.0", "capabilities": ["footage_text_v1"]},
+    ):
+        _desk_port.clear_footage_caches()
+        state_file.write_text(json.dumps(old_state), encoding="utf-8")
+        res_old = phone_desk.connect(state_dir=studio_state, desk_command=cli_cmd)
+        assert res_old["ok"] is False
+        assert res_old["exitCode"] == 1
+        assert res_old["code"] == "desktop_outdated"
+        assert res_old["message"] == "电脑端版本旧了，升级后再发照片"
+
+    # 8) --agent-dir skips reading binding.json even when binding.json is corrupted.
+    _desk_port.clear_footage_caches()
+    _write_binding("{not-json")
+    state_file.write_text(json.dumps({"calls": [], "login_mode": "waiting"}), encoding="utf-8")
+    res_override = phone_desk.connect(state_dir=studio_state, agent_dir=agent_dir, desk_command=cli_cmd)
+    assert res_override["exitCode"] == 3
+    assert res_override["code"] == "waiting_approval"
+    override_calls = json.loads(state_file.read_text(encoding="utf-8"))["calls"]
+    assert ["login", "--studio", "--agent-dir", str(agent_dir), "--name", "制作台", "--json"] in override_calls

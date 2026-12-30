@@ -230,6 +230,18 @@ FAKE_PHOTOS_CLI_SOURCE = textwrap.dedent(
             calls = state.setdefault("calls", [])
 
             if args == ["whoami"]:
+                calls.append({"op": "whoami_plain"})
+                state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+                return _emit_ok({
+                    "tenant_id": "t_plain",
+                    "user_id": "u_plain",
+                    "grant_id": "g_plain",
+                    "device_name": "普通连接",
+                    "expires_at": "2027-12-31T00:00:00+00:00",
+                    "scopes": ["photos:read"],
+                })
+
+            if args == ["whoami", "--studio"]:
                 calls.append({"op": "whoami"})
                 fault = _pop_fault(state, "whoami")
                 state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")

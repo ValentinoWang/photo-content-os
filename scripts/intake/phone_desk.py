@@ -18,11 +18,12 @@ import re
 import secrets
 import shutil
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from intake import (
+    phone_film,
     phone_originals,
     phone_pack,
     phone_port,
@@ -34,6 +35,7 @@ from intake import (
 )
 from media import path_inside
 from runtime_paths import local_media_root
+from studio.desk import device as studio_device
 from studio.script_sheet.desk_port import (
     DeskAway,
     DeskDenied,
@@ -48,6 +50,16 @@ OVERLAP_DAYS = 30
 HOLD_MIN_NEW_PHOTOS = 30
 HOLD_MIN_INTERVAL_DAYS = 7
 MAX_RUN_ROUNDS = 6
+
+DEVICE_NOT_PAIRED_MESSAGE = "先在制作台设置里填配对码。"
+CONNECT_REQUIRED_MESSAGE = "先运行 phone_desk.py connect。"
+CONNECT_EXPIRED_MESSAGE = "制作台连接已过期，先运行 phone_desk.py connect。"
+BINDING_UNREADABLE_MESSAGE = "配对记录读不了，先停下来排查。"
+WAIT_APPROVAL_MESSAGE = "在手机上核对后点允许，再跑一次这条命令"
+DEFAULT_CONNECT_NAME = "制作台"
+TAIPEI_TZ = timezone(timedelta(hours=8))
+_DEVICE_ID_RE = re.compile(r"\Adev_[\w-]{1,120}\Z", re.ASCII)
+_EXPIRED_CODES = frozenset({"expired", "auth_expired", "token_expired"})
 
 _VALID_RUN_STAGES = frozenset({"scanned", "viewed", "opinions_applied", "packed"})
 _HEX32_RE = re.compile(r"\A[0-9a-f]{32}\Z")
@@ -198,8 +210,14 @@ def _describe_common_error(code: str, *, stage: str = "操作") -> str:
         return phone_port.SERVER_PHOTOS_UNSUPPORTED_MESSAGE
     if code in {"transfer_state_unreadable", "pack_mapping_unreadable", "sync_state_unreadable"}:
         return "本机记录损坏或读不了，先停下来排查。"
+    if code == "device_not_paired":
+        return DEVICE_NOT_PAIRED_MESSAGE
+    if code == "binding_unreadable":
+        return BINDING_UNREADABLE_MESSAGE
+    if code in _EXPIRED_CODES:
+        return CONNECT_EXPIRED_MESSAGE
     if code in _UNPAIRED_CODES:
-        return "策划台还没配对或登录已失效，先去配对后再跑。"
+        return CONNECT_REQUIRED_MESSAGE
     if code == "account_mismatch":
         return "策划台配对账号变了，先停下来以免发错。"
     if code in _QUOTA_CODES:
@@ -246,8 +264,13 @@ def _describe_common_error(code: str, *, stage: str = "操作") -> str:
 
 
 def _describe_desk_exception(exc: DeskPortError, *, stage: str) -> tuple[str, str]:
+    if exc.code == "device_not_paired":
+        return "device_not_paired", DEVICE_NOT_PAIRED_MESSAGE
     if isinstance(exc, DeskDenied):
-        return exc.code or "unauthenticated", "策划台还没配对或登录已失效，先去配对后再跑。"
+        code = exc.code or "unauthenticated"
+        if code in _EXPIRED_CODES:
+            return code, CONNECT_EXPIRED_MESSAGE
+        return code, CONNECT_REQUIRED_MESSAGE
     if isinstance(exc, DeskAway):
         if exc.code in _QUOTA_CODES:
             return exc.code, "策划台额度满了或触发限流，稍后再跑。"
@@ -264,8 +287,10 @@ def _describe_desk_exception(exc: DeskPortError, *, stage: str) -> tuple[str, st
         if exc.code == phone_port.VERSION_UNREADABLE_CODE:
             return exc.code, phone_port.VERSION_UNREADABLE_MESSAGE
         return exc.code or "response_unreadable", "策划台返回的数据读不懂，先停下来了。"
+    if exc.code in _EXPIRED_CODES:
+        return exc.code, CONNECT_EXPIRED_MESSAGE
     if exc.code in _UNPAIRED_CODES:
-        return exc.code, "策划台还没配对或登录已失效，先去配对后再跑。"
+        return exc.code, CONNECT_REQUIRED_MESSAGE
     if exc.code in _QUOTA_CODES:
         return exc.code, "策划台额度满了或触发限流，稍后再跑。"
     if exc.code in _TIMEOUT_CODES:
@@ -1644,7 +1669,7 @@ def status(
             paired = True
         except DeskPortError as exc:
             desk_error_code, desk_error_msg = _describe_desk_exception(exc, stage="查待执行")
-            if desk_error_code in _UNPAIRED_CODES:
+            if desk_error_code in _UNPAIRED_CODES or desk_error_code == "device_not_paired":
                 paired = False
 
     waiting_execute_count: int | None = len(waiting_execute_ids) if waiting_execute_ids is not None else None
@@ -1741,13 +1766,187 @@ def status(
     }
 
 
+def _read_studio_binding(state_dir: Path | str | None = None) -> tuple[dict[str, Any] | None, str | None]:
+    """Read Studio device/binding.json via phone_film state dir and studio.desk.device helpers (BE-11)."""
+    root = phone_film._resolve_state_dir(state_dir)
+    device_dir = root / "device"
+    path = device_dir / "binding.json"
+    if device_dir.is_symlink() or path.is_symlink():
+        return None, "binding_unreadable"
+    try:
+        current = studio_device._read(path)
+    except (OSError, ValueError, TypeError):
+        return None, "binding_unreadable"
+    if current is None:
+        return None, "device_not_paired"
+    try:
+        agent_dir = current["agentDir"]
+        workspace = current["workspace"]
+        destination = current["destination"]
+        device_id = current["deviceId"]
+        enabled = current["enabled"]
+        if (
+            not isinstance(agent_dir, str)
+            or not agent_dir.strip()
+            or not Path(agent_dir).is_absolute()
+            or not isinstance(workspace, str)
+            or not workspace.strip()
+            or not Path(workspace).is_absolute()
+            or not isinstance(device_id, str)
+            or not _DEVICE_ID_RE.fullmatch(device_id)
+            or studio_device._destination(destination) != destination
+            or type(enabled) is not bool
+        ):
+            return None, "binding_unreadable"
+    except (KeyError, TypeError, ValueError):
+        return None, "binding_unreadable"
+    return current, None
+
+
+def _taipei_date_from_iso(expires_at: str) -> str | None:
+    if not isinstance(expires_at, str) or not expires_at.strip():
+        return None
+    normalized = expires_at.strip()
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt.astimezone(TAIPEI_TZ).strftime("%Y-%m-%d")
+
+
+def _contains_sensitive_binding_value(text: str, *, agent_dir: str, device_id: str | None) -> bool:
+    if agent_dir and agent_dir in text:
+        return True
+    if device_id and device_id in text:
+        return True
+    return False
+
+
+def connect(
+    *,
+    state_dir: str | Path | None = None,
+    agent_dir: str | Path | None = None,
+    name: str = DEFAULT_CONNECT_NAME,
+    port: phone_port.PhonePort | None = None,
+    desk_command: Sequence[str] | str | Path | None = None,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    """Connect the production desk to the Planning Desk via ``login --studio``."""
+    binding_device_id: str | None = None
+    if agent_dir is not None:
+        raw_agent_dir = str(agent_dir).strip()
+        if not raw_agent_dir or not Path(raw_agent_dir).is_absolute():
+            return {
+                "ok": False,
+                "code": "invalid_argument",
+                "exitCode": 1,
+                "message": "参数不对，请检查后再试。",
+            }
+        resolved_agent_dir = raw_agent_dir
+    else:
+        binding, bind_err = _read_studio_binding(state_dir)
+        if bind_err == "device_not_paired":
+            return {
+                "ok": False,
+                "code": "device_not_paired",
+                "exitCode": 1,
+                "message": DEVICE_NOT_PAIRED_MESSAGE,
+            }
+        if bind_err is not None or binding is None:
+            return {
+                "ok": False,
+                "code": "binding_unreadable",
+                "exitCode": 1,
+                "message": BINDING_UNREADABLE_MESSAGE,
+            }
+        resolved_agent_dir = str(binding["agentDir"])
+        binding_device_id = str(binding["deviceId"])
+
+    active_port = port if port is not None else phone_port.PhonePort(desk_command, timeout=timeout)
+    try:
+        active_port.ensure_photos_supported(timeout=timeout)
+        res = active_port.login_studio(agent_dir=resolved_agent_dir, name=name, timeout=timeout)
+    except DeskPortError as exc:
+        err_code, err_msg = _describe_desk_exception(exc, stage="连接制作台")
+        return {
+            "ok": False,
+            "code": err_code,
+            "exitCode": 1,
+            "message": err_msg,
+        }
+
+    state = res.get("state")
+    if state == "waiting":
+        url = str(res.get("url") or "")
+        user_code = str(res.get("userCode") or "")
+        if _contains_sensitive_binding_value(url, agent_dir=resolved_agent_dir, device_id=binding_device_id):
+            return {
+                "ok": False,
+                "code": "response_unreadable",
+                "exitCode": 1,
+                "message": "策划台返回的数据读不懂，先停下来了。",
+            }
+        if _contains_sensitive_binding_value(user_code, agent_dir=resolved_agent_dir, device_id=binding_device_id):
+            return {
+                "ok": False,
+                "code": "response_unreadable",
+                "exitCode": 1,
+                "message": "策划台返回的数据读不懂，先停下来了。",
+            }
+        return {
+            "ok": False,
+            "code": "waiting_approval",
+            "exitCode": 3,
+            "url": url,
+            "userCode": user_code,
+            "message": f"请在手机上打开：{url}\n核对码：{user_code}\n{WAIT_APPROVAL_MESSAGE}",
+        }
+
+    if state == "connected":
+        account = res.get("account")
+        expires_at = account.get("expiresAt") if isinstance(account, Mapping) else None
+        expires_date = _taipei_date_from_iso(expires_at) if isinstance(expires_at, str) else None
+        if expires_date is None:
+            return {
+                "ok": False,
+                "code": "response_unreadable",
+                "exitCode": 1,
+                "message": "策划台返回的数据读不懂，先停下来了。",
+            }
+        return {
+            "ok": True,
+            "code": "connected",
+            "exitCode": 0,
+            "expiresDate": expires_date,
+            "message": f"已连接，到期日期：{expires_date}（台北时间）。",
+        }
+
+    return {
+        "ok": False,
+        "code": "response_unreadable",
+        "exitCode": 1,
+        "message": "策划台返回的数据读不懂，先停下来了。",
+    }
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="制作台手机版一条命令入口：取小图、看图、并意见、打包发送、同步和查看进度。"
+        description="制作台手机版一条命令入口：连接制作台、取小图、看图、并意见、打包发送、同步和查看进度。"
     )
     parser.add_argument("--media-root", type=Path, default=None, help="本机素材根目录")
     parser.add_argument("--json", dest="top_json", action="store_true", help="输出结构化 JSON")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_connect = sub.add_parser("connect", help="连接制作台到策划台（授权手机照片通道）")
+    p_connect.add_argument("--agent-dir", type=Path, default=None, help="直接指定配对代理目录（不读配对记录）")
+    p_connect.add_argument("--state-dir", type=Path, default=None, help="可选：制作台状态目录")
+    p_connect.add_argument("--name", default=DEFAULT_CONNECT_NAME, help="连接名称（默认：制作台）")
+    p_connect.add_argument("--timeout", type=float, default=None, help="远端命令超时秒数")
+    p_connect.add_argument("--json", action="store_true", help="输出结构化 JSON")
 
     p_run = sub.add_parser("run", help="取小图 → 看图 → 并意见 → 逐趟打包 → 逐趟发送")
     p_run.add_argument("--since", default=None, help="起始日期或时间（不写则从上次截止往前看 30 天且不早于首次起点，首次取最近 7 天）")
@@ -1774,7 +1973,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     as_json = bool(getattr(args, "json", False) or getattr(args, "top_json", False))
 
-    if args.command == "run":
+    if args.command == "connect":
+        result = connect(
+            state_dir=args.state_dir,
+            agent_dir=args.agent_dir,
+            name=args.name,
+            timeout=args.timeout,
+        )
+    elif args.command == "run":
         result = run_once(
             since=args.since,
             dry_run=args.dry_run,
@@ -1800,12 +2006,20 @@ def main(argv: list[str] | None = None) -> int:
 
     if as_json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command == "connect" and result.get("code") == "waiting_approval":
+        print(f"请在手机上打开：{result.get('url', '')}")
+        print(f"核对码：{result.get('userCode', '')}")
+        print(WAIT_APPROVAL_MESSAGE)
     else:
         print(_safe_one_line(result.get("message"), "完成。" if result.get("ok") else "失败。"))
+    exit_code = result.get("exitCode")
+    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+        return exit_code
     return 0 if result.get("ok") else 1
 
 
 __all__ = [
+    "connect",
     "main",
     "run_once",
     "status",

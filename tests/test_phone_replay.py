@@ -862,7 +862,19 @@ FAKE_MEDIAPILOT_SOURCE = textwrap.dedent(
         with _lock(state_path):
             state = _read_state(state_path)
             calls = state.setdefault("calls", [])
-            if args[0] == "whoami":
+            if args == ["whoami"]:
+                calls.append({"op": "whoami_plain"})
+                _write_state(state_path, state)
+                return _emit_ok({
+                    "tenant_id": "t_plain",
+                    "user_id": "u_plain",
+                    "grant_id": "g_plain",
+                    "device_name": "普通连接",
+                    "expires_at": "2027-12-31T00:00:00+00:00",
+                    "scopes": ["photos:read"],
+                })
+
+            if args == ["whoami", "--studio"]:
                 calls.append({"op": "whoami"})
                 fault = _consume_fault(state, "whoami")
                 account = state.get("activeAccount")
@@ -870,7 +882,7 @@ FAKE_MEDIAPILOT_SOURCE = textwrap.dedent(
                 if fault:
                     return _apply_fault(fault)
                 if not isinstance(account, dict):
-                    return _emit_err("unauthenticated", "请先连接简序衍化")
+                    return _emit_err("unauthenticated", "请先连接制作台")
                 return _emit_ok(account)
 
             if args[0] == "footage":

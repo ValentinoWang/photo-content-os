@@ -46,7 +46,8 @@ from studio.script_sheet.desk_port import (
 logger = logging.getLogger("intake.phone_port")
 
 PHOTO_COMMANDS: Mapping[str, tuple[str, ...]] = {
-    "whoami": ("whoami",),
+    "whoami": ("whoami", "--studio"),
+    "login": ("login", "--studio"),
     "send": ("photos", "send"),
     "decisions": ("photos", "decisions"),
     "result": ("photos", "result"),
@@ -56,6 +57,7 @@ PHOTO_COMMANDS: Mapping[str, tuple[str, ...]] = {
 
 PHOTO_VERSION_TIMEOUT_SECONDS = 10.0
 PHOTO_WHOAMI_TIMEOUT_SECONDS = 15.0
+PHOTO_LOGIN_TIMEOUT_SECONDS = 30.0
 DESKTOP_OUTDATED_CODE = "desktop_outdated"
 DESKTOP_OUTDATED_MESSAGE = "电脑端版本旧了，升级后再发照片"
 SERVER_PHOTOS_UNSUPPORTED_MESSAGE = "策划台还没更新到能收照片的版本"
@@ -130,6 +132,7 @@ _UNSUPPORTED_CODES = frozenset({
 })
 _DENIED_CODES = frozenset({
     "unauthenticated",
+    "device_not_paired",
     "unauthorized",
     "expired",
     "auth_expired",
@@ -166,8 +169,9 @@ _OFFLINE_CODES = frozenset({
 })
 
 _SAFE_ERROR_FALLBACKS: Mapping[str, str] = {
-    "unauthenticated": "尚未连接策划台账号，请先完成配对登录。",
-    "expired": "策划台配对已过期，请重新连接。",
+    "unauthenticated": "请先运行 phone_desk.py connect。",
+    "device_not_paired": "这台电脑还没和策划台配对，请先在制作台设置里填配对码。",
+    "expired": "制作台连接已过期，先运行 phone_desk.py connect。",
     "scope_denied": "当前配对没有照片操作权限。",
     "not_found": "策划台找不到这一趟记录。",
     "desk_photo_stale": "这一趟版本已更新，请先重新读取。",
@@ -880,8 +884,51 @@ def validate_whoami_payload(data: Any) -> dict[str, Any]:
     }
 
 
+def _format_user_code(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise DeskUnreadable("电脑端返回的核对码格式不合法。", code="invalid_login_waiting")
+    compact = re.sub(r"[\s\-]+", "", raw.strip())
+    if not re.fullmatch(r"[A-Za-z0-9]{6}", compact):
+        raise DeskUnreadable("电脑端返回的核对码格式不合法。", code="invalid_login_waiting")
+    return f"{compact[:3]} {compact[3:]}"
+
+
+def _validate_login_url(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise DeskUnreadable("电脑端返回的授权网址格式不合法。", code="invalid_login_waiting")
+    url = raw.strip()
+    if not url or not url.isprintable() or any(ch.isspace() for ch in url):
+        raise DeskUnreadable("电脑端返回的授权网址格式不合法。", code="invalid_login_waiting")
+    if not (url.startswith("https://") or url.startswith("http://")):
+        raise DeskUnreadable("电脑端返回的授权网址格式不合法。", code="invalid_login_waiting")
+    return url
+
+
+def validate_login_studio_envelope(envelope: Mapping[str, Any], returncode: int) -> dict[str, Any]:
+    """Validate ``mediapilot login --studio --json`` waiting or connected response."""
+    waiting = envelope.get("waiting")
+    raw_data = envelope.get("data")
+    data = raw_data if isinstance(raw_data, Mapping) else None
+    has_waiting = (
+        returncode == 4
+        or isinstance(waiting, Mapping)
+        or (data is not None and "user_code" in data and data.get("user_code") is not None)
+    )
+    if has_waiting:
+        waiting_map = waiting if isinstance(waiting, Mapping) else {}
+        url = _validate_login_url(waiting_map.get("url"))
+        raw_code = data.get("user_code") if data is not None else None
+        user_code = _format_user_code(raw_code)
+        return {"state": "waiting", "url": url, "userCode": user_code}
+
+    if data is None or envelope.get("ok") is not True or returncode != 0:
+        raise DeskUnreadable("电脑端返回的制作台连接结果格式不合法。", code="invalid_login_response")
+    account = validate_whoami_payload(data)
+    return {"state": "connected", "account": account}
+
+
 class PhonePort(DeskPort):
-    """Strict paired-CLI adapter for ``photos {send,decisions,result,withdraw}`` and ``whoami``."""
+    """Strict paired-CLI adapter for ``photos {send,decisions,result,withdraw,rules}``, ``whoami --studio``, and ``login --studio``."""
 
     def _photo_timeout(self, default_seconds: float, override: float | None = None) -> float:
         if override is not None:
@@ -970,9 +1017,10 @@ class PhonePort(DeskPort):
         args: Sequence[str],
         *,
         payload: Mapping[str, Any] | None = None,
+        allow_waiting_exit: bool = False,
         timeout: float | None = None,
     ) -> tuple[dict[str, Any], int]:
-        if not args or args[0] not in {"photos", "whoami"}:
+        if not args or args[0] not in {"photos", "whoami", "login"}:
             raise DeskUnsupported("照片通道禁止调用非照片命令。", code="unsupported_operation")
         if args[0] == "photos":
             self.ensure_photos_supported(timeout=timeout)
@@ -980,17 +1028,33 @@ class PhonePort(DeskPort):
         # and strict JSON envelope checks. footage=True activates optional-subcommand unsupported
         # detection and routes error envelopes to this class's _raise_footage_error override.
         try:
-            return super()._run(args, payload=payload, timeout=timeout, footage=True)
+            return super()._run(
+                args,
+                payload=payload,
+                allow_waiting_exit=allow_waiting_exit,
+                timeout=timeout,
+                footage=True,
+            )
         except DeskUnsupported as exc:
-            if args[0] == "photos" and exc.code != "not_installed" and exc.code != DESKTOP_OUTDATED_CODE:
-                raise DeskUnsupported(
-                    SERVER_PHOTOS_UNSUPPORTED_MESSAGE,
-                    code=exc.code or "unsupported_operation",
-                    retry=exc.retry,
-                    exit_code=exc.exit_code,
-                    data=exc.data,
-                    next_steps=exc.next_steps,
-                ) from exc
+            if exc.code != "not_installed" and exc.code != DESKTOP_OUTDATED_CODE:
+                if args[0] == "photos":
+                    raise DeskUnsupported(
+                        SERVER_PHOTOS_UNSUPPORTED_MESSAGE,
+                        code=exc.code or "unsupported_operation",
+                        retry=exc.retry,
+                        exit_code=exc.exit_code,
+                        data=exc.data,
+                        next_steps=exc.next_steps,
+                    ) from exc
+                if args[0] in {"whoami", "login"}:
+                    raise DeskUnsupported(
+                        DESKTOP_OUTDATED_MESSAGE,
+                        code=DESKTOP_OUTDATED_CODE,
+                        retry=exc.retry,
+                        exit_code=exc.exit_code,
+                        data=exc.data,
+                        next_steps=exc.next_steps,
+                    ) from exc
             raise
 
     def whoami(self, *, timeout: float | None = None) -> dict[str, Any]:
@@ -1000,6 +1064,30 @@ class PhonePort(DeskPort):
         )
         data = self._require_data(envelope, rc)
         return validate_whoami_payload(data)
+
+    def login_studio(
+        self,
+        *,
+        agent_dir: str | Path,
+        name: str | None = "制作台",
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        raw_dir = str(agent_dir).strip()
+        if not raw_dir or "\u0000" in raw_dir or not Path(raw_dir).is_absolute():
+            raise DeskRefused("代理目录必须是有效的绝对路径。", code="invalid_arguments")
+        args: list[str] = [*PHOTO_COMMANDS["login"], "--agent-dir", raw_dir]
+        if isinstance(name, str) and name.strip():
+            clean_name = name.strip()
+            if "\u0000" in clean_name:
+                raise DeskRefused("连接名称不合法。", code="invalid_arguments")
+            args.extend(["--name", clean_name])
+        args.append("--json")
+        envelope, rc = self._run_photo(
+            args,
+            allow_waiting_exit=True,
+            timeout=self._photo_timeout(PHOTO_LOGIN_TIMEOUT_SECONDS, timeout),
+        )
+        return validate_login_studio_envelope(envelope, rc)
 
     def send_photo_batch(
         self,
@@ -1083,6 +1171,7 @@ __all__ = [
     "PhonePort",
     "sanitize_error_say",
     "validate_decisions_payload",
+    "validate_login_studio_envelope",
     "validate_ok_receipt",
     "validate_photo_batch_payload",
     "validate_photo_result_payload",
