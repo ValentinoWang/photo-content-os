@@ -361,7 +361,16 @@ def _unsupported_stderr(returncode: int, stdout: str, stderr: str) -> bool:
     low = stderr.lower()
     return any(
         marker in low
-        for marker in ("unrecognized arguments", "invalid choice", "unknown command", "unknown subcommand", "no such command")
+        for marker in (
+            "unrecognized arguments",
+            "invalid choice",
+            "unknown command",
+            "unknown subcommand",
+            "no such command",
+            "unknown option",
+            "no such option",
+            "unknown flag",
+        )
     )
 
 
@@ -1905,12 +1914,35 @@ class DeskPort:
     def whoami(self, *, timeout: float | None = None) -> dict[str, str | None]:
         """Query the currently signed-in account identity via the CLI without reading credentials."""
         eff_timeout = self._footage_timeout(DESK_WHOAMI_TIMEOUT_SECONDS, timeout)
-        envelope, returncode = self._run(
-            [*_CMDS["whoami"], "--json"],
-            timeout=eff_timeout,
-            footage=True,
-            allow_waiting_exit=True,
-        )
+        try:
+            envelope, returncode = self._run(
+                [*_CMDS["whoami"], "--json"],
+                timeout=eff_timeout,
+                footage=True,
+                allow_waiting_exit=True,
+            )
+        except DeskUnsupported as exc:
+            if exc.code != "not_installed":
+                raise DeskUnsupported(
+                    "电脑端版本旧了，请先升级电脑端。",
+                    code="desktop_outdated",
+                    retry=exc.retry,
+                    exit_code=exc.exit_code,
+                    data=exc.data,
+                    next_steps=exc.next_steps,
+                ) from exc
+            raise
+        except DeskRefused as exc:
+            if exc.code == "invalid_arguments" and "--studio" in (exc.say or ""):
+                raise DeskUnsupported(
+                    "电脑端版本旧了，请先升级电脑端。",
+                    code="desktop_outdated",
+                    retry=exc.retry,
+                    exit_code=exc.exit_code,
+                    data=exc.data,
+                    next_steps=exc.next_steps,
+                ) from exc
+            raise
         self._handle_waiting_exit(envelope, returncode)
         data = self._require_data(envelope, returncode)
         identity = _validate_whoami(data)
@@ -1945,6 +1977,10 @@ class DeskPort:
     def _invalidate_link_cache(self, sig: tuple[Any, ...]) -> None:
         with _footage_cache_lock:
             _link_state_cache.pop(sig, None)
+
+    def clear_link_cache(self) -> None:
+        """Clear cached link state for this port's CLI command."""
+        self._invalidate_link_cache(_command_signature(self.command))
 
     def _set_link_cache(self, sig: tuple[Any, ...], state: str) -> None:
         with _footage_cache_lock:

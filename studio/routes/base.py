@@ -1,9 +1,99 @@
 """Desk commands shared by the Studio shell and the local client."""
 from __future__ import annotations
 
+from pathlib import Path
+import re
+import threading
+
 from studio.desk import approvals, device, jobs
 from studio.desk.sessions import DeskError
 from studio.settings import desk_device
+
+_DESK_CONNECT_LOCK = threading.Lock()
+_DESK_CONNECT_INFLIGHT: set[str] = set()
+_DESK_CONNECT_EXPIRED_CODES = frozenset({
+    "expired",
+    "auth_expired",
+    "token_expired",
+    "code_expired",
+    "device_code_expired",
+    "challenge_expired",
+})
+_CONNECT_HAS_HAN_RE = re.compile(r"[\u4e00-\u9fff]")
+_CONNECT_UNSAFE_REASON_RE = re.compile(
+    r"phone_desk\.py|traceback|\b[a-z]+_[a-z0-9_]+\b|(?:/[A-Za-z0-9._-]+){2,}",
+    re.IGNORECASE,
+)
+
+
+def _safe_connect_reason(raw: object, fallback: str) -> str:
+    if not isinstance(raw, str):
+        return fallback
+    cleaned = " ".join(raw.splitlines()).strip()
+    if not cleaned or len(cleaned) > 120:
+        return fallback
+    if not _CONNECT_HAS_HAN_RE.search(cleaned) or _CONNECT_UNSAFE_REASON_RE.search(cleaned):
+        return fallback
+    return cleaned
+
+
+def _desk_connect(app):
+    key = str(Path(app.store.state_dir).expanduser().resolve())
+    with _DESK_CONNECT_LOCK:
+        if key in _DESK_CONNECT_INFLIGHT:
+            return 409, {
+                "ok": False,
+                "error": {"code": "connect_in_progress", "message": "正在连策划台，等这一次返回。"},
+            }
+        _DESK_CONNECT_INFLIGHT.add(key)
+    try:
+        from scripts.intake import phone_desk
+        from studio.script_sheet import desk_port
+
+        result = phone_desk.connect(
+            state_dir=app.store.state_dir,
+            desk_command=getattr(app, "planning_command", None),
+        )
+        code = str(result.get("code") or "")
+        if result.get("ok") is True and code == "connected":
+            desk_port.port_for(app).clear_link_cache()
+            return 200, {
+                "ok": True,
+                "data": {"state": "connected", "expiresDate": str(result.get("expiresDate") or "")},
+            }
+        if code == "waiting_approval":
+            return 200, {
+                "ok": True,
+                "data": {
+                    "state": "waiting",
+                    "url": str(result.get("url") or ""),
+                    "userCode": str(result.get("userCode") or ""),
+                },
+            }
+        if code == "device_not_paired":
+            return 200, {
+                "ok": True,
+                "data": {
+                    "state": "not_paired",
+                    "message": _safe_connect_reason(result.get("message"), "先在制作台设置里填配对码。"),
+                },
+            }
+        if code in _DESK_CONNECT_EXPIRED_CODES:
+            return 200, {
+                "ok": True,
+                "data": {"state": "expired", "message": "这组数字过期了。"},
+            }
+        return 200, {
+            "ok": True,
+            "data": {
+                "state": "error",
+                "code": code or "connect_failed",
+                "message": _safe_connect_reason(result.get("message"), "暂时连不上策划台，稍后再试。"),
+            },
+        }
+    finally:
+        with _DESK_CONNECT_LOCK:
+            _DESK_CONNECT_INFLIGHT.discard(key)
 
 
 def _selection(ctx, value):
@@ -34,6 +124,8 @@ def _handle(ctx, op, value):
         data = _selection(ctx, value)
     elif op == "agent.show":
         data = desk_device.agent_view(root)
+    elif op == "desk.connect":
+        return _desk_connect(app)
     elif op == "agent.pair":
         try:
             data = device.pair_device(root, target=value["target"], deviceGrant=value["deviceGrant"])
@@ -86,6 +178,7 @@ def _bindings():
         ("agent.open", "approval", {}, []),
         ("agent.stop", "approval", {}, []),
         ("agent.pair", "browser", {"target": text, "deviceGrant": text}, ["target", "deviceGrant"]),
+        ("desk.connect", "browser", {}, []),
     )
     for op, authorization, fields, required in definitions:
         params = {"type": "object", "additionalProperties": False, "required": required,

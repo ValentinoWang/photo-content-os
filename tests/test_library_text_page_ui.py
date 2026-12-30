@@ -30,6 +30,7 @@ from studio.desk.sessions import issue_session  # noqa: E402
 from studio.project_store import ProjectStore  # noqa: E402
 from studio.script_sheet import desk_port as dp  # noqa: E402
 from studio.server import StudioApplication  # noqa: E402
+from tests.test_desk_connect import FAKE_CONNECT_CLI_SOURCE, _write_binding  # noqa: E402
 from tests.test_desk_runtime import _raw_http  # noqa: E402
 from tests.test_trip_text_delivery import (  # noqa: E402
     DEFAULT_POLICY,
@@ -200,6 +201,7 @@ class LibraryTextStaticTests(unittest.TestCase):
         self.assertIn("from '/ui/approval.js'", page_js)
         self.assertIn("from '/ui/clipview.js'", page_js)
         self.assertIn("from '/ui/desk.js'", page_js)
+        self.assertIn("from '/ui/deskconnect.js'", page_js)
         self.assertIn('h2 class="sec-title', page_js)
         self.assertIn("trip_text.keep", page_js)
         self.assertIn("trip_text.deliver", page_js)
@@ -235,6 +237,32 @@ class LibraryTextStaticTests(unittest.TestCase):
         shared_classes = set(re.findall(r"\.([a-zA-Z][a-zA-Z0-9_-]*)", shared))
         defined = set(re.findall(r"\.(ftr[a-zA-Z0-9_-]*)", css_match.group(1)))
         self.assertEqual(sorted(defined & shared_classes), [])
+
+        # Shared deskconnect.js modal contract: reused signoff shell, typography tokens, copy, no hex colors or class collisions.
+        conn_js = (SYSTEM / "studio/static/ui/deskconnect.js").read_text(encoding="utf-8")
+        self.assertIn("from '/ui/approval.js'", conn_js)
+        self.assertIn("ensureSignoffSheet", conn_js)
+        self.assertIn('h2 class="sec-title', conn_js)
+        self.assertIn("ty-page-title", conn_js)
+        self.assertIn("var(--f-mo)", conn_js)
+        self.assertIn("tabular-nums", conn_js)
+        for required_copy in (
+            "连上策划台",
+            "正在拿核对码",
+            "在打开的网页里核对这六位数字，一样就点「允许」。",
+            "打开网页",
+            "先不连",
+            "这组数字过期了。",
+            "换一组",
+            "没连成",
+            "再试一次",
+        ):
+            self.assertIn(required_copy, conn_js)
+        conn_css = re.search(r"const CONNECT_CSS = `(.*?)`;", conn_js, re.S)
+        self.assertIsNotNone(conn_css)
+        self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,8}\b", conn_css.group(1)), [])
+        conn_classes = set(re.findall(r"\.(dconn[a-zA-Z0-9_-]*)", conn_css.group(1)))
+        self.assertEqual(sorted(conn_classes & shared_classes), [])
 
 
 @unittest.skipUnless(os.environ.get("PLAYWRIGHT_MODULE"), "需要开发机浏览器")
@@ -709,6 +737,7 @@ await ctrl({action: 'set_unlinked'});
 await p.reload();
 await p.waitForSelector('[data-design-id="D10"]');
 const d10Text = (await p.locator('[data-design-id="D10"]').textContent()).trim();
+const unlinkedD3Text = (await p.locator('[data-design-id="D3"]').textContent()).trim();
 const unlinkedTripBadge = (await p.locator('.ftr-trip').first().locator('em').textContent()).trim();
 const unlinkedBackfillBtnCount = await p.locator('[data-backfill]').count();
 const unlinkedD6Text = (await p.locator('[data-design-id="D6"] p').textContent()).trim();
@@ -745,7 +774,7 @@ console.log('RESULT_JSON:' + JSON.stringify({
   failedTip, failedD6Text, failedOverflow, opsAfterSendNow, deliverNowCount, deliverAfterBusy,
   sendingLine, hasValuenow, sendingOverflow, pollAfter5s, callsAtLeave, callsAfterLeave,
   opsAfterBackfill, backfillBtnGone,
-  d10Text, unlinkedTripBadge, unlinkedBackfillBtnCount, unlinkedD6Text, unlinkedOverflow,
+  d10Text, unlinkedD3Text, unlinkedTripBadge, unlinkedBackfillBtnCount, unlinkedD6Text, unlinkedOverflow,
   disabledTip, disabledHasSendNow,
   unreadableMsg, unreadableClipsCount, recoveredClipsCount,
 }));
@@ -809,6 +838,8 @@ await ctx.close();
 
                     self.assertIn("还没连上策划台", res["d10Text"])
                     self.assertIn("连上策划台", res["d10Text"])
+                    self.assertIn("连上就传", res["unlinkedD3Text"])
+                    self.assertNotIn("正在传", res["unlinkedD3Text"])
                     self.assertEqual(res["unlinkedTripBadge"], "等连上")
                     self.assertEqual(res["unlinkedBackfillBtnCount"], 0)
                     self.assertIn("有 2 行不会传", res["unlinkedD6Text"])
@@ -1156,6 +1187,315 @@ console.log('RESULT_JSON:' + JSON.stringify({
                     self.assertEqual(res["textAfterLeave"], "「离开前改的一句」")
                     self.assertTrue(res["expiredOk"])
                     self.assertTrue(res["offlineOk"])
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    ctrl_srv.shutdown()
+                    ctrl_srv.server_close()
+
+    def test_desk_connect_modal_all_states_polling_and_screenshots(self):
+        """Real browser test for desk.connect: not_paired, loading, waiting+5s poll+visibility+close, expired, offline, outdated, connected, leave."""
+        shot_dir = os.environ.get("FTR_CONNECT_SHOT_DIR", "").strip()
+        if shot_dir:
+            Path(shot_dir).mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(prefix="ftr-conn-") as tmp:
+            root = Path(tmp).resolve()
+            media_root = root / "media"
+            entries, tid1, tid2, tid3, s5 = self._build_synthetic_entries(media_root)
+
+            with mock.patch.dict(os.environ, {"LOCAL_MEDIA_ROOT": str(media_root)}):
+                server, app, _port, base, cname, cval, _csrf, state_dir, _idx, _ = self._start_studio(
+                    root / "studio", entries, install_send=True, media_root=media_root
+                )
+                trip_text_jobs.stop_watcher(app)
+                _write_boundary(state_dir, legacy_trip_ids=[tid3], legacy_fps=[s5], auto_send=True)
+                _write_jobs_state(state_dir, auto_send=True)
+
+                # Attach fake connect CLI (supports --version, whoami --studio, footage *, login --studio).
+                dp.clear_footage_caches()
+                cli_dir = root / "connect_cli"
+                cli_dir.mkdir(parents=True, exist_ok=True)
+                cli_script = cli_dir / "fake_connect_cli.py"
+                cli_script.write_text(FAKE_CONNECT_CLI_SOURCE, encoding="utf-8")
+                cli_script.chmod(0o755)
+                cli_state = cli_dir / "state.json"
+                cli_state.write_text(
+                    json.dumps(
+                        {
+                            "version": "0.6.0",
+                            "capabilities": ["footage_text_v1", "footage_defaults_v1", "desk_photos_v1"],
+                            "service": "https://desk.example",
+                            "whoamiMode": "ok",
+                            "listMode": "unlinked",
+                            "loginMode": "waiting",
+                            "loginDelay": 0.0,
+                            "userCode": "123456",
+                            "loginUrl": "https://desk.example/pair?code=verify-ui-1",
+                            "expiresAt": "2027-12-30T10:00:00+08:00",
+                            "calls": [],
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+                app.planning_command = [sys.executable, str(cli_script), "--state", str(cli_state)]
+
+                class ConnCtrl(BaseHTTPRequestHandler):
+                    def log_message(self, *args):
+                        pass
+
+                    def do_POST(self):
+                        n = int(self.headers.get("Content-Length") or "0")
+                        req = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+                        action = req.get("action")
+                        if action == "pair_device":
+                            _write_binding(state_dir, root / "agent_dir", root / "workspace")
+                        elif action == "unpair_device":
+                            bpath = state_dir / "device" / "binding.json"
+                            if bpath.exists():
+                                bpath.unlink()
+                        elif action == "set_cli":
+                            cur = json.loads(cli_state.read_text(encoding="utf-8"))
+                            cur.update(req.get("patch") or {})
+                            cli_state.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+                            if req.get("clearCaches"):
+                                dp.clear_footage_caches()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{"ok":true}')
+
+                ctrl_srv = ThreadingHTTPServer(("127.0.0.1", 0), ConnCtrl)
+                ctrl_base = f"http://127.0.0.1:{ctrl_srv.server_address[1]}"
+                threading.Thread(target=ctrl_srv.serve_forever, daemon=True).start()
+
+                try:
+                    res = self._run_pw(
+                        """
+const ctrl = async payload => {
+  await fetch(cfg.ctrl, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+};
+const snap = async (p, name) => {
+  if (!cfg.shotDir) return;
+  await p.setViewportSize({width: 1440, height: 900});
+  await p.waitForTimeout(100);
+  await p.screenshot({path: cfg.shotDir + '/desktop-' + name + '.png'});
+  await p.setViewportSize({width: 390, height: 844});
+  await p.waitForTimeout(100);
+  await p.screenshot({path: cfg.shotDir + '/mobile-' + name + '.png'});
+  await p.setViewportSize({width: 1440, height: 900});
+  await p.waitForTimeout(60);
+};
+const measureDialogMobile = async p => {
+  await p.setViewportSize({width: 390, height: 844});
+  await p.waitForTimeout(80);
+  const metrics = await p.evaluate(() => {
+    const dlg = document.querySelector('dialog.dconn[open]');
+    if (!dlg) return null;
+    const r = dlg.getBoundingClientRect();
+    const btns = [...dlg.querySelectorAll('.acts .btn')].map(b => b.getBoundingClientRect().height);
+    const codeEl = dlg.querySelector('[data-dconn-code]');
+    const codeStyle = codeEl ? getComputedStyle(codeEl) : null;
+    return {
+      left: r.left,
+      right: r.right,
+      vw: window.innerWidth,
+      minBtnHeight: btns.length ? Math.min(...btns) : 0,
+      codeFontSize: codeStyle ? parseFloat(codeStyle.fontSize) : 0,
+      codeFontFamily: codeStyle ? codeStyle.fontFamily : '',
+    };
+  });
+  await p.setViewportSize({width: 1440, height: 900});
+  return metrics;
+};
+
+const ctx = await browser.newContext({viewport: {width: 1440, height: 900}});
+await ctx.addCookies([{name: cfg.cname, value: cfg.cval, url: cfg.base}]);
+const p = await ctx.newPage();
+const pageErrors = [];
+p.on('pageerror', e => pageErrors.push(String(e)));
+
+let connectCalls = 0;
+p.on('request', req => {
+  if (req.url().includes('/api/desk/run/desk.connect')) connectCalls += 1;
+});
+
+// 1. Not paired -> clicking "连上策划台" routes to settings.
+await p.goto(cfg.base + '/#view=library&tab=text');
+await p.waitForSelector('[data-design-id="D10"] [data-link]');
+await p.click('[data-link]');
+await p.waitForFunction(() => location.hash.includes('view=settings'));
+const hashAfterNotPaired = await p.evaluate(() => location.hash);
+const dialogOpenAfterNotPaired = await p.locator('dialog.dconn[open]').count();
+
+// Pair device for all remaining states.
+await ctrl({action: 'pair_device'});
+await p.goto(cfg.base + '/#view=library&tab=text');
+await p.waitForSelector('[data-design-id="D10"] [data-link]');
+
+// 2. Loading state ("正在拿核对码") + closing during slow request ignores stale response.
+await ctrl({action: 'set_cli', patch: {loginMode: 'waiting', loginDelay: 2.2, userCode: '123456'}});
+await p.click('[data-link]');
+await p.waitForSelector('dialog.dconn[open][data-design-state="loading"]');
+const loadingText = (await p.locator('dialog.dconn[open]').textContent()).trim();
+await snap(p, 'loading');
+// Close while request still in flight -> stale response must NOT re-open modal.
+await p.click('dialog.dconn [data-dconn-close]');
+await p.waitForTimeout(2500);
+const reopenedAfterCancel = await p.locator('dialog.dconn[open]').count();
+
+// 3. Waiting state ("等点允许") + 6-digit code formatting + mobile 390 layout/44px button + popup open.
+await ctrl({action: 'set_cli', patch: {loginMode: 'waiting', loginDelay: 0.0, userCode: '123456', loginUrl: 'https://desk.example/pair?code=verify-ui-1'}});
+await p.click('[data-link]');
+await p.waitForSelector('dialog.dconn[open][data-design-state="waiting"]');
+const waitingText = (await p.locator('dialog.dconn[open]').textContent()).trim();
+const waitingCode = (await p.locator('[data-dconn-code]').textContent()).trim();
+const mobileMetrics = await measureDialogMobile(p);
+await snap(p, 'waiting');
+
+// Intercept window.open to verify new-tab URL without hitting real external host.
+const openedUrls = await p.evaluate(() => {
+  window.__opened = [];
+  const orig = window.open;
+  window.open = (u, target, features) => { window.__opened.push({u, target, features}); return null; };
+  document.querySelector('[data-dconn-open]').click();
+  window.open = orig;
+  return window.__opened;
+});
+
+// 4. Visibility pause: while hidden, ZERO desk.connect calls happen over 5.5s.
+await p.evaluate(() => {
+  Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+  document.dispatchEvent(new Event('visibilitychange'));
+});
+const callsBeforeHidden = connectCalls;
+await p.waitForTimeout(5400);
+const callsWhileHidden = connectCalls - callsBeforeHidden;
+
+// Restore visible -> resumes polling immediately; then close modal -> ZERO calls over 5.5s.
+await p.evaluate(() => {
+  Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'visible'});
+  document.dispatchEvent(new Event('visibilitychange'));
+});
+await p.waitForTimeout(400);
+const callsAfterVisible = connectCalls - callsBeforeHidden;
+await p.click('dialog.dconn [data-dconn-close]');
+const callsAtClose = connectCalls;
+await p.waitForTimeout(5400);
+const callsAfterClose = connectCalls - callsAtClose;
+
+// 5. Expired state -> "换一组" gets a fresh waiting code.
+await ctrl({action: 'set_cli', patch: {loginMode: 'expired'}});
+await p.click('[data-link]');
+await p.waitForSelector('dialog.dconn[open][data-design-state="expired"]');
+const expiredText = (await p.locator('dialog.dconn[open]').textContent()).trim();
+await snap(p, 'expired');
+await ctrl({action: 'set_cli', patch: {loginMode: 'waiting', userCode: '654321'}});
+await p.click('dialog.dconn [data-dconn-retry]');
+await p.waitForSelector('dialog.dconn[open][data-design-state="waiting"]');
+const refreshedCode = (await p.locator('[data-dconn-code]').textContent()).trim();
+await p.click('dialog.dconn [data-dconn-close]');
+
+// 6. Offline / network error state -> "再试一次" recovers.
+await ctrl({action: 'set_cli', patch: {loginMode: 'offline'}});
+await p.click('[data-link]');
+await p.waitForSelector('dialog.dconn[open][data-design-state="error"]');
+const offlineErrorText = (await p.locator('dialog.dconn[open]').textContent()).trim();
+await snap(p, 'error');
+await ctrl({action: 'set_cli', patch: {loginMode: 'waiting', userCode: '246810'}});
+await p.click('dialog.dconn [data-dconn-retry]');
+await p.waitForSelector('dialog.dconn[open][data-design-state="waiting"]');
+await p.click('dialog.dconn [data-dconn-close]');
+
+// 7. Outdated desktop CLI -> error state with Chinese outdated message, no English code.
+await ctrl({action: 'set_cli', patch: {capabilities: ['footage_text_v1'], loginMode: 'waiting'}, clearCaches: true});
+await p.click('[data-link]');
+await p.waitForSelector('dialog.dconn[open][data-design-state="error"]');
+const outdatedErrorText = (await p.locator('dialog.dconn[open]').textContent()).trim();
+await p.click('dialog.dconn [data-dconn-close]');
+
+// 8. Leave page while modal open -> modal closes and stops polling cleanly.
+await ctrl({action: 'set_cli', patch: {capabilities: ['footage_text_v1', 'footage_defaults_v1', 'desk_photos_v1'], loginMode: 'waiting'}, clearCaches: true});
+await p.click('[data-link]');
+await p.waitForSelector('dialog.dconn[open][data-design-state="waiting"]');
+await p.evaluate(() => { location.hash = 'view=library'; });
+await p.waitForSelector('[data-design-id="library-ftr-entry"]');
+const openAfterLeave = await p.locator('dialog.dconn[open]').count();
+const callsAtLeave = connectCalls;
+await p.waitForTimeout(5400);
+const callsAfterLeave = connectCalls - callsAtLeave;
+
+// 9. Return to page -> open modal (waiting) -> backend flips to connected (and listMode=ok WITHOUT clearing cache manually) -> 5s poll auto-closes modal, reloads list, shows toast.
+await p.click('[data-design-id="library-ftr-entry"]');
+await p.waitForSelector('[data-design-id="D10"] [data-link]');
+await p.click('[data-link]');
+await p.waitForSelector('dialog.dconn[open][data-design-state="waiting"]');
+await ctrl({action: 'set_cli', patch: {loginMode: 'connected', listMode: 'ok'}});
+await p.waitForFunction(() => !document.querySelector('dialog.dconn[open]') && !document.querySelector('[data-design-id="D10"]'), null, {timeout: 12000});
+await p.waitForFunction(() => document.querySelector('[data-design-id="D12"]')?.textContent?.includes('连上了，新拍的会自己传'), null, {timeout: 8000});
+const toastAfterConnect = (await p.locator('[data-design-id="D12"]').textContent()).trim();
+const d10AfterConnect = await p.locator('[data-design-id="D10"]').count();
+const tripBadgeAfterConnect = (await p.locator('.ftr-trip').first().locator('em').textContent()).trim();
+
+console.log('RESULT_JSON:' + JSON.stringify({
+  pageErrors, hashAfterNotPaired, dialogOpenAfterNotPaired,
+  loadingText, reopenedAfterCancel,
+  waitingText, waitingCode, mobileMetrics, openedUrls,
+  callsWhileHidden, callsAfterVisible, callsAfterClose,
+  expiredText, refreshedCode,
+  offlineErrorText, outdatedErrorText,
+  openAfterLeave, callsAfterLeave,
+  toastAfterConnect, d10AfterConnect, tripBadgeAfterConnect,
+}));
+await ctx.close();
+""",
+                        {"base": base, "ctrl": ctrl_base, "cname": cname, "cval": cval, "shotDir": shot_dir},
+                        timeout=180,
+                    )
+
+                    self.assertEqual(res["pageErrors"], [])
+                    self.assertIn("view=settings", res["hashAfterNotPaired"])
+                    self.assertEqual(res["dialogOpenAfterNotPaired"], 0)
+                    self.assertIn("连上策划台", res["loadingText"])
+                    self.assertIn("正在拿核对码", res["loadingText"])
+                    self.assertIn("先不连", res["loadingText"])
+                    self.assertEqual(res["reopenedAfterCancel"], 0)
+
+                    self.assertIn("在打开的网页里核对这六位数字，一样就点「允许」。", res["waitingText"])
+                    self.assertIn("打开网页", res["waitingText"])
+                    self.assertIn("先不连", res["waitingText"])
+                    self.assertEqual(res["waitingCode"], "123 456")
+                    self.assertEqual(res["openedUrls"][0]["u"], "https://desk.example/pair?code=verify-ui-1")
+                    self.assertEqual(res["openedUrls"][0]["target"], "_blank")
+                    self.assertGreaterEqual(res["mobileMetrics"]["left"], 0)
+                    self.assertLessEqual(res["mobileMetrics"]["right"], res["mobileMetrics"]["vw"])
+                    self.assertGreaterEqual(res["mobileMetrics"]["minBtnHeight"], 44)
+                    self.assertGreaterEqual(res["mobileMetrics"]["codeFontSize"], 24)
+
+                    self.assertEqual(res["callsWhileHidden"], 0)
+                    self.assertGreaterEqual(res["callsAfterVisible"], 1)
+                    self.assertEqual(res["callsAfterClose"], 0)
+
+                    self.assertIn("这组数字过期了。", res["expiredText"])
+                    self.assertIn("换一组", res["expiredText"])
+                    self.assertEqual(res["refreshedCode"], "654 321")
+
+                    self.assertIn("没连成", res["offlineErrorText"])
+                    self.assertIn("再试一次", res["offlineErrorText"])
+                    self.assertNotIn("retry_later", res["offlineErrorText"])
+
+                    self.assertIn("没连成", res["outdatedErrorText"])
+                    self.assertIn("电脑端版本旧了", res["outdatedErrorText"])
+                    self.assertNotIn("desktop_outdated", res["outdatedErrorText"])
+
+                    self.assertEqual(res["openAfterLeave"], 0)
+                    self.assertEqual(res["callsAfterLeave"], 0)
+
+                    self.assertIn("连上了，新拍的会自己传", res["toastAfterConnect"])
+                    self.assertEqual(res["d10AfterConnect"], 0)
+                    self.assertNotEqual(res["tripBadgeAfterConnect"], "等连上")
                 finally:
                     server.shutdown()
                     server.server_close()

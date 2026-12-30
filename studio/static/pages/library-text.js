@@ -2,6 +2,7 @@
 import {ensureSignoffSheet, isOutsideDialog} from '/ui/approval.js';
 import {openClipView} from '/ui/clipview.js';
 import {run as deskRun, toldOr} from '/ui/desk.js';
+import {openDeskConnect} from '/ui/deskconnect.js';
 import {ensureStyles as ensureHeadStyles} from '/ui/workframe.js';
 
 const ICON = {
@@ -481,6 +482,7 @@ export function mount(ctx) {
   const hasWithdrawOp = Array.isArray(ctx.catalog) && ctx.catalog.some(i => i?.op === 'trip_text.withdraw');
   const hasBackfillOp = Array.isArray(ctx.catalog) && ctx.catalog.some(i => i?.op === 'trip_text.backfill');
   const hasSentDetailOp = Array.isArray(ctx.catalog) && ctx.catalog.some(i => i?.op === 'trip_text.sent_detail');
+  const hasConnectOp = Array.isArray(ctx.catalog) && ctx.catalog.some(i => i?.op === 'desk.connect');
 
   const st = {
     view: 'loading', // loading | list | empty | error | denied
@@ -514,6 +516,7 @@ export function mount(ctx) {
   let toastUndoBusy = false;
   let clipModal = null;
   let withdrawDialog = null;
+  let connectModal = null;
   let openingPlayKey = '';
   let writeChain = Promise.resolve();
   let writeDepth = 0;
@@ -654,8 +657,11 @@ export function mount(ctx) {
     const count = active ? Math.max(eligible, bfPending, st.lastBackfillCount, 1) : eligible;
     if (!active && count <= 0) return '';
     const showBtn = !active && hasBackfillOp && st.linkState === 'ready';
+    const activeText = st.linkState === 'ready'
+      ? `以前拍的 <span data-design-data>${count}</span> 趟，正在传`
+      : `以前拍的 <span data-design-data>${count}</span> 趟，连上就传`;
     return `<div class="ftr-old" data-design-id="D3">
-      <p class="ty-note">${active ? `以前拍的 <span data-design-data>${count}</span> 趟，正在传` : `以前拍的 <span data-design-data>${count}</span> 趟没传`}</p>
+      <p class="ty-note">${active ? activeText : `以前拍的 <span data-design-data>${count}</span> 趟没传`}</p>
       ${showBtn ? '<button type="button" class="btn ty-body" data-backfill>一起传上去</button>' : ''}
       ${st.backfillError ? `<p class="ftr-old-err ty-note" role="alert">${esc(st.backfillError)}</p>` : ''}
     </div>`;
@@ -1742,8 +1748,38 @@ export function mount(ctx) {
       return;
     }
 
-    if (t.closest?.('[data-link]')) {
-      ctx.go('settings');
+    const linkBtn = t.closest?.('[data-link]');
+    if (linkBtn) {
+      if (!hasConnectOp) {
+        ctx.go('settings');
+        return;
+      }
+      if (connectModal && !connectModal.isClosed()) return;
+      connectModal = openDeskConnect({
+        signal,
+        trigger: linkBtn,
+        onNotPaired() {
+          connectModal = null;
+          ctx.go('settings');
+        },
+        async onConnected() {
+          connectModal = null;
+          if (disposed || signal.aborted) return;
+          st.linkState = 'ready';
+          linkChecked = true;
+          await loadBoard(st.tripId);
+          if (!disposed && !signal.aborted) {
+            showToast('连上了，新拍的会自己传');
+          }
+        },
+        onFailure(error) {
+          connectModal = null;
+          notifyPageFailure(error);
+        },
+        onClose() {
+          connectModal = null;
+        },
+      });
       return;
     }
 
@@ -1883,10 +1919,12 @@ export function mount(ctx) {
 
   const scheduleFocusReload = () => {
     if (disposed || document.visibilityState === 'hidden') return;
+    if (connectModal && !connectModal.isClosed()) return;
     if (st.view !== 'list' || st.actionBusy || st.editingRowId) return;
     clearTimeout(focusReloadTimer);
     focusReloadTimer = setTimeout(() => {
       if (disposed || st.view !== 'list' || st.actionBusy || st.editingRowId) return;
+      if (connectModal && !connectModal.isClosed()) return;
       if (hasDeliverOp && hasLinkOp && st.linkState !== 'ready') checkLink();
       pollBoardQuiet();
     }, 250);
@@ -1909,6 +1947,8 @@ export function mount(ctx) {
       clipModal = null;
       withdrawDialog?.close();
       withdrawDialog = null;
+      connectModal?.close();
+      connectModal = null;
       releaseStyles();
     },
   };

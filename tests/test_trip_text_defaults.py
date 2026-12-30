@@ -141,7 +141,7 @@ FAKE_DEFAULTS_CLI_SOURCE = textwrap.dedent(
                 return rc
             return _emit({"ok": True, "data": {"items": []}}, 0)
 
-        if cmd == ["whoami", "--json"]:
+        if cmd == ["whoami", "--studio", "--json"]:
             rc = _handle_mode(state.get("whoamiMode", "ok"), state)
             if rc is not None:
                 return rc
@@ -294,7 +294,7 @@ def test_cached_value_reused_when_offline_and_file_mode_0600(tmp_path: Path):
     # Verify CLI invocation has no extra arguments.
     calls = _read_calls(env["cli_state"])
     assert ["footage", "defaults", "--json"] in calls
-    assert ["whoami", "--json"] in calls
+    assert ["whoami", "--studio", "--json"] in calls
 
     # Verify 0600 permissions and zero credential fields stored on disk.
     profiles = _profile_files(env["state_dir"])

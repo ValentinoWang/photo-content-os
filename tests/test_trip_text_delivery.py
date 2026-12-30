@@ -271,7 +271,7 @@ FAKE_DELIVERY_CLI_SOURCE = textwrap.dedent(
                 0,
             )
 
-        if cmd == ["whoami", "--json"]:
+        if cmd == ["whoami", "--studio", "--json"]:
             rc = _mode_error(state.get("whoamiMode", "ok"), state)
             if rc is not None:
                 return rc
