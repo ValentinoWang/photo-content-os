@@ -1,0 +1,135 @@
+{
+  "baseline": {
+    "base": "9f9ab8abfe396820af8a65094f857df40f943e69",
+    "branch": "HEAD",
+    "head": "a7d52949fb8636384b3b1f4372c6fa21643577dd",
+    "tree": "10a330349aede187f3105705a6fa66fdf6f25c95"
+  },
+  "binding_sha256": "c4769b408002cf980011d9ddb86f386056d72c9c09d3135665ca088bc3046d11",
+  "blocking": false,
+  "blocking_budget": 3,
+  "budget_exception": null,
+  "checklist_sha256": "a9cc0fc3a97a94ef3a91d1a48a1fab38f4891b1a9033dc9738854b2592042f6f",
+  "claims": [
+    {
+      "claim_key": "photo.bridge.cli-070.connect",
+      "item": "H-01",
+      "open_route": "note:打开制作台，看右上角和策划台的连接。",
+      "relations": [
+        {
+          "evidence_run": "20261230T235715Z-rbox-11c77f",
+          "reason": "旧项核对0.4.1 连接和交稿。本次仅在支持清单增加 0.7.0，页面和旧版本行为不变。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
+          "type": "unaffected"
+        },
+        {
+          "reason": "旧项核对分镜宽度和连接弹窗。本次仅在支持清单增加 0.7.0，页面和旧版本行为不变。",
+          "target": "2026-12-31-Pho_R40-compare-fixes/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对分镜宽度和连接弹窗。本次仅在支持清单增加 0.7.0，页面和旧版本行为不变。",
+          "target": "2026-12-31-Pho_R40-compare-fixes/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对分镜宽度和连接弹窗。本次仅在支持清单增加 0.7.0，页面和旧版本行为不变。",
+          "target": "2026-12-31-Pho_R40-compare-fixes/H-03",
+          "type": "independent"
+        },
+        {
+          "evidence_run": "20261230T235715Z-rbox-11c77f",
+          "reason": "旧项核对0.4.1 连接和交稿。本次仅在支持清单增加 0.7.0，页面和旧版本行为不变。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
+          "type": "unaffected"
+        },
+        {
+          "reason": "旧项核对素材文字送到策划台。本次仅在支持清单增加 0.7.0，页面和旧版本行为不变。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-03",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对素材文字送到策划台。本次仅在支持清单增加 0.7.0，页面和旧版本行为不变。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对素材文字送到策划台。本次仅在支持清单增加 0.7.0，页面和旧版本行为不变。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对网页分镜到粗剪。本次仅在支持清单增加 0.7.0，页面和旧版本行为不变。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-03",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对网页分镜到粗剪。本次仅在支持清单增加 0.7.0，页面和旧版本行为不变。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对网页分镜到粗剪。本次仅在支持清单增加 0.7.0，页面和旧版本行为不变。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对网页分镜到粗剪。本次仅在支持清单增加 0.7.0，页面和旧版本行为不变。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-04",
+          "type": "independent"
+        }
+      ],
+      "request_changes": {},
+      "screenshots": [
+        {
+          "caption": "开发机模拟连接入口，仅供参考。正式验收请在本人电脑安装 0.7.0 后查看右上角连接并收稿。",
+          "captured_at": "2026-12-30T23:39:44.661565+00:00",
+          "path": "evidence/H-01-1dbccc898fad.png",
+          "sha256": "1dbccc898fadd8aaff19625ed7588915807a7d6ba7b4019f45cd065e225fe3df"
+        }
+      ],
+      "surfaces": [
+        "acceptance.artifacts",
+        "photo.documentation",
+        "photo.tests-scripts"
+      ]
+    }
+  ],
+  "contract_path": "agents-results/2026-12-31/2026-12-31-Pho_R41-cli-0-7-0/acceptance-contract.md",
+  "contract_sha256": "070853b77c15bdcb5267f0a9533a05c8263f6920380b03614b121cbccaa6d773",
+  "contract_version": "1",
+  "estimated_minutes": 3,
+  "execution_policy": "terminal-after-machine-green",
+  "invalidation_keys": [
+    "photo.cli-070"
+  ],
+  "loop_name": "电脑端连接",
+  "machine_evidence": [
+    {
+      "layer": "machine/unit",
+      "result_path": "agents-results/2026-12-31/2026-12-31-Pho_R41-cli-0-7-0/acceptance/machine/unit/runs/20261230T235715Z-rbox-11c77f/result.md",
+      "result_sha256": "6d55a4a0bf961454f99ff421069407b8c571abd4d1dadca015db18b4f7ae4016",
+      "run_id": "20261230T235715Z-rbox-11c77f",
+      "source_identity": "a7d52949fb8636384b3b1f4372c6fa21643577dd",
+      "surfaces": [
+        "acceptance.artifacts",
+        "acceptance.evidence",
+        "photo.documentation",
+        "photo.edit-backends",
+        "photo.tests-scripts",
+        "studio.backend",
+        "studio.frontend"
+      ]
+    }
+  ],
+  "open_route": null,
+  "ready_at": "2026-12-30T23:57:19.423090Z",
+  "release_slice": "cli-070",
+  "request_id": "2026-12-31-Pho_R41-cli-0-7-0",
+  "required_role": "产品负责人",
+  "schema_version": 2,
+  "scope_hints": [],
+  "source_commit": "a7d52949fb8636384b3b1f4372c6fa21643577dd",
+  "summary": "制作台支持电脑端0.7.0，正式验收请在本人电脑安装0.7.0后检查连接和收稿。",
+  "task_id": "2026-12-31-Pho_R41-cli-0-7-0"
+}

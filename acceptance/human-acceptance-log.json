@@ -1,7 +1,26 @@
 {
   "blocking_entries": [],
-  "generated_at": "2026-12-30T22:33:59.627956Z",
+  "generated_at": "2026-12-30T23:57:19.423090Z",
   "non_blocking_entries": [
+    {
+      "blocking": false,
+      "checklist_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R41-cli-0-7-0/checklist.md",
+      "estimated_minutes": 3,
+      "handoff_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R41-cli-0-7-0/handoff.json",
+      "invalidation_keys": [
+        "photo.cli-070"
+      ],
+      "latest_run": null,
+      "loop_name": "电脑端连接",
+      "ready_at": "2026-12-30T23:57:19.423090Z",
+      "release_slice": "cli-070",
+      "required_role": "产品负责人",
+      "scope_hints": [],
+      "status": "PENDING",
+      "summary": "制作台支持电脑端0.7.0，正式验收请在本人电脑安装0.7.0后检查连接和收稿。",
+      "task_id": "2026-12-31-Pho_R41-cli-0-7-0",
+      "workspace": "acceptance/human/2026-W53/2026-12-31-Pho_R41-cli-0-7-0"
+    },
     {
       "blocking": false,
       "checklist_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R40-compare-fixes/checklist.md",
@@ -88,5 +107,5 @@
     }
   ],
   "schema_version": 1,
-  "source_facts_sha256": "858e4aa8376ccf1905933643de1d74e017b08bc70d0338a21c5d5721b2d079c3"
+  "source_facts_sha256": "3a25fbf446d02ec3060c1cd65dacb0b741e4c1072f3a1cc49d9502e356850ec4"
 }
