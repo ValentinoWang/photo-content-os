@@ -184,7 +184,25 @@ def _collect_split_parts(
     return found
 
 
-def _check_version_media(
+def _media_lookup_roots(app: Any) -> tuple[dict[str, Path], list[Path], list[Path]]:
+    """Prepare (roots_by_name, project_roots, fallback_roots) once per board read or locate call."""
+    roots_by_name, project_roots = inbox_frame._project_workspace_roots(app, asset_id="-")
+    fallback_roots: list[Path] = []
+    media_root = local_media_root()
+    if isinstance(media_root, Path):
+        fallback_roots.append(media_root)
+    idx_path = getattr(app, "asset_index_path", None)
+    if isinstance(idx_path, Path):
+        fallback_roots.append(idx_path.parent)
+    else:
+        try:
+            fallback_roots.append(trip_text._index_path(app).parent)
+        except trip_text.TripTextError:
+            pass
+    return roots_by_name, project_roots, fallback_roots
+
+
+def _resolve_version_media(
     app: Any,
     asset: dict[str, Any],
     ver_obj: dict[str, Any],
@@ -192,8 +210,8 @@ def _check_version_media(
     roots_by_name: dict[str, Path],
     project_roots: list[Path],
     fallback_roots: list[Path],
-) -> str:
-    """Return 'ready', 'offline', or 'missing' for one exact asset version."""
+) -> tuple[str, Path | None]:
+    """Return ('ready', path), ('offline', None), or ('missing', None) for one exact asset version."""
     sha256 = str(ver_obj.get("sha256") or asset.get("source_sha256") or asset.get("sha256") or "").strip().lower()
     raw_ver_size = ver_obj.get("size")
     ver_size = raw_ver_size if type(raw_ver_size) is int and raw_ver_size >= 0 else None
@@ -242,14 +260,35 @@ def _check_version_media(
                 continue
             found = inbox_frame._safe_regular_file(ext_root / safe_rel, [ext_root], expected_size=size_hint)
             if found is not None:
-                return "ready"
+                return "ready", found
         else:
             for root in local_roots:
                 found = inbox_frame._safe_regular_file(root / safe_rel, [root], expected_size=size_hint)
                 if found is not None:
-                    return "ready"
+                    return "ready", found
 
-    return "offline" if saw_offline else "missing"
+    return ("offline" if saw_offline else "missing"), None
+
+
+def _check_version_media(
+    app: Any,
+    asset: dict[str, Any],
+    ver_obj: dict[str, Any],
+    *,
+    roots_by_name: dict[str, Path],
+    project_roots: list[Path],
+    fallback_roots: list[Path],
+) -> str:
+    """Return 'ready', 'offline', or 'missing' for one exact asset version."""
+    state, _ = _resolve_version_media(
+        app,
+        asset,
+        ver_obj,
+        roots_by_name=roots_by_name,
+        project_roots=project_roots,
+        fallback_roots=fallback_roots,
+    )
+    return state
 
 
 def _duration_ms_of(asset: dict[str, Any], ver_obj: dict[str, Any]) -> int | None:
@@ -275,16 +314,7 @@ def locate_clip(app: Any, fingerprint: Any, start_ms: Any, end_ms: Any) -> dict[
     send_title, sent_aid = _find_sent_clip(app, fingerprint)
     index = _load_index_for_open(app)
 
-    roots_by_name, project_roots = inbox_frame._project_workspace_roots(app, asset_id="-")
-    fallback_roots: list[Path] = []
-    media_root = local_media_root()
-    if isinstance(media_root, Path):
-        fallback_roots.append(media_root)
-    idx_path = getattr(app, "asset_index_path", None)
-    if isinstance(idx_path, Path):
-        fallback_roots.append(idx_path.parent)
-    else:
-        fallback_roots.append(trip_text._index_path(app).parent)
+    roots_by_name, project_roots, fallback_roots = _media_lookup_roots(app)
 
     matched = _match_version_by_fingerprint(index, fingerprint)
     source_ids: set[str] = set()
