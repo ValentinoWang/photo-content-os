@@ -536,6 +536,8 @@ try {{
                             cur["nextRetryAt"] = None
                             tpath.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
                             _write_jobs_state(state_dir, auto_send=False)
+                        elif action == "set_enabled":
+                            _write_jobs_state(state_dir, auto_send=True)
                         elif action == "set_sent_again":
                             mode_ctrl["force_step"] = None
                             _write_jobs_state(state_dir, auto_send=True)
@@ -771,6 +773,9 @@ const disabledTip = (await p.locator('[data-admin-disabled]').textContent()).tri
 const disabledHasSendNow = await p.locator('[data-send-now]').count();
 assert.equal(await p.locator('[data-backfill]').count(), 0);
 await snap(p, 'disabled');
+await ctrl({action: 'set_enabled'});
+await p.reload();
+await p.waitForSelector('[data-backfill]');
 
 // 12. sent_detail unreadable -> shows "这一趟没读出来", NEVER falls back to local show, retry recovers.
 await ctrl({action: 'set_sent_again'});
@@ -961,12 +966,19 @@ await p.goto(cfg.base + '/#view=library&tab=text');
 await p.waitForSelector('[data-design-state="error"]');
 const errText = (await p.locator('[data-design-state="error"]').first().textContent()).trim();
 const hasD11 = await p.locator('[data-design-id="D11"]').count();
+await p.setViewportSize({width: 390, height: 844});
+if (cfg.shotDir) await p.screenshot({path: cfg.shotDir + '/mobile-list-error.png', fullPage: true});
+const reread = p.waitForRequest(r => r.url().endsWith('/trip_text.list'));
+await p.click('[data-state-action="retry"]');
+await reread;
 console.log('RESULT_JSON:' + JSON.stringify({errText, hasD11}));
 await ctx.close();
 """,
-                        {"base": base, "cname": cname, "cval": cval},
+                        {"base": base, "cname": cname, "cval": cval, "shotDir": shot_dir},
                     )
-                    self.assertIn("这一趟没读出来", res_err["errText"])
+                    self.assertIn("传送记录没读出来", res_err["errText"])
+                    self.assertIn("已经传过去的不受影响。", res_err["errText"])
+                    self.assertIn("再读一次", res_err["errText"])
                     self.assertEqual(res_err["hasD11"], 0)
                     index_path.write_text(orig_index_text, encoding="utf-8")
 
@@ -1362,22 +1374,88 @@ await ctrl({action: 'pair_device'});
 await p.goto(cfg.base + '/#view=library&tab=text');
 await p.waitForSelector('[data-design-id="D10"] [data-link]');
 
+// Exercise the shared dialog with controlled command responses.
+await p.evaluate(async () => {
+  const {openDeskConnect} = await import('/ui/deskconnect.js');
+  const check = (ok, detail) => { if (!ok) throw new Error(detail); };
+  const waiting = {state: 'waiting', userCode: '123-456', url: 'https://desk.example/old'};
+  for (const data of [{...waiting, userCode: 'AB1 234'}, {state: 'expired'}, {state: 'timeout'}]) {
+    const {dialog, close} = openDeskConnect({run: async (_, args, opts) => {
+      check(opts.timeout > 40000, 'browser timeout');
+      if (data.state === 'timeout') throw {state: 'timeout'};
+      return {data};
+    }});
+    await new Promise(resolve => setTimeout(resolve, 0));
+    check(dialog.dataset.designState === (data.state === 'expired' ? 'expired' : 'error'), 'unexpected state');
+    check(!dialog.querySelector('[data-dconn-code]').textContent.trim(), 'unexpected code');
+    if (data.state === 'expired') check(dialog.textContent.includes('没取到数字，点「换一组」。'), 'initial expiry');
+    if (data.state === 'timeout') check(dialog.textContent.includes('等太久没回应，等一会儿再试。'), 'timeout');
+    close();
+  }
+  let count = 0;
+  const busy = async () => { count++; throw {code: 'connect_in_progress'}; };
+  const cancelled = openDeskConnect({run: busy, pollIntervalMs: 10});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  cancelled.close();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  check(count === 1, 'retry after close');
+  const bounded = openDeskConnect({run: busy, pollIntervalMs: 10});
+  await new Promise(resolve => setTimeout(resolve, 250));
+  check(count > 2 && bounded.dialog.dataset.designState === 'error', 'busy retry limit');
+  bounded.close();
+  let first = true;
+  const handle = openDeskConnect({pollIntervalMs: 10, run: async () => {
+    const url = first ? waiting.url : 'https://desk.example/new';
+    first = false;
+    return {data: {...waiting, url}};
+  }});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const cancel = handle.dialog.querySelector('[data-dconn-close]');
+  cancel.focus();
+  const status = handle.dialog.querySelector('[role=status]').firstElementChild;
+
+  await new Promise(resolve => setTimeout(resolve, 60));
+  check(document.activeElement === cancel && status.isConnected, 'poll repainted');
+  const original = window.open;
+  let target;
+  try {
+    window.open = url => { target = url; };
+    handle.dialog.querySelector('[data-dconn-open]').click();
+    check(target === 'https://desk.example/new', 'stale url');
+  } finally {
+    window.open = original;
+    handle.close();
+  }
+});
+
 // 2. Loading state ("正在取六位数字") + closing during slow request ignores stale response.
 await ctrl({action: 'set_cli', patch: {loginMode: 'waiting', loginDelay: 2.2, userCode: '123456'}});
 await p.click('[data-link]');
 await p.waitForSelector('dialog.dconn[open][data-design-state="loading"]');
 const loadingText = (await p.locator('dialog.dconn[open]').textContent()).trim();
+let mobileHeight;
 const checkDialog = async () => {
   const dlg = p.locator('dialog.dconn[open]');
   assert.equal(await dlg.locator('[data-dconn-code] b').count(), 6);
   assert.ok(await dlg.evaluate(d => document.activeElement === (d.querySelector('.btn--pri') || d.querySelector('[data-dconn-close]'))));
-  return (await dlg.boundingBox()).height;
+  const desktop = (await dlg.boundingBox()).height;
+  await p.setViewportSize({width: 390, height: 844});
+  const height = (await dlg.boundingBox()).height;
+  mobileHeight ??= height;
+  assert.equal(height, mobileHeight);
+  await p.setViewportSize({width: 1440, height: 900});
+  return desktop;
 };
 const loadingHeight = await checkDialog();
 await snap(p, 'loading');
 // Close while request still in flight -> stale response must NOT re-open modal.
 await p.click('dialog.dconn [data-dconn-close]');
-await p.waitForTimeout(2500);
+const busyResponse = p.waitForResponse(r => r.url().endsWith('/desk.connect') && r.status() === 409);
+await p.click('[data-link]');
+assert.equal((await (await busyResponse).json()).error.code, 'connect_in_progress');
+await p.waitForSelector('dialog.dconn[data-design-state="loading"]');
+await p.waitForSelector('dialog.dconn[data-design-state="waiting"]');
+await p.click('[data-dconn-close]');
 const reopenedAfterCancel = await p.locator('dialog.dconn[open]').count();
 
 // 3. Waiting state ("等点允许") + 6-digit code formatting + mobile 390 layout/44px button + popup open.
@@ -1448,6 +1526,13 @@ await ctrl({action: 'set_cli', patch: {loginMode: 'waiting', userCode: '246810'}
 await p.click('dialog.dconn [data-dconn-retry]');
 await p.waitForSelector('dialog.dconn[open][data-design-state="waiting"]');
 await p.click('dialog.dconn [data-dconn-close]');
+
+await ctrl({action: 'set_cli', patch: {loginMode: 'unauthenticated'}});
+await p.click('[data-link]');
+await p.waitForSelector('dialog.dconn[data-design-state="error"]');
+assert.ok((await p.locator('dialog.dconn').textContent()).includes('策划台的登录过期了'));
+await snap(p, 'login');
+await p.click('[data-dconn-close]');
 
 // 7. Outdated desktop CLI -> error state with Chinese outdated message, no English code.
 await ctrl({action: 'set_cli', patch: {capabilities: ['footage_text_v1'], loginMode: 'waiting'}, clearCaches: true});

@@ -2572,6 +2572,7 @@ try {
   await checkLayoutAndCapture(page, '1440-board-pick', 1440, 900);
   await page.locator('[data-aux]').click();
   await page.waitForTimeout(150);
+  await checkLayoutAndCapture(page, '1440-board-pick-open', 1440, 900);
   const layOpen = await measurePickLayout();
   assert.equal(layOpen.cards.length, 2);
   assert.ok(layOpen.cards[1].top >= layOpen.cards[0].bottom - 1, `1440 aux-open pick cards must stack vertically: ${JSON.stringify(layOpen.cards)}`);
@@ -2646,8 +2647,13 @@ try {
   assert.equal(navUpload.at(-1).params.tab, 'text');
   // Click connect with desk.connect in catalog -> opens openDeskConnect modal, polls -> connected -> refreshes board!
   await page.locator('[data-shot-id="hs_4"] [data-bd-sent-act="connect"]').click();
-  await page.waitForSelector('dialog[data-desk-connect="true"][open] [data-dconn-code]');
-  assert.equal((await page.locator('[data-dconn-code]').textContent()).trim(), '123456');
+  const digits = page.locator('dialog[data-desk-connect][open][data-design-state="waiting"] [data-dconn-code] b');
+  await digits.first().waitFor();
+  assert.equal(await digits.count(), 6);
+  for (const [i, digit] of [...'123456'].entries()) {
+    assert.ok(await digits.nth(i).isVisible());
+    assert.equal(await digits.nth(i).innerText(), digit);
+  }
   // Wait for 5s poll in openDeskConnect to receive 'connected' and refresh board.
   await page.waitForSelector('dialog[data-desk-connect="true"][open]', {state: 'detached', timeout: 8000});
   await page.waitForTimeout(250);

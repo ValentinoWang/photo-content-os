@@ -3,7 +3,9 @@ import {ensureSignoffSheet, isOutsideDialog} from '/ui/approval.js';
 import {run as deskRun, toldOr} from '/ui/desk.js';
 
 const POLL_INTERVAL_MS = 5000;
-const CONNECT_TIMEOUT_MS = 35000;
+// phone_desk.connect: version (10s) + login (30s) + 5s for process and HTTP overhead.
+const CONNECT_TIMEOUT_MS = 45000;
+const MAX_BUSY_RETRIES = 9;
 
 const CONNECT_CSS = `
 .dconn{max-width:calc(100vw - 32px);overflow-wrap:anywhere}
@@ -55,7 +57,7 @@ function safeHttpUrl(raw) {
 function formatUserCode(raw) {
   if (typeof raw !== 'string') return '';
   const compact = raw.trim().replace(/[\s-]+/g, '');
-  if (!/^[A-Za-z0-9]{6}$/.test(compact)) return '';
+  if (!/^[0-9]{6}$/.test(compact)) return '';
   return `${compact.slice(0, 3)} ${compact.slice(3)}`;
 }
 
@@ -126,7 +128,7 @@ export function openDeskConnect({
 
   function paint() {
     if (closed) return;
-    const renderKey = `${mode}|${userCode}|${url}|${errorText}`;
+    const renderKey = `${mode}|${userCode}|${errorText}`;
     if (renderKey === lastRenderKey) return;
     lastRenderKey = renderKey;
     dialog.dataset.designState = mode;
@@ -134,7 +136,7 @@ export function openDeskConnect({
     const message = {
       loading: '正在取六位数字',
       waiting: '网页里也有六位数字，和这里一样就点「允许」。',
-      expired: '过了时间，这组数字不能用了。',
+      expired: userCode ? '过了时间，这组数字不能用了。' : '没取到数字，点「换一组」。',
       error: errorText,
     }[mode];
     const digits = userCode.replace(' ', '').padEnd(6);
@@ -199,9 +201,9 @@ export function openDeskConnect({
   function onVisibilityChange() {
     if (closed) return;
     if (document.visibilityState === 'hidden') {
-      if (pollTimer) {
+      if (pollTimer && mode === 'waiting') {
         clearPoll();
-        if (mode === 'waiting') pausedByHidden = true;
+        pausedByHidden = true;
       }
       return;
     }
@@ -215,7 +217,7 @@ export function openDeskConnect({
     closeDialog({restoreFocus: false});
   }
 
-  async function requestConnect({isPoll = false} = {}) {
+  async function requestConnect({isPoll = false, busyRetries = 0} = {}) {
     if (closed || inFlight) return;
     clearPoll();
     inFlight = true;
@@ -287,6 +289,10 @@ export function openDeskConnect({
     } catch (error) {
       inFlight = false;
       if (closed || myGen !== reqGen || reqSignal.aborted) return;
+      if (error?.code === 'connect_in_progress' && !isPoll && busyRetries < MAX_BUSY_RETRIES) {
+        pollTimer = setTimeout(() => requestConnect({busyRetries: busyRetries + 1}), pollIntervalMs);
+        return;
+      }
       if (error?.code === 'connect_in_progress' && isPoll && mode === 'waiting') {
         schedulePoll();
         return;
@@ -299,7 +305,9 @@ export function openDeskConnect({
       mode = 'error';
       url = '';
       userCode = '';
-      errorText = buildErrorLine(toldOr(error, ''));
+      errorText = error?.state === 'timeout'
+        ? '等太久没回应，等一会儿再试。'
+        : buildErrorLine(toldOr(error, ''));
       paint();
     }
   }

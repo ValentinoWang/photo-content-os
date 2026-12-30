@@ -215,6 +215,10 @@ FAKE_CONNECT_CLI_SOURCE = textwrap.dedent(
                     {"ok": False, "error": {"code": "device_not_paired", "say": "这台电脑还没和策划台配对"}},
                     3,
                 )
+            if lmode in {"not_logged_in", "unauthenticated", "auth_expired", "token_expired",
+                         "quota_exhausted", "rate_limited", "timeout", "code_expired",
+                         "device_code_expired", "challenge_expired"}:
+                return _emit({"ok": False, "error": {"code": lmode, "say": "这组数字过期了"}}, 3)
             if lmode == "expired":
                 return _emit(
                     {"ok": False, "error": {"code": "expired", "say": "这组数字过期了"}},
@@ -408,6 +412,21 @@ def test_desk_connect_all_six_scenarios_cache_clear_auth_and_no_secret_logs(
         assert b3["data"]["state"] == "expired"
         assert b3["data"]["message"] == "过了时间，这组数字不能用了。"
         assert "phone_desk" not in b3["data"]["message"]
+
+        for code, expected in {
+            **dict.fromkeys(("auth_expired", "token_expired", "not_logged_in", "unauthenticated"),
+                            "策划台的登录过期了，点「再试一次」重新连。"),
+            **dict.fromkeys(("code_expired", "device_code_expired", "challenge_expired"),
+                            "过了时间，这组数字不能用了。"),
+            "quota_exhausted": "策划台这个月的额度用完了。",
+            "rate_limited": "点得太快了，等一会儿再试。",
+            "timeout": "等太久没回应，等一会儿再试。",
+        }.items():
+            _update_state(cli_state, loginMode=code)
+            status, body = _raw_http(port, "POST", "/api/desk/run/desk.connect", body={}, headers=web_headers)
+            assert status == 200
+            assert body["data"]["state"] == ("expired" if code.endswith("code_expired") or code == "challenge_expired" else "error")
+            assert body["data"]["message"] == expected
 
         # 4. Offline / network error.
         _update_state(cli_state, loginMode="offline")

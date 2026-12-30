@@ -13,8 +13,6 @@ _DESK_CONNECT_LOCK = threading.Lock()
 _DESK_CONNECT_INFLIGHT: set[str] = set()
 _DESK_CONNECT_EXPIRED_CODES = frozenset({
     "expired",
-    "auth_expired",
-    "token_expired",
     "code_expired",
     "device_code_expired",
     "challenge_expired",
@@ -84,7 +82,15 @@ def _desk_connect(app):
                 "data": {"state": "expired", "message": "过了时间，这组数字不能用了。"},
             }
         message = _safe_connect_reason(result.get("message"), "暂时连不上策划台，等一会儿再试。")
-        if code in {"retry_later", "service_unavailable", "upstream_unavailable", "desk_away"}:
+        if code in {"not_logged_in", "unauthenticated", "auth_expired", "token_expired"}:
+            message = "策划台的登录过期了，点「再试一次」重新连。"
+        elif code == "quota_exhausted":
+            message = "策划台这个月的额度用完了。"
+        elif code in {"rate_limited", "too_many_requests"}:
+            message = "点得太快了，等一会儿再试。"
+        elif code == "timeout":
+            message = "等太久没回应，等一会儿再试。"
+        elif code in {"retry_later", "service_unavailable", "upstream_unavailable", "desk_away"}:
             message = "暂时连不上策划台，等一会儿再试。"
         return 200, {
             "ok": True,

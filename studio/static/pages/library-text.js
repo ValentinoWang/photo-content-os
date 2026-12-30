@@ -891,8 +891,8 @@ export function mount(ctx) {
     }
 
     if (st.view === 'error') {
-      wrap.innerHTML = headHtml() + `<div class="ftr-none" role="alert" data-design-state="error">${ICON.no}<b class="ty-row-title">这一趟没读出来</b>
-          <p class="ty-body">已经传过去的不受影响。</p><button type="button" class="btn ty-body" data-state-action="retry">再试一次</button></div>`;
+      wrap.innerHTML = headHtml() + `<div class="ftr-none" role="alert" data-design-state="error">${ICON.no}<b class="ty-row-title">传送记录没读出来</b>
+          <p class="ty-body">已经传过去的不受影响。</p><button type="button" class="btn ty-body" data-state-action="retry">再读一次</button></div>`;
       wrap.append(toastEl);
       return;
     }
