@@ -112,6 +112,19 @@
 @keyframes go{to{transform:translateX(178%)}}
 @media (prefers-reduced-motion:reduce){.bar i{animation:none}}
 #lnk.off i{background:var(--warn-line)}
+.st .btn--pri,.home-askd .btn--pri{background:var(--ac-soft);border-color:var(--ac-soft)}
+.none .btn{margin-top:4px}
+/* 连上策划台：六格数字从头到尾都在，只换格子里的内容和下面一句，弹窗大小不变 */
+.conn .six{display:grid;grid-template-columns:repeat(3,1fr) 14px repeat(3,1fr);gap:8px;margin:18px 0 14px}
+.conn .six b{display:grid;place-items:center;height:60px;border-radius:10px;background:var(--panel-2);box-shadow:inset 0 0 0 1px var(--rule);font-variant-numeric:tabular-nums}
+.conn .six i{align-self:center;height:3px;border-radius:2px;background:var(--rule)}
+.conn[data-c=loading] .six b{animation:wait 1.1s ease-in-out infinite alternate}
+.conn[data-c=expired] .six b{background:none;color:var(--ink-3);text-decoration:line-through}
+.conn[data-c=error] .six b{background:none;box-shadow:none;border:1.5px dashed var(--ink-3);opacity:.7}
+.conn p{min-height:3.2em;margin:0 0 14px;color:var(--ink-2)}
+.conn[data-c=expired] p,.conn[data-c=error] p{color:var(--warn-ink)}
+@keyframes wait{to{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.conn .six b{animation:none!important}}
 </style>
 </head>
 <body>
@@ -223,41 +236,48 @@ const S={i:0,skip:false,old:q==='empty'?0:9,oldGo:false};
 if(q==='sending')T[0].s='go';
 if(q==='failed')T[0].s='no';
 if(q==='back')T[0].s='off';
-const WORD={ok:'传好了',go:'正在传',no:'没传成',off:'撤回了'};
+if(q==='disabled')T[0].s='shut';
+const CONN={'connect-loading':'loading','connect-waiting':'waiting','connect-expired':'expired','connect-error':'error'}[q];
+const WORD={ok:'传好了',go:'正在传',no:'没传成',off:'撤回了',shut:'等管理员开'};
 const flags=t=>t.v.flatMap(v=>v.rows.filter(r=>r.flag&&!r.keep));
 const row=r=>{const x=r.flag&&!r.keep;return `<li data-k="${r.k}" class="${x?'skip':''}" ${x&&!S.skip?'hidden':''}><time class="ty-body" data-design-data>${clock(r.a)}</time><div><p ${x?'':'contenteditable="plaintext-only" role="textbox" aria-label="改这一行"'} data-r="${r.id}" data-design-data>${r.k==='t'?'「'+r.text+'」':r.text}</p>${x?`<small class="ty-note">没传，${r.flag}<button class="lnk2" data-do="keep" data-r="${r.id}">照样传</button></small>`:''}</div></li>`};
 const clip=(v,n)=>{const p=v.rows.find(r=>r.best)||v.rows[0];return `<li class="clip " data-design-id="d7-clip" data-design-component="clip-card" data-design-component-tier="new" data-design-component-type="数据展示/卡片"><button class="pic" data-do="play" aria-label="播放${v.name}" data-design-data><img src="${PIC[p.pic]}" style="object-position:${p.pos}" alt=""><span class="ty-body">${v.sec} 秒</span></button><div><b class="ty-row-title" data-design-data>${v.name}</b><ul class="rows">${v.rows.map(row).join('')}</ul>${!S.skip&&v.rows.every(r=>r.flag&&!r.keep)?`<p class="gone">这条${q!=='unlinked'&&T[S.i].s==='ok'?'没传':'不会传'}，${v.rows[0].flag}</p>`:''}</div></li>`};
 function right(){
   const t=T[S.i],n=t.v.reduce((a,v)=>a+v.rows.length,0),f=flags(t),m=t.v.filter(v=>v.rows.some(r=>!r.flag||r.keep)).length;
-  const un=q==='unlinked';const line=un?`${m} 条视频，${n-f.length} 行字，连上就传`:{ok:`<b>${t.at} 传好</b>，${m<t.v.length?t.v.length+" 条里传了 "+m+" 条":m+" 条视频"}，${n-f.length} 行字`,go:`正在传，${t.v.length} 条视频`,no:`${m} 条视频，${n-f.length} 行字，还没传过去`,off:'策划台里已经没有这一趟'}[t.s];
+  const un=q==='unlinked'||!!CONN;if(q==='unreadable'&&S.i===0)return `<div class="head"><div><h2 class="ty-secondary-page-title" data-design-data>${t.name}</h2></div></div><div class="none" data-design-id="d13-unreadable" data-design-component="empty-card" data-design-component-tier="new" data-design-component-type="数据展示/空状态">${ic('no')}<b class="ty-row-title">这一趟没读出来</b><p>已经传过去的不受影响。</p><button class="btn" data-do="reread">再读一次</button></div>`;const line=un?`${m} 条视频，${n-f.length} 行字，连上就传`:{ok:`<b>${t.at} 传好</b>，${m<t.v.length?t.v.length+" 条里传了 "+m+" 条":m+" 条视频"}，${n-f.length} 行字`,go:`正在传，${t.v.length} 条视频`,no:`${m} 条视频，${n-f.length} 行字，还没传过去`,shut:`${m} 条视频，${n-f.length} 行字，还没传过去`,off:'策划台里已经没有这一趟'}[t.s];
   const act=un?'':t.s==='ok'?'<button class="btn ty-body" data-do="back">撤回这一趟</button>':t.s==='go'?'<div class="bar" role="progressbar" aria-label="正在传"><i></i></div>':t.s==='off'?'<button class="btn btn--pri" data-do="again">重新传</button>':'';
   return `<div class="head" data-design-id="d4-head" data-design-component="trip-head" data-design-component-tier="new" data-design-component-type="布局/标题栏"><div><h2 class="ty-secondary-page-title" data-design-data>${t.name}</h2><p>${line.includes('<b>')?line.replace(/^(<b>.*?<\/b>，)(.*)$/,(m,x,y)=>`<span class="ph">${x}</span>`+ph(y)):ph(line)}</p></div>${act}</div>
   ${t.s==='no'?'<div class="tip warn" data-design-id="d5-failed" data-design-component="failed-tip" data-design-component-tier="new" data-design-component-type="反馈/警告提示"><p>'+ph('网断了一下。连上以后自己接着传，不用管。')+'</p><button class="btn" data-do="again">现在传</button></div>':''}
+  ${t.s==='shut'?'<div class="tip warn" data-design-id="d5-shut" data-design-component="failed-tip" data-design-component-tier="new" data-design-component-type="反馈/警告提示"><p>自动传关着，由管理员开。</p></div>':''}
   ${f.length&&t.s!=='off'?`<div class="tip" data-design-id="d6-skipped" data-design-component="skip-tip" data-design-component-tier="new" data-design-component-type="反馈/警告提示"><p>${ph(`有 ${f.length} 行${un||t.s!=='ok'?'不会传':'没传'}：${[...new Set(f.map(r=>r.flag))].join('、')}。`)}</p><button class="lnk2 ty-body" data-do="skip" aria-expanded="${S.skip}">${S.skip?'收起':'看这 '+f.length+' 行'}</button></div>`:''}
   <ul class="clips ${t.s==='off'?'wait':''}" data-design-id="d7-clips" data-design-component="clip-list" data-design-component-tier="new" data-design-component-type="数据展示/列表">${t.v.map(clip).join('')}</ul>`;
 }
 function draw(){
-  const none=q==='empty',un=q==='unlinked';
+  const none=q==='empty',un=q==='unlinked'||!!CONN;
   document.getElementById('st').innerHTML=`<div class="wf-head" data-design-id="d1-head" data-design-component="wf-head" data-design-component-tier="reuse"><div><p class="wf-crumb ty-note"><button type="button" class="ty-note">素材库</button></p><h1 class="ty-page-title">传到策划台</h1><p class="sub">${ph("新拍的自动传，不用点。只传文字和小图，视频留在这台电脑。")}</p></div></div>
   ${un?'<div class="tip warn" data-design-id="d10-unlinked" data-design-component="unlinked-tip" data-design-component-tier="new" data-design-component-type="反馈/警告提示"><p>还没连上策划台。连上以后，新拍的会自己传过去。</p><button class="btn btn--pri" data-do="link">连上策划台</button></div>':''}
-  ${none?`<div class="none" data-design-id="d11-empty" data-design-component="empty-card" data-design-component-tier="new" data-design-component-type="数据展示/空状态">${ic('go')}<b class="ty-row-title">还没有传过</b><p>整理台里入库一趟素材，看完图就自动传。</p></div>`:`<div class="two"><nav class="trips" aria-label="每一趟" data-design-id="d2-trips" data-design-component="trip-list" data-design-component-tier="new" data-design-component-type="数据展示/列表">${T.map((t,i)=>`<button class="trip" data-do="trip" data-i="${i}" aria-current="${i===S.i}"><img src="${PIC[t.pic]}" alt=""><span><b class="ty-row-title" data-design-data>${t.name}</b><small class="ty-note" data-design-data>${t.day}，${t.v.length} 条</small><em class="ty-note" data-k="${un?'off':t.s}">${un?'等连上':ic(t.s)+WORD[t.s]}</em></span></button>`).join('')}
-  ${S.old?`<div class="old" data-design-id="d3-old" data-design-component="old-trips-bar" data-design-component-tier="new" data-design-component-type="反馈/警告提示"><p class="ty-note">${S.oldGo?'以前拍的 9 趟，正在传':'以前拍的 9 趟没传'}</p>${S.oldGo||un?'':'<button class="btn ty-body" data-do="old">一起传上去</button>'}</div>`:''}</nav><div class="right">${right()}</div></div>`}`;
+  ${none?`<div class="none" data-design-id="d11-empty" data-design-component="empty-card" data-design-component-tier="new" data-design-component-type="数据展示/空状态">${ic('go')}<b class="ty-row-title">还没有传过</b><p>整理台里入库一趟素材，看完图就自动传。</p></div>`:`<div class="two"><nav class="trips" aria-label="每一趟" data-design-id="d2-trips" data-design-component="trip-list" data-design-component-tier="new" data-design-component-type="数据展示/列表">${T.map((t,i)=>`<button class="trip" data-do="trip" data-i="${i}" aria-current="${i===S.i}"><img src="${PIC[t.pic]}" alt=""><span><b class="ty-row-title" data-design-data>${t.name}</b><small class="ty-note" data-design-data>${t.day}，${t.v.length} 条</small><em class="ty-note" data-k="${un||t.s==='shut'?'off':t.s}">${un?'等连上':(t.s==='shut'?'':ic(t.s))+WORD[t.s]}</em></span></button>`).join('')}
+  ${S.old?`<div class="old" data-design-id="d3-old" data-design-component="old-trips-bar" data-design-component-tier="new" data-design-component-type="反馈/警告提示"><p class="ty-note">${S.oldGo?'以前拍的 9 趟，正在传':'以前拍的 9 趟没传'}</p>${S.oldGo||un?'':(q==='disabled'?'':'<button class="btn ty-body" data-do="old">一起传上去</button>')}</div>`:''}</nav><div class="right">${right()}</div></div>`}`;
 }
 let undo=null;
 function say(t,u){const e=document.getElementById('say');undo=u||null;e.innerHTML=`<span>${t}</span>${u?'<button data-do="undo">撤销</button>':'<span></span>'}`;e.hidden=false;clearTimeout(say.t);say.t=setTimeout(()=>e.hidden=true,6000)}
 const ask=document.getElementById('ask');
+const conn=k=>{const d=k==='waiting'||k==='expired'?[...'384926']:Array(6).fill('');ask.className='home-askd conn';ask.dataset.c=k;
+  const w={loading:'正在取六位数字',waiting:'网页里也有六位数字，和这里一样就点「允许」。',expired:'过了时间，这组数字不能用了。',error:'暂时连不上策划台，等一会儿再试。'}[k];
+  const b={loading:'',waiting:'<button class="btn btn--pri" data-do="page">打开网页</button>',expired:'<button class="btn btn--pri" data-do="fresh">换一组</button>',error:'<button class="btn btn--pri" data-do="fresh">再试一次</button>'}[k];
+  ask.innerHTML=`<h2 class="ty-secondary-page-title" data-design-id="d14-connect">连上策划台</h2><div class="six ty-page-title" data-design-data aria-label="六位数字">${d.slice(0,3).map(x=>`<b>${x}</b>`).join('')}<i></i>${d.slice(3).map(x=>`<b>${x}</b>`).join('')}</div><p class="ty-body" role="status">${w}</p><div class="acts"><button class="btn" data-do="close">先不连</button>${b}</div>`;if(!ask.open)ask.showModal();(ask.querySelector('.btn--pri')||ask.querySelector('.btn')).focus()};
 const DO={
   trip:d=>{S.i=+d.i;S.skip=false;draw()},skip:()=>{S.skip=!S.skip;draw()},
   keep:d=>{const r=VIDEOS.flatMap(v=>v.rows).find(r=>r.id===d.r);r.keep=true;if(!flags(T[S.i]).length)S.skip=false;draw();say('这一行也传过去了',()=>{r.keep=false;S.skip=true;draw()})},
   back:()=>{const t=T[S.i];ask.innerHTML=`<h2 class="ty-secondary-page-title" data-design-id="d8-dialog">撤回「${t.name}」</h2><p class="ty-body" style="margin:12px 0 16px">策划台里这一趟的文字和小图会删掉。电脑里的视频不动，以后还能重新传。</p><div class="acts"><button class="btn" data-do="close">不撤了</button><button class="btn btn--pri" data-do="yes">撤回</button></div>`;ask.showModal()},
   close:()=>ask.close(),yes:()=>{ask.close();T[S.i].s='off';draw()},
   again:()=>{T[S.i].s='ok';T[S.i].at='刚刚';draw();say('传好了')},old:()=>{S.oldGo=true;draw()},
-  play:()=>say('正式版在这里播放原片'),link:()=>say('正式版在这里连策划台'),undo:()=>{undo&&undo();document.getElementById('say').hidden=true},
+  play:()=>say('正式版在这里播放原片'),link:()=>conn('waiting'),reread:()=>{location.search='?state=sent'},fresh:()=>{conn('loading');setTimeout(()=>ask.open&&conn('waiting'),900)},page:()=>say('正式版在这里打开网页'),undo:()=>{undo&&undo();document.getElementById('say').hidden=true},
 };
 document.addEventListener('click',e=>{const b=e.target.closest('[data-do]');if(b)DO[b.dataset.do](b.dataset)});
 document.addEventListener('focusout',e=>{const p=e.target.closest&&e.target.closest('.rows p[data-r]');if(!p)return;const r=VIDEOS.flatMap(v=>v.rows).find(r=>r.id===p.dataset.r),now=p.textContent.replace(/^「|」$/g,'').trim();if(now&&now!==r.text){const old=r.text;r.text=now;draw();say('改好了，已经重新传',()=>{r.text=old;draw()})}else draw()});
-if(q==='unlinked'){document.querySelector('#lnk').classList.add('off');document.querySelector('#lnk span').textContent='没连上';document.querySelector('.acct .ty-row-title').textContent='点这里重连'}
-document.getElementById('app').dataset.designState=q;draw();
+if(q==='unlinked'||CONN){document.querySelector('#lnk').classList.add('off');document.querySelector('#lnk span').textContent='没连上';document.querySelector('.acct .ty-row-title').textContent='点这里重连'}
+document.getElementById('app').dataset.designState=q;draw();if(CONN)conn(CONN);
 </script>
 </body>
 </html>

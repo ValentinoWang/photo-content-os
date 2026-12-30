@@ -1,6 +1,6 @@
 # 传到策划台：自动传的页面
 
-稿子：同目录 `sent.html`，用 `?state=` 看各状态：`sent`（默认）、`sending`、`failed`、`back`、`empty`、`unlinked`。
+稿子：同目录 `sent.html`，用 `?state=` 看各状态：`sent`（默认）、`sending`、`failed`、`back`、`empty`、`unlinked`、`disabled`（自动传关着）、`unreadable`（这一趟读不到）、`connect-loading`、`connect-waiting`、`connect-expired`、`connect-error`（连接弹窗四步）。
 接口：`trip_text.list`、`sent_detail`、`show`、`send`、`withdraw`、`backfill`、`mark`、`fix`、`link`，字段见 `docs/architecture/footage-text-to-planning.md`。
 
 ## 认可记录
@@ -92,3 +92,12 @@
 ## 颜色和字号补充
 
 逐行时间用 14 号、`--ink-3`；「传好了」和标题行的传好时间用 `--ok-ink`；没传的划线字用 `--ink-3`。原来的浅色对比度不够 4.5。
+
+## 12 月 31 日补的六种样子
+
+原来只写了文字没画。照现有页面补画，改四处：
+
+- 读不到：标题写「这一趟没读出来」，下面一句「已经传过去的不受影响。」，按钮「再读一次」。
+- 自动传关着：左边不放「一起传上去」，点了也传不了。
+- 连接弹窗：六格数字一直在，正在取是空格子轻轻闪，过期变淡，连不上是虚线空格。弹窗高度四步不变。
+- 连接弹窗的话：正在取六位数字 / 网页里也有六位数字，和这里一样就点「允许」。/ 过了时间，这组数字不能用了。/ 暂时连不上策划台，等一会儿再试。
