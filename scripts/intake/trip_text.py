@@ -1668,11 +1668,8 @@ def fix_row(
             state["picks"].pop(row_id, None)
 
         keeps = state.get("keeps")
-        if isinstance(keeps, dict) and row_id in keeps:
-            if not is_agent and keeps[row_id].get("digest") == digest:
-                keeps[row_id] = {"digest": new_digest, "at": now_iso()}
-            elif is_agent:
-                keeps.pop(row_id, None)
+        if isinstance(keeps, dict):
+            keeps.pop(row_id, None)
 
         _write_trip_state(app, trip_id, state)
 
@@ -1735,6 +1732,9 @@ def unfix_row(app: Any, trip_id: str, row_id: str) -> dict[str, Any]:
 
         state["edits"].pop(row_id, None)
         state["picks"].pop(row_id, None)
+        keeps = state.get("keeps")
+        if isinstance(keeps, dict):
+            keeps.pop(row_id, None)
         _write_trip_state(app, trip_id, state)
 
         fresh_index = _load_index(app)

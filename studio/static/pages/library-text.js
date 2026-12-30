@@ -259,44 +259,44 @@ function classifyTrip(trip, summary, linkState) {
   const notLinked = linkState && linkState !== 'ready';
 
   if (step === 'sent' || step === 'already_sent') {
-    return {kind: 'sent', icon: 'ok', tone: 'ok', label: '传好了', tip: '', canSendNow: false};
+    return {kind: 'sent', mark: 'ok', tone: 'ok', label: '传好了', tip: '', canSendNow: false};
   }
   if (step === 'withdrawn') {
-    return {kind: 'withdrawn', icon: 'off', tone: 'off', label: '撤回了', tip: '', canSendNow: false};
+    return {kind: 'withdrawn', mark: 'off', tone: 'off', label: '撤回了', tip: '', canSendNow: false};
   }
   if (notLinked) {
-    return {kind: 'unlinked', icon: '', tone: 'off', label: '等连上', tip: '', canSendNow: false};
+    return {kind: 'unlinked', mark: '', tone: 'off', label: '等连上', tip: '', canSendNow: false};
   }
   if (step === 'sending') {
-    return {kind: 'sending', icon: 'go', tone: 'go', label: '正在传', tip: '', canSendNow: false};
+    return {kind: 'sending', mark: 'go', tone: 'go', label: '正在传', tip: '', canSendNow: false};
   }
   if (isAdminDisabledTrip(trip)) {
-    return {kind: 'disabled', icon: '', tone: 'off', label: '等管理员开', tip: '自动传关着，由管理员开。', canSendNow: false};
+    return {kind: 'disabled', mark: '', tone: 'off', label: '等管理员开', tip: '自动传关着，由管理员开。', canSendNow: false};
   }
   if (step === 'retrying') {
     const netMsg = '网断了一下。连上以后自己接着传，不用管。';
     const pausedMsg = summary?.paused && summary?.pauseMessage ? summary.pauseMessage : '';
     const useNet = !pausedMsg && (NETWORK_RETRY_REASONS.has(reason) || !rawMsg || rawMsg === '等待到点重试。');
-    return {kind: 'failed', icon: 'no', tone: 'no', label: '没传成', tip: pausedMsg || (useNet ? netMsg : rawMsg), canSendNow: true};
+    return {kind: 'failed', mark: 'no', tone: 'no', label: '没传成', tip: pausedMsg || (useNet ? netMsg : rawMsg), canSendNow: true};
   }
   if (isFailedStep(step)) {
     const tip = (summary?.paused && summary?.pauseMessage) ? summary.pauseMessage : (rawMsg || '没传成');
-    return {kind: 'failed', icon: 'no', tone: 'no', label: '没传成', tip, canSendNow: true};
+    return {kind: 'failed', mark: 'no', tone: 'no', label: '没传成', tip, canSendNow: true};
   }
   if (step === 'ready' || step === 'backfill_queued') {
-    return {kind: 'waiting', icon: 'go', tone: 'go', label: '排着队', tip: '', canSendNow: false};
+    return {kind: 'waiting', mark: 'go', tone: 'go', label: '排着队', tip: '', canSendNow: false};
   }
   if (step === 'waiting_look' || step === 'waiting_look_and_speech' || step === 'backfill_waiting') {
-    return {kind: 'waiting', icon: 'go', tone: 'off', label: '还在看图', tip: '', canSendNow: false};
+    return {kind: 'waiting', mark: 'go', tone: 'off', label: '还在看图', tip: '', canSendNow: false};
   }
   if (step === 'waiting_speech') {
-    return {kind: 'waiting', icon: 'go', tone: 'off', label: '还在转文字', tip: '', canSendNow: false};
+    return {kind: 'waiting', mark: 'go', tone: 'off', label: '还在转文字', tip: '', canSendNow: false};
   }
   if (step === 'skipped' || step === 'trip_missing') {
-    return {kind: 'skipped', icon: '', tone: 'off', label: '没有能传的', tip: '', canSendNow: false};
+    return {kind: 'skipped', mark: '', tone: 'off', label: '没有能传的', tip: '', canSendNow: false};
   }
   // Unrecognized step: never treat as sent.
-  return {kind: 'failed', icon: 'no', tone: 'no', label: '没传成', tip: rawMsg || '没传成', canSendNow: true};
+  return {kind: 'failed', mark: 'no', tone: 'no', label: '没传成', tip: rawMsg || '没传成', canSendNow: true};
 }
 
 function buildClipModels({isSent, sentDetail, showData}) {
@@ -681,7 +681,7 @@ export function mount(ctx) {
       const md = fmtMonthDay(t.date);
       const clipCount = Number(t.clips) || Number(t.sent?.clips) || 0;
       const meta = md ? `${md}，${clipCount} 条` : `${clipCount} 条`;
-      const statusHtml = `${info.icon ? ICON[info.icon] : ''}${esc(info.label)}`;
+      const statusHtml = `${info.mark ? ICON[info.mark] : ''}${esc(info.label)}`;
       return `<button type="button" class="ftr-trip" data-trip="${esc(t.tripId)}" aria-current="${t.tripId === st.tripId}">
         ${tripThumbHtml(t)}
         <span class="ftr-trip-info">

@@ -526,6 +526,19 @@ def test_human_keep_override_allows_flagged_row_until_digest_changes(tmp_path):
     assert r_child["rowId"] not in {r["rowId"] for r in res_after_fix["selected"]}
     assert any(sk["rowId"] == r_child["rowId"] and sk["reasons"] == ["child"] for sk in res_after_fix["skipped"])
 
+    # Re-keeping the edited text and then unfixing back to original also clears keeps without resurrecting it.
+    edited_row = next(r for r in trip_text.show_trip(app, tid)["clips"][0]["rows"] if r["rowId"] == r_child["rowId"])
+    assert edited_row["kept"] is False
+    trip_text.keep_row(app, tid, r_child["rowId"], edited_row["digest"], True)
+    res_rekept = trip_text.select_trip_rows(app, tid, extra_skip_words=["自定义词"])
+    assert r_child["rowId"] in {r["rowId"] for r in res_rekept["selected"]}
+    trip_text.unfix_row(app, tid, r_child["rowId"])
+    res_after_unfix = trip_text.select_trip_rows(app, tid, extra_skip_words=["自定义词"])
+    assert r_child["rowId"] not in {r["rowId"] for r in res_after_unfix["selected"]}
+    assert any(sk["rowId"] == r_child["rowId"] and sk["reasons"] == ["child"] for sk in res_after_unfix["skipped"])
+    persisted_after_unfix = json.loads(state_file.read_text(encoding="utf-8"))
+    assert r_child["rowId"] not in (persisted_after_unfix.get("keeps") or {})
+
 
 def test_human_edited_text_checked_not_original_and_never_expands_legacy_picks(tmp_path):
     """Checks final human-edited text (preserving authoredBy='human'), ignores original, and unpicked edits stay excluded."""
