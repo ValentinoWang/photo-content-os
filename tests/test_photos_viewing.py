@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import csv
 import io
 import json
@@ -31,6 +32,7 @@ if str(SCRIPTS) not in sys.path:
 
 from intake import photos_triage, photos_viewing
 
+MAIN_MD = SCRIPTS / "prompt-templates" / "photo-judge" / "v1.3.md"
 SECRET_ASSET_1 = "SECRET-ASSET-AAA111/L0/001"
 SECRET_ASSET_2 = "SECRET-ASSET-BBB222/L0/001"
 SECRET_ASSET_SHOT = "SECRET-ASSET-SHOT333/L0/001"
@@ -212,6 +214,7 @@ FAKE_AGY_SCRIPT = textwrap.dedent(
                             cname = "紫" if cname != "紫" else "橙"
                         out.append({
                             "n": code,
+                            "flaw": "无", "picture": "彩色图形",
                             "seen": f"{cname}色{sname}形",
                             "tier": "可能有用",
                             "score": 50,
@@ -219,18 +222,23 @@ FAKE_AGY_SCRIPT = textwrap.dedent(
                             "uncertain": False,
                         })
                     else:
-                        tier = "特别好" if real_idx == 0 else "可能有用"
-                        score = 92 if real_idx == 0 else 78
+                        tier = "特别好" if real_idx == 0 or call_no == 2 else "可能有用"
+                        score = 92 if tier == "特别好" else 78
                         real_idx += 1
                         out.append({
                             "n": code,
+                            "flaw": "无", "picture": "电话12345678" if mode == "private_picture" else "山间小路",
                             "seen": "户外风景照",
                             "tier": tier,
                             "score": score,
                             "reason": "光线构图清楚自然",
                             "uncertain": False,
                         })
-            if mode == "missing_one":
+            if mode == "missing_picture":
+                del out[0]["picture"]
+            elif mode == "long_picture":
+                out[0]["picture"] = "图" * 25
+            elif mode == "missing_one":
                 out = out[:-1]
             elif mode == "extra_one":
                 extra = dict(out[0])
@@ -522,14 +530,14 @@ class PhotosViewingTests(unittest.TestCase):
         self._assert_no_temp_leftover()
         self._assert_no_leak_in_calls()
 
-        # Verify 3 calls happened: main + similarity + Pass 3 similarity recheck
-        # (real_idx==0 is 特别好 and real_idx==1 is 可能有用 in the same group, so real_idx==1 yields).
         calls = json.loads(self.log_path.read_text(encoding="utf-8"))
-        self.assertEqual(len(calls), 3)
+        # Main, similarity, main recheck, similarity recheck.
+        # The best photo and the similarity yielder each get a blind check.
+        self.assertEqual(len(calls), 4)
         self.assertTrue(res["recheck_ran"])
-        self.assertEqual(res["recheck_consistent_count"], 1)
+        self.assertEqual(res["recheck_consistent_count"], 2)
         self.assertEqual(res["recheck_inconsistent_count"], 0)
-        self.assertIn("两次一致 1 张、不一致 0 张", res["message"])
+        self.assertIn("两次一致 2 张、不一致 0 张", res["message"])
         # Main CSV only has 编号,第几趟,类型 and 2 real + 3 canary = 5 rows
         main_csv_rows = list(csv.reader(io.StringIO(calls[0]["fileTexts"]["清单.csv"])))
         self.assertEqual(main_csv_rows[0], ["编号", "第几趟", "类型"])
@@ -539,15 +547,16 @@ class PhotosViewingTests(unittest.TestCase):
         self.assertEqual(sim_csv_rows[0], ["编号", "组号", "类型"])
         self.assertEqual(len(sim_csv_rows) - 1, 5)
         # Pass 3 similarity recheck: 2 candidate + 2 synthetic distractor + 3 canary faces = 7 rows
-        rc_sim_rows = list(csv.reader(io.StringIO(calls[2]["fileTexts"]["清单.csv"])))
+        rc_sim_rows = list(csv.reader(io.StringIO(calls[3]["fileTexts"]["清单.csv"])))
         self.assertEqual(rc_sim_rows[0], ["编号", "组号", "类型"])
         self.assertEqual(len(rc_sim_rows) - 1, 7)
 
         # Verify exact task prompts copied (no recheck wording in Pass 3)
-        self.assertEqual(calls[0]["fileTexts"]["任务.md"], photos_viewing.MAIN_TASK_PROMPT)
+        self.assertEqual(calls[0]["fileTexts"]["任务.md"], MAIN_MD.read_text(encoding="utf-8"))
         self.assertEqual(calls[1]["fileTexts"]["任务.md"], photos_viewing.SIMILARITY_TASK_PROMPT)
-        self.assertEqual(calls[2]["fileTexts"]["任务.md"], photos_viewing.SIMILARITY_TASK_PROMPT)
-        self.assertNotEqual(calls[2]["cwd"], calls[1]["cwd"])
+        self.assertEqual(calls[3]["fileTexts"]["任务.md"], photos_viewing.SIMILARITY_TASK_PROMPT)
+        self.assertNotEqual(calls[3]["cwd"], calls[1]["cwd"])
+        self.assertEqual(calls[2]["fileTexts"]["任务.md"], MAIN_MD.read_text(encoding="utf-8"))
 
         # Verify opinions & id-map stored ONLY in local batch dir with 0700/0600 perms
         op_path = Path(res["opinions_file"])
@@ -561,9 +570,64 @@ class PhotosViewingTests(unittest.TestCase):
         # Only modelAllowed non-screenshot items present (no screenshot, no excluded, no canaries)
         ops = json.loads(op_path.read_text(encoding="utf-8"))
         self.assertEqual(set(ops.keys()), {SECRET_ASSET_1, SECRET_ASSET_2})
+        self.assertEqual(ops[SECRET_ASSET_1]["picture"], "山间小路")
         self.assertIn("eyes", ops[SECRET_ASSET_1])
         self.assertIn("action", ops[SECRET_ASSET_1])
         self.assertIn("sure", ops[SECRET_ASSET_1])
+
+    def test_missing_prompt_never_calls_model(self) -> None:
+        for version in ("v999.999", "../v1.1", "v1x1"):
+            with self.subTest(version=version), mock.patch.object(photos_viewing, "JUDGE_PROMPT_VERSION", version):
+                self.assertEqual(self._run_view("normal")["code"], "judge_prompt_unreadable")
+                self.assertFalse(self.log_path.exists())
+
+    def test_late_chunk_cannot_replace_new_run(self) -> None:
+        original = photos_viewing._run_main_pass_with_retry
+
+        def replace_run(**kwargs):
+            result = original(**kwargs)
+            run_path = kwargs["viewing_dir"] / "run.json"
+            run_path.write_text("{}", encoding="utf-8")
+            return result
+
+        with mock.patch.object(photos_viewing, "_run_main_pass_with_retry", side_effect=replace_run):
+            result = self._run_view("normal")
+        self.assertEqual(result["code"], "viewing_progress_unreadable")
+        batch_dir = photos_triage._resolve_batch_dir(self.batch_id, self.media_root)
+        self.assertFalse((batch_dir / "viewing" / "opinions.json").exists())
+
+    def test_flaw_by_version(self) -> None:
+        row = {"n": "01", "seen": "路", "tier": "可能有用", "score": 68,
+               "reason": "清晰", "uncertain": False, "picture": "山路"}
+        for bad in (row, dict(row, flaw="闭眼"), dict(row, flaw="未知"),
+                    dict(row, tier="建议删", flaw="无"), dict(row, flaw=[])):
+            _, error = photos_viewing._parse_main_results("v1.3", [bad], ["01"], {})
+            self.assertEqual(error, "output_schema_invalid")
+        for flaw in ("误拍", "糊", "闭眼", "没拍到人", "挡住"):
+            parsed, error = photos_viewing._parse_main_results(
+                "v1.3", [dict(row, tier="建议删", flaw=flaw)], ["01"], {})
+            self.assertIsNone(error)
+            self.assertEqual(parsed["01"]["flaw"], flaw)
+
+    def test_picture_schema_boundaries(self) -> None:
+        row = {"flaw": "无", "n": "01", "seen": "路", "tier": "可能有用", "score": 68, "reason": "清晰", "uncertain": False}
+        for value in (None, 1, "  ", "换行\n图", "图" * 25):
+            with self.subTest(value=value):
+                _, error = photos_viewing._parse_main_results("v1.3", [dict(row, picture=value)], ["01"], {})
+                self.assertEqual(error, "output_schema_invalid")
+        for value in ("图", "图" * 24):
+            parsed, error = photos_viewing._parse_main_results("v1.3", [dict(row, picture=value)], ["01"], {})
+            self.assertIsNone(error)
+            self.assertEqual(parsed["01"]["picture"], value)
+
+    def test_private_picture_is_blank_without_losing_opinion(self) -> None:
+        res = self._run_view("private_picture")
+        self.assertTrue(res["ok"], res)
+        ops = json.loads(Path(res["opinions_file"]).read_text(encoding="utf-8"))
+        for op in ops.values():
+            self.assertEqual(op["picture"], "")
+            self.assertIn(op["tier"], ("特别好", "可能有用"))
+            self.assertEqual(op["reason"], "光线构图清楚自然")
 
     def test_all_failure_modes_stay_local_and_clean_temp(self) -> None:
         cases = [
@@ -574,6 +638,8 @@ class PhotosViewingTests(unittest.TestCase):
             ("missing_one", "output_count_mismatch"),
             ("extra_one", "output_count_mismatch"),
             ("wrong_id", "output_id_mismatch"),
+            ("missing_picture", "output_schema_invalid"),
+            ("long_picture", "output_schema_invalid"),
             ("bad_score", "output_schema_invalid"),
             ("bad_tier", "output_schema_invalid"),
             ("invalid_json", "output_invalid_json"),
@@ -847,7 +913,7 @@ class PhotosViewingTests(unittest.TestCase):
         self.assertTrue(res_unpaired["ok"], res_unpaired)
         self.assertFalse(rules_log.exists())
         calls_unpaired = json.loads(self.log_path.read_text(encoding="utf-8"))
-        self.assertEqual(calls_unpaired[0]["fileTexts"]["任务.md"], photos_viewing.MAIN_TASK_PROMPT)
+        self.assertEqual(calls_unpaired[0]["fileTexts"]["任务.md"], MAIN_MD.read_text(encoding="utf-8"))
         self.assertEqual(calls_unpaired[1]["fileTexts"]["任务.md"], photos_viewing.SIMILARITY_TASK_PROMPT)
 
         # 2) Paired with 2 rules: appended to MAIN_TASK_PROMPT only, one per line, never in message.
@@ -880,7 +946,7 @@ class PhotosViewingTests(unittest.TestCase):
         calls_paired = json.loads(self.log_path.read_text(encoding="utf-8"))
         main_md = calls_paired[0]["fileTexts"]["任务.md"]
         sim_md = calls_paired[1]["fileTexts"]["任务.md"]
-        self.assertTrue(main_md.startswith(photos_viewing.MAIN_TASK_PROMPT.rstrip("\n")))
+        self.assertTrue(main_md.startswith(MAIN_MD.read_text(encoding="utf-8").rstrip("\n")))
         self.assertIn("用户说过的，和上面冲突时听用户的", main_md)
         self.assertIn(f"- {secret_rule_1}", main_md)
         self.assertIn(f"- {secret_rule_2}", main_md)
@@ -1206,13 +1272,13 @@ class PhotosViewingTests(unittest.TestCase):
                             img.load()
                             if not is_sim:
                                 if _is_canary_bg(img):
-                                    out.append({"n": code, "seen": f"{_detect_color(img.getpixel((img.width//2, img.height//2)))}色{_detect_shape(img)}形", "tier": "可能有用", "score": 50, "reason": "纯色测试图形", "uncertain": False})
+                                    out.append({"n": code, "flaw": "无", "picture": "山间小路", "seen": f"{_detect_color(img.getpixel((img.width//2, img.height//2)))}色{_detect_shape(img)}形", "tier": "可能有用", "score": 50, "reason": "纯色测试图形", "uncertain": False})
                                 else:
                                     t = _match_tag(img.getpixel((20, 20)), tag_map)
                                     if t is None:
-                                        out.append({"n": code, "seen": "风景陪衬图", "tier": "可能有用", "score": 55, "reason": "普通记录", "uncertain": False})
+                                        out.append({"n": code, "flaw": "无", "picture": "山间小路", "seen": "风景陪衬图", "tier": "可能有用", "score": 55, "reason": "普通记录", "uncertain": False})
                                     else:
-                                        out.append({"n": code, "seen": t.get("seen", "测试图"), "tier": t["tier"], "score": t["score"], "reason": t["reason"], "uncertain": bool(t.get("uncertain", False))})
+                                        out.append({"n": code, "flaw": "糊" if t["tier"] == "建议删" else "无", "picture": "山间小路", "seen": t.get("seen", "测试图"), "tier": t["tier"], "score": t["score"], "reason": t["reason"], "uncertain": bool(t.get("uncertain", False))})
                             else:
                                 g = int(r["组号"])
                                 if _is_canary_bg(img) and img.size == (640, 640):
@@ -1224,6 +1290,9 @@ class PhotosViewingTests(unittest.TestCase):
                                         out.append({"n": code, "g": g, "eyes": "没有人", "action": "A", "act": "风景", "sure": True})
                                     else:
                                         out.append({"n": code, "g": g, "eyes": t["eyes"], "action": t["action"], "act": t.get("act", "站姿"), "sure": bool(t.get("sure", True))})
+                    if "flaw" not in (cwd / "任务.md").read_text(encoding="utf-8"):
+                        for row in out:
+                            row.pop("flaw", None)
                     (cwd / "结果.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
                     return 0
 
@@ -1259,7 +1328,7 @@ class PhotosViewingTests(unittest.TestCase):
                     os.environ[k] = v
 
     def _assert_pass3_blind(self, call: dict[str, Any], *, is_sim: bool) -> None:
-        expected_prompt = photos_viewing.SIMILARITY_TASK_PROMPT if is_sim else photos_viewing.MAIN_TASK_PROMPT
+        expected_prompt = photos_viewing.SIMILARITY_TASK_PROMPT if is_sim else MAIN_MD.read_text(encoding="utf-8")
         self.assertEqual(call["taskMd"], expected_prompt)
         for forbidden in ("再看", "复核", "第二遍", "上一遍", "候选", "陪衬", "recheck", "candidate", "distractor", "你要删"):
             self.assertNotIn(forbidden, call["taskMd"])
@@ -1272,6 +1341,79 @@ class PhotosViewingTests(unittest.TestCase):
             if f.startswith("图/"):
                 self.assertRegex(f, r"^图/[0-9]{3,}\.jpg$")
         self.assertNotIn("id-map.json", call["files"])
+
+    def test_best_mixed_recheck(self) -> None:
+        batch = "batch-best-mixed"
+        colors = [(210, 20, 20), (20, 200, 30), (25, 50, 220), (210, 180, 40)]
+        self._write_p12_batch(batch, [
+            {"id": key, "jpeg": self._make_tagged_jpeg(rgb)}
+            for key, rgb in zip(["BEST", "FLIP", "CUT", "DIST"], colors)
+        ])
+        plan_path = self.tmp / "mixed.json"
+        log_path = self.tmp / "mixed-log.json"
+        script = self._write_planned_fake_agy(plan_path, log_path)
+        first = [
+            {"rgb": list(colors[0]), "tier": "特别好", "score": 96, "reason": "光线好"},
+            {"rgb": list(colors[1]), "tier": "特别好", "score": 93, "reason": "构图好"},
+            {"rgb": list(colors[2]), "tier": "建议删", "score": 20, "reason": "模糊"},
+            {"rgb": list(colors[3]), "tier": "可能有用", "score": 68, "reason": "普通"},
+        ]
+        second = [
+            first[0], dict(first[1], tier="可能有用", score=65, reason="一般"),
+            first[2], dict(first[3], tier="特别好", score=97),
+        ]
+        result = self._run_planned_view(
+            batch, {"mainTags": [first, second], "simTags": []},
+            plan_path=plan_path, log_path=log_path, script=script,
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertIn("两次一致 2 张、不一致 1 张", result["message"])
+        ops = json.loads(Path(result["opinions_file"]).read_text())
+        self.assertIs(ops["BEST"]["recheckConsistent"], True)
+        self.assertEqual(ops["BEST"]["tier"], "特别好")
+        self.assertIs(ops["CUT"]["recheckConsistent"], True)
+        self.assertEqual(ops["CUT"]["tier"], "建议删")
+        self.assertEqual(ops["FLIP"]["firstPass"]["tier"], "特别好")
+        self.assertEqual(ops["FLIP"]["secondPass"]["tier"], "可能有用")
+        self.assertIs(ops["FLIP"]["recheckConsistent"], False)
+        self.assertEqual(ops["FLIP"]["tier"], "可能有用")
+        self.assertIs(ops["FLIP"]["uncertain"], True)
+        self.assertEqual(ops["FLIP"]["reason"], "构图好")
+        self.assertEqual(ops["DIST"]["secondPass"]["tier"], "特别好")
+        self.assertEqual(ops["DIST"]["tier"], "可能有用")
+        self.assertNotIn("recheckConsistent", ops["DIST"])
+
+    def test_resume_saved_cut_only_plan(self) -> None:
+        batch = "batch-old-plan"
+        red, blue = (210, 20, 20), (25, 50, 220)
+        folder = self._write_p12_batch(batch, [
+            {"id": "OLD-CUT", "jpeg": self._make_tagged_jpeg(red)},
+            {"id": "OLD-BEST", "jpeg": self._make_tagged_jpeg(blue)},
+        ])
+        plan_path = self.tmp / "old.json"
+        log_path = self.tmp / "old-log.json"
+        script = self._write_planned_fake_agy(plan_path, log_path)
+        tags = [
+            {"rgb": list(red), "tier": "建议删", "score": 20, "reason": "模糊"},
+            {"rgb": list(blue), "tier": "特别好", "score": 95, "reason": "光线好"},
+        ]
+        plan = {"mainTags": [tags], "simTags": []}
+        interrupted = self._run_planned_view(
+            batch, dict(plan, killOn=[["main", 1]]), plan_path=plan_path, log_path=log_path, script=script,
+        )
+        self.assertEqual(interrupted["code"], "interrupted")
+        progress = folder / "viewing" / "progress.json"
+        saved = json.loads(progress.read_text())
+        saved["recheckMainCandidates"] = ["OLD-CUT"]
+        saved["recheckMainChunks"] = [{"ids": ["OLD-CUT"], "syntheticCount": 1}]
+        progress.write_text(json.dumps(saved, ensure_ascii=False))
+        result = self._run_planned_view(batch, plan, plan_path=plan_path, log_path=log_path, script=script)
+        self.assertTrue(result["ok"], result)
+        ops = json.loads(Path(result["opinions_file"]).read_text())
+        self.assertIs(ops["OLD-CUT"]["recheckConsistent"], True)
+        self.assertEqual(ops["OLD-BEST"]["tier"], "特别好")
+        self.assertNotIn("secondPass", ops["OLD-BEST"])
+        self.assertEqual(len(json.loads(log_path.read_text())), 3)
 
     def test_p12_main_both_cut_and_cut_then_keep_and_blind_prompt(self) -> None:
         batch_id = "batch-p12-main"
@@ -1320,6 +1462,9 @@ class PhotosViewingTests(unittest.TestCase):
         self.assertEqual(len(rc_rows) - 1, 7)
 
         ops = json.loads(Path(res["opinions_file"]).read_text(encoding="utf-8"))
+        self.assertEqual(ops["P12-BOTH-CUT"]["picture"], "山间小路")
+        self.assertEqual(ops["P12-BOTH-CUT"]["secondPass"]["picture"], "山间小路")
+        self.assertEqual(ops["P12-BOTH-CUT"]["flaw"], "糊")
         self.assertEqual(ops["P12-BOTH-CUT"]["tier"], "建议删")
         self.assertIs(ops["P12-BOTH-CUT"]["recheckConsistent"], True)
         self.assertEqual(ops["P12-BOTH-CUT"]["firstPass"]["tier"], "建议删")
@@ -1404,6 +1549,7 @@ class PhotosViewingTests(unittest.TestCase):
         self.assertEqual(len(rc_rows) - 1, 15)
 
         ops = json.loads(Path(res["opinions_file"]).read_text(encoding="utf-8"))
+        self.assertEqual(ops["G1-YIELD"]["picture"], "山间小路")
         self.assertIs(ops["G1-YIELD"]["recheckConsistent"], True)
         self.assertIs(ops["G1-YIELD"]["sure"], True)
 
@@ -1428,7 +1574,7 @@ class PhotosViewingTests(unittest.TestCase):
         log_path = self.tmp / "p12_skip_log.json"
         script = self._write_planned_fake_agy(plan_path, log_path)
 
-        # Case 1: only 可能有用/特别好 and no similarity yields -> Pass 3 skipped!
+        # Case 1: only 可能有用 and no similarity yields -> Pass 3 skipped!
         b1 = "batch-p12-nocand"
         c1, c2 = (40, 140, 200), (200, 140, 40)
         self._write_p12_batch(b1, [
@@ -1437,7 +1583,7 @@ class PhotosViewingTests(unittest.TestCase):
         ])
         plan1 = {
             "mainTags": [[
-                {"rgb": list(c1), "tier": "特别好", "score": 90, "reason": "构图好"},
+                {"rgb": list(c1), "tier": "可能有用", "score": 80, "reason": "构图好"},
                 {"rgb": list(c2), "tier": "可能有用", "score": 72, "reason": "不同动作"},
             ]],
             "simTags": [[
@@ -1501,7 +1647,8 @@ class PhotosViewingTests(unittest.TestCase):
             "simTags": [base_sim, base_sim],
             "killOn": [["sim", 1]],
         }
-        res1 = self._run_planned_view(batch_id, plan_kill, plan_path=plan_path, log_path=log_path, script=script)
+        with mock.patch.object(photos_viewing, "JUDGE_PROMPT_VERSION", "v1.1"):
+            res1 = self._run_planned_view(batch_id, plan_kill, plan_path=plan_path, log_path=log_path, script=script)
         self.assertFalse(res1["ok"])
         self.assertEqual(res1["code"], "interrupted")
         op_file = bdir / "viewing" / "opinions.json"
@@ -1528,6 +1675,7 @@ class PhotosViewingTests(unittest.TestCase):
         res2 = self._run_planned_view(batch_id, plan_resume, plan_path=plan_path, log_path=log_path, script=script)
         self.assertTrue(res2["ok"], res2)
         self.assertTrue(op_file.is_file())
+        self.assertEqual(json.loads(op_file.read_text())["RS-CUT"]["flaw"], "")
         self.assertFalse(prog_file.exists())
         calls_after_resume = json.loads(log_path.read_text(encoding="utf-8"))
         # Total calls: [main(P1), sim(P2), main(P3a), sim(P3b killed), sim(P3b retry)] -> P1 & P2 called ONCE!
@@ -1720,6 +1868,7 @@ class PhotosViewingTests(unittest.TestCase):
                                 real_count += 1
                     calls.append({
                         "callNo": call_idx,
+                        "prompt": (cwd / "任务.md").read_text(encoding="utf-8"),
                         "kind": "sim" if is_sim else "main",
                         "totalRows": len(rows),
                         "realCount": real_count,
@@ -1757,7 +1906,7 @@ class PhotosViewingTests(unittest.TestCase):
                                     else:
                                         seen = f"{c}色{s}形"
                                     canary_seen_idx += 1
-                                    out.append({"n": code, "seen": seen, "tier": "可能有用", "score": 50, "reason": "假图图形", "uncertain": False})
+                                    out.append({"n": code, "flaw": "无", "picture": "山间小路", "seen": seen, "tier": "可能有用", "score": 50, "reason": "假图图形", "uncertain": False})
                                 else:
                                     rgb = img.getpixel((10, 10))
                                     if _match(rgb, best_tags):
@@ -1766,7 +1915,7 @@ class PhotosViewingTests(unittest.TestCase):
                                         tier, score, reason = "建议删", 20, "手抖模糊"
                                     else:
                                         tier, score, reason = "可能有用", 65, "普通风景秘境"
-                                    out.append({"n": code, "seen": "真照专属风景描述", "tier": tier, "score": score, "reason": reason, "uncertain": False})
+                                    out.append({"n": code, "flaw": "糊" if tier == "建议删" else "无", "picture": "山间小路", "seen": "真照专属风景描述", "tier": tier, "score": score, "reason": reason, "uncertain": False})
                             else:
                                 g = int(r["组号"])
                                 if _is_canary_bg(img) and img.size == (640, 640):
@@ -1776,6 +1925,9 @@ class PhotosViewingTests(unittest.TestCase):
                                     out.append({"n": code, "g": g, "eyes": eyes, "action": act, "act": "摆姿势", "sure": True})
                                 else:
                                     out.append({"n": code, "g": g, "eyes": "都睁眼", "action": "A", "act": "站立", "sure": True})
+                    if "flaw" not in (cwd / "任务.md").read_text(encoding="utf-8"):
+                        for row in out:
+                            row.pop("flaw", None)
                     (cwd / "结果.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
                     return 0
 
@@ -1908,13 +2060,15 @@ class PhotosViewingTests(unittest.TestCase):
         script = self._write_p15_fake_agy(log_path, beh_path)
 
         # Run 1: chunk 1 passes, chunk 2 fails twice -> stops!
-        res1 = self._run_p15_view(
-            batch_id,
-            {"failByCall": {"1": "canary_wrong", "2": "canary_wrong"}},
-            script=script,
-            log_path=log_path,
-            beh_path=beh_path,
-        )
+        rules = [{"ruleId": "e0000000000000000000000000000002", "text": "保留跑步", "createdAt": "2026-12-28T19:10:00Z"}]
+        with mock.patch.object(photos_viewing, "_fetch_viewing_rules", return_value=(rules, None)):
+            res1 = self._run_p15_view(
+                batch_id,
+                {"failByCall": {"1": "canary_wrong", "2": "canary_wrong"}},
+                script=script,
+                log_path=log_path,
+                beh_path=beh_path,
+            )
         self.assertFalse(res1["ok"])
         self.assertEqual(res1["code"], "canary_failed")
         self.assertEqual(res1["chunks_completed"], 1)
@@ -1924,17 +2078,46 @@ class PhotosViewingTests(unittest.TestCase):
         self.assertTrue(prog_path.is_file())
         self.assertEqual(stat.S_IMODE(prog_path.stat().st_mode), 0o600)
         prog_doc = json.loads(prog_path.read_text(encoding="utf-8"))
-        self.assertEqual(prog_doc["schemaVersion"], 2)
+        self.assertEqual(prog_doc["schemaVersion"], 3)
+        run_path = prog_path.with_name("run.json")
+        run_bytes = run_path.read_bytes()
+        run = json.loads(run_bytes)
+        self.assertEqual(stat.S_IMODE(run_path.stat().st_mode), 0o600)
+        self.assertEqual(run["batchId"], batch_id)
+        self.assertEqual(run["promptVersion"], "v1.3")
+        self.assertEqual(run["promptSha256"], hashlib.sha256(MAIN_MD.read_bytes()).hexdigest())
+        self.assertEqual(run["rules"], rules)
+        self.assertEqual(run["rulesSha256"], photos_viewing.stable_json_hash(run["rules"]))
+        self.assertEqual(run["account"], 4)
+        self.assertEqual(run["modelName"], photos_viewing.VIEWING_MODEL)
+        self.assertTrue(run["startedAt"])
+        self.assertEqual(prog_doc["runSha256"], photos_viewing.stable_json_hash(run))
+        damaged = json.loads(prog_path.read_text())
+        del next(iter(damaged["mainOpinions"].values()))["flaw"]
+        prog_path.write_text(json.dumps(damaged))
+        failed = self._run_p15_view(batch_id, {}, script=script, log_path=log_path, beh_path=beh_path)
+        self.assertEqual(failed["code"], "viewing_progress_unreadable")
+        prog_path.write_text(json.dumps(prog_doc))
+        for invalid in (b"{", json.dumps(dict(run, batchId="other")).encode()):
+            run_path.write_bytes(invalid)
+            failed = self._run_p15_view(batch_id, {}, script=script, log_path=log_path, beh_path=beh_path)
+            self.assertEqual(failed["code"], "viewing_progress_unreadable")
+        run_path.write_bytes(run_bytes)
         lf = json.loads((bdir / "viewing" / "last-failure.json").read_text(encoding="utf-8"))
         self.assertEqual(lf["chunkIndex"], 2)
         self.assertEqual(lf["attempt"], 2)
         self.assertEqual(len(json.loads(log_path.read_text(encoding="utf-8"))), 3)
 
         # Run 2: resumes at chunk 2 -> only calls chunks 2 and 3 (2 calls total, chunk 1 NOT re-run!).
-        res2 = self._run_p15_view(batch_id, {"failByCall": {}}, script=script, log_path=log_path, beh_path=beh_path)
+        with mock.patch.object(photos_viewing, "_fetch_viewing_rules", return_value=(None, "rules_invalid")) as fetch:
+            res2 = self._run_p15_view(batch_id, {"failByCall": {}}, script=script, log_path=log_path, beh_path=beh_path)
+            fetch.assert_not_called()
+        self.assertEqual(run_path.read_bytes(), run_bytes)
         self.assertTrue(res2["ok"], res2)
         all_calls = json.loads(log_path.read_text(encoding="utf-8"))
         self.assertEqual(len(all_calls), 5)
+        self.assertIn(rules[0]["text"], all_calls[0]["prompt"])
+        self.assertTrue(all(c["prompt"] == all_calls[0]["prompt"] for c in all_calls))
         self.assertEqual([c["realCount"] for c in all_calls[3:]], [60, 45])
         self.assertFalse(prog_path.exists())
         self.assertEqual(len(json.loads(Path(res2["opinions_file"]).read_text(encoding="utf-8"))), 165)
@@ -2160,6 +2343,266 @@ class PhotosViewingTests(unittest.TestCase):
             sorted(str(p.relative_to(fail_dir)) for p in fail_dir.rglob("*")),
             ["图"],
         )
+
+
+_EVAL_VERSION_FAKE_AGY = textwrap.dedent(
+    '''\
+    #!/usr/bin/env python3
+    """Version-aware fake agy CLI for PhotosViewingEvalVersionTests (supports v1.1 and v1.3)."""
+    from __future__ import annotations
+
+    import csv
+    import json
+    import os
+    import sys
+    from pathlib import Path
+
+    from PIL import Image
+
+    def _detect_color(rgb: tuple[int, int, int]) -> str:
+        palette = {
+            "红": (220, 38, 38),
+            "蓝": (30, 90, 230),
+            "绿": (28, 165, 65),
+            "黄": (240, 205, 20),
+            "紫": (148, 52, 202),
+        }
+        return min(palette.items(), key=lambda kv: sum((kv[1][i] - rgb[i]) ** 2 for i in range(3)))[0]
+
+    def _detect_shape(img: Image.Image) -> str:
+        w, h = img.size
+        px = img.load()
+        fg = [
+            (x, y)
+            for y in range(0, h, 4)
+            for x in range(0, w, 4)
+            if abs(px[x, y][0] - 245) + abs(px[x, y][1] - 245) + abs(px[x, y][2] - 245) > 45
+        ]
+        if not fg:
+            return "圆"
+        xs, ys = [p[0] for p in fg], [p[1] for p in fg]
+        bw, bh = max(1, max(xs) - min(xs)), max(1, max(ys) - min(ys))
+        ratio = (len(fg) * 16.0) / float(bw * bh)
+        top_w = len({x for x, y in fg if y < min(ys) + bh * 0.2})
+        bot_w = len({x for x, y in fg if y > max(ys) - bh * 0.2})
+        if ratio > 0.90:
+            return "方"
+        if ratio > 0.65:
+            return "圆"
+        if bot_w > top_w * 2.5 and ratio > 0.42:
+            return "三角"
+        return "星"
+
+    def _is_canary(img: Image.Image) -> bool:
+        px = img.load()
+        return abs(px[5, 5][0] - 245) < 12 and abs(px[5, 5][1] - 245) < 12 and abs(px[5, 5][2] - 245) < 12
+
+    def main() -> int:
+        cwd = Path.cwd()
+        log_path = Path(os.environ["FAKE_AGY_LOG"])
+        mode = os.environ.get("FAKE_AGY_MODE", "normal")
+        calls = json.loads(log_path.read_text(encoding="utf-8")) if log_path.exists() else []
+        task_text = (cwd / "任务.md").read_text(encoding="utf-8")
+        calls.append({"mode": mode, "fileTexts": {"任务.md": task_text}})
+        log_path.write_text(json.dumps(calls, ensure_ascii=False), encoding="utf-8")
+        if mode == "cli_fail":
+            sys.stderr.write("simulated cli failure\\n")
+            return 1
+        needs_flaw = '"flaw"' in task_text
+        with (cwd / "清单.csv").open("r", encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        out = []
+        for r in rows:
+            n = r["编号"]
+            with Image.open(cwd / "图" / f"{n}.jpg") as img:
+                img.load()
+                if _is_canary(img):
+                    cname = _detect_color(img.getpixel((img.width // 2, img.height // 2)))
+                    sname = _detect_shape(img)
+                    row = {
+                        "n": n, "seen": f"{cname}色{sname}形", "tier": "可能有用",
+                        "score": 50, "reason": "纯色测试图形", "uncertain": False, "picture": "彩色图形",
+                    }
+                else:
+                    row = {
+                        "n": n, "seen": "户外风景照", "tier": "可能有用",
+                        "score": 78, "reason": "光线构图清楚自然", "uncertain": False, "picture": "山间小路",
+                    }
+                if needs_flaw:
+                    row["flaw"] = "无"
+                out.append(row)
+        (cwd / "结果.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+        return 0
+
+    if __name__ == "__main__":
+        raise SystemExit(main())
+    '''
+)
+
+
+class PhotosViewingEvalVersionTests(unittest.TestCase):
+    """Unit E additions: prompt_version/rules overrides and active-version.json BE-11 discipline."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        self.media_root = self.tmp / "media-root"
+        self.media_root.mkdir(mode=0o700)
+        self.real_home = self.tmp / "fake-home"
+        log_dir = self.real_home / ".agy-account4" / ".gemini" / "antigravity-cli" / "log"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "cli-20261230.log").write_text("logged in as user@example.com\n", encoding="utf-8")
+        self.temp_root = self.tmp / "temp-root"
+        self.temp_root.mkdir(mode=0o700)
+        self.fake_agy = self.tmp / "fake_eval_agy.py"
+        self.fake_agy.write_text(_EVAL_VERSION_FAKE_AGY, encoding="utf-8")
+        os.chmod(self.fake_agy, 0o700)
+        self.log_path = self.tmp / "agy_log.json"
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def _make_batch(self, batch_id: str, count: int = 2) -> Path:
+        batch_dir = photos_triage._triage_root(self.media_root) / batch_id
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        items = []
+        for idx in range(1, count + 1):
+            pname = f"preview_{idx:04d}.jpg"
+            (batch_dir / pname).write_bytes(_make_dirty_photo_jpeg(idx, size=(960, 720)))
+            items.append({
+                "localIdentifier": f"EVAL-ASSET-{idx}/L0/001",
+                "creationDate": f"2026-12-20T10:0{idx}:00+00:00",
+                "modificationDate": f"2026-12-20T10:0{idx}:00+00:00",
+                "mediaType": "image",
+                "isLivePhoto": False,
+                "isScreenshot": False,
+                "albumsReadable": True,
+                "albums": [],
+                "inExcludedAlbum": False,
+                "modelAllowed": True,
+                "previewOk": True,
+                "previewFilename": pname,
+                "tripId": "trip-1",
+                "suggestedTier": "可能有用",
+                "detail": "",
+                "picture": "",
+                "flaw": "",
+            })
+        doc = {
+            "schema_version": photos_triage.BATCH_SCHEMA_VERSION,
+            "batch_id": batch_id,
+            "sourceKind": photos_triage.SOURCE_KIND_ICLOUD,
+            "created_at": "2026-12-25T10:00:00+00:00",
+            "since": "2026-12-01T00:00:00+00:00",
+            "until": "2026-12-30T00:00:00+00:00",
+            "limit": count,
+            "exclude_albums": [],
+            "excluded_count": 0,
+            "items": items,
+        }
+        (batch_dir / "batch.json").write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        return batch_dir
+
+    def _run_view(self, batch_id: str, **kwargs: Any) -> dict[str, Any]:
+        with mock.patch.dict(os.environ, {"FAKE_AGY_LOG": str(self.log_path), "FAKE_AGY_MODE": "normal"}):
+            return photos_viewing.view_batch(
+                batch_id,
+                media_root=self.media_root,
+                cli_command=[sys.executable, str(self.fake_agy)],
+                real_home=self.real_home,
+                temp_root=self.temp_root,
+                rng=random.Random(5),
+                **kwargs,
+            )
+
+    def test_default_without_new_params_or_active_file_uses_judge_prompt_version(self) -> None:
+        bdir = self._make_batch("b-default")
+        res = self._run_view("b-default")
+        self.assertTrue(res["ok"], res)
+        run_doc = json.loads((bdir / "viewing" / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run_doc["promptVersion"], photos_viewing.JUDGE_PROMPT_VERSION)
+        self.assertEqual(run_doc["rules"], [])
+
+    def test_active_version_file_used_for_new_run_and_corrupt_or_unknown_stops(self) -> None:
+        eval_dir = self.media_root / ".desk-state" / "photo-judge-eval"
+        eval_dir.mkdir(parents=True, mode=0o700)
+        active_path = eval_dir / "active-version.json"
+
+        # Valid active-version.json selects v1.1 on a new run.
+        active_path.write_text(json.dumps({"schemaVersion": 1, "version": "v1.1"}), encoding="utf-8")
+        bdir = self._make_batch("b-active-v11")
+        res = self._run_view("b-active-v11")
+        self.assertTrue(res["ok"], res)
+        run_doc = json.loads((bdir / "viewing" / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run_doc["promptVersion"], "v1.1")
+
+        # Corrupt JSON stops closed without falling back to default.
+        active_path.write_text("{corrupt", encoding="utf-8")
+        self._make_batch("b-active-corrupt")
+        self.log_path.unlink(missing_ok=True)
+        res_bad = self._run_view("b-active-corrupt")
+        self.assertFalse(res_bad["ok"])
+        self.assertEqual(res_bad["code"], "active_version_unreadable")
+        self.assertFalse(self.log_path.exists())
+
+        # Unknown version stops closed without falling back to default.
+        active_path.write_text(json.dumps({"schemaVersion": 1, "version": "v9.9"}), encoding="utf-8")
+        self._make_batch("b-active-unknown")
+        res_unk = self._run_view("b-active-unknown")
+        self.assertFalse(res_unk["ok"])
+        self.assertEqual(res_unk["code"], "active_version_invalid")
+        self.assertFalse(self.log_path.exists())
+
+        # Symlink active-version.json stops closed (BE-11).
+        target = self.tmp / "sym-active.json"
+        target.write_text(json.dumps({"schemaVersion": 1, "version": "v1.1"}), encoding="utf-8")
+        active_path.unlink()
+        active_path.symlink_to(target)
+        self._make_batch("b-active-sym")
+        res_sym = self._run_view("b-active-sym")
+        self.assertFalse(res_sym["ok"])
+        self.assertEqual(res_sym["code"], "active_version_unreadable")
+
+    def test_explicit_prompt_version_and_rules_snapshot_and_resume_keeps_original_version(self) -> None:
+        eval_dir = self.media_root / ".desk-state" / "photo-judge-eval"
+        eval_dir.mkdir(parents=True, mode=0o700)
+        active_path = eval_dir / "active-version.json"
+        # Even if active-version.json is corrupt, explicit prompt_version overrides it.
+        active_path.write_text("{corrupt", encoding="utf-8")
+
+        custom_rules = [{"ruleId": "1" * 32, "text": "夜景保留不过度判糊", "createdAt": "2026-12-20T00:00:00Z"}]
+        bdir = self._make_batch("b-explicit")
+        with mock.patch("intake.photos_viewing._fetch_viewing_rules", side_effect=AssertionError("should not fetch")):
+            res = self._run_view("b-explicit", prompt_version="v1.1", rules=custom_rules)
+        self.assertTrue(res["ok"], res)
+        run_doc = json.loads((bdir / "viewing" / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run_doc["promptVersion"], "v1.1")
+        self.assertEqual(run_doc["rules"], custom_rules)
+        calls = json.loads(self.log_path.read_text(encoding="utf-8"))
+        self.assertIn("夜景保留不过度判糊", calls[0]["fileTexts"]["任务.md"])
+
+        # Resume keeps the version recorded in run.json even when active-version.json later changes to v1.1!
+        active_path.write_text(json.dumps({"schemaVersion": 1, "version": "v1.3"}), encoding="utf-8")
+        b_res = self._make_batch("b-resume-ver", count=2)
+        # First start fails so progress.json + run.json (v1.3) remain on disk.
+        with mock.patch.dict(os.environ, {"FAKE_AGY_LOG": str(self.log_path), "FAKE_AGY_MODE": "cli_fail"}):
+            failed = photos_viewing.view_batch(
+                "b-resume-ver",
+                media_root=self.media_root,
+                cli_command=[sys.executable, str(self.fake_agy)],
+                real_home=self.real_home,
+                temp_root=self.temp_root,
+                rng=random.Random(5),
+            )
+        self.assertFalse(failed["ok"])
+        self.assertTrue((b_res / "viewing" / "progress.json").is_file())
+
+        # Now change active-version.json to v1.1; resume must STILL use v1.3 from run.json!
+        active_path.write_text(json.dumps({"schemaVersion": 1, "version": "v1.1"}), encoding="utf-8")
+        resumed = self._run_view("b-resume-ver")
+        self.assertTrue(resumed["ok"], resumed)
+        resumed_run = json.loads((b_res / "viewing" / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(resumed_run["promptVersion"], "v1.3")
 
 
 if __name__ == "__main__":

@@ -725,10 +725,53 @@ def _normalize_usable_ranges(raw: object) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
+_LOCKED_TIER_SOURCES = frozenset({"human", "photo_judge"})
+
+
+def _extract_locked_tier(
+    raw: Mapping[str, Any],
+    locked_tiers: Mapping[str, Mapping[str, Any]] | None,
+    asset_id: str,
+) -> dict[str, Any] | None:
+    src: Mapping[str, Any] | None = None
+    if locked_tiers is not None and asset_id in locked_tiers and isinstance(locked_tiers[asset_id], Mapping):
+        src = locked_tiers[asset_id]
+    elif isinstance(raw.get("lockedTier"), Mapping):
+        src = raw["lockedTier"]
+    else:
+        raw_tier_by = _pick_str(raw, "tierBy", "decidedBy").lower()
+        raw_tier = _pick_str(raw, "tier")
+        if raw_tier_by in ("human", "manual", "photo_judge") and raw_tier in VALID_TIERS:
+            src = raw
+    if src is None:
+        return None
+    tier = _pick_str(src, "tier")
+    if tier not in VALID_TIERS:
+        return None
+    raw_by = _pick_str(src, "tierBy", "decidedBy").lower()
+    if raw_by in ("human", "manual"):
+        tier_by = "human"
+    elif raw_by in ("photo_judge", "judge"):
+        tier_by = "photo_judge"
+    elif locked_tiers is not None and asset_id in locked_tiers:
+        tier_by = "photo_judge"
+    else:
+        return None
+    return {
+        "tier": tier,
+        "tierReason": _pick_str(src, "tierReason", "detail", "reason"),
+        "tierBy": tier_by,
+        "sourceKind": _pick_str(src, "sourceKind", "judgeSourceKind"),
+        "flaw": _pick_str(src, "flaw"),
+        "reasonCode": _pick_str(src, "reasonCode").lower(),
+    }
+
+
 def suggest_tiers(
     items: Sequence[Mapping[str, Any]],
     *,
     model_opinions: Mapping[str, Mapping[str, Any]] | None = None,
+    locked_tiers: Mapping[str, Mapping[str, Any]] | None = None,
     source_root: str | Path | None = None,
     work_root: str | Path | None = None,
     asset_index_path: str | Path | None = None,
@@ -821,6 +864,7 @@ def suggest_tiers(
             "capturedAt": captured_at,
             "liveKey": _pair_key_for(raw, path),
             "opinion": _extract_model_opinion(raw, model_opinions, asset_id),
+            "locked": _extract_locked_tier(raw, locked_tiers, asset_id),
             "defectCode": "",
             "defectDetail": "",
             "duplicateUnverified": False,
@@ -858,6 +902,57 @@ def suggest_tiers(
         detail = ""
         keep_asset_id = None
         keep_sha256 = None
+        locked = rec["locked"]
+
+        if locked is not None:
+            tier = locked["tier"]
+            detail = locked["tierReason"]
+            if tier == TIER_CUT:
+                reason_code = locked["reasonCode"] or _defect_code_from_model_reason(detail) or ""
+            can_delete = True
+            delete_blocked_reason = ""
+            if rec["inUse"]:
+                can_delete = False
+                delete_blocked_reason = "in_use"
+            elif locked["sourceKind"] == "local_folder":
+                can_delete = False
+                delete_blocked_reason = "folder_record_only"
+            elif rec["duplicateUnverified"]:
+                can_delete = False
+                delete_blocked_reason = "duplicate_unverified"
+            entry: dict[str, Any] = {
+                "assetId": aid,
+                "tier": tier,
+                "tierBy": locked["tierBy"],
+                "reasonCode": reason_code,
+                "reasonLabel": REASON_LABELS_CN.get(reason_code, ""),
+                "detail": detail,
+                "look": REASON_LOOK_MAP.get(reason_code, ""),
+                "bytes": rec["bytes"],
+                "canDelete": can_delete,
+                "_confidence": "high",
+                "_order": rec["order"],
+                "_locked": True,
+            }
+            if delete_blocked_reason:
+                entry["deleteBlockedReason"] = delete_blocked_reason
+            if rec["defectCode"]:
+                entry["defectWarning"] = rec["defectDetail"] or REASON_LABELS_CN.get(rec["defectCode"], rec["defectCode"])
+            if locked["sourceKind"]:
+                entry["sourceKind"] = locked["sourceKind"]
+            if locked["flaw"]:
+                entry["flaw"] = locked["flaw"]
+            if aid in live_pairs:
+                entry["pairAssetId"] = live_pairs[aid]
+            if aid in duplicates:
+                entry["keepAssetId"] = duplicates[aid]["keepAssetId"]
+                entry["keepSha256"] = duplicates[aid]["keepSha256"]
+            if rec["usableRanges"]:
+                entry["usableRanges"] = rec["usableRanges"]
+            if rec["sha256"]:
+                entry["sha256"] = rec["sha256"]
+            prelim[aid] = entry
+            continue
 
         # Boundary 4: in-use assets NEVER enter 建议删.
         if rec["inUse"]:
@@ -926,6 +1021,7 @@ def suggest_tiers(
             "bytes": rec["bytes"],
             "_confidence": opinion.get("confidence", "medium"),
             "_order": rec["order"],
+            "_locked": False,
         }
         if aid in live_pairs:
             entry["pairAssetId"] = live_pairs[aid]
@@ -939,7 +1035,8 @@ def suggest_tiers(
             entry["sha256"] = rec["sha256"]
         prelim[aid] = entry
 
-    # Live Photo coupling: both halves ALWAYS share the safer tier (两半同进同出).
+    # Live Photo coupling: both halves share the safer tier, except locked tiers never change
+    # (protection blocks deletion instead of altering the judgment).
     handled_pairs: set[frozenset[str]] = set()
     for aid, partner_id in live_pairs.items():
         pair_key = frozenset((aid, partner_id))
@@ -947,35 +1044,40 @@ def suggest_tiers(
             continue
         handled_pairs.add(pair_key)
         a, b = prelim[aid], prelim[partner_id]
-        # If either half is in-use, neither can be 建议删.
         if _TIER_PRIORITY[a["tier"]] >= _TIER_PRIORITY[b["tier"]]:
             winner, other = a, b
         else:
             winner, other = b, a
         if winner["tier"] != other["tier"]:
-            other["tier"] = winner["tier"]
-            other["reasonCode"] = winner["reasonCode"]
-            other["reasonLabel"] = winner["reasonLabel"]
-            other["look"] = winner["look"]
-            if winner["tier"] == TIER_CUT:
-                other["detail"] = winner["detail"]
+            if other["_locked"]:
+                if other["tier"] == TIER_CUT and winner["tier"] != TIER_CUT:
+                    other["canDelete"] = False
+                    other.setdefault("deleteBlockedReason", "live_photo_pair")
             else:
-                other["detail"] = "实况照片的两半一起留下。"
-                other.pop("keepAssetId", None)
-                other.pop("keepSha256", None)
+                other["tier"] = winner["tier"]
+                other["reasonCode"] = winner["reasonCode"]
+                other["reasonLabel"] = winner["reasonLabel"]
+                other["look"] = winner["look"]
+                if winner["tier"] == TIER_CUT:
+                    other["detail"] = winner["detail"]
+                else:
+                    other["detail"] = "实况照片的两半一起留下。"
+                    other.pop("keepAssetId", None)
+                    other.pop("keepSha256", None)
 
-    # Cap 特别好 at max(min_best_cap, floor(len(items) / 10)), keeping Live Photo pairs together.
+    # Cap 特别好 at max(min_best_cap, floor(unjudged / 10)), skipping locked tiers completely.
     # Default min_best_cap=0 preserves the exact <=10% asset-library cap.
     floor_best_cap = (
         min_best_cap
         if isinstance(min_best_cap, int) and not isinstance(min_best_cap, bool) and min_best_cap > 0
         else 0
     )
-    ratio_best_limit = len(records) // 10
+    unjudged_count = sum(1 for r in records if r["locked"] is None)
+    ratio_best_limit = unjudged_count // 10
     best_limit = max(floor_best_cap, ratio_best_limit)
     best_used = 0
     best_candidates = sorted(
-        (e for e in prelim.values() if e["tier"] == TIER_BEST),
+        (e for e in prelim.values() if e["tier"] == TIER_BEST and not e["_locked"]),
         key=lambda e: (e["_confidence"] != "high", e["_order"]),
     )
     visited_best: set[str] = set()
@@ -985,7 +1087,12 @@ def suggest_tiers(
             continue
         partner_id = live_pairs.get(aid)
         group = [entry]
-        if partner_id and partner_id in prelim and prelim[partner_id]["tier"] == TIER_BEST:
+        if (
+            partner_id
+            and partner_id in prelim
+            and prelim[partner_id]["tier"] == TIER_BEST
+            and not prelim[partner_id]["_locked"]
+        ):
             group.append(prelim[partner_id])
         for g in group:
             visited_best.add(g["assetId"])
@@ -1009,6 +1116,7 @@ def suggest_tiers(
         entry = prelim[rec["assetId"]]
         entry.pop("_confidence", None)
         entry.pop("_order", None)
+        entry.pop("_locked", None)
         output.append(entry)
     return output
 

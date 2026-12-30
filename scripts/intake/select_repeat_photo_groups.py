@@ -177,12 +177,20 @@ def role_filename(item: dict[str, object], source: Path) -> str:
     return f"{scene}_{group_id}-{int(number[1]):02d}{suffix}{source.suffix.upper()}"
 
 
+_LOCKED_TIER_SOURCES = frozenset({"human", "photo_judge"})
+_VALID_TIERS = frozenset({"特别好", "可能有用", "建议删"})
+
+
 def assign_tiers(rows):
     """Rank one representative per shot. Never infer a deletion from similarity."""
-    limit = len(rows) // 10
-    for row in sorted(rows, key=lambda r: r["confidence"] != "high"):
+    unjudged = [
+        row for row in rows
+        if not (row.get("tierBy") in _LOCKED_TIER_SOURCES and row.get("tier") in _VALID_TIERS)
+    ]
+    limit = len(unjudged) // 10
+    for row in sorted(unjudged, key=lambda r: r["confidence"] != "high"):
         tier = row.get("tier")
-        if row["uncertain"] or not row.get("tierReason") or tier not in {"特别好", "可能有用", "建议删"}:
+        if row["uncertain"] or not row.get("tierReason") or tier not in _VALID_TIERS:
             row.update(tier="可能有用", tierReason="还拿不准，先留着。")
         elif tier == "特别好":
             if limit:

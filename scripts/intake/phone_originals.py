@@ -56,7 +56,8 @@ FROZEN_ORIGINAL_STATES = frozenset(
 
 _PENDING_BASE_STATES = frozenset({STATE_QUEUED, STATE_DOWNLOADING, STATE_DISK_MISSING, STATE_DISK_FULL})
 _HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
-_PHOTOS_ID_LEAK_RE = re.compile(r"(?:PHAsset|localIdentifier|/L0/001\b)", re.IGNORECASE)
+_FOLDER_LOCAL_ID_RE = re.compile(r"^folder:sha256:[0-9a-f]{64}$")
+_PHOTOS_ID_LEAK_RE = re.compile(r"(?:PHAsset|localIdentifier|/L0/001\b|folder:sha256:[0-9a-f]{64})", re.IGNORECASE)
 _PATH_LEAK_RE = re.compile(r"/(?:Users|Volumes|private|tmp|var)/")
 
 VolumeProbeFn = Callable[[Path], dict[str, Any]]
@@ -90,6 +91,7 @@ _SAFE_CODE_MESSAGES: dict[str, str] = {
     "auth_limited": "当前仅为部分照片权限，已拒绝拉取并保留队列，请改为完全访问。",
     "auth_timeout": "等待照片授权超时，已保留队列。",
     "auth_unknown": "无法确认照片访问权限，已保留队列。",
+    "folder_item_no_original": "文件夹来源照片本身在本机，不需要排队取原片。",
     "invalid_argument": "参数无效。",
 }
 
@@ -338,6 +340,8 @@ def _validate_queue_entry(entry: Any) -> bool:
     if not isinstance(item_id, str) or not _HEX32_RE.match(item_id):
         return False
     if not isinstance(local_id, str) or not local_id.strip():
+        return False
+    if _FOLDER_LOCAL_ID_RE.match(local_id) or local_id.startswith("folder:sha256:"):
         return False
     if not isinstance(state, str) or state not in FROZEN_ORIGINAL_STATES:
         return False
@@ -691,6 +695,12 @@ def queue_originals(
                 return {"ok": False, "code": "invalid_argument", "message": "入队项缺少合法的 32 位十六进制 itemId。"}
             if not isinstance(local_id, str) or not local_id.strip():
                 return {"ok": False, "code": "invalid_argument", "message": "入队项缺少有效的本机照片标识。"}
+            if _FOLDER_LOCAL_ID_RE.match(local_id) or local_id.startswith("folder:sha256:"):
+                return {
+                    "ok": False,
+                    "code": "folder_item_no_original",
+                    "message": _safe_message("folder_item_no_original"),
+                }
 
             has_mod = "modificationDate" in raw
             mod_val = raw.get("modificationDate")

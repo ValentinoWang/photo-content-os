@@ -12,6 +12,7 @@ for _dir in (_REPO_ROOT_DIR, _SCRIPTS_ROOT_DIR):
         _sys.path.insert(0, _dir)
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -30,6 +31,7 @@ from intake import (
     phone_sync,
     phone_transfer,
     photos_album_pull,
+    photos_folder,
     photos_triage,
     photos_viewing,
 )
@@ -260,6 +262,26 @@ def _describe_common_error(code: str, *, stage: str = "操作") -> str:
         return "当前系统不能直接访问照片库。"
     if code == "pagination_stalled":
         return "这一批照片时间没推进又没取完，先停下来以免死循环。"
+    if code == "folder_not_found":
+        return "找不到指定的文件夹，请检查后再试。"
+    if code == "not_a_directory":
+        return "指定的路径不是文件夹，请检查后再试。"
+    if code == "folder_unreadable":
+        return "指定的文件夹读不了或没有权限，先停下来了。"
+    if code == "symlink_not_allowed":
+        return "不支持直接扫描符号链接目录。"
+    if code == "photos_library_not_allowed":
+        return "不支持直接扫描照片图库包（.photoslibrary）。"
+    if code == "folder_all_unreadable":
+        return "文件夹里的照片文件都读不出来，先停下来了。"
+    if code == "source_file_changed":
+        return "判图前后核对发现原文件有变动，已停止。"
+    if code == "source_paths_unreadable":
+        return "批次里原文件来源记录读不了，先停下来排查。"
+    if code == "folder_batch_no_album":
+        return "文件夹来源批次不写照片库相册。"
+    if code == "folder_item_no_original":
+        return "文件夹来源照片不需要排队取原片。"
     return f"{stage}没完成，先停下来了。"
 
 
@@ -370,6 +392,14 @@ def _validate_current_run(raw: Any) -> bool:
         return False
     if "screenshotCount" in raw and (type(raw["screenshotCount"]) is not int or raw["screenshotCount"] < 0):
         return False
+    if "unreadableCount" in raw and (type(raw["unreadableCount"]) is not int or raw["unreadableCount"] < 0):
+        return False
+    if "sourceKind" in raw and raw["sourceKind"] not in photos_triage.VALID_SOURCE_KINDS:
+        return False
+    if "title" in raw and raw["title"] is not None and not isinstance(raw["title"], str):
+        return False
+    if "seenCountAtScan" in raw and (type(raw["seenCountAtScan"]) is not int or raw["seenCountAtScan"] < 0):
+        return False
     for opt_key in ("nextSince", "lastCreationDate"):
         if opt_key in raw and raw[opt_key] is not None and not isinstance(raw[opt_key], str):
             return False
@@ -380,8 +410,16 @@ def _validate_current_run(raw: Any) -> bool:
     return True
 
 
-def _read_state_strict(media_root: Path) -> tuple[dict[str, Any] | None, str | None]:
-    """Read .desk-state/phone-desk/state.json strictly; missing means empty, unreadable stops (BE-11)."""
+def _folder_state_key(resolved_folder: Path) -> str:
+    return hashlib.sha256(str(resolved_folder).encode("utf-8")).hexdigest()[:32]
+
+
+def _read_state_strict(
+    media_root: Path,
+    *,
+    folder_key: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Read .desk-state/phone-desk/state.json (or per-folder state) strictly (BE-11)."""
     desk_root = _desk_state_root(media_root)
     if desk_root.is_symlink():
         return None, "state_unreadable"
@@ -389,7 +427,19 @@ def _read_state_strict(media_root: Path) -> tuple[dict[str, Any] | None, str | N
         return _empty_state(), None
     if not desk_root.is_dir():
         return None, "state_unreadable"
-    state_path = desk_root / "state.json"
+    if folder_key is not None:
+        if not _HEX32_RE.fullmatch(folder_key):
+            return None, "state_unreadable"
+        folders_dir = desk_root / "folders"
+        if folders_dir.is_symlink():
+            return None, "state_unreadable"
+        if not folders_dir.exists():
+            return _empty_state(), None
+        if not folders_dir.is_dir() or not path_inside(folders_dir, desk_root):
+            return None, "state_unreadable"
+        state_path = folders_dir / f"{folder_key}.json"
+    else:
+        state_path = desk_root / "state.json"
     if state_path.is_symlink():
         return None, "state_unreadable"
     if not state_path.exists():
@@ -426,7 +476,41 @@ def _ensure_desk_dir(media_root: Path, vol_identity: Any) -> Path:
     return desk_root
 
 
-def _save_state(media_root: Path, vol_identity: Any, state: Mapping[str, Any]) -> None:
+def _save_folder_state(
+    media_root: Path,
+    vol_identity: Any,
+    state: Mapping[str, Any],
+    folder_key: str,
+) -> None:
+    desk_root = _ensure_desk_dir(media_root, vol_identity)
+    folders_dir = desk_root / "folders"
+    try:
+        photos_album_pull.verify_volume_identity(media_root, vol_identity)
+        photos_triage._ensure_private_dir(folders_dir)
+    except OSError as exc:
+        if photos_album_pull.is_disk_disconnected_error(exc, media_root):
+            raise _DeskStateError("disk_disconnected", "保存进度时外接盘已断开，先停下了。") from exc
+        raise
+    state_path = folders_dir / f"{folder_key}.json"
+    try:
+        photos_album_pull.write_json_checked(
+            state_path,
+            dict(state),
+            media_root=media_root,
+            volume_identity=vol_identity,
+        )
+        os.chmod(state_path, 0o600)
+    except photos_album_pull.DiskDisconnectedError as exc:
+        raise _DeskStateError("disk_disconnected", "保存进度时外接盘已断开，先停下了。") from exc
+    except photos_album_pull.NoSpaceError as exc:
+        raise _DeskStateError("no_space", "保存进度时磁盘空间不足，先停下了。") from exc
+
+
+def _save_state(
+    media_root: Path,
+    vol_identity: Any,
+    state: Mapping[str, Any],
+) -> None:
     desk_root = _ensure_desk_dir(media_root, vol_identity)
     state_path = desk_root / "state.json"
     try:
@@ -441,6 +525,19 @@ def _save_state(media_root: Path, vol_identity: Any, state: Mapping[str, Any]) -
         raise _DeskStateError("disk_disconnected", "保存进度时外接盘已断开，先停下了。") from exc
     except photos_album_pull.NoSpaceError as exc:
         raise _DeskStateError("no_space", "保存进度时磁盘空间不足，先停下了。") from exc
+
+
+def _persist_run_state(
+    media_root: Path,
+    vol_identity: Any,
+    state: Mapping[str, Any],
+    *,
+    folder_key: str | None = None,
+) -> None:
+    if folder_key is not None:
+        _save_folder_state(media_root, vol_identity, state, folder_key)
+    else:
+        _save_state(media_root, vol_identity, state)
 
 
 def _resolve_since_bound(
@@ -500,9 +597,13 @@ def _resolve_since_bound(
     return default_since, base_first_iso or default_since, None
 
 
-def _collect_seen_and_earliest_since(media_root: Path) -> tuple[set[str] | None, str | None, str | None]:
-    """Collect seen localIdentifiers (sent + seen-but-not-sent, minus withdrawn) and earliest batch since (BE-11)."""
-    sent_ids, sent_err = phone_transfer._collect_sent_local_ids(media_root)
+def _collect_seen_and_earliest_since(
+    media_root: Path,
+    *,
+    source_kind: str = photos_triage.SOURCE_KIND_ICLOUD,
+) -> tuple[set[str] | None, str | None, str | None]:
+    """Collect seen localIdentifiers and earliest batch since strictly isolated by source_kind (BE-11)."""
+    sent_ids, sent_err = phone_transfer._collect_sent_local_ids(media_root, source_kind=source_kind)
     if sent_err is not None or sent_ids is None:
         return None, None, sent_err or "transfer_state_unreadable"
 
@@ -517,6 +618,9 @@ def _collect_seen_and_earliest_since(media_root: Path) -> tuple[set[str] | None,
         mapping, map_err = phone_transfer._read_pack_mapping_strict(media_root, rec["batchId"])
         if map_err is not None or mapping is None:
             return None, None, map_err or "pack_mapping_unreadable"
+        mapping_kind, kind_err = phone_transfer._mapping_source_kind(mapping)
+        if kind_err is not None or mapping_kind is None:
+            return None, None, kind_err or "pack_mapping_unreadable"
         items_by_id = mapping.get("itemsByItemId")
         if not isinstance(items_by_id, dict):
             return None, None, "pack_mapping_unreadable"
@@ -526,7 +630,8 @@ def _collect_seen_and_earliest_since(media_root: Path) -> tuple[set[str] | None,
             lid = entry.get("localIdentifier")
             if not isinstance(lid, str) or not lid:
                 return None, None, "pack_mapping_unreadable"
-            withdrawn_ids.add(lid)
+            if mapping_kind == source_kind:
+                withdrawn_ids.add(lid)
 
     seen_not_sent: set[str] = set()
     earliest_since: str | None = None
@@ -555,6 +660,9 @@ def _collect_seen_and_earliest_since(media_root: Path) -> tuple[set[str] | None,
             batch, batch_err = photos_triage._load_batch_file(entry)
             if batch_err is not None or batch is None:
                 return None, None, batch_err or "batch_unreadable"
+
+            if photos_triage.batch_source_kind(batch) != source_kind:
+                continue
 
             b_since = batch.get("since")
             b_dt = photos_triage._parse_datetime(b_since)
@@ -626,6 +734,13 @@ def _append_screenshot_suffix(message: str, screenshot_count: int) -> str:
     return f"{base}，另有 {screenshot_count} 张截屏没放进来。"
 
 
+def _append_unreadable_suffix(message: str, unreadable_count: int) -> str:
+    if unreadable_count <= 0:
+        return message
+    base = message.rstrip("。")
+    return f"{base}，另有 {unreadable_count} 个文件读不出来。"
+
+
 def _count_batch_items(batch_dir: Path) -> tuple[int | None, int | None, str | None]:
     batch, err = photos_triage._load_batch_file(batch_dir)
     if err is not None or batch is None:
@@ -640,8 +755,12 @@ def _count_batch_items(batch_dir: Path) -> tuple[int | None, int | None, str | N
     return non_screenshots, screenshots, None
 
 
-def _last_sent_at_strict(media_root: Path) -> tuple[datetime | None, str | None]:
-    """Return latest sentReceipt.sentAt across all sent transfers, distinguishing unreadable from never-sent (BE-11)."""
+def _last_sent_at_strict(
+    media_root: Path,
+    *,
+    source_kind: str | None = photos_triage.SOURCE_KIND_ICLOUD,
+) -> tuple[datetime | None, str | None]:
+    """Return latest sentReceipt.sentAt for matching source_kind, distinguishing unreadable from never-sent (BE-11)."""
     records, err = phone_transfer._iter_transfer_batch_records_strict(media_root)
     if err is not None or records is None:
         return None, err or "transfer_state_unreadable"
@@ -658,6 +777,16 @@ def _last_sent_at_strict(media_root: Path) -> tuple[datetime | None, str | None]
         parsed = photos_triage._parse_datetime(sent_at)
         if parsed is None:
             return None, "transfer_state_unreadable"
+        if source_kind is not None:
+            mapping, map_err = phone_transfer._read_pack_mapping_strict(media_root, rec["batchId"])
+            if map_err is not None:
+                return None, map_err
+            if mapping is not None:
+                mapping_kind, kind_err = phone_transfer._mapping_source_kind(mapping)
+                if kind_err is not None or mapping_kind is None:
+                    return None, kind_err or "pack_mapping_unreadable"
+                if mapping_kind != source_kind:
+                    continue
         if latest is None or parsed > latest:
             latest = parsed
     return latest, None
@@ -766,6 +895,8 @@ def _record_step_failure(
     code: str,
     message: str,
     now_iso: str,
+    folder_key: str | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     state["lastRunAt"] = now_iso
     state["lastStep"] = step
@@ -777,18 +908,23 @@ def _record_step_failure(
         current["lastErrorCode"] = code
         current["lastErrorMessage"] = message
         current["updatedAt"] = now_iso
-    _save_state(media_root, vol_identity, state)
-    return {
+    _persist_run_state(media_root, vol_identity, state, folder_key=folder_key)
+    out: dict[str, Any] = {
         "ok": False,
         "code": code,
         "step": step,
         "message": message,
     }
+    if extra:
+        out.update(extra)
+    return out
 
 
 def run_once(
     *,
     since: str | None = None,
+    folder: str | Path | None = None,
+    title: str | None = None,
     dry_run: bool = False,
     now: bool = False,
     limit: int = photos_triage.DEFAULT_SCAN_LIMIT,
@@ -807,6 +943,45 @@ def run_once(
     timeout: float | None = None,
 ) -> dict[str, Any]:
     """Run scan -> view -> apply_opinions -> pack (per trip) -> send (per trip) with full resume & single-run lock."""
+    if folder is not None and since is not None:
+        return {
+            "ok": False,
+            "code": "invalid_argument",
+            "step": "init",
+            "message": "--folder 不能和 --since 同时使用。",
+        }
+    if folder is None and title is not None:
+        return {
+            "ok": False,
+            "code": "invalid_argument",
+            "step": "init",
+            "message": "--title 只能配合 --folder 使用。",
+        }
+
+    is_folder_mode = folder is not None
+    source_kind = photos_triage.SOURCE_KIND_FOLDER if is_folder_mode else photos_triage.SOURCE_KIND_ICLOUD
+    resolved_folder: Path | None = None
+    resolved_title: str | None = None
+    folder_key: str | None = None
+    if is_folder_mode:
+        resolved_folder, f_err_code, f_err_msg = photos_folder._validate_folder_root(folder)  # type: ignore[arg-type]
+        if f_err_code or resolved_folder is None:
+            return {
+                "ok": False,
+                "code": f_err_code or "folder_unreadable",
+                "step": "init",
+                "message": f_err_msg or _describe_common_error(f_err_code or "folder_unreadable", stage="读文件夹"),
+            }
+        resolved_title, t_err = photos_folder._validate_folder_title(title, fallback_name=resolved_folder.name)
+        if t_err or resolved_title is None:
+            return {
+                "ok": False,
+                "code": "invalid_argument",
+                "step": "init",
+                "message": t_err or "标题格式不对，请检查后再试。",
+            }
+        folder_key = _folder_state_key(resolved_folder)
+
     root = local_media_root(media_root)
     vol_identity, vol_err = photos_album_pull.capture_volume_identity(root)
     if vol_err or vol_identity is None:
@@ -832,16 +1007,19 @@ def run_once(
                 "message": "已经有一个整理任务在跑，等它结束再来。",
             }
 
-        exclude_albums, settings_err = _read_settings_strict(root)
-        if settings_err is not None or exclude_albums is None:
-            return {
-                "ok": False,
-                "code": settings_err or "settings_unreadable",
-                "step": "init",
-                "message": _describe_common_error(settings_err or "settings_unreadable", stage="读设置"),
-            }
+        exclude_albums: list[str] = []
+        if not is_folder_mode:
+            loaded_excludes, settings_err = _read_settings_strict(root)
+            if settings_err is not None or loaded_excludes is None:
+                return {
+                    "ok": False,
+                    "code": settings_err or "settings_unreadable",
+                    "step": "init",
+                    "message": _describe_common_error(settings_err or "settings_unreadable", stage="读设置"),
+                }
+            exclude_albums = loaded_excludes
 
-        state, state_err = _read_state_strict(root)
+        state, state_err = _read_state_strict(root, folder_key=folder_key)
         if state_err is not None or state is None:
             return {
                 "ok": False,
@@ -863,6 +1041,7 @@ def run_once(
         total_newly_sent_trips = 0
         total_skipped_trips = 0
         total_screenshots = 0
+        total_unreadable = 0
         last_triage_batch_id: str | None = None
         round_since_arg = since
 
@@ -872,7 +1051,15 @@ def run_once(
             current_run = state.get("currentRun")
 
             if isinstance(current_run, dict):
-                if round_since_arg is not None:
+                if is_folder_mode:
+                    if title is not None and resolved_title != current_run.get("title"):
+                        return {
+                            "ok": False,
+                            "code": "run_in_progress",
+                            "step": "init",
+                            "message": _describe_common_error("run_in_progress", stage="启动"),
+                        }
+                elif round_since_arg is not None:
                     req_since_iso, req_since_dt = photos_triage._normalize_iso_bound(round_since_arg, is_end=False)
                     if req_since_iso is None or req_since_dt is None:
                         return {
@@ -893,55 +1080,92 @@ def run_once(
                     current_run["dryRun"] = False
                     current_run["updatedAt"] = now_iso
                     try:
-                        _save_state(root, vol_identity, state)
+                        _persist_run_state(root, vol_identity, state, folder_key=folder_key)
                     except _DeskStateError as exc:
                         return {"ok": False, "code": exc.code, "step": "init", "message": exc.message}
             else:
-                seen_local_ids, earliest_batch_since, seen_err = _collect_seen_and_earliest_since(root)
+                seen_local_ids, earliest_batch_since, seen_err = _collect_seen_and_earliest_since(
+                    root,
+                    source_kind=source_kind,
+                )
                 if seen_err is not None or seen_local_ids is None:
                     code = seen_err or "transfer_state_unreadable"
                     msg = _describe_common_error(code, stage="检查已看照片")
                     try:
-                        return _record_step_failure(root, vol_identity, state, step="scan", code=code, message=msg, now_iso=now_iso)
+                        return _record_step_failure(
+                            root, vol_identity, state, step="scan", code=code, message=msg, now_iso=now_iso, folder_key=folder_key
+                        )
                     except _DeskStateError as exc:
                         return {"ok": False, "code": exc.code, "step": "scan", "message": exc.message}
 
-                since_iso, next_first_since, since_err = _resolve_since_bound(
-                    round_since_arg,
-                    state,
-                    now_dt,
-                    earliest_batch_since=earliest_batch_since,
-                )
-                if since_err is not None or since_iso is None:
-                    return {
-                        "ok": False,
-                        "code": "invalid_argument",
-                        "step": "init",
-                        "message": since_err or "起始日期格式不对。",
-                    }
+                seen_count_at_scan = len(seen_local_ids)
+                round_unreadable = 0
 
-                scan_res = photos_triage.scan_library(
-                    since=since_iso,
-                    until=now_iso,
-                    limit=limit,
-                    exclude_albums=exclude_albums,
-                    exclude_local_ids=seen_local_ids,
-                    floor_bytes=floor_bytes,
-                    media_root=root,
-                    build_root=build_root,
-                    launcher=scan_launcher,
-                    free_bytes_fn=free_bytes_fn,
-                    now_fn=now_fn,
-                )
+                if is_folder_mode:
+                    assert resolved_folder is not None and resolved_title is not None
+                    since_iso = now_iso
+                    next_first_since = None
+                    scan_res = photos_folder.scan_photo_folder(
+                        resolved_folder,
+                        title=resolved_title,
+                        limit=limit,
+                        exclude_local_ids=seen_local_ids,
+                        floor_bytes=floor_bytes,
+                        media_root=root,
+                        free_bytes_fn=free_bytes_fn,
+                        now_fn=now_fn,
+                    )
+                    round_unreadable = int(scan_res.get("unreadable_count") or 0)
+                else:
+                    since_iso, next_first_since, since_err = _resolve_since_bound(
+                        round_since_arg,
+                        state,
+                        now_dt,
+                        earliest_batch_since=earliest_batch_since,
+                    )
+                    if since_err is not None or since_iso is None:
+                        return {
+                            "ok": False,
+                            "code": "invalid_argument",
+                            "step": "init",
+                            "message": since_err or "起始日期格式不对。",
+                        }
+
+                    scan_res = photos_triage.scan_library(
+                        since=since_iso,
+                        until=now_iso,
+                        limit=limit,
+                        exclude_albums=exclude_albums,
+                        exclude_local_ids=seen_local_ids,
+                        floor_bytes=floor_bytes,
+                        media_root=root,
+                        build_root=build_root,
+                        launcher=scan_launcher,
+                        free_bytes_fn=free_bytes_fn,
+                        now_fn=now_fn,
+                    )
                 if not scan_res.get("ok"):
                     code = str(scan_res.get("code") or "scan_failed")
                     msg = _describe_common_error(code, stage="取小图")
+                    if is_folder_mode and round_unreadable > 0 and code == "folder_all_unreadable":
+                        msg = f"文件夹里有 {round_unreadable} 个文件读不出来，没有可扫描的照片。"
+                    extra_fail = {"sourceKind": source_kind, "unreadableCount": round_unreadable} if is_folder_mode else None
                     try:
-                        return _record_step_failure(root, vol_identity, state, step="scan", code=code, message=msg, now_iso=now_iso)
+                        return _record_step_failure(
+                            root,
+                            vol_identity,
+                            state,
+                            step="scan",
+                            code=code,
+                            message=msg,
+                            now_iso=now_iso,
+                            folder_key=folder_key,
+                            extra=extra_fail,
+                        )
                     except _DeskStateError as exc:
                         return {"ok": False, "code": exc.code, "step": "scan", "message": exc.message}
 
-                if next_first_since is not None:
+                if not is_folder_mode and next_first_since is not None:
                     state["firstSince"] = next_first_since
 
                 truncated = bool(scan_res.get("truncated", False))
@@ -950,7 +1174,7 @@ def run_once(
                     scan_res.get("last_creation_date") if isinstance(scan_res.get("last_creation_date"), str) else None
                 )
 
-                if truncated and not _check_cursor_advances(since_iso, next_since):
+                if not is_folder_mode and truncated and not _check_cursor_advances(since_iso, next_since):
                     msg = _describe_common_error("pagination_stalled", stage="取小图")
                     try:
                         return _record_step_failure(
@@ -964,7 +1188,7 @@ def run_once(
                     msg = _describe_common_error("batch_unreadable", stage="取小图")
                     try:
                         return _record_step_failure(
-                            root, vol_identity, state, step="scan", code="batch_unreadable", message=msg, now_iso=now_iso
+                            root, vol_identity, state, step="scan", code="batch_unreadable", message=msg, now_iso=now_iso, folder_key=folder_key
                         )
                     except _DeskStateError as exc:
                         return {"ok": False, "code": exc.code, "step": "scan", "message": exc.message}
@@ -975,16 +1199,28 @@ def run_once(
                     msg = _describe_common_error(code, stage="取小图")
                     try:
                         return _record_step_failure(
-                            root, vol_identity, state, step="scan", code=code, message=msg, now_iso=now_iso
+                            root, vol_identity, state, step="scan", code=code, message=msg, now_iso=now_iso, folder_key=folder_key
                         )
                     except _DeskStateError as exc:
                         return {"ok": False, "code": exc.code, "step": "scan", "message": exc.message}
 
                 if new_photo_count == 0:
                     total_screenshots += round_screenshots
+                    total_unreadable = max(total_unreadable, round_unreadable)
                     if truncated:
-                        state["resumeSince"] = next_since
-                        state["resumeUntil"] = now_iso
+                        if is_folder_mode:
+                            next_seen_ids, _, next_seen_err = _collect_seen_and_earliest_since(root, source_kind=source_kind)
+                            if next_seen_err is not None or next_seen_ids is None or len(next_seen_ids) <= seen_count_at_scan:
+                                msg = _describe_common_error("pagination_stalled", stage="取小图")
+                                try:
+                                    return _record_step_failure(
+                                        root, vol_identity, state, step="scan", code="pagination_stalled", message=msg, now_iso=now_iso, folder_key=folder_key
+                                    )
+                                except _DeskStateError as exc:
+                                    return {"ok": False, "code": exc.code, "step": "scan", "message": exc.message}
+                        else:
+                            state["resumeSince"] = next_since
+                            state["resumeUntil"] = now_iso
                         state["lastRunAt"] = now_iso
                         state["lastStep"] = "scan"
                         state["lastStatus"] = "truncated"
@@ -992,7 +1228,7 @@ def run_once(
                         state["lastErrorMessage"] = None
                         state["currentRun"] = None
                         try:
-                            _save_state(root, vol_identity, state)
+                            _persist_run_state(root, vol_identity, state, folder_key=folder_key)
                         except _DeskStateError as exc:
                             return {"ok": False, "code": exc.code, "step": "scan", "message": exc.message}
                         rounds_run += 1
@@ -1009,12 +1245,15 @@ def run_once(
                     state["lastErrorMessage"] = None
                     state["currentRun"] = None
                     try:
-                        _save_state(root, vol_identity, state)
+                        _persist_run_state(root, vol_identity, state, folder_key=folder_key)
                     except _DeskStateError as exc:
                         return {"ok": False, "code": exc.code, "step": "scan", "message": exc.message}
                     rounds_run += 1
                     if total_sent_trips > 0:
-                        return {
+                        done_msg = _append_screenshot_suffix(f"这次已发 {total_sent_trips} 趟给手机。", total_screenshots)
+                        if is_folder_mode:
+                            done_msg = _append_unreadable_suffix(done_msg, total_unreadable)
+                        res_done: dict[str, Any] = {
                             "ok": True,
                             "code": "ok",
                             "step": "done",
@@ -1025,9 +1264,16 @@ def run_once(
                             "screenshotCount": total_screenshots,
                             "roundsRun": rounds_run,
                             "morePending": False,
-                            "message": _append_screenshot_suffix(f"这次已发 {total_sent_trips} 趟给手机。", total_screenshots),
+                            "message": done_msg,
                         }
-                    return {
+                        if is_folder_mode:
+                            res_done["sourceKind"] = source_kind
+                            res_done["unreadableCount"] = total_unreadable
+                        return res_done
+                    no_new_msg = _append_screenshot_suffix("没有新照片。", total_screenshots)
+                    if is_folder_mode:
+                        no_new_msg = _append_unreadable_suffix(no_new_msg, total_unreadable)
+                    res_empty: dict[str, Any] = {
                         "ok": True,
                         "code": "no_new_photos",
                         "step": "done",
@@ -1037,18 +1283,23 @@ def run_once(
                         "screenshotCount": total_screenshots,
                         "roundsRun": rounds_run,
                         "morePending": False,
-                        "message": _append_screenshot_suffix("没有新照片。", total_screenshots),
+                        "message": no_new_msg,
                     }
+                    if is_folder_mode:
+                        res_empty["sourceKind"] = source_kind
+                        res_empty["unreadableCount"] = total_unreadable
+                    return res_empty
 
-                # Hold back small batches when sent recently (unless --now, resuming, or truncated).
+                # Hold back small batches when sent recently (iCloud Photos only; explicit --folder runs immediately).
                 if (
-                    not now
+                    not is_folder_mode
+                    and not now
                     and rounds_run == 0
                     and not state.get("resumeSince")
                     and not truncated
                     and new_photo_count < HOLD_MIN_NEW_PHOTOS
                 ):
-                    last_sent_dt, sent_err = _last_sent_at_strict(root)
+                    last_sent_dt, sent_err = _last_sent_at_strict(root, source_kind=photos_triage.SOURCE_KIND_ICLOUD)
                     if sent_err is not None:
                         _cleanup_held_batch_dir(scan_batch_dir, root)
                         msg = _describe_common_error(sent_err, stage="查上次发送")
@@ -1070,6 +1321,8 @@ def run_once(
 
                 current_run = {
                     "runId": secrets.token_hex(16),
+                    "sourceKind": source_kind,
+                    "title": resolved_title if is_folder_mode else None,
                     "since": since_iso,
                     "until": now_iso,
                     "dryRun": bool(dry_run),
@@ -1080,6 +1333,8 @@ def run_once(
                     "nextSince": next_since,
                     "lastCreationDate": last_creation_date,
                     "screenshotCount": round_screenshots,
+                    "unreadableCount": round_unreadable,
+                    "seenCountAtScan": seen_count_at_scan,
                     "trips": [],
                     "packedTrips": [],
                     "sentTrips": [],
@@ -1095,7 +1350,7 @@ def run_once(
                 state["lastErrorCode"] = None
                 state["lastErrorMessage"] = None
                 try:
-                    _save_state(root, vol_identity, state)
+                    _persist_run_state(root, vol_identity, state, folder_key=folder_key)
                 except _DeskStateError as exc:
                     return {"ok": False, "code": exc.code, "step": "scan", "message": exc.message}
 
@@ -1107,19 +1362,31 @@ def run_once(
                 msg = "找不到上一轮的扫描记录，先停下来了。"
                 try:
                     return _record_step_failure(
-                        root, vol_identity, state, step="view", code="batch_not_found", message=msg, now_iso=now_fn().isoformat()
+                        root, vol_identity, state, step="view", code="batch_not_found", message=msg, now_iso=now_fn().isoformat(), folder_key=folder_key
                     )
                 except _DeskStateError as exc:
                     return {"ok": False, "code": exc.code, "step": "view", "message": exc.message}
 
-            # Step 2: View previews with Antigravity account 4.
+            # Step 2: View previews with Antigravity account 4 (folder mode verifies source hashes before & after).
             if current_run["stage"] == "scanned":
+                if is_folder_mode:
+                    pre_verify = photos_folder.verify_folder_batch_hashes(batch_dir)
+                    if not pre_verify.get("ok"):
+                        v_code = str(pre_verify.get("code") or "source_file_changed")
+                        v_msg = _describe_common_error(v_code, stage="看图")
+                        try:
+                            return _record_step_failure(
+                                root, vol_identity, state, step="view", code=v_code, message=v_msg, now_iso=now_fn().isoformat(), folder_key=folder_key
+                            )
+                        except _DeskStateError as exc:
+                            return {"ok": False, "code": exc.code, "step": "view", "message": exc.message}
+
                 opinions_ready, opinions_err = _check_existing_opinions_ready(batch_dir)
                 if opinions_err is not None:
                     msg = _describe_common_error(opinions_err, stage="看图")
                     try:
                         return _record_step_failure(
-                            root, vol_identity, state, step="view", code=opinions_err, message=msg, now_iso=now_fn().isoformat()
+                            root, vol_identity, state, step="view", code=opinions_err, message=msg, now_iso=now_fn().isoformat(), folder_key=folder_key
                         )
                     except _DeskStateError as exc:
                         return {"ok": False, "code": exc.code, "step": "view", "message": exc.message}
@@ -1148,7 +1415,19 @@ def run_once(
                             msg = _VIEW_ERROR_MESSAGES.get(code) or _describe_common_error(code, stage="看图")
                         try:
                             return _record_step_failure(
-                                root, vol_identity, state, step="view", code=code, message=msg, now_iso=now_fn().isoformat()
+                                root, vol_identity, state, step="view", code=code, message=msg, now_iso=now_fn().isoformat(), folder_key=folder_key
+                            )
+                        except _DeskStateError as exc:
+                            return {"ok": False, "code": exc.code, "step": "view", "message": exc.message}
+
+                if is_folder_mode:
+                    post_verify = photos_folder.verify_folder_batch_hashes(batch_dir)
+                    if not post_verify.get("ok"):
+                        v_code = str(post_verify.get("code") or "source_file_changed")
+                        v_msg = _describe_common_error(v_code, stage="看图")
+                        try:
+                            return _record_step_failure(
+                                root, vol_identity, state, step="view", code=v_code, message=v_msg, now_iso=now_fn().isoformat(), folder_key=folder_key
                             )
                         except _DeskStateError as exc:
                             return {"ok": False, "code": exc.code, "step": "view", "message": exc.message}
@@ -1163,7 +1442,7 @@ def run_once(
                 state["lastErrorCode"] = None
                 state["lastErrorMessage"] = None
                 try:
-                    _save_state(root, vol_identity, state)
+                    _persist_run_state(root, vol_identity, state, folder_key=folder_key)
                 except _DeskStateError as exc:
                     return {"ok": False, "code": exc.code, "step": "view", "message": exc.message}
 
@@ -1182,6 +1461,7 @@ def run_once(
                             code=code,
                             message=msg,
                             now_iso=now_fn().isoformat(),
+                            folder_key=folder_key,
                         )
                     except _DeskStateError as exc:
                         return {"ok": False, "code": exc.code, "step": "apply_opinions", "message": exc.message}
@@ -1199,6 +1479,7 @@ def run_once(
                             code=code,
                             message=msg,
                             now_iso=now_fn().isoformat(),
+                            folder_key=folder_key,
                         )
                     except _DeskStateError as exc:
                         return {"ok": False, "code": exc.code, "step": "apply_opinions", "message": exc.message}
@@ -1214,11 +1495,12 @@ def run_once(
                 state["lastErrorCode"] = None
                 state["lastErrorMessage"] = None
                 try:
-                    _save_state(root, vol_identity, state)
+                    _persist_run_state(root, vol_identity, state, folder_key=folder_key)
                 except _DeskStateError as exc:
                     return {"ok": False, "code": exc.code, "step": "apply_opinions", "message": exc.message}
 
             # Step 4: Pack trip by trip (idempotent across retries).
+            pack_title = current_run.get("title") if is_folder_mode and isinstance(current_run.get("title"), str) else None
             built_packs: dict[str, dict[str, Any]] = {}
             if current_run["stage"] in {"opinions_applied", "packed"}:
                 trips = list(current_run["trips"])
@@ -1230,6 +1512,7 @@ def run_once(
                     pack_res = phone_pack.build_pack(
                         triage_batch_id,
                         trip_id=trip_id,
+                        title=pack_title,
                         media_root=root,
                         now_fn=now_fn,
                     )
@@ -1241,14 +1524,14 @@ def run_once(
                                 current_run["skippedTrips"] = skipped_trips
                                 current_run["updatedAt"] = now_fn().isoformat()
                                 try:
-                                    _save_state(root, vol_identity, state)
+                                    _persist_run_state(root, vol_identity, state, folder_key=folder_key)
                                 except _DeskStateError as exc:
                                     return {"ok": False, "code": exc.code, "step": "pack", "message": exc.message}
                             continue
                         msg = _describe_common_error(code, stage="打包")
                         try:
                             return _record_step_failure(
-                                root, vol_identity, state, step="pack", code=code, message=msg, now_iso=now_fn().isoformat()
+                                root, vol_identity, state, step="pack", code=code, message=msg, now_iso=now_fn().isoformat(), folder_key=folder_key
                             )
                         except _DeskStateError as exc:
                             return {"ok": False, "code": exc.code, "step": "pack", "message": exc.message}
@@ -1259,7 +1542,7 @@ def run_once(
                         current_run["packedTrips"] = packed_trips
                         current_run["updatedAt"] = now_fn().isoformat()
                         try:
-                            _save_state(root, vol_identity, state)
+                            _persist_run_state(root, vol_identity, state, folder_key=folder_key)
                         except _DeskStateError as exc:
                             return {"ok": False, "code": exc.code, "step": "pack", "message": exc.message}
 
@@ -1274,7 +1557,7 @@ def run_once(
                     state["lastErrorCode"] = None
                     state["lastErrorMessage"] = None
                     try:
-                        _save_state(root, vol_identity, state)
+                        _persist_run_state(root, vol_identity, state, folder_key=folder_key)
                     except _DeskStateError as exc:
                         return {"ok": False, "code": exc.code, "step": "pack", "message": exc.message}
 
@@ -1285,19 +1568,33 @@ def run_once(
             if not packable_trips:
                 total_skipped_trips += len(current_run["skippedTrips"])
                 total_screenshots += int(current_run.get("screenshotCount") or 0)
+                total_unreadable = max(total_unreadable, int(current_run.get("unreadableCount") or 0))
                 done_iso = now_fn().isoformat()
                 if round_truncated:
-                    if not _check_cursor_advances(str(current_run["since"]), round_next_since):
-                        state["currentRun"] = None
-                        msg = _describe_common_error("pagination_stalled", stage="打包")
-                        try:
-                            return _record_step_failure(
-                                root, vol_identity, state, step="pack", code="pagination_stalled", message=msg, now_iso=done_iso
-                            )
-                        except _DeskStateError as exc:
-                            return {"ok": False, "code": exc.code, "step": "pack", "message": exc.message}
-                    state["resumeSince"] = round_next_since
-                    state["resumeUntil"] = current_run["until"]
+                    if is_folder_mode:
+                        prev_seen_count = int(current_run.get("seenCountAtScan") or 0)
+                        next_seen_ids, _, next_seen_err = _collect_seen_and_earliest_since(root, source_kind=source_kind)
+                        if next_seen_err is not None or next_seen_ids is None or len(next_seen_ids) <= prev_seen_count:
+                            state["currentRun"] = None
+                            msg = _describe_common_error("pagination_stalled", stage="打包")
+                            try:
+                                return _record_step_failure(
+                                    root, vol_identity, state, step="pack", code="pagination_stalled", message=msg, now_iso=done_iso, folder_key=folder_key
+                                )
+                            except _DeskStateError as exc:
+                                return {"ok": False, "code": exc.code, "step": "pack", "message": exc.message}
+                    else:
+                        if not _check_cursor_advances(str(current_run["since"]), round_next_since):
+                            state["currentRun"] = None
+                            msg = _describe_common_error("pagination_stalled", stage="打包")
+                            try:
+                                return _record_step_failure(
+                                    root, vol_identity, state, step="pack", code="pagination_stalled", message=msg, now_iso=done_iso
+                                )
+                            except _DeskStateError as exc:
+                                return {"ok": False, "code": exc.code, "step": "pack", "message": exc.message}
+                        state["resumeSince"] = round_next_since
+                        state["resumeUntil"] = current_run["until"]
                     state["lastRunAt"] = done_iso
                     state["lastStep"] = "done"
                     state["lastStatus"] = "truncated"
@@ -1305,7 +1602,7 @@ def run_once(
                     state["lastErrorMessage"] = None
                     state["currentRun"] = None
                     try:
-                        _save_state(root, vol_identity, state)
+                        _persist_run_state(root, vol_identity, state, folder_key=folder_key)
                     except _DeskStateError as exc:
                         return {"ok": False, "code": exc.code, "step": "pack", "message": exc.message}
                     rounds_run += 1
@@ -1321,12 +1618,15 @@ def run_once(
                 state["lastErrorMessage"] = None
                 state["currentRun"] = None
                 try:
-                    _save_state(root, vol_identity, state)
+                    _persist_run_state(root, vol_identity, state, folder_key=folder_key)
                 except _DeskStateError as exc:
                     return {"ok": False, "code": exc.code, "step": "pack", "message": exc.message}
                 rounds_run += 1
                 if total_sent_trips > 0:
-                    return {
+                    done_msg = _append_screenshot_suffix(f"这次已发 {total_sent_trips} 趟给手机。", total_screenshots)
+                    if is_folder_mode:
+                        done_msg = _append_unreadable_suffix(done_msg, total_unreadable)
+                    out_done: dict[str, Any] = {
                         "ok": True,
                         "code": "ok",
                         "step": "done",
@@ -1337,9 +1637,16 @@ def run_once(
                         "screenshotCount": total_screenshots,
                         "roundsRun": rounds_run,
                         "morePending": False,
-                        "message": _append_screenshot_suffix(f"这次已发 {total_sent_trips} 趟给手机。", total_screenshots),
+                        "message": done_msg,
                     }
-                return {
+                    if is_folder_mode:
+                        out_done["sourceKind"] = source_kind
+                        out_done["unreadableCount"] = total_unreadable
+                    return out_done
+                no_new_msg = _append_screenshot_suffix("没有新照片。", total_screenshots)
+                if is_folder_mode:
+                    no_new_msg = _append_unreadable_suffix(no_new_msg, total_unreadable)
+                out_empty: dict[str, Any] = {
                     "ok": True,
                     "code": "no_new_photos",
                     "step": "done",
@@ -1347,12 +1654,20 @@ def run_once(
                     "screenshotCount": total_screenshots,
                     "roundsRun": rounds_run,
                     "morePending": False,
-                    "message": _append_screenshot_suffix("没有新照片。", total_screenshots),
+                    "message": no_new_msg,
                 }
+                if is_folder_mode:
+                    out_empty["sourceKind"] = source_kind
+                    out_empty["unreadableCount"] = total_unreadable
+                return out_empty
 
             if dry_run:
                 dry_screenshots = total_screenshots + int(current_run.get("screenshotCount") or 0)
-                return {
+                dry_unreadable = max(total_unreadable, int(current_run.get("unreadableCount") or 0))
+                dry_msg = _append_screenshot_suffix(f"已准备好 {len(packable_trips)} 趟，演练模式未发送。", dry_screenshots)
+                if is_folder_mode:
+                    dry_msg = _append_unreadable_suffix(dry_msg, dry_unreadable)
+                out_dry: dict[str, Any] = {
                     "ok": True,
                     "code": "dry_run_done",
                     "step": "packed",
@@ -1361,8 +1676,12 @@ def run_once(
                     "sentTrips": 0,
                     "screenshotCount": dry_screenshots,
                     "morePending": round_truncated,
-                    "message": _append_screenshot_suffix(f"已准备好 {len(packable_trips)} 趟，演练模式未发送。", dry_screenshots),
+                    "message": dry_msg,
                 }
+                if is_folder_mode:
+                    out_dry["sourceKind"] = source_kind
+                    out_dry["unreadableCount"] = dry_unreadable
+                return out_dry
 
             # Step 5: Send trip by trip (skip trips already confirmed sent in phone-transfers).
             sent_trips = list(current_run["sentTrips"])
@@ -1375,6 +1694,7 @@ def run_once(
                     pack_res = phone_pack.build_pack(
                         triage_batch_id,
                         trip_id=trip_id,
+                        title=pack_title,
                         media_root=root,
                         now_fn=now_fn,
                     )
@@ -1383,7 +1703,7 @@ def run_once(
                         msg = _describe_common_error(code, stage="打包")
                         try:
                             return _record_step_failure(
-                                root, vol_identity, state, step="pack", code=code, message=msg, now_iso=now_fn().isoformat()
+                                root, vol_identity, state, step="pack", code=code, message=msg, now_iso=now_fn().isoformat(), folder_key=folder_key
                             )
                         except _DeskStateError as exc:
                             return {"ok": False, "code": exc.code, "step": "pack", "message": exc.message}
@@ -1404,6 +1724,7 @@ def run_once(
                             code=sent_check_err,
                             message=msg,
                             now_iso=now_fn().isoformat(),
+                            folder_key=folder_key,
                         )
                     except _DeskStateError as exc:
                         return {"ok": False, "code": exc.code, "step": "send", "message": exc.message}
@@ -1423,7 +1744,7 @@ def run_once(
                         code, msg = _describe_desk_exception(exc, stage="发送")
                         try:
                             return _record_step_failure(
-                                root, vol_identity, state, step="send", code=code, message=msg, now_iso=now_fn().isoformat()
+                                root, vol_identity, state, step="send", code=code, message=msg, now_iso=now_fn().isoformat(), folder_key=folder_key
                             )
                         except _DeskStateError as save_exc:
                             return {"ok": False, "code": save_exc.code, "step": "send", "message": save_exc.message}
@@ -1432,7 +1753,7 @@ def run_once(
                 current_run["sentTrips"] = sent_trips
                 current_run["updatedAt"] = now_fn().isoformat()
                 try:
-                    _save_state(root, vol_identity, state)
+                    _persist_run_state(root, vol_identity, state, folder_key=folder_key)
                 except _DeskStateError as exc:
                     return {"ok": False, "code": exc.code, "step": "send", "message": exc.message}
 
@@ -1440,21 +1761,35 @@ def run_once(
             total_newly_sent_trips += newly_sent
             total_skipped_trips += len(current_run["skippedTrips"])
             total_screenshots += int(current_run.get("screenshotCount") or 0)
+            total_unreadable = max(total_unreadable, int(current_run.get("unreadableCount") or 0))
             done_iso = now_fn().isoformat()
             rounds_run += 1
 
             if round_truncated:
-                if not _check_cursor_advances(str(current_run["since"]), round_next_since):
-                    state["currentRun"] = None
-                    msg = _describe_common_error("pagination_stalled", stage="发送")
-                    try:
-                        return _record_step_failure(
-                            root, vol_identity, state, step="send", code="pagination_stalled", message=msg, now_iso=done_iso
-                        )
-                    except _DeskStateError as exc:
-                        return {"ok": False, "code": exc.code, "step": "send", "message": exc.message}
-                state["resumeSince"] = round_next_since
-                state["resumeUntil"] = current_run["until"]
+                if is_folder_mode:
+                    prev_seen_count = int(current_run.get("seenCountAtScan") or 0)
+                    next_seen_ids, _, next_seen_err = _collect_seen_and_earliest_since(root, source_kind=source_kind)
+                    if next_seen_err is not None or next_seen_ids is None or len(next_seen_ids) <= prev_seen_count:
+                        state["currentRun"] = None
+                        msg = _describe_common_error("pagination_stalled", stage="发送")
+                        try:
+                            return _record_step_failure(
+                                root, vol_identity, state, step="send", code="pagination_stalled", message=msg, now_iso=done_iso, folder_key=folder_key
+                            )
+                        except _DeskStateError as exc:
+                            return {"ok": False, "code": exc.code, "step": "send", "message": exc.message}
+                else:
+                    if not _check_cursor_advances(str(current_run["since"]), round_next_since):
+                        state["currentRun"] = None
+                        msg = _describe_common_error("pagination_stalled", stage="发送")
+                        try:
+                            return _record_step_failure(
+                                root, vol_identity, state, step="send", code="pagination_stalled", message=msg, now_iso=done_iso
+                            )
+                        except _DeskStateError as exc:
+                            return {"ok": False, "code": exc.code, "step": "send", "message": exc.message}
+                    state["resumeSince"] = round_next_since
+                    state["resumeUntil"] = current_run["until"]
                 state["lastRunAt"] = done_iso
                 state["lastStep"] = "done"
                 state["lastStatus"] = "truncated"
@@ -1462,7 +1797,7 @@ def run_once(
                 state["lastErrorMessage"] = None
                 state["currentRun"] = None
                 try:
-                    _save_state(root, vol_identity, state)
+                    _persist_run_state(root, vol_identity, state, folder_key=folder_key)
                 except _DeskStateError as exc:
                     return {"ok": False, "code": exc.code, "step": "send", "message": exc.message}
                 continue
@@ -1477,11 +1812,14 @@ def run_once(
             state["lastErrorMessage"] = None
             state["currentRun"] = None
             try:
-                _save_state(root, vol_identity, state)
+                _persist_run_state(root, vol_identity, state, folder_key=folder_key)
             except _DeskStateError as exc:
                 return {"ok": False, "code": exc.code, "step": "send", "message": exc.message}
 
-            return {
+            final_msg = _append_screenshot_suffix(f"这次已发 {total_sent_trips} 趟给手机。", total_screenshots)
+            if is_folder_mode:
+                final_msg = _append_unreadable_suffix(final_msg, total_unreadable)
+            out_ok: dict[str, Any] = {
                 "ok": True,
                 "code": "ok",
                 "step": "done",
@@ -1492,10 +1830,17 @@ def run_once(
                 "screenshotCount": total_screenshots,
                 "roundsRun": rounds_run,
                 "morePending": False,
-                "message": _append_screenshot_suffix(f"这次已发 {total_sent_trips} 趟给手机。", total_screenshots),
+                "message": final_msg,
             }
+            if is_folder_mode:
+                out_ok["sourceKind"] = source_kind
+                out_ok["unreadableCount"] = total_unreadable
+            return out_ok
 
-        return {
+        more_msg = _append_screenshot_suffix("还有照片没看完，再跑一次接着来。", total_screenshots)
+        if is_folder_mode:
+            more_msg = _append_unreadable_suffix(more_msg, total_unreadable)
+        out_more: dict[str, Any] = {
             "ok": True,
             "code": "more_pending",
             "step": "done",
@@ -1506,8 +1851,12 @@ def run_once(
             "screenshotCount": total_screenshots,
             "roundsRun": rounds_run,
             "morePending": True,
-            "message": _append_screenshot_suffix("还有照片没看完，再跑一次接着来。", total_screenshots),
+            "message": more_msg,
         }
+        if is_folder_mode:
+            out_more["sourceKind"] = source_kind
+            out_more["unreadableCount"] = total_unreadable
+        return out_more
 
 
 def sync(
@@ -1950,6 +2299,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="取小图 → 看图 → 并意见 → 逐趟打包 → 逐趟发送")
     p_run.add_argument("--since", default=None, help="起始日期或时间（不写则从上次截止往前看 30 天且不早于首次起点，首次取最近 7 天）")
+    p_run.add_argument("--folder", type=Path, default=None, help="只读扫描一个本机文件夹（不能和 --since 同用）")
+    p_run.add_argument("--title", default=None, help="文件夹批次标题（配合 --folder 使用，不写默认用文件夹名）")
     p_run.add_argument("--dry-run", action="store_true", help="走到打包为止，不发给手机")
     p_run.add_argument("--now", action="store_true", help="不等凑够 30 张或满 7 天，立刻看图并发送")
     p_run.add_argument("--limit", type=int, default=photos_triage.DEFAULT_SCAN_LIMIT, help="单次最多扫描张数")
@@ -1983,6 +2334,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "run":
         result = run_once(
             since=args.since,
+            folder=args.folder,
+            title=args.title,
             dry_run=args.dry_run,
             now=args.now,
             limit=args.limit,

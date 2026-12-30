@@ -430,10 +430,15 @@ def _prepare_items(
         if plan_entry is None or scan_row is None:
             raise ArchiveBatchError(409, "member_mismatch", "有素材不在当前扫描或计划里。")
         tier = plan_entry.get("tier") or "可能有用"
+        tier_reason = str(plan_entry.get("tierReason") or "")
         original = str(plan_entry.get("original") or scan_row.get("filename") or "")
+        raw_tier_by = plan_entry.get("tierBy")
+        raw_changed_by = plan_entry.get("changedBy")
         if tier == "建议删":
             if asset_id in kept_set:
                 tier = "可能有用"
+                tier_by = "human"
+                tier_reason = ""
             else:
                 skipped.append({
                     "asset_id": asset_id,
@@ -442,6 +447,18 @@ def _prepare_items(
                     "reason": "建议删，先不归档",
                 })
                 continue
+        else:
+            from intake import photo_judgment
+            if isinstance(raw_tier_by, str) and raw_tier_by.strip():
+                tier_by = photo_judgment.normalize_tier_by(raw_tier_by, fallback=photo_judgment.TIER_BY_MODEL)
+            elif raw_changed_by in ("manual", "human"):
+                tier_by = photo_judgment.TIER_BY_HUMAN
+            elif raw_changed_by == "photo_judge":
+                tier_by = photo_judgment.TIER_BY_JUDGE
+            elif raw_changed_by == "model" or tier_reason:
+                tier_by = photo_judgment.TIER_BY_MODEL
+            else:
+                tier_by = photo_judgment.TIER_BY_METADATA
 
         rel_in_batch = _entry_rel_path(plan_entry, rename=rename)
         key = rel_in_batch.casefold()
@@ -482,7 +499,11 @@ def _prepare_items(
             "sha256": expected_sha,
             "size": int(scan_row["size"]) if isinstance(scan_row.get("size"), int) and scan_row["size"] >= 0 else None,
             "tier": tier,
-            "tier_reason": str(plan_entry.get("tierReason") or ""),
+            "tier_by": tier_by,
+            "tier_reason": tier_reason,
+            "picture": str(plan_entry.get("picture") or ""),
+            "judge_prompt_version": str(plan_entry.get("judgePromptVersion") or ""),
+            "facts_by": str(plan_entry.get("factsBy") or ""),
             "renamed": bool(rename and not plan_entry.get("directoryOnly")),
             "facts": str(facts_map.get(asset_id) or plan_entry.get("facts") or ""),
             "story": str(story_map.get(asset_id) or plan_entry.get("story") or ""),
@@ -1142,6 +1163,30 @@ def _update_index_for_batch(
             if height is None and existing is not None:
                 height = existing.get("height")
             orientation = item.get("orientation") or (existing.get("orientation") if existing else "") or ""
+            old_latest: dict[str, Any] = {}
+            if isinstance(existing, dict):
+                old_versions = existing.get("versions")
+                if isinstance(old_versions, list) and old_versions and isinstance(old_versions[-1], dict):
+                    old_latest = old_versions[-1]
+            existing_facts_by = (existing.get("factsBy") or old_latest.get("factsBy")) if isinstance(existing, dict) else None
+            if existing_facts_by == "human":
+                facts_value = str(old_latest.get("facts") or "")
+                facts_by_value: str | None = "human"
+            else:
+                facts_value = item["facts"]
+                facts_by_value = item.get("facts_by") or None
+
+            existing_tier_by = old_latest.get("tierBy")
+            existing_tier = old_latest.get("tier")
+            if existing_tier_by == "human" and existing_tier and item.get("tier_by") != "human":
+                tier_value = existing_tier
+                tier_by_value = "human"
+                tier_reason_value = old_latest.get("tierReason")
+            else:
+                tier_value = item["tier"]
+                tier_by_value = item.get("tier_by") or "metadata"
+                tier_reason_value = item["tier_reason"] or None
+
             asset_payload: dict[str, Any] = {
                 "asset_id": asset_id,
                 "title": item["archived"],
@@ -1166,16 +1211,22 @@ def _update_index_for_batch(
                 "tags": tag_rows,
                 "uses": [],
                 "cuts": [],
-                "facts": item["facts"],
+                "facts": facts_value,
                 "story": item["story"],
                 "fit": item["fit"],
                 "annotations": annotations,
                 "thumbnails": thumbs,
                 "locations": locs,
-                "tier": item["tier"],
-                "tierBy": "archive_batch",
-                "tierReason": item["tier_reason"] or None,
+                "tier": tier_value,
+                "tierBy": tier_by_value,
+                "tierReason": tier_reason_value,
             }
+            if facts_by_value:
+                asset_payload["factsBy"] = facts_by_value
+            if item.get("picture"):
+                asset_payload["picture"] = item["picture"]
+            if item.get("judge_prompt_version"):
+                asset_payload["judgePromptVersion"] = item["judge_prompt_version"]
             if duration_ms is not None:
                 asset_payload["durationMs"] = duration_ms
             if width is not None:

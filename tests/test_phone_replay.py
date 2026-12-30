@@ -452,7 +452,7 @@ FAKE_AGY_SOURCE = textwrap.dedent(
                         s = _detect_shape(img)
                         out.append({
                             "n": code,
-                            "seen": f"{c}色{s}形",
+                            "flaw": "无", "picture": "山路穿过树林", "seen": f"{c}色{s}形",
                             "tier": "可能有用",
                             "score": 50,
                             "reason": "纯色测试图形",
@@ -462,7 +462,7 @@ FAKE_AGY_SOURCE = textwrap.dedent(
                         tag = _nearest_tag(img.getpixel((10, 10)), table)
                         out.append({
                             "n": code,
-                            "seen": tag.get("seen", "合成场景"),
+                            "flaw": "闭眼" if tag["reason"] in ("闭眼瞬间", "有人闭眼") else "糊" if tag["tier"] == "建议删" else "无", "picture": "山路穿过树林", "seen": tag.get("seen", "合成场景"),
                             "tier": tag["tier"],
                             "score": int(tag["score"]),
                             "reason": tag["reason"],
@@ -1737,7 +1737,7 @@ def _run_scenario_standard_with_viewing(tmp_root: Path, contract: dict[str, Any]
     assert agy_calls[0]["jpgCount"] == 10 + 3  # 10 eligible + 3 shape canaries (no screenshot/excluded)
     assert agy_calls[0]["hasRulesHeading"] is True
     assert agy_calls[1]["jpgCount"] == 5 + 3  # 5 similarity members + 3 face canaries
-    assert agy_calls[2]["jpgCount"] == 1 + 1 + 3  # Pass 3a main: lids[3] + 1 distractor + 3 shape canaries
+    assert agy_calls[2]["jpgCount"] == 2 + 2 + 3  # Pass 3a main: lids[3] (建议删), lids[5] (特别好) + 2 distractors + 3 shape canaries
     assert agy_calls[2]["hasRulesHeading"] is True
     assert agy_calls[3]["jpgCount"] == 3 + 3 + 3  # Pass 3b sim: group 1 (3) + 3 distractors + 3 face canaries
 
@@ -1779,6 +1779,15 @@ def _run_scenario_standard_with_viewing(tmp_root: Path, contract: dict[str, Any]
     pack_items = pack_res["pack"]["items"]
     assert all(isinstance(it["unsure"], bool) for it in pack_items)
     assert sum(1 for it in pack_items if it["unsure"]) == 1
+    # Unit B item 9: every member of a similarity group gets groupKey; non-dups keep group="none".
+    assert pack_items[0]["group"] == "dup" and pack_items[1]["group"] == "dup" and pack_items[2]["group"] == "none"
+    assert pack_items[0]["groupKey"] is not None
+    assert pack_items[0]["groupKey"] == pack_items[1]["groupKey"] == pack_items[2]["groupKey"]
+    assert pack_items[3]["group"] == "none" and pack_items[4]["group"] == "none"
+    assert pack_items[3]["groupKey"] is not None and pack_items[3]["groupKey"] == pack_items[4]["groupKey"]
+    assert pack_items[3]["groupKey"] != pack_items[0]["groupKey"]
+    assert all(pack_items[idx]["groupKey"] is None for idx in range(5, 10))
+    assert len({it["groupKey"] for it in pack_items if it["groupKey"] is not None}) == view_res["similarity_group_count"]
     pack_meta_only = {
         **{k: v for k, v in pack_res["pack"].items() if k != "items"},
         "items": [{k: v for k, v in it.items() if k not in ("thumbJpeg", "largeJpeg")} for it in pack_items],
@@ -2882,6 +2891,106 @@ def test_excluded_album_same_trip_completes_without_writing_excluded(tmp_path: P
     )
     assert receipt_doc["omittedCount"] == 1
     _assert_no_privacy_leak(env.read_desk_state()["results"][dec_id], local_ids=[lid_ok, lid_excl])
+
+
+def test_unit_b_folder_source_full_replay_end_to_end(tmp_path: Path) -> None:
+    """Full Unit B replay: folder scan -> fake agy4 view -> apply_opinions -> pack -> send -> sync (no album/originals)."""
+    from intake import photos_folder
+
+    env = _ReplayEnv(tmp_path, account=ACCOUNT_A, name="folder_e2e")
+    acct_key = f"{ACCOUNT_A['tenant_id']}:{ACCOUNT_A['user_id']}"
+    tag_specs = [
+        {"name": "standout", "tagRgb": [10, 190, 190], "tier": "特别好", "score": 94, "reason": "构图光线都很棒", "eyes": "没有人", "action": "A", "sure": True},
+        {"name": "ordinary", "tagRgb": [95, 135, 75], "tier": "可能有用", "score": 70, "reason": "普通记录照", "eyes": "没有人", "action": "A", "sure": True},
+    ]
+    env.set_agy_tags(tag_specs)
+
+    src_folder = tmp_path / "私密文件夹原片"
+    src_folder.mkdir()
+    img1 = src_folder / "01_standout.jpg"
+    img2 = src_folder / "02_ordinary.jpg"
+    img1.write_bytes(_make_encoded_preview(tag_rgb=(10, 190, 190), with_exif_secret=True, with_p3_profile=True))
+    img2.write_bytes(_make_encoded_preview(tag_rgb=(95, 135, 75), variant=2))
+    # Identical duplicate file -> judged once.
+    (src_folder / "01_standout_dup.jpg").write_bytes(img1.read_bytes())
+    # Screenshot -> excluded from viewing & pack.
+    (src_folder / "Screenshot_ignore.jpg").write_bytes(_make_encoded_preview(tag_rgb=(120, 120, 120), variant=3))
+
+    scan = photos_folder.scan_photo_folder(
+        src_folder,
+        title="北京秋游",
+        media_root=env.media_root,
+        free_bytes_fn=lambda _: 50 * GIB,
+        now_fn=env.clock,
+        batch_id="p07-folder-e2e",
+    )
+    assert scan["ok"] is True, scan
+    assert scan["total_count"] == 3  # 2 unique normal + 1 screenshot
+
+    view_res = photos_viewing.view_batch(
+        "p07-folder-e2e",
+        media_root=env.media_root,
+        cli_command=[sys.executable, str(env.agy_wrapper)],
+        rules_port=env.make_port(),
+        real_home=env.fake_home,
+        temp_root=env.viewing_tmp,
+        rng=random.Random(20261230),
+    )
+    assert view_res["ok"] is True, view_res
+    assert env.read_agy_log()[0]["jpgCount"] == 2 + 3  # 2 unique non-screenshots + 3 canaries
+
+    applied = photos_triage.apply_opinions("p07-folder-e2e", media_root=env.media_root)
+    assert applied["ok"] is True, applied
+
+    pack_res = phone_pack.build_pack("p07-folder-e2e", media_root=env.media_root, now_fn=env.clock)
+    assert pack_res["ok"] is True, pack_res
+    assert pack_res["pack"]["title"] == "北京秋游"
+    assert pack_res["counts"]["total"] == 2
+    pack_blob = json.dumps({k: v for k, v in pack_res["pack"].items() if k != "items"}, ensure_ascii=False)
+    assert "私密文件夹原片" not in pack_blob and str(src_folder) not in pack_blob
+
+    send_res = phone_transfer.send_pack(pack_res, port=env.make_port(), media_root=env.media_root, now_fn=env.clock)
+    assert send_res["ok"] is True, send_res
+
+    dec_id = _canon_hex32("folder_e2e:dec:1")
+    env.enqueue_decision(
+        account_key=acct_key,
+        batch_id=send_res["batchId"],
+        decision_id=dec_id,
+        revision=1,
+        items=[
+            {"itemId": it["itemId"], "tier": "good" if idx == 0 else "cut", "reason": "人改判", "reviewed": "viewed", "toEdit": idx == 0}
+            for idx, it in enumerate(pack_res["pack"]["items"])
+        ],
+    )
+    sync_res = env.sync_once()
+    assert sync_res["ok"] is True, sync_res
+    assert sync_res["completedCount"] == 1
+    out = sync_res["batches"][0]
+    assert out["status"] == "done"
+    assert out["stages"]["decisionsRecorded"] is True
+    assert out["stages"]["albumsApplied"] is False
+    assert out["result"]["albumGood"] is None
+    assert out["result"]["albumCut"] is None
+    assert out["result"]["cutExpectedCount"] is None
+    assert out["result"]["originals"] == []
+    assert env.read_helper_state()["calls"] == []
+    assert not (env.originals_state_dir / "queue.json").exists()
+    assert "私密文件夹原片" not in json.dumps(env.read_desk_state()["results"][dec_id], ensure_ascii=False)
+
+    # Repeat sync when the same decision is redelivered is strictly idempotent.
+    env.enqueue_decision(
+        account_key=acct_key,
+        batch_id=send_res["batchId"],
+        decision_id=dec_id,
+        revision=1,
+        items=[
+            {"itemId": it["itemId"], "tier": "good" if idx == 0 else "cut", "reason": "人改判", "reviewed": "viewed", "toEdit": idx == 0}
+            for idx, it in enumerate(pack_res["pack"]["items"])
+        ],
+    )
+    sync_repeat = env.sync_once()
+    assert sync_repeat["ok"] is True and sync_repeat["skippedAlreadyDoneCount"] == 1
 
 
 if __name__ == "__main__":

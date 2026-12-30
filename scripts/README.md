@@ -22,6 +22,14 @@ python3 scripts/check_outline_contract.py .
 
 如果检查失败，优先同步对应文档，不要删除 marker 或放宽契约。
 
+## 照片判图
+
+主判和「特别好」「建议删」复核读取 `prompt-templates/photo-judge/v1.3.md`。每张的 `picture` 限 1–24 字，含隐私时清空。主判的「特别好」和「建议删」共用一次盲复核，沿用本地硬伤排除规则，混入等量「可能有用」，不足用合成图补齐。两次同档才保留，否则改为「可能有用」、标拿不准并保留首遍理由。陪衬图不改档。两类候选合并统计一致和不一致张数，续跑沿用已保存的候选名单。相似复判沿用独立说明。判图前写入本机批次的 `viewing/run.json`（0600），记录说明版本、文件摘要、规则原文及摘要、账号、模型和开始时间。续跑沿用原版说明和规则，v1.1 允许缺少 flaw，未登记版本停止。v1.3 的 flaw 只许误拍、糊、闭眼、没拍到人、挡住、无，只有建议删才填前五项。意见和批次逐张保存 flaw，旧数据缺字段补空串。闭眼或没拍到人且组内没有其他留图时，改为可能有用并标拿不准。说明缺失或记录不一致时停止。批次只带说明版本、规则摘要和各张画面短语和 flaw，手机传输字段沿用原协议。
+
+本机 Mac 文件夹入口为 `phone_desk.py run --folder <文件夹>`（可选 `--title <标题>`，默认用文件夹名，不能与 `--since` 同用）。`photos_folder.scan_photo_folder` 复用 `scan_media_manifest.scan_folder` 与 `media.file_sha256` 只读扫描 jpg/jpeg/heic/png，跳过隐藏文件、符号链接、`.photoslibrary` 和视频，读不出的文件计数写入结果而不当成缺失；批次标记 `sourceKind=local_folder`（图库为 `icloud_photos`），`localIdentifier` 记为 `folder:sha256:<64位摘要>`，同内容多份只判一次并把来源路径仅留在本地 `sourcePaths`。判图前后各核对一次原文件摘要，变动即停。扫描进度与已看集合按来源隔离，文件夹整批算一趟；手机包对 `find_similarity_groups` 产出的每个相似组全员写入相同 `groupKey`（非重复项 `group` 仍为 `none`）。收回改判在人工决定落盘后停止，不写照片库相册（`photos_triage.apply_batch` 拒绝并返回 `folder_batch_no_album`）、不排队取原片，直接回报 `status=done` 且相册字段与 `cutExpectedCount` 为空、`originals=[]`。
+
+整理台与打标签通过只读的 `intake/photo_judgment.py`（`load_judgments`）按原片 SHA-256 沿用判图结果：文件夹来源取 `folder:sha256:` 摘要，图库来源经 `photos-album-pull.json` 账本按 `localIdentifier + modificationDate` 匹配原片摘要，不以小图摘要冒充；同一张多次判图时人工决定优先、其次最近一次；批次或账本读不出时计入 `unreadableCount` 且不拖垮整理台。`tier`、`tierReason`、`picture` 逐字段按「整理台人工 ＞ 手机人工 ＞ 判图 ＞ 打标签模型」合并，判图短语不写入人工字段以免跳过补标签，连拍代表不覆盖已有画面短语；已定档素材跳过 `assign_tiers` 与 `suggest_tiers` 的一成上限与降档（保护规则只控制能否执行删除），打标签模型收到 `tierLocked` 不再重定档。文件夹来源的「建议删」只在整理台展示档位与理由，不自动进入待删列表。归档将 `tierBy` 写为真实来源（`human`、`photo_judge`、`model`、`metadata`），并保护已有 `factsBy=human` 的人工事实。
+
 ## Content OS v0.2 剪辑交接
 
 正式路线先由项目总览选择剪辑方式，再派发 Mac 任务。每个项目版本只选择一种剪辑交接方式，失败时不自动换另一种：
@@ -561,3 +569,12 @@ python3 scripts/check_outline_contract.py "/Users/vsiyo/Desktop/照片筛选"
 ```
 
 一键脚本会在检测到 `docs/media-workflow.md` 时自动执行这个检查。检查失败代表脚本说明、执行总纲或本地 SOP 子文档规则已经脱节，需要先修文档或脚本再继续跑项目分析。
+
+## 照片判图对照评测与版本启用
+
+`scripts/intake/photo_judge_eval.py` 提供 `collect`、`run --version v1.x`、`compare --base v1.1 --new v1.3`、`activate --version v1.x` 四个子命令（均支持 `--media-root` 与 `--json`，文本输出一句话），数据存在 `<素材根>/.desk-state/photo-judge-eval/`（目录 0700、文件 0600、原子写）：
+
+- `collect` 只收集各趟最新且 `reviewMode=viewed`、非截屏且 `modelAllowed=true` 的人工决定，同图跨趟取最近一次；小图复制到 `previews/<摘要>.jpg`，原批次清理后仍可重考，读不出的批次照实计数。
+- `run` 在 `runs/<版本>/desk/` 独立素材根下构造普通批次，调用 `photos_viewing.view_batch`（支持传入 `prompt_version` 与已校验 `rules` 快照）和 `photos_triage.apply_opinions` 取最终 `suggestedTier`，不污染真实分档与手机同步；中断后同一版本续跑沿用原进度，对照集变化后要求重考。
+- `compare` 要求两版使用同一份对照集和同一份规则快照（不一致即拒绝并说明差异），汇报对上比例、「建议删」误判率（分母为零写「没有样本」）、漏删、「特别好」对上与多报、以及模型无结果张数。
+- `activate` 要求模型无结果张数为零、有效对照不少于 30 张（不足说明还差多少）、相对当前启用版本对上比例不下降且「建议删」误判张数不增加（误判率超 2% 只提醒不拦截），通过后写入 `active-version.json`。`photos_viewing.view_batch` 新开批次默认读取该文件（不存在则用 `JUDGE_PROMPT_VERSION`，损坏或版本不认识直接停下报错，续跑沿用原趟版本）。

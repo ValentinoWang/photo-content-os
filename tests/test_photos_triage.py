@@ -2901,8 +2901,8 @@ class PhotosTriageTests(unittest.TestCase):
             ],
         }
         opinions = {
-            "P11-GOOD": {"tier": "特别好", "score": 92, "reason": "光线好构图稳", "uncertain": False},
-            "P11-CUT": {"tier": "建议删", "score": 18, "reason": "手抖模糊了", "uncertain": False},
+            "P11-GOOD": {"picture": "跑道旁系鞋带", "tier": "特别好", "score": 92, "reason": "光线好构图稳", "uncertain": False},
+            "P11-CUT": {"flaw": "糊", "tier": "建议删", "score": 18, "reason": "手抖模糊了", "uncertain": False},
             "P11-SMALL": {"tier": "建议删", "score": 25, "reason": "有点模糊", "uncertain": True},
             "P11-EXCL": {"tier": "特别好", "score": 99, "reason": "不能用这条", "uncertain": False},
         }
@@ -2955,12 +2955,70 @@ class PhotosTriageTests(unittest.TestCase):
         self.assertEqual(applied["tier_counts"], direct["tier_counts"])
 
         applied_batch = json.loads(Path(applied["batch_file"]).read_text(encoding="utf-8"))
+        pictures = {it["localIdentifier"]: it["picture"] for it in applied_batch["items"]}
+        self.assertEqual(pictures["P11-GOOD"], "跑道旁系鞋带")
+        self.assertEqual(pictures["P11-CUT"], "")
+        self.assertEqual(next(it["flaw"] for it in applied_batch["items"] if it["localIdentifier"] == "P11-CUT"), "糊")
+        self.assertEqual(applied_batch["judgePromptVersion"], "")
+        self.assertEqual(applied_batch["judgeRulesSha256"], "")
         # Normalize only batch_id for full field-for-field equality.
         direct_norm = dict(direct_batch)
         applied_norm = dict(applied_batch)
         direct_norm.pop("batch_id")
         applied_norm.pop("batch_id")
         self.assertEqual(applied_norm, direct_norm)
+
+        run = {
+            "batchId": "batch-p11-apply", "promptVersion": "v1.1",
+            "rules": [], "rulesSha256": triage_mod.stable_json_hash([]),
+        }
+        (viewing_dir / "run.json").write_text(json.dumps(run), encoding="utf-8")
+        mapping_path = viewing_dir / "id-map.json"
+        mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
+        mapping["runSha256"] = triage_mod.stable_json_hash(run)
+        mapping["opinionsSha256"] = triage_mod.stable_json_hash(opinions)
+        mapping_path.write_text(json.dumps(mapping), encoding="utf-8")
+        current = triage_mod.apply_opinions("batch-p11-apply", media_root=self.media_root)
+        self.assertTrue(current["ok"], current)
+        saved = Path(current["batch_file"]).read_bytes()
+        self.assertEqual(json.loads(saved)["judgePromptVersion"], "v1.1")
+        self.assertEqual(json.loads(saved)["judgeRulesSha256"], run["rulesSha256"])
+        opinions["P11-GOOD"]["picture"] = "过期意见"
+        (viewing_dir / "opinions.json").write_text(json.dumps(opinions), encoding="utf-8")
+        late = triage_mod.apply_opinions("batch-p11-apply", media_root=self.media_root)
+        self.assertEqual(late["code"], "model_opinions_unreadable")
+        self.assertEqual(Path(current["batch_file"]).read_bytes(), saved)
+
+    def test_flaw_group_rescue(self) -> None:
+        for other in ("可能有用", "建议删"):
+            items = [{"localIdentifier": lid, "suggestedTier": tier, "flaw": flaw,
+                      "unsure": False, "detail": "原理由"} for lid, tier, flaw in (
+                          ("a", "建议删", "闭眼"), ("b", other, "无" if other == "可能有用" else "没拍到人"),
+                          ("c", "建议删", "没拍到人"))]
+            with patch.object(triage_mod, "find_similarity_groups", return_value=[("a", "b")]):
+                triage_mod._ensure_group_keeps_one(items, {})
+            self.assertEqual(items[0]["suggestedTier"], "建议删" if other == "可能有用" else "可能有用")
+            self.assertEqual(items[0]["unsure"], other == "建议删")
+            self.assertEqual(items[1]["suggestedTier"], "可能有用")
+            self.assertTrue(items[2]["unsure"])
+            self.assertEqual(items[2]["suggestedTier"], "可能有用")
+            self.assertTrue(all(it["detail"] == "原理由" for it in items))
+
+    def test_old_batch_picture_default_is_read_only(self) -> None:
+        batch_dir = self.media_root / "legacy"
+        batch_dir.mkdir(parents=True)
+        path = batch_dir / "batch.json"
+        original = json.dumps({
+            "schema_version": triage_mod.BATCH_SCHEMA_VERSION,
+            "batch_id": "legacy",
+            "items": [{"localIdentifier": "old"}],
+        })
+        path.write_text(original, encoding="utf-8")
+        batch, error = triage_mod._load_batch_file(batch_dir)
+        self.assertIsNone(error)
+        self.assertEqual(batch["items"][0]["flaw"], "")
+        self.assertEqual(batch["items"][0]["picture"], "")
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
 
     def test_p11_apply_opinions_refuses_sent_or_decided_or_corrupt(self) -> None:
         state = {
@@ -3603,6 +3661,88 @@ class PhotosTriageTests(unittest.TestCase):
         # Control: within 10s window they DO group together.
         items[1]["creationDate"] = (t0 + timedelta(seconds=5)).isoformat()
         self.assertEqual(triage_mod.find_similarity_groups(items, probes), [["SIM-A", "SIM-B"]])
+
+    def test_unit_b_folder_batch_source_kind_apply_rejected_and_opinions_hash_guard(self) -> None:
+        from intake import photos_folder
+
+        folder = self.tmp_dir / "src_folder"
+        folder.mkdir()
+        src_img = folder / "day1.jpg"
+        src_img.write_bytes(_make_sharp_jpeg(31, (960, 720)))
+
+        scan = photos_folder.scan_photo_folder(
+            folder,
+            title="雪山试拍",
+            media_root=self.media_root,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: self.fixed_now,
+            batch_id="batch-folder-b1",
+        )
+        self.assertTrue(scan["ok"], scan)
+        self.assertEqual(scan["sourceKind"], triage_mod.SOURCE_KIND_FOLDER)
+
+        batch_dir = Path(scan["batch_dir"])
+        batch_doc = json.loads(Path(scan["batch_file"]).read_text(encoding="utf-8"))
+        self.assertEqual(batch_doc["sourceKind"], triage_mod.SOURCE_KIND_FOLDER)
+        self.assertEqual(batch_doc["title"], "雪山试拍")
+        lid = batch_doc["items"][0]["localIdentifier"]
+        self.assertTrue(triage_mod.is_folder_local_id(lid))
+
+        # apply_batch MUST reject folder batches with folder_batch_no_album without launching helper.
+        launcher_called = {"n": 0}
+
+        def _forbid_launcher(*_args: Any, **_kwargs: Any) -> int:
+            launcher_called["n"] += 1
+            return 0
+
+        app_res = triage_mod.apply_batch(
+            "batch-folder-b1",
+            confirm=True,
+            media_root=self.media_root,
+            launcher=_forbid_launcher,
+            now_fn=lambda: self.fixed_now,
+        )
+        self.assertFalse(app_res["ok"])
+        self.assertEqual(app_res["code"], "folder_batch_no_album")
+        self.assertEqual(launcher_called["n"], 0)
+
+        # Legacy batch without sourceKind defaults to icloud_photos when loaded.
+        legacy_dir = triage_mod._triage_root(self.media_root) / "batch-legacy-no-kind"
+        legacy_dir.mkdir(parents=True, mode=0o700)
+        legacy_doc = {
+            "schema_version": triage_mod.BATCH_SCHEMA_VERSION,
+            "batch_id": "batch-legacy-no-kind",
+            "items": [],
+        }
+        (legacy_dir / "batch.json").write_text(json.dumps(legacy_doc), encoding="utf-8")
+        loaded_legacy, legacy_err = triage_mod._load_batch_file(legacy_dir)
+        self.assertIsNone(legacy_err)
+        assert loaded_legacy is not None
+        self.assertEqual(loaded_legacy["sourceKind"], triage_mod.SOURCE_KIND_ICLOUD)
+
+        # apply_opinions succeeds when original file unchanged and preserves sourceKind/title/sourcePaths.
+        viewing_dir = batch_dir / "viewing"
+        viewing_dir.mkdir(mode=0o700)
+        opinions = {
+            lid: {"flaw": "无", "picture": "雪山阳光", "tier": "特别好", "score": 91, "reason": "光线通透", "uncertain": False}
+        }
+        (viewing_dir / "opinions.json").write_text(json.dumps(opinions, ensure_ascii=False), encoding="utf-8")
+        (viewing_dir / "id-map.json").write_text(
+            json.dumps({"account": 4, "modelName": "gemini-helium-high", "main": {}, "similarity": {}}),
+            encoding="utf-8",
+        )
+        applied_ok = triage_mod.apply_opinions("batch-folder-b1", media_root=self.media_root)
+        self.assertTrue(applied_ok["ok"], applied_ok)
+        after_doc = json.loads(Path(scan["batch_file"]).read_text(encoding="utf-8"))
+        self.assertEqual(after_doc["sourceKind"], triage_mod.SOURCE_KIND_FOLDER)
+        self.assertEqual(after_doc["title"], "雪山试拍")
+        self.assertEqual(after_doc["items"][0]["sourcePaths"], [str(src_img.resolve())])
+
+        # Mutate source file -> apply_opinions stops with source_file_changed.
+        src_img.write_bytes(src_img.read_bytes() + b"\x01")
+        applied_changed = triage_mod.apply_opinions("batch-folder-b1", media_root=self.media_root)
+        self.assertFalse(applied_changed["ok"])
+        self.assertEqual(applied_changed["code"], "source_file_changed")
 
 
 if __name__ == "__main__":

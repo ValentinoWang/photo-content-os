@@ -1555,6 +1555,29 @@ class PhoneOriginalsTests(unittest.TestCase):
         inbox_b = self.ext_disk_b / "inbox" / "手机相册_2026-12-29"
         self.assertEqual({p.name for p in inbox_b.iterdir()}, {_named("IMG_0082.JPG", lid2)})
 
+    def test_unit_b_rejects_folder_local_id_from_queue_originals(self) -> None:
+        folder_lid = "folder:sha256:" + ("a" * 64)
+        iid = _make_item_id("folder-orig-1")
+        res = orig_mod.queue_originals(
+            [
+                {
+                    "itemId": iid,
+                    "localIdentifier": folder_lid,
+                    "modificationDate": "2026-12-29T10:00:00+08:00",
+                    "revision": 1,
+                    "toEdit": True,
+                }
+            ],
+            batch_id="e" * 32,
+            decision_id="f" * 32,
+            state_dir=self.state_dir,
+            now_fn=lambda: self.fixed_now,
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["code"], "folder_item_no_original")
+        self.assertNotIn(folder_lid, json.dumps(res, ensure_ascii=False))
+        self.assertFalse((self.state_dir / "queue.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

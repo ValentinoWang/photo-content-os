@@ -27,7 +27,7 @@ from typing import Any
 
 from PIL import Image, ImageCms, ImageFile, ImageOps, UnidentifiedImageError
 
-from intake import footage_tiers, photos_album_pull, photos_triage, trip_text
+from intake import footage_probe, footage_tiers, photos_album_pull, photos_triage, trip_text
 from media import path_inside
 from runtime_paths import local_media_root
 
@@ -72,6 +72,7 @@ _THUMB_FALLBACK_EDGES = (300, 240, 180, 120)
 
 _HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
 _HEX32_INLINE_RE = re.compile(r"\b[0-9a-f]{32}\b", re.IGNORECASE)
+_HEX64_INLINE_RE = re.compile(r"\b[0-9a-f]{64}\b", re.IGNORECASE)
 _UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 _CONTROL_OR_NEWLINE_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\ufeff]")
 _URL_RE = re.compile(
@@ -91,7 +92,7 @@ _ANY_PATH_RE = re.compile(
     r"|(?:/[A-Za-z0-9_.-]+){2,}"
     r"|\b(?:DCIM|Users|Volumes|Pictures|Downloads|Desktop)/)"
 )
-_PHOTOS_ASSET_ID_RE = re.compile(r"(?:PHAsset|localIdentifier|/L0/001\b)", re.IGNORECASE)
+_PHOTOS_ASSET_ID_RE = re.compile(r"(?:PHAsset|localIdentifier|/L0/001\b|folder:sha256:[0-9a-f]{64})", re.IGNORECASE)
 
 _TIER_CN_TO_WIRE: Mapping[str, str] = {
     footage_tiers.TIER_CUT: "cut",
@@ -394,6 +395,7 @@ def _sanitize_model_reason(
         or _FOUR_DIGITS_RE.search(text)
         or _UUID_RE.search(text)
         or _HEX32_INLINE_RE.search(text)
+        or _HEX64_INLINE_RE.search(text)
     ):
         return None
     if any(ex and ex in text for ex in excluded_albums):
@@ -630,6 +632,7 @@ def build_pack(
                 batch,
                 selected_trip,
             )
+            batch_source_kind = photos_triage.batch_source_kind(batch)
             forbidden_local_ids: set[str] = set()
             for it in scoped_items:
                 lid_val = it.get("localIdentifier")
@@ -639,6 +642,13 @@ def build_pack(
                         stem = lid_val.split("/L0/", 1)[0]
                         if len(stem) >= 6:
                             forbidden_local_ids.add(stem)
+                    elif photos_triage.is_folder_local_id(lid_val):
+                        forbidden_local_ids.add(lid_val[len(photos_triage.FOLDER_ID_PREFIX):])
+                raw_src_paths = it.get("sourcePaths")
+                if isinstance(raw_src_paths, list):
+                    for sp in raw_src_paths:
+                        if isinstance(sp, str) and sp:
+                            forbidden_local_ids.add(sp)
 
             if not packable_raw:
                 if album_unreadable_count > 0:
@@ -716,6 +726,7 @@ def build_pack(
 
             # Re-encode previews strictly from safe preview paths; track unreadable/missing items separately.
             preview_results: dict[str, tuple[str, bytes | None, bytes | None]] = {}
+            probes_by_id: dict[str, dict[str, Any]] = {}
             issues: list[dict[str, Any]] = []
             thumb_total_bytes = 0
             large_total_bytes = 0
@@ -765,6 +776,9 @@ def build_pack(
                         "code": "pack_too_large",
                         "message": "本趟图片总大小超过 300 MB 上限。",
                     }
+                probe = footage_probe._probe_image_file(safe_path)
+                if probe.get("probeStatus") == "ok":
+                    probes_by_id[lid] = probe
                 preview_results[lid] = ("ok", thumb_raw, large_raw)
 
             # Determine preliminary tiers and resolve valid duplicate clusters within this pack.
@@ -812,6 +826,26 @@ def build_pack(
                 valid_dup_keepers.add(keep_lid)
                 dup_keeper_for_local[lid] = keep_lid
 
+            # Assign a shared opaque groupKey to every member of each similarity group from find_similarity_groups.
+            sim_candidates = [
+                raw
+                for raw in packable_raw
+                if preview_results[raw["localIdentifier"]][0] == "ok"
+                and not bool(raw.get("isScreenshot", False))
+            ]
+            sim_groups = photos_triage.find_similarity_groups(sim_candidates, probes_by_id)
+            sim_group_key_by_local: dict[str, str] = {}
+            for sim_group in sim_groups:
+                dup_keepers_in_group = [g_lid for g_lid in sim_group if g_lid in valid_dup_keepers]
+                if dup_keepers_in_group:
+                    anchor_iid = item_id_by_local[dup_keepers_in_group[0]]
+                    shared_gkey = f"dup_{anchor_iid[:12]}"
+                else:
+                    anchor_iid = item_id_by_local[sim_group[0]]
+                    shared_gkey = f"sim_{anchor_iid[:12]}"
+                for g_lid in sim_group:
+                    sim_group_key_by_local[g_lid] = shared_gkey
+
             # Compute shotFrom / shotTo strictly from packable items (never from excluded items).
             dated_entries: list[tuple[datetime, str]] = []
             for raw in packable_raw:
@@ -832,7 +866,13 @@ def build_pack(
                 shot_from = fb_from or fallback_ts
                 shot_to = fb_to or shot_from
 
-            resolved_title = clean_title or _resolve_default_title(
+            batch_title = ""
+            if batch_source_kind == photos_triage.SOURCE_KIND_FOLDER:
+                raw_btitle = batch.get("title")
+                if isinstance(raw_btitle, str) and _is_clean_text(raw_btitle, max_length=MAX_TITLE_LENGTH):
+                    batch_title = raw_btitle.strip()
+
+            resolved_title = clean_title or batch_title or _resolve_default_title(
                 selected_trip,
                 shot_from,
                 has_item_capture_dates,
@@ -871,21 +911,23 @@ def build_pack(
                 elif dup_downgrade is not None:
                     tier = "keep"
                     group = "none"
+                    group_key = sim_group_key_by_local.get(lid)
                 elif lid in dup_keeper_for_local:
                     keep_lid = dup_keeper_for_local[lid]
                     keeper_iid = item_id_by_local[keep_lid]
                     group = "dup"
-                    group_key = f"dup_{keeper_iid[:12]}"
+                    group_key = sim_group_key_by_local.get(lid) or f"dup_{keeper_iid[:12]}"
                     keep_item_id = keeper_iid
                     keep_asset_id_mapped = keep_lid
                 elif lid in valid_dup_keepers:
                     is_dup_keeper = True
                     group = "dup"
-                    group_key = f"dup_{item_id[:12]}"
+                    group_key = sim_group_key_by_local.get(lid) or f"dup_{item_id[:12]}"
                     keep_item_id = item_id
                     keep_asset_id_mapped = lid
                 else:
                     group = _REASON_CODE_TO_GROUP.get(reason_code, "none") if tier == "cut" else "none"
+                    group_key = sim_group_key_by_local.get(lid)
 
                 if not has_model and tier == "good":
                     tier = "keep"
@@ -995,6 +1037,7 @@ def build_pack(
                 "batchId": remote_batch_id,
                 "triageBatchId": triage_batch_id,
                 "tripId": selected_trip,
+                "sourceKind": batch_source_kind,
                 "title": resolved_title,
                 "digest": batch_digest,
                 "createdAt": created_at,

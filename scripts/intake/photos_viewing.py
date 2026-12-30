@@ -13,6 +13,8 @@ for _dir in (_REPO_ROOT_DIR, _SCRIPTS_ROOT_DIR):
 
 import argparse
 import csv
+import hashlib
+from datetime import datetime, timezone
 import fcntl
 import io
 import json
@@ -24,6 +26,7 @@ import random
 import re
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import tempfile
@@ -37,6 +40,7 @@ from PIL import Image, ImageCms, ImageDraw, ImageFile, ImageOps, UnidentifiedIma
 
 from atomic_write import write_bytes_atomic, write_json_atomic, write_text_atomic
 from intake import footage_probe, phone_pack, phone_port, phone_transfer, photos_album_pull, photos_triage
+from media import stable_json_hash
 from runtime_paths import local_media_root
 from studio.script_sheet.desk_port import (
     DeskAway,
@@ -71,7 +75,7 @@ _IMAGE_DECODE_ERRORS = (
 
 MAX_LONG_EDGE = 1024
 JPEG_QUALITY = 85
-PROGRESS_SCHEMA_VERSION = 2
+PROGRESS_SCHEMA_VERSION = 3
 MAX_CHUNK_SIZE = 60
 MIN_TAIL_CHUNK_SIZE = 15
 MAX_CHUNK_ATTEMPTS = 2
@@ -96,7 +100,7 @@ def compute_timeout_seconds(item_count: int) -> float:
 
 VALID_MAIN_TIERS = ("特别好", "可能有用", "建议删")
 VALID_SIMILARITY_EYES = ("都睁眼", "有人闭眼", "看不清", "没有人")
-_MAIN_REQUIRED_KEYS = frozenset({"n", "seen", "tier", "score", "reason", "uncertain"})
+_BASE_KEYS = frozenset({"n", "seen", "tier", "score", "reason", "uncertain", "picture"})
 _SIM_REQUIRED_KEYS = frozenset({"n", "g", "eyes", "action", "act", "sure"})
 _ACTION_RE = re.compile(r"^[A-Z]$")
 _ACCOUNT_DIR_RE = re.compile(r"^\.agy-account(\d+)$")
@@ -104,24 +108,16 @@ _RUN_DIR_RE = re.compile(r"^run-[0-9a-f]{12}$")
 
 _DEFAULT_AGY_BIN = "agy"
 
-# Copied verbatim from /Volumes/External/制作台手机试跑/给模型看/任务.md
-MAIN_TASK_PROMPT = """给一位旅行、生活短视频创作者的手机照片粗分三档。图在 `图/`，编号和哪一趟见 `清单.csv`。
+JUDGE_PROMPT_VERSION = "v1.3"
+_MAIN_REQUIRED_KEYS = {"v1.1": _BASE_KEYS, "v1.3": _BASE_KEYS | {"flaw"}}
 
-做法：
-1. 每一张都要真的打开看图，不许按文件名、大小或前后顺序猜。看不到图就停下说明，不要编。
-2. 全部看完再定档，标准前后一致。同一趟里很像的几张，只把最好的那张评「特别好」。
-3. 只读这个文件夹，不联网，不把图复制到别处，不改图。唯一要写的文件是 `结果.json`。
 
-三档：
-- `特别好`：过一年还想看、想发出去、能当封面的。看光线、构图、清晰、表情或瞬间、有没有故事。宁缺毋滥，普通的清楚照片不算。
-- `可能有用`：清楚，能当空镜、过场或记录。拿不准都放这里。
-- `建议删`：手抖糊、没对上焦、拍到地面或手指、主体被挡、闭眼、几乎全黑。只要画面有内容、有纪念可能，就不要放这里。
+def _valid_flaw(tier: str, flaw: Any) -> bool:
+    return flaw in ("误拍", "糊", "闭眼", "没拍到人", "挡住", "无") and (tier == "建议删") == (flaw != "无")
 
-`结果.json` 是一个数组，每张一项，不多不少：
-{"n":"编号","seen":"画面里是什么，12 字内","tier":"三档之一","score":0到100的整数,"reason":"为什么，20 字内，用大白话","uncertain":true或false}
 
-不写人的身份、姓名、长相评价，不抄画面里的文字、号码、地址。写完核对条数和清单一致，最后只回复三档各几张。
-"""
+
+_JUDGE_DIR = Path(__file__).resolve().parents[1] / "prompt-templates" / "photo-judge"
 
 # Copied verbatim from /Volumes/External/制作台手机试跑/给模型看-相似组/任务.md
 SIMILARITY_TASK_PROMPT = """给手机照片里「很像的几张」逐组看清两件事。图在 `图/`，哪几张是一组见 `清单.csv`。
@@ -208,6 +204,9 @@ _ERROR_MESSAGES = {
     "disk_disconnected": "素材盘未挂载或已断开，停在本机初判。",
     "batch_not_found": "找不到这个分档批次，停在本机初判。",
     "batch_unreadable": "分档批次文件损坏或读不到，停在本机初判。",
+    "active_version_unreadable": "启用版本记录文件损坏或读不到，停在本机初判。",
+    "active_version_invalid": "启用版本记录里的说明版本无效，停在本机初判。",
+    "judge_prompt_unreadable": "判图说明读不到或内容为空，停在本机初判。",
     "viewing_progress_unreadable": "看图进度文件损坏或读不到，停在本机初判。",
     "no_eligible_items": "批次里没有允许给模型看的小图，停在本机初判。",
     "account_disabled": "Antigravity 4 号已停用，停在本机初判，未换用其他账号或模型。",
@@ -1156,6 +1155,7 @@ def _format_code(idx: int, total: int) -> str:
 
 
 def _parse_main_results(
+    version: str,
     rows: Sequence[Any],
     expected_codes: Sequence[str],
     canary_specs_by_n: Mapping[str, Mapping[str, Any]],
@@ -1167,7 +1167,7 @@ def _parse_main_results(
     for row in rows:
         if not isinstance(row, dict):
             return None, "output_schema_invalid"
-        if set(row.keys()) != _MAIN_REQUIRED_KEYS:
+        if set(row.keys()) != _MAIN_REQUIRED_KEYS[version]:
             return None, "output_schema_invalid"
         code = row.get("n")
         if not isinstance(code, str) or code not in expected_set or code in parsed:
@@ -1185,10 +1185,18 @@ def _parse_main_results(
             return None, "output_schema_invalid"
         if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 20:
             return None, "output_schema_invalid"
+        picture = row["picture"]
+        if (not isinstance(picture, str) or not picture.strip() or len(picture) > 24
+                or picture.splitlines() != [picture]):
+            return None, "output_schema_invalid"
         if not isinstance(uncertain, bool):
             return None, "output_schema_invalid"
+        if "flaw" in row and not _valid_flaw(tier, row["flaw"]):
+            return None, "output_schema_invalid"
         parsed[code] = {
+            "flaw": row.get("flaw", ""),
             "seen": seen.strip(),
+            "picture": picture,
             "tier": tier,
             "score": score,
             "reason": reason.strip(),
@@ -1308,12 +1316,27 @@ def _fetch_viewing_rules(
     return clean_rules, None
 
 
-def _build_main_task_prompt(rules: Sequence[Mapping[str, Any]]) -> str:
-    """Append user rules as one-line preference data to MAIN_TASK_PROMPT without altering boundaries."""
+class _RunChanged(Exception):
+    """A newer judge run owns this batch."""
+
+
+def _read_judge_prompt(version: str) -> str:
+    if not isinstance(version, str) or version not in _MAIN_REQUIRED_KEYS:
+        raise ValueError("invalid prompt version")
+    path = _JUDGE_DIR / f"{version}.md"
+    if path.is_symlink() or not path.is_file():
+        raise FileNotFoundError(path)
+    prompt = path.read_bytes().decode("utf-8")
+    if not prompt.strip():
+        raise ValueError("empty prompt")
+    return prompt
+
+
+def _build_main_task_prompt(prompt: str, rules: Sequence[Mapping[str, Any]]) -> str:
     if not rules:
-        return MAIN_TASK_PROMPT
+        return prompt
     lines = [
-        MAIN_TASK_PROMPT.rstrip("\n"),
+        prompt.rstrip("\n"),
         "",
         RULES_SECTION_HEADER,
     ]
@@ -1385,7 +1408,10 @@ def _run_main_pass(
     eligible: Sequence[dict[str, Any]],
     trip_index_map: Mapping[str, int],
     encoded_by_id: Mapping[str, bytes],
-    task_prompt: str = MAIN_TASK_PROMPT,
+    version: str,
+    task_prompt: str,
+    forbidden_ids: set[str],
+    excluded_albums: set[str],
     extra_synthetic: Sequence[Mapping[str, Any]] = (),
     pass_name: str = "main",
     chunk_index: int = 1,
@@ -1461,7 +1487,7 @@ def _run_main_pass(
             return None, None, cli_err, False, None
         if load_err is not None or raw_rows is None:
             return None, None, load_err or "output_missing", False, None
-        parsed, val_err = _parse_main_results(raw_rows, expected_codes, canary_specs_by_n)
+        parsed, val_err = _parse_main_results(version, raw_rows, expected_codes, canary_specs_by_n)
         if val_err is not None or parsed is None:
             failure_doc = None
             if val_err == "canary_failed" and parsed is not None:
@@ -1479,6 +1505,8 @@ def _run_main_pass(
         for code, lid in id_map.items():
             row = parsed[code]
             opinions[lid] = {
+                "flaw": row["flaw"],
+                "picture": photos_triage._clean_picture(row["picture"], forbidden_ids, excluded_albums),
                 "tier": row["tier"],
                 "score": row["score"],
                 "reason": row["reason"],
@@ -1692,7 +1720,7 @@ def _load_viewing_progress(
     batch_id: str,
     eligible_ids: Sequence[str],
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Load and strictly validate viewing/progress.json (v2); older schema versions are treated as absent."""
+    """Load and strictly validate viewing/progress.json; older schema versions are treated as absent."""
     progress_path = batch_dir / "viewing" / "progress.json"
     if progress_path.is_symlink():
         return None, "viewing_progress_unreadable"
@@ -1772,6 +1800,10 @@ def _load_viewing_progress(
     expected_main_done_ids = {lid for c in raw["mainChunks"][: raw["mainChunksDone"]] for lid in c}
     if set(raw["mainOpinions"].keys()) != expected_main_done_ids:
         return None, "viewing_progress_unreadable"
+    for key in ("mainOpinions", "recheckMainOpinions"):
+        for opinion in raw[key].values():
+            if not isinstance(opinion, dict) or not isinstance(opinion.get("picture"), str):
+                return None, "viewing_progress_unreadable"
     return raw, None
 
 
@@ -1798,7 +1830,7 @@ def _compute_recheck_plan(
     sim_facts: Mapping[str, Mapping[str, Any]],
     rng: random.Random,
 ) -> dict[str, Any]:
-    """Select Pass 3 main-cut and similarity-yield candidates plus 1:1 distractors."""
+    """Select Pass 3 main extremes and similarity-yield candidates plus 1:1 distractors."""
     order_idx = {str(it["localIdentifier"]): idx for idx, it in enumerate(eligible)}
     local_cut_ids = {
         str(it["localIdentifier"])
@@ -1807,11 +1839,11 @@ def _compute_recheck_plan(
         and it.get("reasonCode") in photos_triage._HARD_DEFECT_REASON_CODES
     }
 
-    main_cut_candidates = [
+    main_candidates = [
         str(it["localIdentifier"])
         for it in eligible
         if str(it["localIdentifier"]) not in local_cut_ids
-        and main_opinions[str(it["localIdentifier"])]["tier"] == "建议删"
+        and main_opinions[str(it["localIdentifier"])]["tier"] in ("建议删", "特别好")
     ]
 
     combined_p1: dict[str, dict[str, Any]] = {}
@@ -1853,12 +1885,12 @@ def _compute_recheck_plan(
 
     main_distractors: list[str] = []
     main_synthetic_count = 0
-    if main_cut_candidates:
+    if main_candidates:
         pool_copy = list(maybe_pool)
         rng.shuffle(pool_copy)
-        take = min(len(main_cut_candidates), len(pool_copy))
+        take = min(len(main_candidates), len(pool_copy))
         main_distractors = pool_copy[:take]
-        main_synthetic_count = len(main_cut_candidates) - take
+        main_synthetic_count = len(main_candidates) - take
 
     sim_distractor_ids: list[str] = []
     sim_distractor_group_sizes: list[int] = [len(g) for g in sim_yield_groups]
@@ -1873,7 +1905,7 @@ def _compute_recheck_plan(
 
     return {
         "local_cut_ids": local_cut_ids,
-        "main_cut_candidates": main_cut_candidates,
+        "main_candidates": main_candidates,
         "main_distractors": main_distractors,
         "main_synthetic_count": main_synthetic_count,
         "sim_yield_groups": sim_yield_groups,
@@ -1991,6 +2023,8 @@ def _reconcile_with_recheck(
                 "reason": op["reason"],
                 "uncertain": op["uncertain"],
                 "seen": op["seen"],
+                "flaw": op.get("flaw", ""),
+                "picture": op["picture"],
             }
             if lid in sim_facts:
                 first_snap.update(sim_facts[lid])
@@ -2003,6 +2037,8 @@ def _reconcile_with_recheck(
                     "reason": r2["reason"],
                     "uncertain": r2["uncertain"],
                     "seen": r2["seen"],
+                    "flaw": r2.get("flaw", ""),
+                    "picture": r2["picture"],
                 })
             if lid in recheck_sim_facts:
                 second_snap.update(recheck_sim_facts[lid])
@@ -2013,7 +2049,7 @@ def _reconcile_with_recheck(
             main_ok = True
             if lid in main_cand_set:
                 r2 = recheck_main_opinions.get(lid)
-                main_ok = isinstance(r2, Mapping) and r2.get("tier") == "建议删"
+                main_ok = isinstance(r2, Mapping) and r2.get("tier") == op["tier"]
             sim_ok = True
             if lid in sim_yield_set:
                 sim_ok = bool(sim_ok_by_id.get(lid, False))
@@ -2035,6 +2071,52 @@ def _reconcile_with_recheck(
     return merged, consistent_count, inconsistent_count
 
 
+def resolve_active_prompt_version(
+    media_root: str | Path | None = None,
+) -> tuple[str | None, str | None]:
+    """Resolve active prompt version from .desk-state/photo-judge-eval/active-version.json.
+
+    Returns (JUDGE_PROMPT_VERSION, None) ONLY when active-version.json is genuinely absent.
+    Any symlink, unreadable parent/file, invalid JSON, or unknown version fails closed (BE-11).
+    """
+    root = local_media_root(media_root)
+    desk_state = root / ".desk-state"
+    eval_dir = desk_state / "photo-judge-eval"
+    active_path = eval_dir / "active-version.json"
+
+    for parent in (desk_state, eval_dir):
+        try:
+            st = parent.lstat()
+        except FileNotFoundError:
+            return JUDGE_PROMPT_VERSION, None
+        except OSError:
+            return None, "active_version_unreadable"
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return None, "active_version_unreadable"
+
+    try:
+        st = active_path.lstat()
+    except FileNotFoundError:
+        return JUDGE_PROMPT_VERSION, None
+    except OSError:
+        return None, "active_version_unreadable"
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None, "active_version_unreadable"
+
+    try:
+        data = json.loads(active_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None, "active_version_unreadable"
+    if not isinstance(data, dict) or type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1:
+        return None, "active_version_unreadable"
+    version = data.get("version")
+    if not isinstance(version, str) or not version.strip():
+        return None, "active_version_unreadable"
+    if version not in _MAIN_REQUIRED_KEYS:
+        return None, "active_version_invalid"
+    return version, None
+
+
 def view_batch(
     batch_id: str,
     *,
@@ -2046,6 +2128,8 @@ def view_batch(
     real_home: str | Path | None = None,
     temp_root: str | Path | None = None,
     rng: random.Random | None = None,
+    prompt_version: str | None = None,
+    rules: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run Antigravity account 4 on sanitized modelAllowed previews plus synthetic canary checks."""
     if not photos_triage._validate_batch_id(batch_id):
@@ -2054,6 +2138,17 @@ def view_batch(
         isinstance(timeout_sec, bool) or not isinstance(timeout_sec, (int, float)) or timeout_sec <= 0
     ):
         return _fail("invalid_argument")
+    if prompt_version is not None and (not isinstance(prompt_version, str) or not prompt_version.strip()):
+        return _fail("invalid_argument")
+
+    validated_rules: list[dict[str, str]] | None = None
+    if rules is not None:
+        if isinstance(rules, (str, bytes)) or not isinstance(rules, Sequence):
+            return _fail("rules_invalid", temp_cleaned=True)
+        try:
+            validated_rules = phone_port.validate_rules_payload({"rules": list(rules)})
+        except DeskUnreadable:
+            return _fail("rules_invalid", temp_cleaned=True)
 
     root = local_media_root(media_root)
     vol_identity, vol_err = photos_album_pull.capture_volume_identity(root)
@@ -2121,7 +2216,7 @@ def view_batch(
     items_by_id = {str(it["localIdentifier"]): it for it in eligible}
     order_idx = {lid: idx for idx, lid in enumerate(eligible_ids)}
 
-    # Check if resuming from a v2 checkpoint (v1 treated as absent; corrupt fails strictly).
+    # Only current checkpoints can be resumed.
     saved_progress, prog_err = _load_viewing_progress(
         batch_dir,
         batch_id=batch_id,
@@ -2130,14 +2225,73 @@ def view_batch(
     if prog_err is not None:
         return _fail(prog_err, temp_cleaned=True)
 
-    # Fetch user rules once BEFORE invoking the model; stop local on any fetch failure.
-    user_rules, rules_err = _fetch_viewing_rules(
-        root,
-        rules_port=rules_port,
-        desk_command=desk_command,
-    )
-    if rules_err is not None or user_rules is None:
-        return _fail(rules_err or "rules_unavailable", temp_cleaned=True)
+    viewing_dir = batch_dir / "viewing"
+    run_path = viewing_dir / "run.json"
+    if saved_progress is not None:
+        try:
+            if run_path.is_symlink() or not run_path.is_file():
+                return _fail("viewing_progress_unreadable")
+            run = json.loads(run_path.read_text(encoding="utf-8"))
+            if (not isinstance(run, dict) or stable_json_hash(run) != saved_progress.get("runSha256")
+                    or run.get("schemaVersion") != 1 or run.get("batchId") != batch_id
+                    or run.get("account") != FIXED_AGY_ACCOUNT or run.get("modelName") != VIEWING_MODEL
+                    or run.get("rulesSha256") != stable_json_hash(run["rules"])):
+                return _fail("viewing_progress_unreadable")
+            user_rules = phone_port.validate_rules_payload({"rules": run["rules"]})
+            version = run["promptVersion"]
+            if prompt_version is not None and prompt_version != version:
+                return _fail("viewing_progress_unreadable")
+            if validated_rules is not None and stable_json_hash(validated_rules) != run["rulesSha256"]:
+                return _fail("viewing_progress_unreadable")
+        except (OSError, ValueError, KeyError, DeskUnreadable):
+            return _fail("viewing_progress_unreadable")
+    else:
+        if prompt_version is not None:
+            version = prompt_version
+        else:
+            resolved_version, active_err = resolve_active_prompt_version(root)
+            if active_err is not None or resolved_version is None:
+                return _fail(active_err or "active_version_unreadable")
+            version = resolved_version
+
+    try:
+        prompt = _read_judge_prompt(version)
+    except (OSError, ValueError):
+        return _fail("judge_prompt_unreadable")
+    prompt_hash = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    if saved_progress is not None:
+        for key in ("mainOpinions", "recheckMainOpinions"):
+            for opinion in saved_progress[key].values():
+                if "flaw" in _MAIN_REQUIRED_KEYS[version]:
+                    if not _valid_flaw(opinion.get("tier"), opinion.get("flaw")):
+                        return _fail("viewing_progress_unreadable")
+                else:
+                    opinion["flaw"] = ""
+        if run.get("promptSha256") != prompt_hash:
+            return _fail("viewing_progress_unreadable")
+    else:
+        if validated_rules is not None:
+            user_rules = validated_rules
+        else:
+            user_rules, rules_err = _fetch_viewing_rules(
+                root, rules_port=rules_port, desk_command=desk_command,
+            )
+            if rules_err is not None or user_rules is None:
+                return _fail(rules_err or "rules_unavailable", temp_cleaned=True)
+        run = {
+            "schemaVersion": 1,
+            "batchId": batch_id,
+            "promptVersion": version,
+            "promptSha256": prompt_hash,
+            "rules": user_rules,
+            "rulesSha256": stable_json_hash(user_rules),
+            "account": FIXED_AGY_ACCOUNT,
+            "modelName": VIEWING_MODEL,
+            "startedAt": datetime.now(timezone.utc).isoformat(),
+        }
+    run_hash = stable_json_hash(run)
+    forbidden_ids = {item["localIdentifier"] for item in batch["items"]}
+    excluded_albums = set(batch.get("exclude_albums") or [])
 
     resolved_real_home = Path(real_home) if real_home is not None else _default_real_home()
     env, env_err = _prepare_account4_env(
@@ -2149,8 +2303,7 @@ def view_batch(
 
     cli_prefix = list(cli_command) if cli_command is not None else [_DEFAULT_AGY_BIN]
     active_rng = rng if rng is not None else random.SystemRandom()
-    main_task_prompt = _build_main_task_prompt(user_rules)
-    viewing_dir = batch_dir / "viewing"
+    main_task_prompt = _build_main_task_prompt(prompt, user_rules)
     progress_path = viewing_dir / "progress.json"
 
     if saved_progress is not None:
@@ -2222,9 +2375,19 @@ def view_batch(
     def _total_chunks() -> int:
         return len(main_chunks) + len(sim_chunks) + len(recheck_main_chunks) + len(recheck_sim_chunks)
 
+    def _verify_current_run() -> None:
+        # A delayed chunk must never publish into a replacement run.
+        try:
+            if run_path.is_symlink() or stable_json_hash(json.loads(run_path.read_bytes())) != run_hash:
+                raise ValueError
+        except (OSError, ValueError) as exc:
+            raise _RunChanged from exc
+
     def _persist_progress() -> None:
+        _verify_current_run()
         progress_doc = {
             "schemaVersion": PROGRESS_SCHEMA_VERSION,
+            "runSha256": run_hash,
             "batchId": batch_id,
             "account": FIXED_AGY_ACCOUNT,
             "modelName": VIEWING_MODEL,
@@ -2256,6 +2419,17 @@ def view_batch(
         }
         _save_viewing_progress(root, vol_identity, viewing_dir, progress_doc)
 
+    if saved_progress is None:
+        try:
+            photos_album_pull.verify_volume_identity(root, vol_identity)
+            _ensure_private_dir(viewing_dir)
+            write_json_atomic(run_path, run, mode=0o600)
+            _persist_progress()
+        except _RunChanged:
+            return _fail("viewing_progress_unreadable")
+        except OSError:
+            return _fail("disk_disconnected", temp_cleaned=True)
+
     # Pass 1: main tiering in chunks (each chunk <= MAX_CHUNK_SIZE, groups intact).
     main_timeout = (
         float(timeout_sec)
@@ -2276,7 +2450,10 @@ def view_batch(
             eligible=chunk_items,
             trip_index_map=trip_index_map,
             encoded_by_id=encoded_by_id,
+            version=version,
             task_prompt=main_task_prompt,
+            forbidden_ids=forbidden_ids,
+            excluded_albums=excluded_albums,
             cli_prefix=cli_prefix,
             env=env,
             temp_root=resolved_temp_root,
@@ -2295,6 +2472,8 @@ def view_batch(
         main_chunks_done = c_idx + 1
         try:
             _persist_progress()
+        except _RunChanged:
+            return _fail("viewing_progress_unreadable")
         except OSError:
             return _fail(
                 "disk_disconnected",
@@ -2342,6 +2521,8 @@ def view_batch(
         sim_chunks_done = c_idx + 1
         try:
             _persist_progress()
+        except _RunChanged:
+            return _fail("viewing_progress_unreadable")
         except OSError:
             return _fail(
                 "disk_disconnected",
@@ -2361,7 +2542,7 @@ def view_batch(
             sim_facts=sim_facts,
             rng=active_rng,
         )
-        recheck_main_candidates = plan["main_cut_candidates"]
+        recheck_main_candidates = plan["main_candidates"]
         recheck_main_distractors = plan["main_distractors"]
         recheck_main_chunks = _build_recheck_main_chunks(
             recheck_main_candidates,
@@ -2383,6 +2564,8 @@ def view_batch(
         if recheck_main_chunks or recheck_sim_chunks:
             try:
                 _persist_progress()
+            except _RunChanged:
+                return _fail("viewing_progress_unreadable")
             except OSError:
                 return _fail(
                     "disk_disconnected",
@@ -2393,7 +2576,7 @@ def view_batch(
 
     recheck_ran = bool(recheck_main_candidates or recheck_sim_groups)
 
-    # Pass 3a: independent main recheck chunks for non-local 建议删 candidates + 1:1 distractors.
+    # Pass 3a: independent main recheck chunks for non-local 建议删 and 特别好 candidates + 1:1 distractors.
     for c_idx in range(recheck_main_chunks_done, len(recheck_main_chunks)):
         ch = recheck_main_chunks[c_idx]
         rc_eligible = [items_by_id[lid] for lid in ch["ids"]]
@@ -2416,7 +2599,10 @@ def view_batch(
             eligible=rc_eligible,
             trip_index_map=trip_index_map,
             encoded_by_id=encoded_by_id,
+            version=version,
             task_prompt=main_task_prompt,
+            forbidden_ids=forbidden_ids,
+            excluded_albums=excluded_albums,
             extra_synthetic=rc_synthetics,
             cli_prefix=cli_prefix,
             env=env,
@@ -2441,6 +2627,8 @@ def view_batch(
         recheck_main_chunks_done = c_idx + 1
         try:
             _persist_progress()
+        except _RunChanged:
+            return _fail("viewing_progress_unreadable")
         except OSError:
             return _fail(
                 "disk_disconnected",
@@ -2493,6 +2681,8 @@ def view_batch(
         recheck_sim_chunks_done = c_idx + 1
         try:
             _persist_progress()
+        except _RunChanged:
+            return _fail("viewing_progress_unreadable")
         except OSError:
             return _fail(
                 "disk_disconnected",
@@ -2520,6 +2710,8 @@ def view_batch(
     id_map_payload: dict[str, Any] = {
         "account": FIXED_AGY_ACCOUNT,
         "modelName": VIEWING_MODEL,
+        "runSha256": run_hash,
+        "opinionsSha256": stable_json_hash(merged),
         "main": main_id_map,
         "similarity": sim_id_map,
     }
@@ -2533,12 +2725,15 @@ def view_batch(
         _ensure_private_dir(viewing_dir)
         opinions_path = viewing_dir / "opinions.json"
         map_path = viewing_dir / "id-map.json"
+        _verify_current_run()
         write_json_atomic(opinions_path, merged)
         os.chmod(opinions_path, 0o600)
         write_json_atomic(map_path, id_map_payload)
         os.chmod(map_path, 0o600)
         if progress_path.exists() or progress_path.is_symlink():
             progress_path.unlink(missing_ok=True)
+    except _RunChanged:
+        return _fail("viewing_progress_unreadable")
     except OSError:
         return _fail("disk_disconnected", temp_cleaned=True)
 

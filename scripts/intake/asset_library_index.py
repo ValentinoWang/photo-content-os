@@ -138,6 +138,9 @@ def _range(item):
         raise AssetIndexError("invalid time range")
 
 
+_OPTIONAL_VERSION_TEXT_FIELDS = ("picture", "judgePromptVersion", "factsBy")
+
+
 def _validate_version(version):
     _required(version, (*_VERSION_DEFAULTS, "version", "sha256", "size", "tags"), "version")
     _number(version["version"], 1)
@@ -153,6 +156,12 @@ def _validate_version(version):
     for key in ("tier", "tierBy", "tierReason", "livePhotoId", "originalAssetId"):
         if version[key] is not None:
             _require_text(version[key], key)
+    for key in _OPTIONAL_VERSION_TEXT_FIELDS:
+        if key in version and version[key] is not None:
+            if key == "picture":
+                _require_text(version[key], key, allow_empty=True)
+            else:
+                _require_text(version[key], key)
     for item in version["segments"]:
         _range(item)
     for item in version["speech"]:
@@ -304,6 +313,15 @@ def _canonical_asset(asset, previous=None, *, legacy=False):
             if isinstance(value, dict) and isinstance(active[field], dict):
                 value = {**active[field], **value}
             active[field] = value
+    for field in _OPTIONAL_VERSION_TEXT_FIELDS:
+        if field in asset:
+            val = row.get(field)
+            if field != "factsBy":
+                row.pop(field, None)
+            if val is None:
+                active.pop(field, None)
+            else:
+                active[field] = val
     words = row.get("tags", [])
     if words != normalize_values(tag["value"] for tag in active["tags"]):
         active["tags"] = _version_tags(words, active["tags"], "legacy" if legacy else "manual")

@@ -163,7 +163,7 @@ for idx, row in enumerate(rows):
     else:
         seen = "旅行风景"
     tier = "特别好" if idx == 0 else "可能有用"
-    out.append({{"n": n, "seen": seen, "tier": tier, "score": 88 if tier == "特别好" else 60, "reason": "画面清楚", "uncertain": False}})
+    out.append({{"n": n, "flaw": "无", "picture": "山路穿过树林", "seen": seen, "tier": tier, "score": 88 if tier == "特别好" else 60, "reason": "画面清楚", "uncertain": False}})
 Path("结果.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
 """
     path.write_text(script, encoding="utf-8")
@@ -1398,16 +1398,18 @@ def _face(img_path):
     we = sum(1 for y in range(248,282,2) for x in range(248,288,2) if px[x,y][0]>240 and px[x,y][1]>240 and px[x,y][2]>240)
     return ("都睁眼" if we > 25 else "有人闭眼"), ("B" if wp > 40 else "A")
 out = []
-for idx, r in enumerate(rows):
+best_assigned = False
+for r in rows:
     n = r["编号"]; ip = Path("图") / f"{{n}}.jpg"
     im = Image.open(ip).convert("RGB")
     is_can = all(sum(abs(c-245) for c in im.getpixel(pt)) < 25 for pt in ((2,2),(im.width-3,2)))
     if not is_sim:
         if is_can:
-            out.append({{"n": n, "seen": _canary(ip), "tier": "可能有用", "score": 50, "reason": "假图", "uncertain": False}})
+            out.append({{"n": n, "flaw": "无", "picture": "山路穿过树林", "seen": _canary(ip), "tier": "可能有用", "score": 50, "reason": "假图", "uncertain": False}})
         else:
-            tier = "特别好" if idx == 0 else "可能有用"
-            out.append({{"n": n, "seen": "风景", "tier": tier, "score": 90 if tier == "特别好" else 70, "reason": "清楚", "uncertain": False}})
+            tier = "可能有用" if best_assigned else "特别好"
+            best_assigned = True
+            out.append({{"n": n, "flaw": "无", "picture": "山路穿过树林", "seen": "风景", "tier": tier, "score": 90 if tier == "特别好" else 70, "reason": "清楚", "uncertain": False}})
     else:
         g = int(r["组号"])
         if is_can and im.size == (640, 640):
@@ -1440,7 +1442,7 @@ Path("结果.json").write_text(json.dumps(out, ensure_ascii=False), encoding="ut
     assert len(port.sent_calls) == 0
     _assert_clean_sentence(res1["message"])
     calls1 = json.loads(log_file.read_text(encoding="utf-8"))
-    assert [c["kind"] for c in calls1] == ["main", "sim", "sim"]
+    assert [c["kind"] for c in calls1] == ["main", "sim", "main", "sim"]
 
     mode_file.write_text("ok", encoding="utf-8")
     res2 = phone_desk.run_once(
@@ -1457,8 +1459,8 @@ Path("结果.json").write_text(json.dumps(out, ensure_ascii=False), encoding="ut
     assert len(scan_calls) == 1
     assert len(port.sent_calls) == 1
     calls2 = json.loads(log_file.read_text(encoding="utf-8"))
-    assert [c["kind"] for c in calls2] == ["main", "sim", "sim", "sim"]
-    assert sum(1 for c in calls2 if c["kind"] == "main") == 1
+    assert [c["kind"] for c in calls2] == ["main", "sim", "main", "sim", "sim"]
+    assert sum(1 for c in calls2 if c["kind"] == "main") == 2
 
 
 def test_p13_late_arriving_photos_first_since_clamp_and_no_reexport(tmp_path: Path) -> None:
@@ -2682,3 +2684,181 @@ def test_p24_connect_and_studio_connection_matrix(tmp_path: Path, capsys: pytest
     assert res_override["code"] == "waiting_approval"
     override_calls = json.loads(state_file.read_text(encoding="utf-8"))["calls"]
     assert ["login", "--studio", "--agent-dir", str(agent_dir), "--name", "制作台", "--json"] in override_calls
+
+
+def test_unit_b_folder_run_end_to_end_isolation_pagination_and_hash_guard(tmp_path: Path) -> None:
+    """Folder --folder flow: CLI guards, dedup, screenshot/unreadable counts, pagination, mid-view hash stop, iCloud isolation."""
+    media_root = tmp_path / "media"
+    media_root.mkdir()
+    tz = timezone(timedelta(hours=8))
+    t_now = datetime(2026, 12, 30, 12, 0, 0, tzinfo=tz)
+
+    # 1) CLI argument validation: --folder + --since refused; --title without --folder refused.
+    parser = phone_desk._build_parser()
+    parsed_f = parser.parse_args(["run", "--folder", str(tmp_path), "--title", "测试标题"])
+    assert parsed_f.folder == tmp_path and parsed_f.title == "测试标题"
+
+    r_conflict = phone_desk.run_once(since="2026-12-20", folder=tmp_path, media_root=media_root, now_fn=lambda: t_now)
+    assert r_conflict["ok"] is False and r_conflict["code"] == "invalid_argument"
+    r_orphan_title = phone_desk.run_once(title="孤立标题", media_root=media_root, now_fn=lambda: t_now)
+    assert r_orphan_title["ok"] is False and r_orphan_title["code"] == "invalid_argument"
+
+    # 2) Build folder with:
+    #    - 3 unique photos (one duplicated in nested dir -> 4 files -> 3 unique!) with OLD dates (2020-01-01)
+    #    - 1 screenshot (PNG without camera model)
+    #    - 1 corrupt unreadable jpg
+    src_folder = tmp_path / "私密老照片文件夹"
+    src_folder.mkdir()
+    old_ts = datetime(2020, 1, 1, 10, 0, 0, tzinfo=tz).timestamp()
+    for i in range(3):
+        p = src_folder / f"photo_{i}.jpg"
+        p.write_bytes(_make_sharp_jpeg(seed=100 + i))
+        os.utime(p, (old_ts + i * 60, old_ts + i * 60))
+    # Identical copy in subfolder -> deduped to 1!
+    dup_copy = src_folder / "sub" / "photo_0_copy.jpg"
+    dup_copy.parent.mkdir(parents=True)
+    dup_copy.write_bytes((src_folder / "photo_0.jpg").read_bytes())
+    os.utime(dup_copy, (old_ts, old_ts))
+
+    # PNG without camera model -> screenshot (never sent to model or phone!).
+    shot_png = src_folder / "capture.png"
+    Image.new("RGB", (800, 600), (120, 150, 180)).save(shot_png, format="PNG")
+    os.utime(shot_png, (old_ts + 300, old_ts + 300))
+
+    # Corrupt jpg -> unreadable counted!
+    (src_folder / "broken.jpg").write_bytes(b"corrupt-bytes-not-jpeg")
+
+    port = _FakeDeskPort()
+    viewed_lids: list[str] = []
+
+    def _recording_fake_view(batch_id: str, **kwargs: Any) -> dict[str, Any]:
+        bdir = photos_triage._resolve_batch_dir(batch_id, media_root)
+        assert bdir is not None
+        bdoc = json.loads((bdir / "batch.json").read_text(encoding="utf-8"))
+        for it in bdoc["items"]:
+            if it.get("modelAllowed") is True:
+                viewed_lids.append(it["localIdentifier"])
+        return _fast_fake_view_batch(batch_id, **kwargs)
+
+    # Run with limit=2 so pagination runs across 2 rounds (2 + 2 including screenshot -> 3 unique photos sent!).
+    with patch.object(photos_viewing, "view_batch", side_effect=_recording_fake_view):
+        r_run = phone_desk.run_once(
+            folder=src_folder,
+            title="老照片整理",
+            limit=2,
+            media_root=media_root,
+            port=port,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: t_now,
+        )
+    assert r_run["ok"] is True, r_run
+    assert r_run["sourceKind"] == photos_triage.SOURCE_KIND_FOLDER
+    assert r_run["sentTrips"] == 2
+    assert r_run["screenshotCount"] == 1
+    assert r_run["unreadableCount"] == 1
+    assert "截屏" in r_run["message"]
+    assert "读不出来" in r_run["message"]
+    assert len(viewed_lids) == 3  # deduped duplicate copy & excluded screenshot!
+
+    # Zero path leakage in run_once output and sent phone packs.
+    run_blob = json.dumps(r_run, ensure_ascii=False)
+    pack_blob = json.dumps(port.sent_batches, ensure_ascii=False)
+    for secret in (str(src_folder), "私密老照片文件夹", "photo_0.jpg", "photo_0_copy.jpg", "folder:sha256:"):
+        assert secret not in run_blob
+        assert secret not in pack_blob
+    for sent_pack in port.sent_batches.values():
+        assert sent_pack["title"] == "老照片整理"
+
+    # Re-running the same folder skips all already-sent photos and screenshot -> no_new_photos, 0 new sends.
+    sent_count_before = len(port.sent_calls)
+    r_again = phone_desk.run_once(
+        folder=src_folder,
+        title="老照片整理",
+        limit=2,
+        media_root=media_root,
+        port=port,
+        free_bytes_fn=lambda _: 50 * 1024**3,
+        now_fn=lambda: t_now,
+    )
+    assert r_again["ok"] is True and r_again["code"] == "no_new_photos"
+    assert len(port.sent_calls) == sent_count_before
+
+    # 3) Sync back confirmed phone decision for one sent folder batch -> done with null albums, empty originals.
+    first_batch_id, first_pack = next(iter(port.sent_batches.items()))
+    dec_id = "ab" * 16
+    port.decisions = [
+        {
+            "batchId": first_batch_id,
+            "decisionId": dec_id,
+            "revision": 1,
+            "items": [
+                {"itemId": it["itemId"], "tier": "good", "reason": "留着", "reviewed": "viewed", "toEdit": True}
+                for it in first_pack["items"]
+            ],
+        }
+    ]
+    r_sync = phone_desk.sync(media_root=media_root, port=port, now_fn=lambda: t_now)
+    assert r_sync["ok"] is True, r_sync
+    assert r_sync["detail"]["completedCount"] == 1
+    assert len(port.reports) == 1
+    assert port.reports[0] == {
+        "batchId": first_batch_id,
+        "decisionId": dec_id,
+        "status": "done",
+        "albumGood": None,
+        "albumCut": None,
+        "cutExpectedCount": None,
+        "skipped": [],
+        "originals": [],
+    }
+
+    # 4) iCloud Photos state & backfill cursor are completely unaffected by the 2020-01-01 folder run!
+    assert not (media_root / ".desk-state" / "phone-desk" / "state.json").exists()
+    icloud_calls: list[dict[str, Any]] = []
+    icloud_assets = [
+        {
+            "localIdentifier": "ICLOUD-FRESH-01",
+            "creationDate": (t_now - timedelta(days=2)).isoformat(),
+            "modificationDate": (t_now - timedelta(days=2)).isoformat(),
+            "albums": ["日常"],
+        }
+    ]
+    with patch.object(photos_viewing, "view_batch", side_effect=_fast_fake_view_batch):
+        r_icloud = phone_desk.run_once(
+            media_root=media_root,
+            port=port,
+            scan_launcher=_make_fake_scan_launcher(icloud_assets, calls_log=icloud_calls),
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: t_now,
+        )
+    assert r_icloud["ok"] is True and r_icloud["sentTrips"] == 1
+    icloud_state = json.loads((media_root / ".desk-state" / "phone-desk" / "state.json").read_text(encoding="utf-8"))
+    # Default 7-day lookback (2026-12-23), NOT dragged back to folder's 2020-01-01!
+    assert icloud_state["firstSince"] == (t_now - timedelta(days=7)).isoformat()
+    assert icloud_calls[0]["excludeIds"] == set()
+
+    # 5) Mutating a source file DURING viewing stops with source_file_changed and never packs/sends.
+    mut_folder = tmp_path / "mid_mutate_folder"
+    mut_folder.mkdir()
+    mut_photo = mut_folder / "live_edit.jpg"
+    mut_photo.write_bytes(_make_sharp_jpeg(seed=222))
+    sends_before_mut = len(port.sent_calls)
+
+    def _mutating_view(batch_id: str, **kwargs: Any) -> dict[str, Any]:
+        res = _fast_fake_view_batch(batch_id, **kwargs)
+        mut_photo.write_bytes(mut_photo.read_bytes() + b"\x00")
+        return res
+
+    with patch.object(photos_viewing, "view_batch", side_effect=_mutating_view):
+        r_mut = phone_desk.run_once(
+            folder=mut_folder,
+            media_root=media_root,
+            port=port,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: t_now,
+        )
+    assert r_mut["ok"] is False
+    assert r_mut["code"] == "source_file_changed"
+    assert r_mut["step"] == "view"
+    assert len(port.sent_calls) == sends_before_mut
+    assert str(mut_folder) not in json.dumps(r_mut, ensure_ascii=False)

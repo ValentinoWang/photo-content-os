@@ -471,8 +471,14 @@ def _compute_final_status(
     good_target_count: int,
     cut_target_count: int,
     to_edit_count: int,
+    source_kind: str = photos_triage.SOURCE_KIND_ICLOUD,
 ) -> str:
     stages = receipt["stages"]
+    if source_kind == photos_triage.SOURCE_KIND_FOLDER:
+        if bool(stages.get("decisionsRecorded", False)) and not receipt.get("skipped"):
+            return "done"
+        return "failed"
+
     albums_ok = bool(stages.get("albumsApplied", False))
     originals = receipt.get("originals", [])
     orig_ok = (to_edit_count == 0) or (
@@ -553,6 +559,7 @@ def _deliver_final_report(
     good_target_count: int,
     cut_target_count: int,
     to_edit_count: int,
+    source_kind: str = photos_triage.SOURCE_KIND_ICLOUD,
     port: phone_port.PhonePort,
     root: Path,
     vol_identity: Any,
@@ -571,6 +578,7 @@ def _deliver_final_report(
         good_target_count=good_target_count,
         cut_target_count=cut_target_count,
         to_edit_count=to_edit_count,
+        source_kind=source_kind,
     )
     receipt["status"] = final_status
     if final_status == "done":
@@ -733,6 +741,12 @@ def _process_single_decision(
     if batch_err or batch_doc is None:
         return _reject(batch_err or "batch_unreadable")
 
+    source_kind = photos_triage.batch_source_kind(batch_doc)
+    has_folder_ids = any(photos_triage.is_folder_local_id(m.get("localIdentifier")) for m in items_by_item_id.values())
+    if source_kind == photos_triage.SOURCE_KIND_ICLOUD and has_folder_ids:
+        return _reject("batch_unreadable")
+    is_folder_source = source_kind == photos_triage.SOURCE_KIND_FOLDER
+
     batch_items_by_lid = {it["localIdentifier"]: it for it in batch_doc["items"]}
     ordinal_by_item_id = {iid: int(meta.get("ordinal", idx)) for idx, (iid, meta) in enumerate(items_by_item_id.items(), start=1)}
     local_to_item_id: dict[str, str] = {}
@@ -808,6 +822,7 @@ def _process_single_decision(
                     "revision": revision,
                     "triageBatchId": triage_batch_id,
                     "tripId": trip_id,
+                    "sourceKind": source_kind,
                     "decisionDigest": decision_digest,
                     "status": "running",
                     "stages": {
@@ -838,6 +853,7 @@ def _process_single_decision(
                 "good_target_count": len(good_target_item_ids),
                 "cut_target_count": len(cut_target_item_ids),
                 "to_edit_count": len(to_edit_specs),
+                "source_kind": source_kind,
                 "port": port,
                 "root": root,
                 "vol_identity": vol_identity,
@@ -861,7 +877,12 @@ def _process_single_decision(
                     on_stage(stage_name, _public_snapshot(receipt))
 
             # Fast-path when all retryable local stages already completed.
-            if stages.get("decisionsRecorded") and stages.get("albumsApplied") and stages.get("originalsDrained"):
+            local_stages_done = (
+                bool(stages.get("decisionsRecorded"))
+                if is_folder_source
+                else bool(stages.get("decisionsRecorded") and stages.get("albumsApplied") and stages.get("originalsDrained"))
+            )
+            if local_stages_done:
                 already_reported_current = (
                     receipt.get("lastReportDelivered") is True
                     and receipt.get("lastReportedStateDigest") == _receipt_state_digest(receipt)
@@ -915,6 +936,15 @@ def _process_single_decision(
                         return _reject(str(rec_res.get("code") or "record_failed"))
                     stages["decisionsRecorded"] = True
                 _persist_stage("decisions_recorded")
+
+            # Folder source stops after recording decisions: never queue/drain originals, never touch Photos albums,
+            # never forge albumsApplied=True; report status=done with null album fields and empty originals.
+            if is_folder_source:
+                receipt["albumGood"] = None
+                receipt["albumCut"] = None
+                receipt["cutExpectedCount"] = None
+                receipt["originals"] = []
+                return _deliver_final_report(receipt, batch_index, **report_ctx)
 
             # Stage 2: Enqueue ONLY toEdit=True items into P02 resumable originals queue.
             if not to_edit_specs:

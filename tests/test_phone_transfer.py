@@ -1790,3 +1790,56 @@ def test_whoami_uses_studio_connection_not_plain(tmp_path: Path):
     calls = _read_fake_state(state_path).get("calls", [])
     assert calls == [{"argv": ["whoami", "--studio", "--json"]}]
     assert phone_port.PHOTO_COMMANDS["whoami"] == ("whoami", "--studio")
+
+
+def test_unit_b_collect_sent_local_ids_isolated_by_source_kind(tmp_path: Path):
+    """Sent localIdentifier collection isolates icloud_photos from local_folder while keeping default union."""
+    from intake import photos_folder
+
+    media_root = tmp_path / "media"
+    media_root.mkdir()
+    cli_dir = tmp_path / "cli"
+    cli_dir.mkdir()
+    cmd, _ = _make_fake_cli(cli_dir)
+    port = phone_port.PhonePort(cmd)
+
+    # 1) Send an icloud_photos batch.
+    icloud_batch_id = "triage-iso-icloud"
+    _write_synthetic_triage_batch(media_root, icloud_batch_id)
+    icloud_batch_doc = json.loads(
+        (media_root / ".desk-state" / "photos-triage" / icloud_batch_id / "batch.json").read_text(encoding="utf-8")
+    )
+    expected_icloud_lids = {
+        it["localIdentifier"]
+        for it in icloud_batch_doc["items"]
+        if it.get("modelAllowed") is True and not it.get("inExcludedAlbum")
+    }
+    r_icloud = phone_transfer.send_pack(icloud_batch_id, trip_id="trip-20261228-01", port=port, media_root=media_root)
+    assert r_icloud["ok"] is True
+
+    # 2) Send a local_folder batch.
+    src_folder = tmp_path / "src_photos"
+    src_folder.mkdir()
+    (src_folder / "a.jpg").write_bytes(_make_synthetic_preview(seed=9))
+    scan_f = photos_folder.scan_photo_folder(
+        src_folder,
+        title="本地样本",
+        media_root=media_root,
+        free_bytes_fn=lambda _: 50 * 1024**3,
+        batch_id="triage-iso-folder",
+    )
+    assert scan_f["ok"] is True, scan_f
+    folder_doc = json.loads(Path(scan_f["batch_file"]).read_text(encoding="utf-8"))
+    folder_lid = folder_doc["items"][0]["localIdentifier"]
+    folder_trip = folder_doc["trips"][0]["trip_id"]
+    r_folder = phone_transfer.send_pack("triage-iso-folder", trip_id=folder_trip, port=port, media_root=media_root)
+    assert r_folder["ok"] is True
+
+    icloud_ids, err_i = phone_transfer._collect_sent_local_ids(media_root, source_kind=photos_triage.SOURCE_KIND_ICLOUD)
+    folder_ids, err_f = phone_transfer._collect_sent_local_ids(media_root, source_kind=photos_triage.SOURCE_KIND_FOLDER)
+    all_ids, err_a = phone_transfer._collect_sent_local_ids(media_root)
+
+    assert err_i is None and icloud_ids == expected_icloud_lids
+    assert err_f is None and folder_ids == {folder_lid}
+    assert err_a is None and all_ids == expected_icloud_lids | {folder_lid}
+

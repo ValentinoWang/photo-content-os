@@ -2064,3 +2064,138 @@ def test_p09_batch_reviewed_decisions_excluded_from_viewed_accuracy(tmp_path: Pa
     assert rep["batch"]["agreed_count"] == 2
     assert rep["batch"]["overridden_count"] == 0
     assert rep["overall"]["decided_count"] == 4
+
+
+def test_unit_b_folder_sync_records_decisions_skips_albums_and_originals_idempotent_and_resumes_report(
+    tmp_path: Path,
+) -> None:
+    """Folder source stops after decisionsRecorded, never touches Photos albums or originals, never forges stages."""
+    from intake import photos_folder
+
+    h = _SyncHarness(tmp_path)
+    src_folder = tmp_path / "私密素材夹"
+    src_folder.mkdir()
+    (src_folder / "a.jpg").write_bytes(_make_jpeg_bytes((40, 120, 200)))
+    (src_folder / "b.jpg").write_bytes(_make_jpeg_bytes((200, 120, 40)))
+
+    scan = photos_folder.scan_photo_folder(
+        src_folder,
+        title="外拍精选",
+        media_root=h.media_root,
+        free_bytes_fn=lambda _: 50 * GIB,
+        now_fn=_fixed_now,
+        batch_id="triage-folder-sync-1",
+    )
+    assert scan["ok"] is True, scan
+    pack_res = phone_pack.build_pack("triage-folder-sync-1", media_root=h.media_root, now_fn=_fixed_now)
+    assert pack_res["ok"] is True, pack_res
+    send_res = phone_transfer.send_pack(pack_res, port=h.make_port(), media_root=h.media_root, now_fn=_fixed_now)
+    assert send_res["ok"] is True, send_res
+
+    mapping = json.loads(Path(pack_res["mappingFile"]).read_text(encoding="utf-8"))
+    iids = sorted(mapping["itemsByItemId"].keys())
+    dec_id = _make_hex32("dec-folder-1")
+
+    # Even with good, cut, and toEdit=True selected on phone, folder sync MUST NOT write albums or queue originals.
+    h.enqueue_confirmed_decision(
+        batch_id=send_res["batchId"],
+        decision_id=dec_id,
+        revision=2,
+        items=[
+            {"itemId": iids[0], "tier": "good", "reason": "构图好", "reviewed": "viewed", "toEdit": True},
+            {"itemId": iids[1], "tier": "cut", "reason": "手抖", "reviewed": "viewed", "toEdit": False},
+        ],
+    )
+
+    # First attempt: inject transient network fault on final report delivery AFTER decisions are recorded.
+    st = h.read_desk_state()
+    st["faults"]["result"] = [{"kind": "timeout"}]
+    h.write_desk_state(st)
+
+    res_fail = h.sync_once()
+    assert res_fail["ok"] is False
+    assert h.read_helper_state()["calls"] == []
+    assert not (h.originals_state_dir / "queue.json").exists()
+
+    # Decisions already persisted on disk; receipt shows decisionsRecorded=True and albumsApplied=False (never forged!).
+    rep_mid = photos_triage.report_batch("triage-folder-sync-1", media_root=h.media_root)
+    assert rep_mid["ok"] is True and rep_mid["decided_assets"] == 2
+    receipt_path = h.media_root / ".desk-state" / "phone-sync" / "decisions" / f"{send_res['batchId']}-{dec_id}.json"
+    rec_mid = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert rec_mid["stages"]["decisionsRecorded"] is True
+    assert rec_mid["stages"]["albumsApplied"] is False
+    assert rec_mid["stages"]["albumGoodDone"] is False
+    assert rec_mid["stages"]["albumCutDone"] is False
+    assert rec_mid["stages"]["originalsQueued"] is False
+    assert rec_mid["stages"]["originalsDrained"] is False
+    assert rec_mid["doneReported"] is False
+
+    # Retry sync after transient report failure: delivers done directly without re-recording decisions or touching Photos.
+    res_ok = h.sync_once()
+    assert res_ok["ok"] is True, res_ok
+    assert res_ok["completedCount"] == 1
+    batch_out = res_ok["batches"][0]
+    assert batch_out["status"] == "done"
+    assert batch_out["stages"]["decisionsRecorded"] is True
+    assert batch_out["stages"]["albumsApplied"] is False
+    assert batch_out["stages"]["originalsQueued"] is False
+    assert batch_out["stages"]["originalsDrained"] is False
+    assert batch_out["stages"]["doneReported"] is True
+    assert batch_out["result"] == {
+        "batchId": send_res["batchId"],
+        "decisionId": dec_id,
+        "status": "done",
+        "albumGood": None,
+        "albumCut": None,
+        "cutExpectedCount": None,
+        "skipped": [],
+        "originals": [],
+    }
+    phone_port.validate_photo_result_payload(batch_out["result"])
+    assert h.read_helper_state()["calls"] == []
+    assert not (h.originals_state_dir / "queue.json").exists()
+
+    # No source paths in receipt, sync response, or reported payload.
+    for blob in (
+        receipt_path.read_text(encoding="utf-8"),
+        json.dumps(res_ok, ensure_ascii=False),
+        json.dumps(h.read_desk_state()["calls"], ensure_ascii=False),
+    ):
+        assert str(src_folder) not in blob
+        assert "私密素材夹" not in blob
+
+    # Repeat sync when the same decision is redelivered is strictly idempotent: only 1 decision file, no extra report call.
+    calls_before_repeat = len([c for c in h.read_desk_state()["calls"] if c["op"] == "result"])
+    h.enqueue_confirmed_decision(
+        batch_id=send_res["batchId"],
+        decision_id=dec_id,
+        revision=2,
+        items=[
+            {"itemId": iids[0], "tier": "good", "reason": "构图好", "reviewed": "viewed", "toEdit": True},
+            {"itemId": iids[1], "tier": "cut", "reason": "手抖", "reviewed": "viewed", "toEdit": False},
+        ],
+    )
+    res_repeat = h.sync_once()
+    assert res_repeat["ok"] is True, res_repeat
+    assert res_repeat["skippedAlreadyDoneCount"] == 1
+    assert res_repeat["batches"][0]["alreadyDone"] is True
+    calls_after_repeat = len([c for c in h.read_desk_state()["calls"] if c["op"] == "result"])
+    assert calls_after_repeat == calls_before_repeat
+    dec_files = list((h.media_root / ".desk-state" / "photos-triage" / "triage-folder-sync-1" / "decisions").glob("*.json"))
+    assert len(dec_files) == 1
+
+    # Stale revision (< 2) rejected cleanly without altering recorded decisions.
+    stale_dec_id = _make_hex32("dec-folder-stale")
+    h.enqueue_confirmed_decision(
+        batch_id=send_res["batchId"],
+        decision_id=stale_dec_id,
+        revision=1,
+        items=[
+            {"itemId": iids[0], "tier": "keep", "reason": None, "reviewed": "batch", "toEdit": False},
+            {"itemId": iids[1], "tier": "keep", "reason": None, "reviewed": "batch", "toEdit": False},
+        ],
+    )
+    res_stale = h.sync_once()
+    stale_out = next(b for b in res_stale["batches"] if b["decisionId"] == stale_dec_id)
+    assert stale_out["status"] == "rejected"
+    assert stale_out["code"] == "stale_revision"

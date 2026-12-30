@@ -464,7 +464,26 @@ def _has_sent_or_pending_triage_batch(media_root: Path, triage_batch_id: str) ->
     return False, None
 
 
-def _collect_sent_local_ids(media_root: Path) -> tuple[set[str] | None, str | None]:
+def _mapping_source_kind(mapping: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """Resolve sourceKind from a persisted pack mapping (BE-11; legacy mappings default by localIdentifier)."""
+    raw_kind = mapping.get("sourceKind")
+    if raw_kind is not None:
+        if raw_kind not in photos_triage.VALID_SOURCE_KINDS:
+            return None, "pack_mapping_unreadable"
+        return str(raw_kind), None
+    items_by_id = mapping.get("itemsByItemId")
+    if isinstance(items_by_id, Mapping):
+        for entry in items_by_id.values():
+            if isinstance(entry, Mapping) and photos_triage.is_folder_local_id(entry.get("localIdentifier")):
+                return photos_triage.SOURCE_KIND_FOLDER, None
+    return photos_triage.SOURCE_KIND_ICLOUD, None
+
+
+def _collect_sent_local_ids(
+    media_root: Path,
+    *,
+    source_kind: str | None = None,
+) -> tuple[set[str] | None, str | None]:
     """Collect localIdentifiers belonging to active sent (non-withdrawn) batches strictly read-only (BE-11)."""
     records, err = _iter_transfer_batch_records_strict(media_root)
     if err is not None or records is None:
@@ -481,13 +500,19 @@ def _collect_sent_local_ids(media_root: Path) -> tuple[set[str] | None, str | No
         items_by_id = mapping.get("itemsByItemId")
         if not isinstance(items_by_id, dict):
             return None, "pack_mapping_unreadable"
+        mapping_kind, kind_err = _mapping_source_kind(mapping)
+        if kind_err is not None or mapping_kind is None:
+            return None, kind_err or "pack_mapping_unreadable"
+        batch_lids: list[str] = []
         for entry in items_by_id.values():
             if not isinstance(entry, dict):
                 return None, "pack_mapping_unreadable"
             lid = entry.get("localIdentifier")
             if not isinstance(lid, str) or not lid:
                 return None, "pack_mapping_unreadable"
-            sent_ids.add(lid)
+            batch_lids.append(lid)
+        if source_kind is None or mapping_kind == source_kind:
+            sent_ids.update(batch_lids)
     return sent_ids, None
 
 

@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from intake import archive_batch, archive_eviction, archive_replica, asset_library_index, clone_copy, footage_tiers, project_usage, split_long_video, take_assets
+from intake import archive_batch, archive_eviction, archive_replica, asset_library_index, clone_copy, footage_tiers, photo_judgment, project_usage, split_long_video, take_assets
 from scripts.atomic_write import write_json_atomic
 from scripts.constants import LONG_VIDEO_SEGMENT_MAX_MS
 from scripts.media import stable_json_hash
@@ -1039,18 +1039,80 @@ def _build_name_lookup(name_plan: dict[str, Any] | None) -> dict[str, dict[str, 
     return lookup
 
 
+def _resolve_locked_tier(
+    row: dict[str, Any],
+    entry: dict[str, Any],
+    judgment: dict[str, Any] | None,
+    kept_set: set[str],
+) -> dict[str, Any] | None:
+    aid = _item_asset_id(row)
+    if aid and aid in kept_set:
+        reason = str(entry.get("tierReason") or "") if entry.get("tierBy") == "human" and entry.get("tier") == "可能有用" else ""
+        return {
+            "tier": footage_tiers.TIER_MAYBE,
+            "tierReason": reason,
+            "tierBy": photo_judgment.TIER_BY_HUMAN,
+            "sourceKind": str((judgment or {}).get("sourceKind") or entry.get("judgeSourceKind") or ""),
+            "flaw": str((judgment or {}).get("flaw") or entry.get("flaw") or ""),
+            "reasonCode": "",
+        }
+    if entry.get("tierBy") == photo_judgment.TIER_BY_HUMAN and entry.get("tier") in footage_tiers.VALID_TIERS:
+        return {
+            "tier": str(entry["tier"]),
+            "tierReason": str(entry.get("tierReason") or ""),
+            "tierBy": photo_judgment.TIER_BY_HUMAN,
+            "sourceKind": str(entry.get("judgeSourceKind") or (judgment or {}).get("sourceKind") or ""),
+            "flaw": str(entry.get("flaw") or (judgment or {}).get("flaw") or ""),
+            "reasonCode": str((judgment or {}).get("reasonCode") or ""),
+        }
+    if isinstance(judgment, dict) and judgment.get("tier") in footage_tiers.VALID_TIERS:
+        return {
+            "tier": str(judgment["tier"]),
+            "tierReason": str(judgment.get("tierReason") or ""),
+            "tierBy": photo_judgment.normalize_tier_by(judgment.get("decidedBy"), fallback=photo_judgment.TIER_BY_JUDGE),
+            "sourceKind": str(judgment.get("sourceKind") or ""),
+            "flaw": str(judgment.get("flaw") or ""),
+            "reasonCode": str(judgment.get("reasonCode") or ""),
+        }
+    if entry.get("tierBy") in photo_judgment.LOCKED_TIER_SOURCES and entry.get("tier") in footage_tiers.VALID_TIERS:
+        return {
+            "tier": str(entry["tier"]),
+            "tierReason": str(entry.get("tierReason") or ""),
+            "tierBy": str(entry["tierBy"]),
+            "sourceKind": str(entry.get("judgeSourceKind") or ""),
+            "flaw": str(entry.get("flaw") or ""),
+            "reasonCode": "",
+        }
+    return None
+
+
+def _row_defect_warning(row: dict[str, Any]) -> str:
+    if _is_unreadable_row(row):
+        return str(row.get("detail") or row.get("error") or "这个文件打不开")
+    explicit_reason = str(row.get("reasonCode") or row.get("defectCode") or "").strip().lower()
+    if explicit_reason in _CUT_REASON_LABELS:
+        return str(row.get("detail") or row.get("reasonDetail") or _CUT_REASON_LABELS[explicit_reason])
+    return ""
+
+
 def _classify_cuts(
     rows: list[dict[str, Any]],
     usage_map: dict[str, list[str]],
     name_lookup: dict[str, dict[str, Any]] | None = None,
     extra_keepers: dict[str, dict[str, Any]] | None = None,
+    judgments_by_sha: dict[str, dict[str, Any]] | None = None,
+    kept_ids: set[str] | None = None,
+    defect_warnings: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Classify cut suggestions combining metadata, live duplicate verification, and modelOpinion."""
+    """Classify cut suggestions combining judgments, metadata, live duplicate verification, and modelOpinion."""
     cuts: dict[str, dict[str, Any]] = {}
     sanitized: list[dict[str, Any]] = []
     row_by_id: dict[str, dict[str, Any]] = {}
     active_ids: set[str] = set()
     model_opinions: dict[str, dict[str, Any]] = {}
+    locked_tiers: dict[str, dict[str, Any]] = {}
+    kept_set = {str(x) for x in (kept_ids or ())}
+    judgments_map = judgments_by_sha if isinstance(judgments_by_sha, dict) else {}
     sha_counts: dict[str, int] = {}
     for row in rows:
         sha = _item_sha(row)
@@ -1096,6 +1158,38 @@ def _classify_cuts(
         if in_use:
             # Boundary 4: assets used by any work can NEVER be suggested for cut.
             continue
+        entry = (name_lookup or {}).get(aid) or {}
+        judgment = judgments_map.get(sha.lower()) if sha else None
+        locked = _resolve_locked_tier(row, entry, judgment, kept_set)
+        if locked is not None:
+            warn = _row_defect_warning(row)
+            if warn and defect_warnings is not None:
+                defect_warnings[aid] = warn
+            # Folder-sourced 建议删 is shown in desk UI but never enters cutItems automatically.
+            if locked["tier"] == footage_tiers.TIER_CUT and locked["sourceKind"] == photo_judgment.SOURCE_KIND_FOLDER:
+                continue
+            locked_tiers[aid] = locked
+            meta: dict[str, Any] = {
+                "assetId": aid,
+                "mediaType": "video" if _is_video_row(row) else "image",
+                "bytes": _item_bytes(row),
+                "sha256": sha,
+                "capturedDate": _item_date(row, entry),
+                "place": _item_place(row, entry),
+                "inUse": False,
+            }
+            if sha and sha_counts.get(sha, 0) >= 2:
+                abs_p = row.get("absolute_path") or row.get("path")
+                if isinstance(abs_p, str) and abs_p:
+                    meta["path"] = abs_p
+            for k in ("duration_sec", "durationSec", "sharpness", "brightness", "luma", "image_health", "imageHealth",
+                      "blurry", "is_black", "black", "accidental", "capturedAt", "captured_at"):
+                if k in row:
+                    meta[k] = row[k]
+            if aid not in seen_sanitized_ids:
+                sanitized.append(meta)
+                seen_sanitized_ids.add(aid)
+            continue
         if _is_unreadable_row(row):
             cuts[aid] = {
                 "reasonCode": "unreadable",
@@ -1117,7 +1211,6 @@ def _classify_cuts(
                 "bytes": _item_bytes(row),
             }
             continue
-        entry = (name_lookup or {}).get(aid) or {}
         if entry.get("tier") in footage_tiers.VALID_TIERS:
             model_opinions[aid] = {
                 "tier": entry["tier"],
@@ -1151,10 +1244,15 @@ def _classify_cuts(
         tier_results = footage_tiers.suggest_tiers(
             sanitized,
             model_opinions=model_opinions or None,
+            locked_tiers=locked_tiers or None,
             in_use_checker=lambda aid: (aid not in active_ids) or _asset_is_in_use(aid, _item_sha(row_by_id.get(aid) or {}), usage_map),
         )
         for entry in tier_results:
             aid = str(entry.get("assetId") or "")
+            if entry.get("defectWarning") and defect_warnings is not None and aid not in defect_warnings:
+                defect_warnings[aid] = str(entry["defectWarning"])
+            if entry.get("canDelete") is False:
+                continue
             if aid in active_ids and entry.get("tier") == footage_tiers.TIER_CUT and aid not in cuts:
                 code = str(entry.get("reasonCode") or "blur")
                 cut_rec: dict[str, Any] = {
@@ -1518,7 +1616,13 @@ def _build_albums(
     usage_map: dict[str, list[str]],
     album_registry: dict[str, Any] | None = None,
     index_hints: dict[tuple[str, str], str] | None = None,
+    judgments_by_sha: dict[str, dict[str, Any]] | None = None,
+    kept_ids: set[str] | None = None,
+    defect_warnings: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
+    judgments_map = judgments_by_sha if isinstance(judgments_by_sha, dict) else {}
+    kept_set = {str(x) for x in (kept_ids or ())}
+    warnings_map = defect_warnings if isinstance(defect_warnings, dict) else {}
     reg = album_registry if isinstance(album_registry, dict) else {}
     asset_to_reg_album: dict[str, str] = {}
     for reg_id, meta_rec in reg.items():
@@ -1561,7 +1665,15 @@ def _build_albums(
         effective_place = str(ov.get("place") or place)
         videos = sum(1 for r in items if _is_video_row(r))
         photos = len(items) - videos
-        best_count = sum(1 for r in items if r.get("best") or (name_lookup.get(_item_asset_id(r)) or {}).get("best"))
+        best_count = 0
+        for r in items:
+            r_aid = _item_asset_id(r)
+            r_entry = name_lookup.get(r_aid) or {}
+            r_sha = _item_sha(r)
+            r_locked = _resolve_locked_tier(r, r_entry, judgments_map.get(r_sha.lower()) if r_sha else None, kept_set)
+            r_tier = (r_locked or {}).get("tier") or r_entry.get("tier")
+            if r.get("best") or r_entry.get("best") or r_tier == footage_tiers.TIER_BEST:
+                best_count += 1
         first = items[0]
         first_id = _item_asset_id(first)
         first_entry = name_lookup.get(first_id) or {}
@@ -1626,12 +1738,17 @@ def _build_albums(
                 entry = name_lookup.get(aid) or {}
                 ed = item_edits.get(aid) if isinstance(item_edits.get(aid), dict) else {}
                 sha = _item_sha(r)
-                what = str(ed.get("what") or entry.get("picture") or r.get("what") or aid)
-                s_items.append({
+                judgment = judgments_map.get(sha.lower()) if sha else None
+                locked = _resolve_locked_tier(r, entry, judgment, kept_set)
+                eff_tier = (locked or {}).get("tier") or entry.get("tier")
+                eff_reason = (locked or {}).get("tierReason") if locked is not None else entry.get("tierReason")
+                eff_by = (locked or {}).get("tierBy") or entry.get("tierBy")
+                what = str(ed.get("what") or entry.get("picture") or (judgment or {}).get("picture") or r.get("what") or aid)
+                s_item: dict[str, Any] = {
                     "assetId": aid,
                     "title": str(ed.get("title") or what),
                     "fileName": str(entry.get("name") or entry.get("fileName") or r.get("filename") or f"{aid}.{_item_ext(r)}"),
-                    "best": bool(ed.get("best", r.get("best") or entry.get("best") or False)),
+                    "best": bool(ed.get("best", r.get("best") or entry.get("best") or eff_tier == footage_tiers.TIER_BEST)),
                     "ext": _item_ext(r),
                     "place": _item_place(r, entry) or effective_place,
                     "what": what,
@@ -1639,7 +1756,21 @@ def _build_albums(
                     "tags": list(ed.get("tags") or entry.get("tags") or []),
                     "frame": _frame_url(scan_id, aid, sha),
                     "clipUrl": _clip_url(scan_id, aid),
-                })
+                }
+                if eff_tier in footage_tiers.VALID_TIERS:
+                    s_item["tier"] = eff_tier
+                    s_item["tierReason"] = str(eff_reason or "")
+                    if eff_by:
+                        s_item["tierBy"] = str(eff_by)
+                if locked is not None and locked.get("flaw"):
+                    s_item["flaw"] = locked["flaw"]
+                if locked is not None and locked.get("sourceKind"):
+                    s_item["judgeSourceKind"] = locked["sourceKind"]
+                    if eff_tier == footage_tiers.TIER_CUT and locked["sourceKind"] == photo_judgment.SOURCE_KIND_FOLDER:
+                        s_item["deleteRequiresConfirm"] = True
+                if aid in warnings_map:
+                    s_item["defectWarning"] = warnings_map[aid]
+                s_items.append(s_item)
             scenes.append({
                 "key": f"{album_id}_s{s_idx}",
                 "name": s_name,
@@ -2341,8 +2472,22 @@ def read_desk(
     answers = state.get("answers") if isinstance(state.get("answers"), dict) else {}
     overrides = state.get("albumOverrides") if isinstance(state.get("albumOverrides"), dict) else {}
 
-    # Priority 1: cut (excluding kept & in-use).
-    cut_map = _classify_cuts(lane_rows, usage_map, name_lookup=name_lookup, extra_keepers=handled_keeper_by_sha)
+    lane_shas = [_item_sha(r) for r in lane_rows if _item_sha(r)]
+    judgment_bundle = photo_judgment.load_judgments(media_root=local_media_root(), sha256s=lane_shas)
+    judgments_by_sha = judgment_bundle["bySha256"]
+    judgment_unreadable_count = int(judgment_bundle["unreadableCount"])
+    defect_warnings: dict[str, str] = {}
+
+    # Priority 1: cut (excluding kept, in-use, and folder-sourced record-only suggestions).
+    cut_map = _classify_cuts(
+        lane_rows,
+        usage_map,
+        name_lookup=name_lookup,
+        extra_keepers=handled_keeper_by_sha,
+        judgments_by_sha=judgments_by_sha,
+        kept_ids=kept_ids,
+        defect_warnings=defect_warnings,
+    )
     cut_ids = {aid for aid in cut_map if aid not in kept_ids}
 
     # Priority 2: ask (excluding cut & kept).
@@ -2418,6 +2563,9 @@ def read_desk(
         usage_map,
         album_registry=state.get("albumRegistry"),
         index_hints=index_hints,
+        judgments_by_sha=judgments_by_sha,
+        kept_ids=kept_ids,
+        defect_warnings=defect_warnings,
     )
 
     pile: list[dict[str, Any]] = []
@@ -2426,18 +2574,33 @@ def read_desk(
         if aid in cut_ids:
             continue
         entry = name_lookup.get(aid) or {}
-        pile.append({
+        sha = _item_sha(row)
+        judgment = judgments_by_sha.get(sha.lower()) if sha else None
+        locked = _resolve_locked_tier(row, entry, judgment, kept_ids)
+        eff_tier = (locked or {}).get("tier") or entry.get("tier")
+        eff_reason = (locked or {}).get("tierReason") if locked is not None else entry.get("tierReason")
+        eff_by = (locked or {}).get("tierBy") or entry.get("tierBy")
+        pile_item: dict[str, Any] = {
             "assetId": aid,
-            "frame": _frame_url(resolved_scan_id, aid, _item_sha(row)),
+            "frame": _frame_url(resolved_scan_id, aid, sha),
             "clipUrl": _clip_url(resolved_scan_id, aid),
             "date": _item_date(row, entry),
             "place": _item_place(row, entry),
-            "what": str(entry.get("picture") or row.get("what") or aid),
+            "what": str(entry.get("picture") or (judgment or {}).get("picture") or row.get("what") or aid),
             "seq": str(entry.get("seq") or "01"),
             "ext": _item_ext(row),
             "scene": str(entry.get("scene") or ""),
             "tags": list(entry.get("tags") or []),
-        })
+        }
+        if eff_tier in footage_tiers.VALID_TIERS:
+            pile_item["tier"] = eff_tier
+            pile_item["tierReason"] = str(eff_reason or "")
+            if eff_by:
+                pile_item["tierBy"] = str(eff_by)
+        if locked is not None and locked.get("sourceKind") == photo_judgment.SOURCE_KIND_FOLDER and eff_tier == footage_tiers.TIER_CUT:
+            pile_item["judgeSourceKind"] = photo_judgment.SOURCE_KIND_FOLDER
+            pile_item["deleteRequiresConfirm"] = True
+        pile.append(pile_item)
         if len(pile) >= 12:
             break
 
@@ -2524,8 +2687,10 @@ def read_desk(
             "cleanBytes": clean_box["totalBytes"],
             "goneRecentCount": len(gone_items),
             "unreadable": unreadable_count,
+            "judgmentUnreadable": judgment_unreadable_count,
             "incomplete": bool(scan.get("incomplete")) or reading_incomplete,
         },
+        "judgmentUnreadableCount": judgment_unreadable_count,
         "lanes": lanes,
         "pile": pile,
         "questions": questions,

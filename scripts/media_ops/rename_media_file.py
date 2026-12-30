@@ -14,6 +14,7 @@ import io
 import math
 import subprocess
 from collections import Counter
+from collections.abc import Mapping
 from fractions import Fraction
 from atomic_write import atomic_write_text, write_json_atomic
 import json
@@ -749,18 +750,23 @@ def _verify_source_sha256(row):
         raise DeskError(409, "stale_batch", "原片有变化，请重新读取。")
 
 
-def _review_payload(unit, note, *, window_slice=None, is_partial=False, part_index=0, part_count=1):
+def _review_payload(unit, note, *, window_slice=None, is_partial=False, part_index=0, part_count=1, tier_locked=False):
     row = unit["row"]
     _verify_source_sha256(row)
     if row["media_type"] == "image":
         sheets, motion = _preview_sheet(row, None)
-        return dict(assetId=row["assetId"], image=sheets[0], images=sheets, note=note,
+        item = dict(assetId=row["assetId"], image=sheets[0], images=sheets, note=note,
                     annotations=row.get("annotations", []), segments=[], motion=motion)
+        if tier_locked:
+            item["tierLocked"] = True
+        return item
     windows = window_slice if window_slice is not None else _sheet_windows(row)
     sheets, motion = _preview_sheet(row, windows)
     item = dict(assetId=row["assetId"], image=sheets[0], images=sheets, note=note,
                 annotations=row.get("annotations", []), durationMs=_video_duration_ms(row),
                 sheetWindows=windows, segments=windows, motion=motion)
+    if tier_locked:
+        item["tierLocked"] = True
     if is_partial:
         item["rangeMs"] = [windows[0]["startMs"], windows[-1]["endMs"]]
         item["partIndex"] = part_index
@@ -1299,9 +1305,10 @@ def _execute_review_chunks(
     units, call_chunks, chunk_meta, targets, note, service,
     ask_id, execution_id, progress_path, total_frames, *,
     plan_id=None, save_every_chunk=False, report_progress=None, should_stop=None,
-    on_chunk_complete=None, plan_metadata=None,
+    on_chunk_complete=None, plan_metadata=None, tier_locked_ids=None,
 ):
     by_asset = {u["row"]["assetId"]: u for u in units}
+    locked_ids = set(tier_locked_ids or ())
     total_calls = len(call_chunks)
     progress = _read_review_progress(progress_path, ask_id)
     completed_calls = dict(progress["completedCalls"]) if progress else {}
@@ -1364,6 +1371,7 @@ def _execute_review_chunks(
                 is_partial=p_count > 1,
                 part_index=p_idx,
                 part_count=p_count,
+                tier_locked=(asset_id in locked_ids),
             )
             chunk_payload.append(item)
             chunk_targets.append(asset_id)
@@ -1462,7 +1470,7 @@ def _execute_review_chunks(
     return "done", result
 
 
-def _review(units, quote, note, plan_id, revision, ctx):
+def _review(units, quote, note, plan_id, revision, ctx, *, tier_locked_ids=None):
     from studio.desk.approvals import request_ask, decide_once
     from studio.desk.sessions import DeskError
 
@@ -1536,6 +1544,7 @@ def _review(units, quote, note, plan_id, revision, ctx):
             units, call_chunks, chunk_meta, targets, note, service,
             ask["askId"], execution_id, progress_path, frames,
             plan_id=plan_id, save_every_chunk=(total_calls > 1),
+            tier_locked_ids=tier_locked_ids,
         )
         if state == "charge_unknown":
             return {"state": "charge_unknown"}
@@ -1632,12 +1641,95 @@ def _allocate(counts, base, burst=None, group_numbers=None):
     return "_".join(filter(None, (base, number)))
 
 
-def content_decision(unit, manual, analysis, place, scene):
-    """Merge a representative’s visual evidence and per-field corrections."""
+def _load_judgments_for_rows(rows):
+    from intake.photo_judgment import load_judgments
+
+    shas = [
+        r["sha256"].strip().lower()
+        for r in rows
+        if isinstance(r, Mapping) and isinstance(r.get("sha256"), str) and r["sha256"].strip()
+    ]
+    bundle = load_judgments(sha256s=shas)
+    return bundle["bySha256"], int(bundle["unreadableCount"])
+
+
+def _unit_judgment(unit, judgments_by_sha):
+    if not judgments_by_sha:
+        return None
+    row = unit["row"]
+    sha = row.get("sha256")
+    if isinstance(sha, str) and sha.strip():
+        hit = judgments_by_sha.get(sha.strip().lower())
+        if hit is not None:
+            return hit
+    for member in unit.get("files") or ():
+        m_sha = member.get("sha256") if isinstance(member, Mapping) else None
+        if isinstance(m_sha, str) and m_sha.strip():
+            hit = judgments_by_sha.get(m_sha.strip().lower())
+            if hit is not None:
+                return hit
+    return None
+
+
+def _unit_has_judgment_picture(unit, judgments_by_sha):
+    judge = _unit_judgment(unit, judgments_by_sha)
+    if not isinstance(judge, Mapping):
+        return False
+    raw = judge.get("picture")
+    return isinstance(raw, str) and bool(raw.strip())
+
+
+def _propagate_burst_pictures(units, records, edits, judgments_by_sha):
+    pictures = {}
+    for unit, record in zip(units, records):
+        if unit["burst"] and record["picture"]:
+            pictures.setdefault(unit["burst"], record["picture"])
+    for unit, record in zip(units, records):
+        if (
+            unit["burst"] in pictures
+            and not edits.get(record["assetId"], {}).get("picture")
+            and not _unit_has_judgment_picture(unit, judgments_by_sha)
+        ):
+            record["picture"] = pictures[unit["burst"]]
+
+
+def _locked_tier_asset_ids(units, edits, judgments_by_sha):
+    valid_tiers = ("特别好", "可能有用", "建议删")
+    locked = set()
+    for unit in units:
+        aid = unit["row"]["assetId"]
+        if edits.get(aid, {}).get("tier") in valid_tiers or edits.get(unit["leader"], {}).get("tier") in valid_tiers:
+            locked.add(aid)
+            continue
+        judge = _unit_judgment(unit, judgments_by_sha)
+        if judge is not None and judge.get("tier") in valid_tiers:
+            locked.add(aid)
+    return locked
+
+
+def content_decision(unit, manual, analysis, place, scene, judgment=None):
+    """Merge a representative’s visual evidence and per-field corrections.
+
+    Precedence per field (tier, tierReason, picture):
+      1. desk manual edit (manual)
+      2. phone human override (judgment with decidedBy == 'human')
+      3. photo judge (judgment with decidedBy == 'photo_judge')
+      4. retagging vision model (analysis)
+    """
+    valid_tiers = ("特别好", "可能有用", "建议删")
     row = unit["row"]
     auto = analysis.get(unit["leader"], {})
     user = manual.get(row["assetId"], {})
-    picture = user.get("picture", auto.get("picture", ""))
+    judge = judgment if isinstance(judgment, Mapping) else None
+    judge_picture = judge.get("picture", "") if judge else ""
+    if not isinstance(judge_picture, str):
+        judge_picture = ""
+    if "picture" in user:
+        picture = user["picture"]
+    elif judge_picture.strip():
+        picture = judge_picture.strip()
+    else:
+        picture = auto.get("picture", "")
     location = user.get("place", row.get("place") or place)
     day = unit["stamp"].strftime("%Y%m%d") if unit["stamp"] else ""
     raw_user_date = user.get("date")
@@ -1663,20 +1755,66 @@ def content_decision(unit, manual, analysis, place, scene):
         tags.append("缺画面")
     confidence = "high" if user.get("picture") or user.get("confirmed") else auto.get("confidence", "low")
     uncertain = not unit["raw"] and (not picture or confidence != "high")
-    fields = {k:user.get(k, auto.get(k, "")) for k in ("facts", "story", "fit")}
+    fields = {k: user.get(k, auto.get(k, "")) for k in ("facts", "story", "fit")}
+    auto_tier_reason = auto.get("tierReason", "")
+    if auto_tier_reason is None:
+        auto_tier_reason = ""
+    user_tier_reason = user.get("tierReason", "")
+    if user_tier_reason is None:
+        user_tier_reason = ""
     if not all(isinstance(v, str) for v in (*fields.values(), picture, location, auto.get("scene", ""),
-                                           auto.get("reason", ""), auto.get("tierReason", ""))):
+                                           auto.get("reason", ""), auto_tier_reason, user_tier_reason)):
         raise ValueError("画面信息读不到")
-    tier_val = user.get("tier")
-    if tier_val not in ("特别好", "可能有用", "建议删"):
-        tier_val = auto.get("tier")
-    return dict(assetId=row["assetId"], original=row["filename"], picture=picture, date=day, place=location,
-                placeBy="manual" if "place" in user else "batch",
-                scene=user.get("scene", scene or auto.get("scene", "")), tags=list(dict.fromkeys(tags)),
-                confidence=confidence, uncertain=uncertain, reason=auto.get("reason") or "还没说画面是什么",
-                tier=tier_val, tierReason=auto.get("tierReason"), motion=auto.get("motion", []),
-                changedBy="manual" if user else "model" if auto else "metadata",
-                tagSource="manual" if "tags" in user else "model" if auto else "metadata", **fields)
+
+    user_tier = user.get("tier")
+    judge_tier = judge.get("tier") if judge else None
+    judge_reason = str(judge.get("tierReason") or "") if judge else ""
+    auto_tier = auto.get("tier")
+
+    if user_tier in valid_tiers:
+        tier_val = user_tier
+        tier_by = "human"
+    elif judge_tier in valid_tiers:
+        tier_val = judge_tier
+        tier_by = "human" if judge.get("decidedBy") == "human" else "photo_judge"
+    else:
+        tier_val = auto_tier
+        tier_by = "model" if auto else "metadata"
+
+    if user_tier_reason.strip():
+        tier_reason = user_tier_reason.strip()
+    elif user_tier in valid_tiers:
+        if judge_tier == user_tier and judge_reason:
+            tier_reason = judge_reason
+        elif auto_tier == user_tier and auto_tier_reason:
+            tier_reason = auto_tier_reason
+        else:
+            tier_reason = ""
+    elif judge_tier in valid_tiers:
+        tier_reason = judge_reason
+    else:
+        tier_reason = auto.get("tierReason")
+
+    result = dict(
+        assetId=row["assetId"], original=row["filename"], picture=picture, date=day, place=location,
+        placeBy="manual" if "place" in user else "batch",
+        scene=user.get("scene", scene or auto.get("scene", "")), tags=list(dict.fromkeys(tags)),
+        confidence=confidence, uncertain=uncertain, reason=auto.get("reason") or "还没说画面是什么",
+        tier=tier_val, tierReason=tier_reason, tierBy=tier_by, motion=auto.get("motion", []),
+        changedBy="manual" if user else "model" if auto else "metadata",
+        tagSource="manual" if "tags" in user else "model" if auto else "metadata",
+        **fields,
+    )
+    if "facts" in user:
+        result["factsBy"] = "human"
+    elif auto and auto.get("facts"):
+        result["factsBy"] = "model"
+    if judge is not None:
+        result["flaw"] = str(judge.get("flaw") or "")
+        result["judgePromptVersion"] = str(judge.get("promptVersion") or "")
+        result["judgeSourceKind"] = str(judge.get("sourceKind") or "")
+        result["judgeDecidedBy"] = str(judge.get("decidedBy") or "")
+    return result
 
 
 def _render_names(units, records, analysis, existing):
@@ -1881,8 +2019,13 @@ def draft_names(scanId, place=None, note=None, scene=None, manual=(), quote=None
                     pending.setdefault(unit["leader"], unit)
             by_id = {u["row"]["assetId"]:u for u in units}
             pending = [by_id[k] for k in pending if not prep_edits.get(k, {}).get("picture")]
+            prep_judgments, _ = _load_judgments_for_rows(rows)
+            prep_locked_ids = _locked_tier_asset_ids(units, prep_edits, prep_judgments)
         # Run _review outside path's lock so file_sha256 and model calls never block edits.
-        reviewed, offer = _review(pending, quote, prep_note, plan_id, revision, ctx)
+        reviewed, offer = _review(
+            pending, quote, prep_note, plan_id, revision, ctx,
+            tier_locked_ids=prep_locked_ids,
+        )
     with _locked(path):
         old = load_name_plan(plan_id)
         if old is None:
@@ -1915,20 +2058,20 @@ def draft_names(scanId, place=None, note=None, scene=None, manual=(), quote=None
         pending = [by_id[k] for k in pending if not edits.get(k, {}).get("picture")]
         if reviewed is not None:
             analysis.update(reviewed)
+        judgments_by_sha, judgment_unreadable_count = _load_judgments_for_rows(rows)
         effective = {k:{**edits.get(u["leader"], {}), **edits.get(k, {})} for k,u in by_id.items()}
-        records = [content_decision(u, effective, analysis, place, scene) for u in units]
-        pictures = {}
-        for unit, record in zip(units, records):
-            if unit["burst"] and record["picture"]:
-                pictures.setdefault(unit["burst"], record["picture"])
-        for unit, record in zip(units, records):
-            if unit["burst"] in pictures and not edits.get(record["assetId"], {}).get("picture"):
-                record["picture"] = pictures[unit["burst"]]
+        records = [
+            content_decision(u, effective, analysis, place, scene, judgment=_unit_judgment(u, judgments_by_sha))
+            for u in units
+        ]
+        _propagate_burst_pictures(units, records, edits, judgments_by_sha)
         names = _render_names(units, records, analysis, [*existing, *_existing_names(ctx)])
         plan = dict(planId=plan_id, scanId=scanId, batchId=batchId, members=list(owners),
                     place=place, note=note, scene=scene, names=names, manual=edits, analysis=analysis,
                     incomplete=bool(scan.get("incomplete")), uncertain=[r["assetId"] for r in records if r["uncertain"]],
                     tags=list(dict.fromkeys(t for r in records for t in r["tags"])))
+        if judgment_unreadable_count > 0:
+            plan["judgmentUnreadableCount"] = judgment_unreadable_count
         for key in ("facts", "story", "fit"):
             plan[key] = {r["assetId"]:r[key] for r in records}
         changed = any(plan[k] != old.get(k) for k in plan)
@@ -1950,7 +2093,8 @@ def draft_names(scanId, place=None, note=None, scene=None, manual=(), quote=None
             write_json_atomic(path, plan, random_temp=True, allow_nan=False)
         recovery = None
         if requesting:
-            _, offer = _review(pending, quote, note, plan_id, plan["revision"], ctx)
+            locked_ids = _locked_tier_asset_ids(units, edits, judgments_by_sha)
+            _, offer = _review(pending, quote, note, plan_id, plan["revision"], ctx, tier_locked_ids=locked_ids)
         elif quote is None:
             recovery = _read_review_recovery(pending, note, plan_id, plan["revision"], ctx)
         public = _public_plan(plan, names, units)
@@ -1999,10 +2143,12 @@ def _compute_draft_state(scan_id, batch_id, place=None, note=None, scene=None, m
             pending.setdefault(unit["leader"], unit)
     by_id = {u["row"]["assetId"]: u for u in units}
     pending = [by_id[k] for k in pending if not edits.get(k, {}).get("picture")]
+    judgments_by_sha, judgment_unreadable_count = _load_judgments_for_rows(rows)
     return dict(
         scan=scan, rows=rows, plan_id=plan_id, path=path, old=old, revision=revision,
         units=units, by_id=by_id, owners=owners, place=place, note=note, scene=scene,
         edits=edits, analysis=analysis, pending=pending,
+        judgments=judgments_by_sha, judgment_unreadable_count=judgment_unreadable_count,
     )
 
 
@@ -2011,15 +2157,14 @@ def _persist_draft_plan(state, analysis_updates, *, manual, place, note, scene, 
     analysis.update(analysis_updates)
     units, by_id, edits = state["units"], state["by_id"], state["edits"]
     old, revision = state["old"], state["revision"]
+    judgments_by_sha = state.get("judgments") or {}
+    judgment_unreadable_count = int(state.get("judgment_unreadable_count") or 0)
     effective = {k: {**edits.get(u["leader"], {}), **edits.get(k, {})} for k, u in by_id.items()}
-    records = [content_decision(u, effective, analysis, place, scene) for u in units]
-    pictures = {}
-    for unit, record in zip(units, records):
-        if unit["burst"] and record["picture"]:
-            pictures.setdefault(unit["burst"], record["picture"])
-    for unit, record in zip(units, records):
-        if unit["burst"] in pictures and not edits.get(record["assetId"], {}).get("picture"):
-            record["picture"] = pictures[unit["burst"]]
+    records = [
+        content_decision(u, effective, analysis, place, scene, judgment=_unit_judgment(u, judgments_by_sha))
+        for u in units
+    ]
+    _propagate_burst_pictures(units, records, edits, judgments_by_sha)
     names = _render_names(units, records, analysis, [*existing, *_existing_names(ctx)])
     plan = dict(
         planId=state["plan_id"], scanId=state["old"].get("scanId", ""), batchId=state["old"].get("batchId"),
@@ -2028,6 +2173,8 @@ def _persist_draft_plan(state, analysis_updates, *, manual, place, note, scene, 
         uncertain=[r["assetId"] for r in records if r["uncertain"]],
         tags=list(dict.fromkeys(t for r in records for t in r["tags"])),
     )
+    if judgment_unreadable_count > 0:
+        plan["judgmentUnreadableCount"] = judgment_unreadable_count
     for key in ("facts", "story", "fit"):
         plan[key] = {r["assetId"]: r[key] for r in records}
     changed = any(plan[k] != old.get(k) for k in plan)
@@ -2236,6 +2383,7 @@ def _run_look_draft(ctx, value, desk_exec):
                 scene=latest["scene"], existing=(), ctx=ctx, model_only=True,
             )
 
+    bg_locked_ids = _locked_tier_asset_ids(state["units"], state["edits"], state.get("judgments") or {})
     outcome, payload = _execute_review_chunks(
         chunk_units, call_chunks, chunk_meta, targets, note, service,
         ask_id, execution_id, progress_path, frames,
@@ -2244,6 +2392,7 @@ def _run_look_draft(ctx, value, desk_exec):
         should_stop=desk_exec["should_stop"],
         on_chunk_complete=merge_updates,
         plan_metadata=plan_metadata,
+        tier_locked_ids=bg_locked_ids,
     )
     if outcome == "stopped":
         partial = payload["analysis"]

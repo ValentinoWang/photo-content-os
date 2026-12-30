@@ -233,6 +233,8 @@ def _build_safe_items(inputs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]
         range_ms = item.get("rangeMs")
         if isinstance(range_ms, list) and len(range_ms) == 2 and all(type(x) is int for x in range_ms):
             entry["rangeMs"] = list(range_ms)
+        if item.get("tierLocked") is True:
+            entry["tierLocked"] = True
         safe_items.append(entry)
 
     return safe_items, sheet_blobs, expected_ids
@@ -271,7 +273,7 @@ def extract_optional_segment_fields(seg: dict[str, Any], start_ms: int, end_ms: 
     return extras
 
 
-def _validate_decision(entry: Any, *, provider: str | None) -> dict[str, Any]:
+def _validate_decision(entry: Any, *, provider: str | None, tier_locked: bool = False) -> dict[str, Any]:
     if not isinstance(entry, dict):
         raise _friendly_error("invalid_output", provider, kind="vision")
     picture = entry.get("picture")
@@ -280,6 +282,8 @@ def _validate_decision(entry: Any, *, provider: str | None) -> dict[str, Any]:
     result: dict[str, Any] = {"picture": picture.strip()}
     for key in ("scene", "facts", "story", "fit", "reason", "tierReason"):
         val = entry.get(key, "")
+        if val is None and key == "tierReason" and tier_locked:
+            val = ""
         if not isinstance(val, str):
             raise _friendly_error("invalid_output", provider, kind="vision")
         result[key] = val.strip()
@@ -291,10 +295,17 @@ def _validate_decision(entry: Any, *, provider: str | None) -> dict[str, Any]:
     if confidence not in _ALLOWED_CONFIDENCES:
         raise _friendly_error("invalid_output", provider, kind="vision")
     result["confidence"] = confidence
-    tier = entry.get("tier", "可能有用")
-    if tier is not None and tier not in _ALLOWED_TIERS:
-        raise _friendly_error("invalid_output", provider, kind="vision")
-    result["tier"] = tier
+    if tier_locked:
+        raw_tier = entry.get("tier")
+        if raw_tier not in (None, "") and raw_tier not in _ALLOWED_TIERS:
+            raise _friendly_error("invalid_output", provider, kind="vision")
+        result["tier"] = None
+        result["tierReason"] = ""
+    else:
+        tier = entry.get("tier", "可能有用")
+        if tier is not None and tier not in _ALLOWED_TIERS:
+            raise _friendly_error("invalid_output", provider, kind="vision")
+        result["tier"] = tier
     raw_segments = entry.get("segments", [])
     if not isinstance(raw_segments, list):
         raise _friendly_error("invalid_output", provider, kind="vision")
@@ -345,7 +356,8 @@ class FootageVision:
                 "segments（{startMs,endMs,line} 数组，每段可选加 "
                 "shot（远景|中景|近景）、bestMs（落在该段内的整数毫秒，指最清楚那一刻，不是好不好）、"
                 "people（布尔，有没有看得清的人））、"
-                "tier（特别好|可能有用|建议删）、tierReason。"
+                "tier（特别好|可能有用|建议删；带 tierLocked: true 的素材已判过定档，无需重新定档，填 null 或省略）、"
+                "tierReason（带 tierLocked: true 时留空串）。「特别好不超过一成」只对未带 tierLocked 的素材生效。"
             ),
         ])
         user_prompt = (
@@ -390,8 +402,13 @@ class FootageVision:
                 "invalid_output",
                 f"{label} 返回的素材编号对不上，这次没有采用，请再试一次。",
             )
+        locked_ids = {item["assetId"] for item in safe_items if item.get("tierLocked") is True}
         return {
-            asset_id: _validate_decision(parsed[asset_id], provider=canonical_provider)
+            asset_id: _validate_decision(
+                parsed[asset_id],
+                provider=canonical_provider,
+                tier_locked=(asset_id in locked_ids),
+            )
             for asset_id in expected_ids
         }
 

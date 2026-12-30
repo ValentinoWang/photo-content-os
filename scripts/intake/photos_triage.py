@@ -34,6 +34,11 @@ from runtime_paths import local_media_root
 
 BATCH_SCHEMA_VERSION = 1
 DECISION_SCHEMA_VERSION = 1
+SOURCE_KIND_ICLOUD = "icloud_photos"
+SOURCE_KIND_FOLDER = "local_folder"
+VALID_SOURCE_KINDS = frozenset({SOURCE_KIND_ICLOUD, SOURCE_KIND_FOLDER})
+FOLDER_ID_PREFIX = "folder:sha256:"
+_FOLDER_ID_RE = re.compile(r"\Afolder:sha256:[0-9a-f]{64}\Z")
 DEFAULT_SCAN_LIMIT = 200
 TRIP_MERGE_TARGET_ITEMS = 60
 TRIP_MERGE_MIN_TAIL_ITEMS = 20
@@ -178,6 +183,21 @@ def _safe_preview_path(batch_dir: Path, filename: Any, *, allow_part: bool = Fal
     return candidate
 
 
+def is_folder_local_id(value: Any) -> bool:
+    """Return True when value is a local-folder content-addressed identifier."""
+    return isinstance(value, str) and bool(_FOLDER_ID_RE.fullmatch(value))
+
+
+def batch_source_kind(batch: Mapping[str, Any] | None) -> str:
+    """Return normalized sourceKind for a batch payload (legacy batches default to icloud_photos)."""
+    if not isinstance(batch, Mapping):
+        return SOURCE_KIND_ICLOUD
+    raw = batch.get("sourceKind")
+    if raw == SOURCE_KIND_FOLDER:
+        return SOURCE_KIND_FOLDER
+    return SOURCE_KIND_ICLOUD
+
+
 def _load_batch_file(batch_dir: Path) -> tuple[dict[str, Any] | None, str | None]:
     batch_path = batch_dir / "batch.json"
     if batch_path.is_symlink():
@@ -194,12 +214,20 @@ def _load_batch_file(batch_dir: Path) -> tuple[dict[str, Any] | None, str | None
         return None, "batch_unreadable"
     if not isinstance(data.get("batch_id"), str) or data["batch_id"] != batch_dir.name:
         return None, "batch_unreadable"
+    raw_source_kind = data.get("sourceKind")
+    if raw_source_kind is not None and raw_source_kind not in VALID_SOURCE_KINDS:
+        return None, "batch_unreadable"
+    data.setdefault("sourceKind", SOURCE_KIND_ICLOUD)
     items = data.get("items")
     if not isinstance(items, list):
         return None, "batch_unreadable"
     for item in items:
         if not isinstance(item, dict) or not isinstance(item.get("localIdentifier"), str) or not item["localIdentifier"]:
             return None, "batch_unreadable"
+        item.setdefault("picture", "")
+        item.setdefault("flaw", "")
+    data.setdefault("judgePromptVersion", "")
+    data.setdefault("judgeRulesSha256", "")
     return data, None
 
 
@@ -297,6 +325,7 @@ def _select_trip_items(
     eligible: list[dict[str, Any]] = []
     excluded_count = 0
     unreadable_count = 0
+    is_folder_batch = batch_source_kind(batch) == SOURCE_KIND_FOLDER
 
     for it in batch.get("items", []):
         if it.get("isScreenshot") is True:
@@ -304,6 +333,9 @@ def _select_trip_items(
         if "tripId" in it and it["tripId"] is None:
             continue
         if str(it.get("tripId") or "trip-undated") != trip_id:
+            continue
+        if is_folder_batch:
+            eligible.append(it)
             continue
         albums_raw = it.get("albums")
         albums_readable = (
@@ -433,9 +465,46 @@ def _combine_trip_segments(segments: Sequence[Mapping[str, Any]]) -> dict[str, A
     }
 
 
-def _group_trips(raw_items: Sequence[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Reuse plan_inbox_batches.plan_batches and merge small consecutive trips; screenshots stay out of all trips."""
+def _group_trips(
+    raw_items: Sequence[dict[str, Any]],
+    *,
+    source_kind: str = SOURCE_KIND_ICLOUD,
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Reuse plan_inbox_batches.plan_batches and merge small consecutive trips; screenshots stay out of all trips.
+
+    For local_folder batches, all non-screenshot items in the batch form a single trip ordered chronologically.
+    """
     normal_items = [it for it in raw_items if not bool(it.get("isScreenshot", False))]
+    if source_kind == SOURCE_KIND_FOLDER:
+        if not normal_items:
+            return [], {}
+        ordered = sorted(
+            normal_items,
+            key=lambda it: (
+                _parse_datetime(it.get("creationDate")) or datetime.min.replace(tzinfo=timezone.utc),
+                str(it["localIdentifier"]),
+            ),
+        )
+        asset_ids = [str(it["localIdentifier"]) for it in ordered]
+        dated = [
+            (_parse_datetime(it.get("creationDate")), str(it["creationDate"]))
+            for it in ordered
+            if isinstance(it.get("creationDate"), str) and _parse_datetime(it.get("creationDate")) is not None
+        ]
+        dated.sort(key=lambda pair: pair[0])  # type: ignore[arg-type]
+        trip_id = _stable_trip_id(asset_ids)
+        trips = [
+            {
+                "trip_id": trip_id,
+                "kind": "trip" if dated else "undated",
+                "captured_at_start": dated[0][1] if dated else None,
+                "captured_at_end": dated[-1][1] if dated else None,
+                "asset_ids": asset_ids,
+            }
+        ]
+        trip_by_asset = {aid: trip_id for aid in asset_ids}
+        return trips, trip_by_asset
+
     raw_dated_trips, undated_ids = _plan_raw_trips(normal_items)
 
     merged_groups: list[list[dict[str, Any]]] = []
@@ -902,6 +971,20 @@ def _ensure_group_keeps_one(
                         sib["duplicateAdvisory"] = True
                         sib["detail"] = f"基于小图判出的疑似重复（仅供参考），建议保留 {new_keep_id}。"
 
+    # Decide against the same snapshot, before any rescue changes a sibling's tier.
+    has_alternative = set()
+    for group in all_groups:
+        if any(by_id[lid]["suggestedTier"] != footage_tiers.TIER_CUT for lid in group):
+            has_alternative.update(group)
+    for item in items:
+        if (item.get("flaw") in ("闭眼", "没拍到人")
+                and item["suggestedTier"] == footage_tiers.TIER_CUT
+                and item["localIdentifier"] not in has_alternative):
+            item["suggestedTier"] = footage_tiers.TIER_MAYBE
+            item["unsure"] = True
+            item["keepAssetId"] = None
+            item["duplicateAdvisory"] = False
+
     for group in all_groups:
         if any(by_id[lid]["suggestedTier"] != footage_tiers.TIER_CUT for lid in group):
             continue
@@ -1038,6 +1121,40 @@ def _compute_truncation_plan(
     return None, last_creation_date, last_creation_date
 
 
+def _clean_picture(value: Any, forbidden_ids: set[str], excluded_albums: set[str]) -> str:
+    # phone_pack imports photos_triage for its reason labels.
+    from intake import phone_pack
+
+    if not isinstance(value, str) or len(value.strip()) > 24:
+        return ""
+    return phone_pack._sanitize_model_reason(
+        value, forbidden_local_ids=forbidden_ids, excluded_albums=excluded_albums,
+    ) or ""
+
+
+def _judge_metadata(batch_dir: Path, opinions: Mapping[str, Any]) -> tuple[str, str]:
+    viewing = batch_dir / "viewing"
+    run_path = viewing / "run.json"
+    map_path = viewing / "id-map.json"
+    try:
+        if run_path.is_symlink() or map_path.is_symlink():
+            raise ValueError
+        mapping = json.loads(map_path.read_text(encoding="utf-8")) if map_path.exists() else {}
+        if not run_path.exists() and isinstance(mapping, dict) and "runSha256" not in mapping:
+            return "", ""
+        run = json.loads(run_path.read_text(encoding="utf-8"))
+        if (not isinstance(run, dict) or not isinstance(mapping, dict)
+                or run.get("batchId") != batch_dir.name
+                or mapping.get("runSha256") != stable_json_hash(run)
+                or mapping.get("opinionsSha256") != stable_json_hash(opinions)
+                or run["rulesSha256"] != stable_json_hash(run["rules"])
+                or not isinstance(run["promptVersion"], str)):
+            raise ValueError
+        return run["promptVersion"], run["rulesSha256"]
+    except (OSError, KeyError, ValueError) as exc:
+        raise ValueError("无法核对判图记录") from exc
+
+
 def _build_batch_payload(
     *,
     batch_id: str,
@@ -1056,8 +1173,15 @@ def _build_batch_payload(
     last_creation_date: str | None = None,
     deferred_trip_id: str | None = None,
     next_since: str | None = None,
+    source_kind: str = SOURCE_KIND_ICLOUD,
+    batch_title: str | None = None,
+    unreadable_count: int = 0,
 ) -> tuple[dict[str, Any], dict[str, int]]:
     """Compute trips, preview probes, tiers, and final batch.json payload from raw items + previews + opinions."""
+    if source_kind not in VALID_SOURCE_KINDS:
+        raise ValueError(f"unsupported source_kind: {source_kind}")
+    is_folder_batch = source_kind == SOURCE_KIND_FOLDER
+
     cleaned_excludes: list[str] = []
     for name in exclude_albums:
         if isinstance(name, str) and name.strip() and name.strip() not in cleaned_excludes:
@@ -1068,7 +1192,7 @@ def _build_batch_payload(
     if not effective_model_name:
         effective_model_name = DEFAULT_MODEL_NAME
 
-    trips, trip_by_asset = _group_trips(valid_raw_items)
+    trips, trip_by_asset = _group_trips(valid_raw_items, source_kind=source_kind)
 
     # Prepare items and preview-safe probe function for footage_tiers.suggest_tiers.
     excluded_set = set(cleaned_excludes)
@@ -1077,25 +1201,30 @@ def _build_batch_payload(
     tier_inputs: list[dict[str, Any]] = []
     preview_ok_by_id: dict[str, bool] = {}
     model_allowed_by_id: dict[str, bool] = {}
-    albums_readable_by_id: dict[str, bool] = {}
+    albums_readable_by_id: dict[str, bool | None] = {}
     albums_by_id: dict[str, list[str] | None] = {}
 
     for raw in valid_raw_items:
         lid = raw["localIdentifier"]
         is_screenshot = bool(raw.get("isScreenshot", False))
-        albums_raw = raw.get("albums")
-        albums_readable = (
-            raw.get("albumsReadable") is True
-            and isinstance(albums_raw, list)
-            and all(isinstance(a, str) for a in albums_raw)
-        )
-        in_excluded = bool(raw.get("inExcludedAlbum")) or (
-            albums_readable and bool(set(albums_raw) & excluded_set)
-        )
-        model_allowed = (not is_screenshot) and albums_readable and (not in_excluded)
-        albums_readable_by_id[lid] = albums_readable
-        albums_by_id[lid] = list(albums_raw) if albums_readable else None
-        model_allowed_by_id[lid] = model_allowed
+        if is_folder_batch:
+            albums_readable_by_id[lid] = None
+            albums_by_id[lid] = None
+            model_allowed_by_id[lid] = not is_screenshot
+        else:
+            albums_raw = raw.get("albums")
+            albums_readable = (
+                raw.get("albumsReadable") is True
+                and isinstance(albums_raw, list)
+                and all(isinstance(a, str) for a in albums_raw)
+            )
+            in_excluded = bool(raw.get("inExcludedAlbum")) or (
+                albums_readable and bool(set(albums_raw) & excluded_set)
+            )
+            model_allowed = (not is_screenshot) and albums_readable and (not in_excluded)
+            albums_readable_by_id[lid] = albums_readable
+            albums_by_id[lid] = list(albums_raw) if albums_readable else None
+            model_allowed_by_id[lid] = model_allowed
 
         preview_ok = bool(raw.get("ok"))
         preview_filename = raw.get("previewFilename") if preview_ok else None
@@ -1189,6 +1318,7 @@ def _build_batch_payload(
     sug_by_id = {s["assetId"]: s for s in suggestions}
 
     batch_items: list[dict[str, Any]] = []
+    forbidden_ids = {it["localIdentifier"] for it in valid_raw_items}
     for raw in valid_raw_items:
         lid = raw["localIdentifier"]
         is_screenshot = bool(raw.get("isScreenshot", False))
@@ -1211,6 +1341,7 @@ def _build_batch_payload(
             jh = raw["previewHeight"]
         jlong = max(jw, jh) if (isinstance(jw, int) and isinstance(jh, int)) else None
 
+        raw_op = (filtered_opinions or {}).get(lid) if model_allowed and not is_screenshot else None
         item_unsure = False
         if is_screenshot:
             tier = footage_tiers.TIER_MAYBE
@@ -1235,7 +1366,6 @@ def _build_batch_payload(
                 reason_label = ""
                 detail = "未启用模型评估，先留着。"
 
-            raw_op = (filtered_opinions or {}).get(lid) if model_allowed else None
             item_unsure = bool(
                 isinstance(raw_op, Mapping)
                 and (raw_op.get("uncertain") is True or raw_op.get("sure") is False)
@@ -1300,46 +1430,56 @@ def _build_batch_payload(
                 item_unsure = False
                 detail = "小图未获取或无法读取，按可能有用保留。"
 
-        batch_items.append(
-            {
-                "localIdentifier": lid,
-                "creationDate": raw.get("creationDate"),
-                "modificationDate": raw.get("modificationDate"),
-                "mediaType": raw.get("mediaType") or "image",
-                "isLivePhoto": is_live_photo,
-                "isScreenshot": is_screenshot,
-                "albumsReadable": albums_readable_by_id[lid],
-                "albums": albums_by_id[lid],
-                "inExcludedAlbum": bool(raw.get("inExcludedAlbum")) or (
-                    albums_readable_by_id[lid] and bool(set(albums_by_id[lid] or []) & excluded_set)
-                ),
-                "modelAllowed": model_allowed,
-                "hasLocation": bool(raw.get("hasLocation", False)),
-                "latitude": raw.get("latitude"),
-                "longitude": raw.get("longitude"),
-                "pixelWidth": raw.get("pixelWidth"),
-                "pixelHeight": raw.get("pixelHeight"),
-                "previewWidth": raw.get("previewWidth"),
-                "previewHeight": raw.get("previewHeight"),
-                "judgedImageWidth": jw,
-                "judgedImageHeight": jh,
-                "judgedImageLongEdge": jlong,
-                "durationSec": raw.get("durationSec"),
-                "burstIdentifier": raw.get("burstIdentifier"),
-                "previewOk": preview_ok,
-                "previewCode": str(raw.get("code") or ("ok" if preview_ok else "preview_failed")),
-                "previewMessage": str(raw.get("message") or ""),
-                "previewFilename": preview_fname,
-                "tripId": None if is_screenshot else trip_by_asset.get(lid),
-                "suggestedTier": tier,
-                "reasonCode": reason_code,
-                "reasonLabel": reason_label,
-                "detail": detail,
-                "keepAssetId": keep_asset_id,
-                "duplicateAdvisory": dup_advisory,
-                "unsure": item_unsure,
-            }
-        )
+        batch_item: dict[str, Any] = {
+            "localIdentifier": lid,
+            "flaw": raw_op.get("flaw", "") if isinstance(raw_op, Mapping) else "",
+            "picture": _clean_picture(
+                raw_op.get("picture") if isinstance(raw_op, Mapping) else None,
+                forbidden_ids, excluded_set,
+            ),
+            "creationDate": raw.get("creationDate"),
+            "modificationDate": raw.get("modificationDate"),
+            "mediaType": raw.get("mediaType") or "image",
+            "isLivePhoto": is_live_photo,
+            "isScreenshot": is_screenshot,
+            "albumsReadable": albums_readable_by_id[lid],
+            "albums": albums_by_id[lid],
+            "inExcludedAlbum": False if is_folder_batch else (
+                bool(raw.get("inExcludedAlbum")) or (
+                    albums_readable_by_id[lid] is True and bool(set(albums_by_id[lid] or []) & excluded_set)
+                )
+            ),
+            "modelAllowed": model_allowed,
+            "hasLocation": bool(raw.get("hasLocation", False)),
+            "latitude": raw.get("latitude"),
+            "longitude": raw.get("longitude"),
+            "pixelWidth": raw.get("pixelWidth"),
+            "pixelHeight": raw.get("pixelHeight"),
+            "previewWidth": raw.get("previewWidth"),
+            "previewHeight": raw.get("previewHeight"),
+            "judgedImageWidth": jw,
+            "judgedImageHeight": jh,
+            "judgedImageLongEdge": jlong,
+            "durationSec": raw.get("durationSec"),
+            "burstIdentifier": raw.get("burstIdentifier"),
+            "previewOk": preview_ok,
+            "previewCode": str(raw.get("code") or ("ok" if preview_ok else "preview_failed")),
+            "previewMessage": str(raw.get("message") or ""),
+            "previewFilename": preview_fname,
+            "tripId": None if is_screenshot else trip_by_asset.get(lid),
+            "suggestedTier": tier,
+            "reasonCode": reason_code,
+            "reasonLabel": reason_label,
+            "detail": detail,
+            "keepAssetId": keep_asset_id,
+            "duplicateAdvisory": dup_advisory,
+            "unsure": item_unsure,
+        }
+        if isinstance(raw.get("sourcePaths"), list):
+            batch_item["sourcePaths"] = [str(p) for p in raw["sourcePaths"] if isinstance(p, str)]
+        if isinstance(raw.get("creationDateSource"), str) and raw["creationDateSource"]:
+            batch_item["creationDateSource"] = raw["creationDateSource"]
+        batch_items.append(batch_item)
 
     _ensure_group_keeps_one(batch_items, probes_by_id, model_opinions=filtered_opinions)
 
@@ -1347,9 +1487,10 @@ def _build_batch_payload(
     for it in batch_items:
         tier_counts[it["suggestedTier"]] = tier_counts.get(it["suggestedTier"], 0) + 1
 
-    batch_payload = {
+    batch_payload: dict[str, Any] = {
         "schema_version": BATCH_SCHEMA_VERSION,
         "batch_id": batch_id,
+        "sourceKind": source_kind,
         "created_at": created_at,
         "since": since_iso,
         "until": until_iso,
@@ -1357,6 +1498,8 @@ def _build_batch_payload(
         "exclude_albums": cleaned_excludes,
         "excluded_count": excluded_count,
         "model_name": effective_model_name,
+        "judgePromptVersion": "",
+        "judgeRulesSha256": "",
         "previews_cleaned_at": previews_cleaned_at,
         "truncated": bool(truncated),
         "last_creation_date": last_creation_date,
@@ -1365,6 +1508,10 @@ def _build_batch_payload(
         "trips": trips,
         "items": batch_items,
     }
+    if is_folder_batch:
+        if isinstance(batch_title, str) and batch_title.strip():
+            batch_payload["title"] = batch_title.strip()
+        batch_payload["unreadable_count"] = int(unreadable_count)
     return batch_payload, tier_counts
 
 
@@ -1689,6 +1836,7 @@ def scan_library(
             return {
                 "ok": True,
                 "code": "no_matching_assets" if not batch_items else "ok",
+                "sourceKind": SOURCE_KIND_ICLOUD,
                 "batch_id": resolved_batch_id,
                 "batch_dir": str(batch_dir),
                 "batch_file": str(batch_dir / "batch.json"),
@@ -1836,6 +1984,16 @@ def apply_opinions(
                 }
             resolved_model_name = map_model
 
+        prompt_version, rules_hash = "", ""
+        if target_opinions_path == batch_dir / "viewing" / "opinions.json":
+            try:
+                prompt_version, rules_hash = _judge_metadata(batch_dir, opinions)
+            except ValueError:
+                return {
+                    "ok": False, "code": "model_opinions_unreadable", "batch_id": batch_id,
+                    "message": "判图记录与意见不一致，拒绝重算。",
+                }
+
         created_at = batch.get("created_at")
         since_iso = batch.get("since")
         until_iso = batch.get("until")
@@ -1858,6 +2016,19 @@ def apply_opinions(
                 "message": "批次元数据不完整或格式无效，拒绝重算。",
             }
 
+        source_kind = batch_source_kind(batch)
+        if source_kind == SOURCE_KIND_FOLDER:
+            from intake import photos_folder
+
+            verify_res = photos_folder.verify_folder_batch_hashes(batch_dir, batch=batch)
+            if not verify_res.get("ok"):
+                return {
+                    "ok": False,
+                    "code": str(verify_res.get("code") or "source_file_changed"),
+                    "batch_id": batch_id,
+                    "message": str(verify_res.get("message") or "原文件内容已变化，拒绝并入意见。"),
+                }
+
         batch_payload, tier_counts = _build_batch_payload(
             batch_id=batch_id,
             created_at=created_at,
@@ -1875,7 +2046,12 @@ def apply_opinions(
             last_creation_date=batch.get("last_creation_date") if isinstance(batch.get("last_creation_date"), str) else None,
             deferred_trip_id=batch.get("deferred_trip_id") if isinstance(batch.get("deferred_trip_id"), str) else None,
             next_since=batch.get("next_since") if isinstance(batch.get("next_since"), str) else None,
+            source_kind=source_kind,
+            batch_title=batch.get("title") if isinstance(batch.get("title"), str) else None,
+            unreadable_count=int(batch.get("unreadable_count") or 0) if type(batch.get("unreadable_count")) is int else 0,
         )
+        batch_payload["judgePromptVersion"] = prompt_version
+        batch_payload["judgeRulesSha256"] = rules_hash
 
         try:
             photos_album_pull.write_json_checked(
@@ -2416,6 +2592,16 @@ def apply_batch(
                 "code": batch_err or "batch_unreadable",
                 "batch_id": batch_id,
                 "message": "批次文件缺失或损坏，拒绝写入相册。",
+            }
+
+        if batch_source_kind(batch) == SOURCE_KIND_FOLDER or any(
+            is_folder_local_id(it.get("localIdentifier")) for it in batch.get("items", [])
+        ):
+            return {
+                "ok": False,
+                "code": "folder_batch_no_album",
+                "batch_id": batch_id,
+                "message": "文件夹来源批次不写入照片库相册。",
             }
 
         history = _read_history(batch_dir, batch)

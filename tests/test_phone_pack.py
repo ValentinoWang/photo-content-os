@@ -1457,6 +1457,80 @@ class TestPhonePack(unittest.TestCase):
         self.assertNotIn("SECRET-CALLER-BAD", joined)
         self.assertNotIn(str(self.media_root), joined)
 
+    def test_unit_b_similarity_groups_assign_group_key_to_non_dup_and_folder_pack_no_leak(self) -> None:
+        phone_pack = self._import_mod()
+        from intake import photos_folder, photos_triage
+
+        # 1) Similarity groups:
+        #    Group A (burst-A): 3 photos -> 1 dup keeper, 1 dup cut, 1 non-dup kept (group="none", SAME groupKey!)
+        #    Group B (burst-B): 2 photos -> both non-dup kept (group="none", share second groupKey!)
+        #    Standalone: 1 photo -> group="none", groupKey=None
+        id_a1, id_a2, id_a3 = "SIM-A1/L0/001", "SIM-A2/L0/001", "SIM-A3/L0/001"
+        id_b1, id_b2 = "SIM-B1/L0/001", "SIM-B2/L0/001"
+        id_solo = "SIM-SOLO/L0/001"
+        items = [
+            {**_make_batch_item(id_a1, trip_id="trip-sim", preview_filename="preview_0001.jpg", creation_date="2026-12-28T10:00:00+08:00"), "burstIdentifier": "burst-A"},
+            {**_make_batch_item(id_a2, trip_id="trip-sim", preview_filename="preview_0002.jpg", creation_date="2026-12-28T10:00:01+08:00", suggested_tier=footage_tiers.TIER_CUT, reason_code="duplicate", keep_asset_id=id_a1), "burstIdentifier": "burst-A"},
+            {**_make_batch_item(id_a3, trip_id="trip-sim", preview_filename="preview_0003.jpg", creation_date="2026-12-28T10:00:02+08:00"), "burstIdentifier": "burst-A"},
+            {**_make_batch_item(id_b1, trip_id="trip-sim", preview_filename="preview_0004.jpg", creation_date="2026-12-28T10:10:00+08:00"), "burstIdentifier": "burst-B"},
+            {**_make_batch_item(id_b2, trip_id="trip-sim", preview_filename="preview_0005.jpg", creation_date="2026-12-28T10:10:01+08:00"), "burstIdentifier": "burst-B"},
+            _make_batch_item(id_solo, trip_id="trip-sim", preview_filename="preview_0006.jpg", creation_date="2026-12-28T10:30:00+08:00"),
+        ]
+        _write_synthetic_batch(
+            self.media_root,
+            "triage-sim-gkey",
+            items=items,
+            trips=[{"trip_id": "trip-sim", "kind": "trip", "asset_ids": [id_a1, id_a2, id_a3, id_b1, id_b2, id_solo]}],
+            previews={f"preview_{i:04d}.jpg": _make_jpeg_with_metadata(20 + i, (960, 720)) for i in range(1, 7)},
+        )
+        res = phone_pack.build_pack("triage-sim-gkey", trip_id="trip-sim", media_root=self.media_root)
+        self.assertTrue(res["ok"], res)
+        out = res["pack"]["items"]
+        self.assertEqual(out[0]["group"], "dup")
+        self.assertEqual(out[1]["group"], "dup")
+        self.assertEqual(out[2]["group"], "none")
+        self.assertIsNone(out[2]["keepItemId"])
+        self.assertIsNotNone(out[0]["groupKey"])
+        self.assertEqual(out[0]["groupKey"], out[1]["groupKey"])
+        self.assertEqual(out[0]["groupKey"], out[2]["groupKey"])
+
+        self.assertEqual(out[3]["group"], "none")
+        self.assertEqual(out[4]["group"], "none")
+        self.assertIsNone(out[3]["keepItemId"])
+        self.assertIsNone(out[4]["keepItemId"])
+        self.assertIsNotNone(out[3]["groupKey"])
+        self.assertEqual(out[3]["groupKey"], out[4]["groupKey"])
+        self.assertNotEqual(out[3]["groupKey"], out[0]["groupKey"])
+
+        self.assertEqual(out[5]["group"], "none")
+        self.assertIsNone(out[5]["groupKey"])
+
+        distinct_gkeys = {it["groupKey"] for it in out if it["groupKey"] is not None}
+        self.assertEqual(len(distinct_gkeys), 2)
+
+        # 2) Folder batch packing: uses batch title, writes sourceKind to mapping, never leaks sourcePaths or folder IDs.
+        src_folder = Path(self._tmp.name) / "私密旅行目录"
+        src_folder.mkdir()
+        p1 = src_folder / "shot_01.jpg"
+        p1.write_bytes(_make_jpeg_with_metadata(81, (960, 720)))
+        scan = photos_folder.scan_photo_folder(
+            src_folder,
+            title="海边合集",
+            media_root=self.media_root,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            batch_id="triage-folder-pack-1",
+        )
+        self.assertTrue(scan["ok"], scan)
+        f_pack = phone_pack.build_pack("triage-folder-pack-1", media_root=self.media_root)
+        self.assertTrue(f_pack["ok"], f_pack)
+        self.assertEqual(f_pack["pack"]["title"], "海边合集")
+        blob = json.dumps(f_pack["pack"], ensure_ascii=False)
+        for secret in (str(src_folder), "私密旅行目录", "shot_01.jpg", "folder:sha256:"):
+            self.assertNotIn(secret, blob)
+            self.assertNotIn(secret, f_pack["message"])
+        mapping = json.loads(Path(f_pack["mappingFile"]).read_text(encoding="utf-8"))
+        self.assertEqual(mapping["sourceKind"], photos_triage.SOURCE_KIND_FOLDER)
+
 
 if __name__ == "__main__":
     unittest.main()
