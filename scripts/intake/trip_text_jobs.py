@@ -958,9 +958,10 @@ def jobs_status(app: Any, *, now: datetime | None = None, index: Mapping[str, An
             prof = trip_text_defaults._read_profile_unlocked(state_dir, active[0]) if active is not None else None
             if prof is not None and type(prof["defaults"].get("autoSend")) is bool:
                 auto_send, auto_src = prof["defaults"]["autoSend"], "cached"
-        except Exception:
-            pass
-    if auto_send is None and boundary is not None and type(boundary.get("lastAutoSend")) is bool:
+        except (trip_text_defaults._CacheCorruptedError, OSError, ValueError, KeyError, TypeError) as exc:
+            LOGGER.warning("trip_text_jobs jobs_status defaults cache unreadable error=%s", type(exc).__name__)
+            auto_src = "unreadable"
+    if auto_send is None and auto_src != "unreadable" and boundary is not None and type(boundary.get("lastAutoSend")) is bool:
         auto_send, auto_src = boundary["lastAutoSend"], "cached"
     if not paused and jobs_state is not None and jobs_state["pause"]["paused"]:
         paused, pause_reason, pause_message = True, jobs_state["pause"]["reason"], jobs_state["pause"]["message"]

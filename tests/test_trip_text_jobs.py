@@ -1265,3 +1265,68 @@ def test_keep_survives_new_video_auto_resend_with_thumbnails(tmp_path: Path, mon
         assert sum(1 for ln in third_lines.values() if ln.get("thumbJpegBase64")) == 3
     finally:
         _cleanup_env(env)
+
+
+def test_jobs_status_corrupted_defaults_cache_logs_and_reports_unreadable(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    archive = "2026-12-20_缓存损坏"
+    tid = trip_text._trip_id_for(archive)
+    env = _make_env(tmp_path, [_ready_video(archive, "c1.mp4", "corrupt-cache")])
+    try:
+        state_dir = env["state_dir"]
+        _, bpath, _ = trip_text_jobs._paths(state_dir)
+        bpath.parent.mkdir(parents=True, exist_ok=True)
+        bpath.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "initialized": True,
+                    "updatedAt": "2026-12-20T00:00:00+00:00",
+                    "legacyTripIds": [],
+                    "legacyFingerprints": [],
+                    "lastAutoSend": False,
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        # Missing defaults cache still falls back to boundary.lastAutoSend.
+        missing_status = trip_text_jobs.jobs_status(env["app"])
+        assert missing_status["autoSend"] is False
+        assert missing_status["autoSendSource"] == "cached"
+
+        # Corrupted defaults cache logs without path/account, reports unreadable, and never looks disabled.
+        cache_dir = state_dir / "trip-text-defaults"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        active_file = cache_dir / "active.json"
+        active_file.write_text("{not-valid-json", encoding="utf-8")
+
+        caplog.clear()
+        with caplog.at_level("WARNING", logger=trip_text_jobs.LOGGER.name):
+            status = trip_text_jobs.jobs_status(env["app"])
+            board = trip_text_board.list_trips(env["app"])
+
+        assert status["autoSend"] is None
+        assert status["autoSendSource"] == "unreadable"
+        assert status["autoSendSource"] != "cached"
+        assert tid in status["trips"]
+        assert status["trips"][tid]["reason"] != "auto_send_disabled"
+
+        assert board["summary"]["autoSend"] is None
+        assert board["summary"]["autoSendSource"] == "unreadable"
+        assert board["summary"]["autoSendSource"] != "cached"
+        trip_row = next(t for t in board["trips"] if t["tripId"] == tid)
+        assert trip_row["reason"] != "auto_send_disabled"
+        assert trip_row["step"] != "auto_send_disabled"
+
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert warnings
+        joined = "\n".join(warnings)
+        assert "defaults cache unreadable" in joined
+        assert str(state_dir) not in joined
+        assert "active.json" not in joined
+        assert "creator-c8" not in joined
+        assert "space-c8" not in joined
+        assert "desk.example" not in joined
+    finally:
+        _cleanup_env(env)
+
