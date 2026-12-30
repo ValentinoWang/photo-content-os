@@ -1,0 +1,35 @@
+{
+  "source_commit": "29b7deb09cf2a9bdad1e8f368693f9d0669cf12a",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-29/phone-photos/acceptance/unit/result.md",
+      "result_sha256": "e67f6b1aa06b59713ae8418ba68a222009c379231e9648bf45c125b8ba884998",
+      "source_identity": "29b7deb09cf2a9bdad1e8f368693f9d0669cf12a",
+      "layer": "machine/unit",
+      "run_id": "phone-photos-1230b"
+    }
+  ],
+  "patch_id": "9fe1aa6ad4271417d633034240cd7efae619a784",
+  "preimage": {
+    "scripts/intake/phone_desk.py": "",
+    "scripts/intake/phone_film.py": "",
+    "scripts/intake/phone_originals.py": "",
+    "scripts/intake/phone_pack.py": "",
+    "scripts/intake/phone_port.py": "",
+    "scripts/intake/phone_sync.py": "",
+    "scripts/intake/phone_transfer.py": "",
+    "scripts/intake/shortcuts/desk-cut.plist": "",
+    "scripts/intake/shortcuts/安装说明.md": "",
+    "tests/fixtures/desk-phone-replay.json": "",
+    "tests/fixtures/desk-phone.json": "",
+    "tests/fixtures/desk-phone.source.sha256": "",
+    "tests/test_phone_desk.py": "",
+    "tests/test_phone_film.py": "",
+    "tests/test_phone_originals.py": "",
+    "tests/test_phone_pack.py": "",
+    "tests/test_phone_replay.py": "",
+    "tests/test_phone_shortcut.py": "",
+    "tests/test_phone_sync.py": "",
+    "tests/test_phone_transfer.py": ""
+  }
+}
