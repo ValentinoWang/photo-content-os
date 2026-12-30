@@ -1,0 +1,155 @@
+{
+  "baseline": {
+    "base": "958486f2164e8b0dc0438770a7ad330fa84b9b04",
+    "branch": "HEAD",
+    "head": "22841c93aab3614c4535d6363ce977b836c88e16",
+    "tree": "abe53367bb9a4b51841ff09b5ee998bcbc7c9cc9"
+  },
+  "binding_sha256": "ace9950766b154655a40cdc61763fc2eb5f334d9c940b1931d04d9c6c6edb0b8",
+  "blocking": false,
+  "blocking_budget": 3,
+  "budget_exception": null,
+  "checklist_sha256": "0782299e020387f21f1088a796e13e4543b33f7dfb992adaaa5361e7a66d5fdd",
+  "claims": [
+    {
+      "claim_key": "photo.footage-text-to-planning.auto-send",
+      "item": "H-01",
+      "open_route": "note:手机或电脑打开策划台「素材与资料」。",
+      "relations": [
+        {
+          "evidence_run": "20261230T061052Z-rbox-staging-desktop-0-6-0-c9f467",
+          "reason": "R37 验的是认版本号和配对接收，这次没改那部分；装真 0.6.0 包的 77 条和 18 条都过。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
+          "type": "unaffected"
+        },
+        {
+          "evidence_run": "20261230T061052Z-rbox-staging-desktop-0-6-0-c9f467",
+          "reason": "R37 验的是认版本号和配对接收，这次没改那部分；装真 0.6.0 包的 77 条和 18 条都过。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
+          "type": "unaffected"
+        }
+      ],
+      "screenshots": [
+        {
+          "caption": "策划台素材与资料页",
+          "captured_at": "2026-12-30T06:11:26.797634+00:00",
+          "path": "evidence/H-01-7c20e179e587.png",
+          "sha256": "7c20e179e5872c1198fd9b80b117abceeee6104b6d5d349c9cb23e36312cb150"
+        }
+      ],
+      "surfaces": [
+        "acceptance.artifacts",
+        "photo.documentation",
+        "photo.tests-scripts",
+        "studio.backend",
+        "studio.frontend"
+      ]
+    },
+    {
+      "claim_key": "photo.footage-text-to-planning.content-sync",
+      "item": "H-02",
+      "open_route": "note:从制作台「素材库 › 传到策划台」进入查看已传内容并对照策划台。",
+      "relations": [
+        {
+          "evidence_run": "20261230T061052Z-rbox-staging-desktop-0-6-0-c9f467",
+          "reason": "R37 验的是认版本号和配对接收，这次没改那部分；装真 0.6.0 包的 77 条和 18 条都过。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
+          "type": "unaffected"
+        },
+        {
+          "evidence_run": "20261230T061052Z-rbox-staging-desktop-0-6-0-c9f467",
+          "reason": "R37 验的是认版本号和配对接收，这次没改那部分；装真 0.6.0 包的 77 条和 18 条都过。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
+          "type": "unaffected"
+        }
+      ],
+      "screenshots": [
+        {
+          "caption": "制作台传到策划台页，已传",
+          "captured_at": "2026-12-30T06:11:26.847451+00:00",
+          "path": "evidence/H-02-5a617e512f39.png",
+          "sha256": "5a617e512f3992582cc37e19001ab55677665867d4db683969c1cbbc21fd05c8"
+        }
+      ],
+      "surfaces": [
+        "acceptance.artifacts",
+        "photo.documentation",
+        "photo.tests-scripts",
+        "studio.backend",
+        "studio.frontend"
+      ]
+    },
+    {
+      "claim_key": "photo.footage-text-to-planning.withdraw-backfill",
+      "item": "H-03",
+      "open_route": "note:从制作台「素材库 › 传到策划台」进入撤回并点「一起传上去」。",
+      "relations": [
+        {
+          "evidence_run": "20261230T061052Z-rbox-staging-desktop-0-6-0-c9f467",
+          "reason": "R37 验的是认版本号和配对接收，这次没改那部分；装真 0.6.0 包的 77 条和 18 条都过。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
+          "type": "unaffected"
+        },
+        {
+          "evidence_run": "20261230T061052Z-rbox-staging-desktop-0-6-0-c9f467",
+          "reason": "R37 验的是认版本号和配对接收，这次没改那部分；装真 0.6.0 包的 77 条和 18 条都过。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
+          "type": "unaffected"
+        }
+      ],
+      "request_changes": {
+        "H-03": "按钮名按页面实际文案从「把以前的也传上去」改为「一起传上去」，操作和预期不变。"
+      },
+      "screenshots": [
+        {
+          "caption": "制作台撤回以后",
+          "captured_at": "2026-12-30T06:11:26.897127+00:00",
+          "path": "evidence/H-03-c67e78af64d4.png",
+          "sha256": "c67e78af64d44cd72f70956b10d7882000ca6c6265dd081dce6cdf8c2725f727"
+        }
+      ],
+      "surfaces": [
+        "acceptance.artifacts",
+        "photo.documentation",
+        "photo.tests-scripts",
+        "studio.backend",
+        "studio.frontend"
+      ]
+    }
+  ],
+  "contract_path": "agents-results/2026-12-30/2026-12-26-Pho_R35-footage-text-to-planning/acceptance-contract.md",
+  "contract_sha256": "7431fc365e17325258d61916a6e888ceb37da4142f7d64be2d87d59f8a7631cc",
+  "contract_version": "1",
+  "estimated_minutes": 5,
+  "execution_policy": "terminal-after-machine-green",
+  "invalidation_keys": [
+    "photo.footage-text-to-planning"
+  ],
+  "loop_name": "新视频自动传文字和小图到策划台，能补传也能撤回",
+  "machine_evidence": [
+    {
+      "layer": "machine/unit",
+      "result_path": "agents-results/2026-12-30/2026-12-26-Pho_R35-footage-text-to-planning/acceptance/machine/unit/runs/20261230T061052Z-rbox-staging-desktop-0-6-0-c9f467/result.md",
+      "result_sha256": "85a0cea759dd49e7d4c2330471b8a48ece3bbb5464f979086ea3b6c23c6dad9b",
+      "run_id": "20261230T061052Z-rbox-staging-desktop-0-6-0-c9f467",
+      "source_identity": "22841c93aab3614c4535d6363ce977b836c88e16",
+      "surfaces": [
+        "acceptance.artifacts",
+        "photo.documentation",
+        "photo.tests-scripts",
+        "studio.backend",
+        "studio.frontend"
+      ]
+    }
+  ],
+  "open_route": null,
+  "ready_at": "2026-12-30T06:11:27.365519Z",
+  "release_slice": "footage-text-to-planning",
+  "request_id": "2026-12-26-Pho_R35-footage-text-to-planning",
+  "required_role": "产品负责人",
+  "schema_version": 2,
+  "scope_hints": [],
+  "source_commit": "22841c93aab3614c4535d6363ce977b836c88e16",
+  "summary": "自动传送、补传旧素材、核对已传内容、撤回及电脑端弹窗配对已就绪；已修缓存损坏静默吞错（REL-21），附开发机 4 份重跑与 12-30 预发布站实跑证据及 3 张真实界面参考图。",
+  "task_id": "2026-12-26-Pho_R35-footage-text-to-planning"
+}
