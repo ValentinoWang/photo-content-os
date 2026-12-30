@@ -5,16 +5,22 @@ from contextlib import contextmanager
 import copy
 import hashlib
 import json
+import logging
 import math
 from pathlib import Path
 from typing import Any
 
 from scripts.atomic_write import write_json_atomic
+from scripts.constants import TRIP_TEXT_OPEN_FINGERPRINT_PATTERN
 from scripts.intake.asset_library_index import (
     INDEX_NAME as ASSET_LIBRARY_INDEX_NAME,
     AssetIndexError,
     get_asset,
     load_index,
+)
+from scripts.intake.trip_text_open import (
+    _duration_ms_of,
+    _match_version_by_fingerprint,
 )
 from studio._project_paths import ProjectStoreError
 from studio.constants import ASSET_LIBRARY_DIRNAME, PROJECT_STORE_SAFE_ID
@@ -47,6 +53,11 @@ WRITABLE_FIELDS = (*TEXT_FIELDS, "asset", "reshoot")
 
 ASSET_LOST_MESSAGE = "这段素材找不到了"
 UNMATCHED_MESSAGE = "还没对上"
+DESK_OWN_FOOTAGE_MISSING_MESSAGE = "策划台选的那段，这台电脑上没找到"
+DESK_OWN_FOOTAGE_INVALID_MESSAGE = "策划台选的那段读不懂"
+DESK_OWN_FOOTAGE_KEYS = frozenset({"fingerprint", "startMs", "endMs", "title"})
+
+logger = logging.getLogger(__name__)
 
 
 def _text_digest(text: str) -> str:
@@ -251,6 +262,66 @@ def _resolve_asset(asset_raw: Any, index: dict[str, Any] | None) -> tuple[dict[s
         if not asset["label"]:
             asset["label"] = str(found.get("title") or "").strip()
     return asset, False, None
+
+
+def _resolve_desk_own_footage(
+    raw: Any,
+    index: dict[str, Any] | None,
+    *,
+    shot_id: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate and resolve a handoff shot's ownFootage against the local asset index without writes."""
+    if not isinstance(raw, dict):
+        logger.warning("storyboard.desk_own_footage_invalid shot_id=%s reason=not_object", shot_id)
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE
+    if raw.keys() != DESK_OWN_FOOTAGE_KEYS:
+        logger.warning("storyboard.desk_own_footage_invalid shot_id=%s reason=keys_mismatch", shot_id)
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE
+
+    fingerprint = raw["fingerprint"]
+    if not isinstance(fingerprint, str) or not TRIP_TEXT_OPEN_FINGERPRINT_PATTERN.fullmatch(fingerprint):
+        logger.warning("storyboard.desk_own_footage_invalid shot_id=%s reason=invalid_fingerprint", shot_id)
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE
+
+    start_ms = raw["startMs"]
+    end_ms = raw["endMs"]
+    if type(start_ms) is not int or type(end_ms) is not int or start_ms < 0 or end_ms <= start_ms:
+        logger.warning("storyboard.desk_own_footage_invalid shot_id=%s reason=invalid_span", shot_id)
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE
+
+    title = raw["title"]
+    if not isinstance(title, str) or not title.strip():
+        logger.warning("storyboard.desk_own_footage_invalid shot_id=%s reason=invalid_title", shot_id)
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE
+
+    if index is None:
+        return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE
+
+    matched = _match_version_by_fingerprint(index, fingerprint)
+    if matched is None:
+        return None, DESK_OWN_FOOTAGE_MISSING_MESSAGE
+
+    asset_entry, ver_num, ver_obj, _ = matched
+    aid = str(asset_entry.get("assetId") or asset_entry.get("asset_id") or "").strip()
+    if not aid:
+        raise ScriptSheetError(503, "asset_library_unavailable", "素材索引读不出来，请稍后再试。")
+
+    dur_ms = _duration_ms_of(asset_entry, ver_obj)
+    if dur_ms is not None and end_ms > dur_ms:
+        logger.warning("storyboard.desk_own_footage_invalid shot_id=%s reason=exceeds_duration", shot_id)
+        return None, DESK_OWN_FOOTAGE_INVALID_MESSAGE
+
+    return (
+        {
+            "assetId": aid,
+            "version": ver_num,
+            "label": title.strip(),
+            "startMs": start_ms,
+            "endMs": end_ms,
+            "by": "desk",
+        },
+        None,
+    )
 
 
 def _overlay_path(app: Any, project_id: str) -> Path:
@@ -466,13 +537,28 @@ def _read_upstream_board(
     overlay_shots = overlay["shots"] if overlay else {}
     board_version = int(overlay.get("version") or 1) if overlay else int(projection.get("revision") or 1)
 
+    descriptor = context.get("descriptor") if isinstance(context, dict) else None
+    descriptor_shots = descriptor.get("shots") if isinstance(descriptor, dict) else None
+
     shots: list[dict[str, Any]] = []
     missing: list[int] = []
     due: list[int] = []
     due_versions: list[int] = []
 
-    for no, row in enumerate(projection.get("shots", []), 1):
+    for idx, row in enumerate(projection.get("shots", [])):
+        no = idx + 1
         sid = str(row["shotId"])
+        raw_row = (
+            descriptor_shots[idx]
+            if (
+                isinstance(descriptor_shots, list)
+                and idx < len(descriptor_shots)
+                and isinstance(descriptor_shots[idx], dict)
+                and isinstance(descriptor_shots[idx].get("shot"), dict)
+                and str(descriptor_shots[idx]["shot"].get("shotId") or "") == sid
+            )
+            else None
+        )
         ov = overlay_shots.get(sid) if isinstance(overlay_shots.get(sid), dict) else {}
         base_seconds = round(float(row["endSeconds"]) - float(row["startSeconds"]), 1)
         seconds = round(float(ov["seconds"]), 1) if isinstance(ov.get("seconds"), (int, float)) and not isinstance(ov.get("seconds"), bool) else base_seconds
@@ -486,7 +572,14 @@ def _read_upstream_board(
             link=link_for_match,
             script_segments=script_segments,
         )
-        asset, asset_lost, asset_note = _resolve_asset(ov.get("asset"), asset_index)
+        desk_note: str | None = None
+        if "asset" in ov:
+            asset, asset_lost, asset_note = _resolve_asset(ov.get("asset"), asset_index)
+        elif isinstance(raw_row, dict) and "ownFootage" in raw_row:
+            asset, desk_note = _resolve_desk_own_footage(raw_row["ownFootage"], asset_index, shot_id=sid)
+            asset_lost, asset_note = False, None
+        else:
+            asset, asset_lost, asset_note = None, False, None
         if asset is None:
             missing.append(no)
         if is_due:
@@ -513,6 +606,8 @@ def _read_upstream_board(
         if asset_lost:
             shot["assetMissing"] = True
             shot["note"] = asset_note
+        elif desk_note:
+            shot["note"] = desk_note
         elif match_note:
             shot["note"] = match_note
         shots.append(shot)

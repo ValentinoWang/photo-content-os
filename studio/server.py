@@ -2200,6 +2200,11 @@ def serve(
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
             LOGGER.warning("Failed to stop archive replica watcher during close: %s", type(exc).__name__)
         try:
+            from scripts.intake.trip_text_jobs import stop_watcher as stop_trip_text_jobs_watcher
+            stop_trip_text_jobs_watcher(application)
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+            LOGGER.warning("Failed to stop trip text jobs watcher during close: %s", type(exc).__name__)
+        try:
             from studio.roughcut.film_drive import close_uploads as stop_film_drive_uploads
             stop_film_drive_uploads(application)
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:

@@ -148,16 +148,32 @@ def _seed_local(store: ProjectStore, *, with_board: bool = True, with_unread: bo
     return project
 
 
-def _seed_delivered_handoff(store: ProjectStore, media_root: Path, *, corrupt_descriptor: bool = False, device_id: str = "dev-1", job_id: str = "job-board-01"):
-    workspace = media_root / f"ws-{job_id}"
-    workspace.mkdir(parents=True, exist_ok=True)
-    project = store.create_project(title="策划台交来的片子", platform="抖音", local_workspace=str(workspace))
-    segs = _script_segments()[:2]
-    project = store.save_blocks(
-        project["id"], "script", segs,
-        base_version=project["documents"]["script"]["version"],
-        actor="user", reason="seed_script",
-    )
+def _seed_delivered_handoff(
+    store: ProjectStore,
+    media_root: Path,
+    *,
+    corrupt_descriptor: bool = False,
+    device_id: str = "dev-1",
+    job_id: str = "job-board-01",
+    shots: list[dict] | None = None,
+    delivered_at: str = "2026-12-25T10:00:00Z",
+    storyboard_revision: int = 2,
+    project: dict | None = None,
+):
+    if project is None:
+        workspace = media_root / f"ws-{job_id}"
+        workspace.mkdir(parents=True, exist_ok=True)
+        project = store.create_project(title="策划台交来的片子", platform="抖音", local_workspace=str(workspace))
+        segs = _script_segments()[:2]
+        project = store.save_blocks(
+            project["id"], "script", segs,
+            base_version=project["documents"]["script"]["version"],
+            actor="user", reason="seed_script",
+        )
+    else:
+        workspace = store.local_workspace_path(project["id"])
+        project = store.get_project(project["id"])
+    workspace_ref = str(workspace.resolve().relative_to(media_root.resolve()))
     revision = project["revision"]
     identity = {
         "job_id": job_id,
@@ -177,10 +193,32 @@ def _seed_delivered_handoff(store: ProjectStore, media_root: Path, *, corrupt_de
     img_bytes = b"\xff\xd8\xff\xe0fakejpeg"
     (shot_dir / "shot-images" / "hs_1.jpg").write_bytes(img_bytes)
 
+    default_shots = [
+        {
+            "shot": {"shotId": "hs_1", "startSeconds": 0.0, "endSeconds": 4.2},
+            "dialogue": "断更一个月，我以为是懒。",
+            "subtitle": "断更 31 天",
+            "camera": "中景固定",
+            "audio": "现场声，先不放音乐",
+            "visual": {
+                "text": "坐在窗边没动，屏幕慢慢暗下去",
+                "image": {"source": "ref", "rightsStatus": "confirmed", "sourceTimeSeconds": 1.0},
+            },
+        },
+        {
+            "shot": {"shotId": "hs_2", "startSeconds": 4.2, "endSeconds": 10.2},
+            "dialogue": "其实是怕：怕发出去没人看。",
+            "subtitle": "改了 9 遍",
+            "camera": "俯拍快切",
+            "audio": "键盘声",
+            "visual": {"text": "俯拍桌面，标题打了又删", "image": None},
+        },
+    ]
+
     descriptor = {
         "scope": "video_handoff_v1",
-        "storyboardRevision": 2,
-        "handedAt": "2026-12-25T10:00:00Z",
+        "storyboardRevision": storyboard_revision,
+        "handedAt": delivered_at,
         "binding_id": "bind-1",
         "binding_generation": 1,
         "identity": {
@@ -193,27 +231,7 @@ def _seed_delivered_handoff(store: ProjectStore, media_root: Path, *, corrupt_de
             "confirmationRef": "conf-1",
         },
         "mxHandoff": mx,
-        "shots": [
-            {
-                "shot": {"shotId": "hs_1", "startSeconds": 0.0, "endSeconds": 4.2},
-                "dialogue": "断更一个月，我以为是懒。",
-                "subtitle": "断更 31 天",
-                "camera": "中景固定",
-                "audio": "现场声，先不放音乐",
-                "visual": {
-                    "text": "坐在窗边没动，屏幕慢慢暗下去",
-                    "image": {"source": "ref", "rightsStatus": "confirmed", "sourceTimeSeconds": 1.0},
-                },
-            },
-            {
-                "shot": {"shotId": "hs_2", "startSeconds": 4.2, "endSeconds": 10.2},
-                "dialogue": "其实是怕：怕发出去没人看。",
-                "subtitle": "改了 9 遍",
-                "camera": "俯拍快切",
-                "audio": "键盘声",
-                "visual": {"text": "俯拍桌面，标题打了又删", "image": None},
-            },
-        ],
+        "shots": shots if shots is not None else default_shots,
     }
     if corrupt_descriptor:
         (shot_dir / "video.json").write_text("{not-json", encoding="utf-8")
@@ -235,13 +253,13 @@ def _seed_delivered_handoff(store: ProjectStore, media_root: Path, *, corrupt_de
         "input_ref": f"video-inputs/{job_id}/video.json",
         "catalog_digest": identity["catalog_digest"],
         "identity": identity,
-        "workspace_ref": f"ws-{job_id}",
-        "project_root_ref": f"ws-{job_id}",
+        "workspace_ref": workspace_ref,
+        "project_root_ref": workspace_ref,
         "source_refs": [],
         "steps": [],
         "candidate_ref": None,
         "request_id": "req-1",
-        "delivered_at": "2026-12-25T10:00:00Z",
+        "delivered_at": delivered_at,
     }
     rec_name = hashlib.sha256(job_id.encode()).hexdigest()[:32] + ".json"
     (journal / rec_name).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
@@ -777,3 +795,423 @@ def test_write_shot_and_follow_return_exact_same_keys_and_keep_proposals(tmp_pat
     assert _collect_keys_by_layer(followed) == _collect_keys_by_layer(show_after_follow)
     assert followed["shots"][1]["proposal"] == show_after_follow["shots"][1]["proposal"]
     assert followed["shots"][1]["proposal"] is not None
+
+
+def _handoff_shot(
+    shot_id: str,
+    start_s: float,
+    end_s: float,
+    dialogue: str,
+    visual_text: str,
+    *,
+    own_footage: Any = ...,
+) -> dict:
+    row = {
+        "shot": {"shotId": shot_id, "startSeconds": start_s, "endSeconds": end_s},
+        "dialogue": dialogue,
+        "subtitle": "",
+        "camera": "中景",
+        "audio": "现场声",
+        "visual": {"text": visual_text, "image": None},
+    }
+    if own_footage is not ...:
+        row["ownFootage"] = own_footage
+    return row
+
+
+def _asset_entry_with_versions(
+    asset_id: str,
+    title: str,
+    versions: list[dict],
+) -> dict:
+    latest = versions[-1]
+    base = _asset_entry(asset_id, title)
+    base["source_sha256"] = latest["sha256"]
+    base["source_size"] = latest["size"]
+    base["versions"] = versions
+    return base
+
+
+def _version_entry(version: int, sha256: str, *, duration_ms: int | None = 12000, size: int = 1024) -> dict:
+    entry = {
+        **copy.deepcopy(asset_library_index._VERSION_DEFAULTS),
+        "version": version,
+        "sha256": sha256,
+        "size": size,
+        "tags": [],
+    }
+    if duration_ms is not None:
+        entry["durationMs"] = duration_ms
+    return entry
+
+
+def test_desk_own_footage_preselects_shot_and_edit_plan_without_writing_overlay(tmp_path, monkeypatch):
+    from studio.script_tables import edit_plan
+
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    fp1 = hashlib.sha256(b"clip-sample-1").hexdigest()
+    a1 = _asset_entry_with_versions("clip-1", "索引原名 01", [_version_entry(1, fp1, duration_ms=10000)])
+    _write_asset_index(app.asset_index_path, [a1], revision=2)
+
+    shots = [
+        _handoff_shot(
+            "hs_1", 0.0, 4.2, "断更一个月，我以为是懒。", "窗边停顿",
+            own_footage={"fingerprint": fp1, "startMs": 1200, "endMs": 5400, "title": "窗边原片 01"},
+        ),
+        _handoff_shot("hs_2", 4.2, 10.2, "其实是怕：怕发出去没人看。", "桌面近景"),
+    ]
+    project, _ = _seed_delivered_handoff(store, media_root, job_id="job-own-01", shots=shots)
+    plain_project, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-own-plain",
+        shots=[
+            _handoff_shot("hs_1", 0.0, 4.2, "断更一个月，我以为是懒。", "窗边停顿"),
+            _handoff_shot("hs_2", 4.2, 10.2, "其实是怕：怕发出去没人看。", "桌面近景"),
+        ],
+    )
+
+    overlay_path = sb._overlay_path(app, project["id"])
+    assert not overlay_path.exists()
+
+    board = sb.read_shots(app, project["id"])
+    plain_board = sb.read_shots(app, plain_project["id"])
+    assert not overlay_path.exists()
+
+    expected_asset = {
+        "assetId": "clip-1",
+        "version": 1,
+        "label": "窗边原片 01",
+        "startMs": 1200,
+        "endMs": 5400,
+        "by": "desk",
+    }
+    assert board["shots"][0]["asset"] == expected_asset
+    assert board["shots"][0].get("note") is None
+    assert board["missing"] == [2]
+    # Shot without ownFootage is byte-for-byte identical to existing behavior
+    assert json.dumps(board["shots"][1], ensure_ascii=False, sort_keys=True) == json.dumps(
+        plain_board["shots"][1], ensure_ascii=False, sort_keys=True
+    )
+
+    # edit_plan.read_plan surfaces the desk-preselected asset cleanly
+    plan = edit_plan.read_plan(app, project["id"])
+    assert plan["rows"][0]["asset"] == expected_asset
+    assert plan["rows"][0]["assetState"] == "ok"
+    assert plan["rows"][1]["asset"] is None
+    assert plan["rows"][1]["assetState"] == "missing"
+    assert not overlay_path.exists()
+
+
+def test_desk_own_footage_matches_exact_old_version_not_latest(tmp_path, monkeypatch):
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    fp_v1 = hashlib.sha256(b"clip-ver-1").hexdigest()
+    fp_v2 = hashlib.sha256(b"clip-ver-2").hexdigest()
+    entry = _asset_entry_with_versions(
+        "clip-multi",
+        "多版本素材",
+        [
+            _version_entry(1, fp_v1, duration_ms=10000, size=1000),
+            _version_entry(2, fp_v2, duration_ms=20000, size=2000),
+        ],
+    )
+    _write_asset_index(app.asset_index_path, [entry], revision=3)
+
+    shots = [
+        _handoff_shot(
+            "hs_1", 0.0, 4.0, "断更一个月，我以为是懒。", "旧版片段",
+            own_footage={"fingerprint": fp_v1, "startMs": 1000, "endMs": 5000, "title": "旧版标题"},
+        ),
+        _handoff_shot(
+            "hs_2", 4.0, 8.0, "其实是怕：怕发出去没人看。", "超旧版片长",
+            own_footage={"fingerprint": fp_v1, "startMs": 8000, "endMs": 15000, "title": "超长旧版"},
+        ),
+    ]
+    project, _ = _seed_delivered_handoff(store, media_root, job_id="job-own-ver", shots=shots)
+    board = sb.read_shots(app, project["id"])
+
+    assert board["shots"][0]["asset"] == {
+        "assetId": "clip-multi",
+        "version": 1,
+        "label": "旧版标题",
+        "startMs": 1000,
+        "endMs": 5000,
+        "by": "desk",
+    }
+    assert board["shots"][1]["asset"] is None
+    assert board["shots"][1].get("note") == sb.DESK_OWN_FOOTAGE_INVALID_MESSAGE
+    assert board["missing"] == [2]
+
+
+def test_desk_own_footage_user_override_clear_reshoot_follow_and_rehandoff(tmp_path, monkeypatch):
+    import importlib.machinery
+    import sys
+
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    fp_old_1 = hashlib.sha256(b"desk-old-1").hexdigest()
+    fp_old_2 = hashlib.sha256(b"desk-old-2").hexdigest()
+    fp_old_3 = hashlib.sha256(b"desk-old-3").hexdigest()
+    fp_new = hashlib.sha256(b"desk-new-1").hexdigest()
+    fp_user = hashlib.sha256(b"user-picked-1").hexdigest()
+    _write_asset_index(
+        app.asset_index_path,
+        [
+            _asset_entry_with_versions("desk-a", "素材 A", [_version_entry(1, fp_old_1, duration_ms=12000)]),
+            _asset_entry_with_versions("desk-b", "素材 B", [_version_entry(1, fp_old_2, duration_ms=12000)]),
+            _asset_entry_with_versions("desk-c", "素材 C", [_version_entry(1, fp_old_3, duration_ms=12000)]),
+            _asset_entry_with_versions("desk-d", "素材 D", [_version_entry(1, fp_new, duration_ms=12000)]),
+            _asset_entry_with_versions("user-u", "自选素材", [_version_entry(1, fp_user, duration_ms=12000)]),
+        ],
+        revision=4,
+    )
+
+    shots_v1 = [
+        _handoff_shot(
+            "hs_1", 0.0, 4.0, "断更一个月，我以为是懒。", "镜一",
+            own_footage={"fingerprint": fp_old_1, "startMs": 0, "endMs": 4000, "title": "旧选一"},
+        ),
+        _handoff_shot(
+            "hs_2", 4.0, 8.0, "其实是怕：怕发出去没人看。", "镜二",
+            own_footage={"fingerprint": fp_old_2, "startMs": 1000, "endMs": 5000, "title": "旧选二"},
+        ),
+        _handoff_shot(
+            "hs_3", 8.0, 12.0, "断更一个月，我以为是懒。", "镜三",
+            own_footage={"fingerprint": fp_old_3, "startMs": 2000, "endMs": 6000, "title": "旧选三"},
+        ),
+    ]
+    project, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-re-01", shots=shots_v1,
+        delivered_at="2026-12-25T10:00:00Z", storyboard_revision=2,
+    )
+    pid = project["id"]
+    board = sb.read_shots(app, pid)
+    assert [s["asset"]["assetId"] for s in board["shots"]] == ["desk-a", "desk-b", "desk-c"]
+    assert all(s["asset"]["by"] == "desk" for s in board["shots"])
+
+    # User replaces hs_1 (no "by" key)
+    user_asset = {"assetId": "user-u", "version": 1, "label": "我换的片", "startMs": 500, "endMs": 3500}
+    board = sb.write_shot(app, pid, "hs_1", {"asset": user_asset}, base_version=board["version"])
+    assert board["shots"][0]["asset"] == user_asset
+    assert "by" not in board["shots"][0]["asset"]
+
+    # User clears hs_2 (asset: None kept in overlay; does NOT bounce back to ownFootage)
+    board = sb.write_shot(app, pid, "hs_2", {"asset": None}, base_version=board["version"])
+    assert board["shots"][1]["asset"] is None
+    assert board["missing"] == [2]
+
+    # User only marks reshoot on hs_3 -> desk ownFootage stays AND is not persisted into overlay
+    board = sb.write_shot(app, pid, "hs_3", {"reshoot": True}, base_version=board["version"])
+    assert board["shots"][2]["reshoot"] is True
+    assert board["shots"][2]["asset"]["assetId"] == "desk-c"
+    assert board["shots"][2]["asset"]["by"] == "desk"
+    overlay_path = sb._overlay_path(app, pid)
+    overlay_raw = json.loads(overlay_path.read_text(encoding="utf-8"))
+    assert "asset" not in overlay_raw["shots"]["hs_3"]
+
+    # follow_script only updates narration/seconds on hs_3 without persisting desk ownFootage
+    overlay_raw["shots"]["hs_3"]["segments"] = [{"id": "sg_a1", "digest": _sha("断更一个月，我以为是懒。")}]
+    overlay_raw["shots"]["hs_3"]["scriptVersion"] = 1
+    overlay_path.write_text(json.dumps(overlay_raw, ensure_ascii=False), encoding="utf-8")
+
+    class FakeSource:
+        def read(self, page="script"):
+            return {
+                "projectId": pid,
+                "version": 5,
+                "script": {
+                    "segments": [
+                        {"id": "sg_a1", "text": "更新后的开头一句。"},
+                        {"id": "sg_b2", "text": "其实是怕：怕发出去没人看。"},
+                    ]
+                },
+            }
+
+    parent = types.ModuleType("studio.script_sheet.desk_sheet")
+    parent.__spec__ = importlib.machinery.ModuleSpec("studio.script_sheet.desk_sheet", loader=None)
+    parent.open_source = lambda a, p: FakeSource() if p == pid else None
+    monkeypatch.setitem(sys.modules, "studio.script_sheet.desk_sheet", parent)
+
+    due_board = sb.read_shots(app, pid)
+    followed = sb.follow_script(app, pid, shot_ids=["hs_3"], base_version=due_board["version"])
+    assert followed["shots"][2]["asset"]["assetId"] == "desk-c"
+    assert followed["shots"][2]["asset"]["by"] == "desk"
+    overlay_after_follow = json.loads(overlay_path.read_text(encoding="utf-8"))
+    assert "asset" not in overlay_after_follow["shots"]["hs_3"]
+
+    # Re-handoff with new ownFootage on all 3 shots:
+    # hs_1 keeps user's pick, hs_2 stays cleared, hs_3 follows new ownFootage
+    shots_v2 = [
+        _handoff_shot(
+            "hs_1", 0.0, 4.0, "断更一个月，我以为是懒。", "镜一",
+            own_footage={"fingerprint": fp_new, "startMs": 100, "endMs": 4100, "title": "新交接一"},
+        ),
+        _handoff_shot(
+            "hs_2", 4.0, 8.0, "其实是怕：怕发出去没人看。", "镜二",
+            own_footage={"fingerprint": fp_new, "startMs": 200, "endMs": 4200, "title": "新交接二"},
+        ),
+        _handoff_shot(
+            "hs_3", 8.0, 12.0, "断更一个月，我以为是懒。", "镜三",
+            own_footage={"fingerprint": fp_new, "startMs": 300, "endMs": 4300, "title": "新交接三"},
+        ),
+    ]
+    _seed_delivered_handoff(
+        store, media_root, job_id="job-re-02", shots=shots_v2,
+        delivered_at="2026-12-25T11:00:00Z", storyboard_revision=3, project=project,
+    )
+    overlay_bytes_before = overlay_path.read_bytes()
+    after_re = sb.read_shots(app, pid)
+    assert after_re["shots"][0]["asset"] == user_asset
+    assert "by" not in after_re["shots"][0]["asset"]
+    assert after_re["shots"][1]["asset"] is None
+    assert after_re["missing"] == [2]
+    assert after_re["shots"][2]["asset"] == {
+        "assetId": "desk-d",
+        "version": 1,
+        "label": "新交接三",
+        "startMs": 300,
+        "endMs": 4300,
+        "by": "desk",
+    }
+    assert after_re["shots"][2]["reshoot"] is True
+    assert overlay_path.read_bytes() == overlay_bytes_before
+
+
+def test_desk_own_footage_missing_uninitialized_invalid_and_corrupt_index(tmp_path, monkeypatch, caplog):
+    import logging
+
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=False)
+    fp_ok = hashlib.sha256(b"clip-ok-1").hexdigest()
+    fp_absent = hashlib.sha256(b"clip-absent-1").hexdigest()
+    secret_title = "绝密私标题TOKEN991"
+
+    # 1. Index not initialized yet -> missing message, no exception, other shot intact
+    p_no_idx, _ = _seed_delivered_handoff(
+        store, media_root, job_id="job-no-idx",
+        shots=[
+            _handoff_shot(
+                "hs_1", 0.0, 4.0, "断更一个月，我以为是懒。", "镜一",
+                own_footage={"fingerprint": fp_ok, "startMs": 0, "endMs": 3000, "title": "正常标题"},
+            ),
+            _handoff_shot("hs_2", 4.0, 8.0, "其实是怕：怕发出去没人看。", "镜二"),
+        ],
+    )
+    b_no_idx = sb.read_shots(app, p_no_idx["id"])
+    assert b_no_idx["shots"][0]["asset"] is None
+    assert b_no_idx["shots"][0].get("note") == sb.DESK_OWN_FOOTAGE_MISSING_MESSAGE
+    assert b_no_idx["shots"][1]["asset"] is None
+    assert b_no_idx["shots"][1].get("note") is None
+    assert b_no_idx["missing"] == [1, 2]
+    assert not sb._overlay_path(app, p_no_idx["id"]).exists()
+
+    # 2. Index exists with clip-ok-1 (duration 8000ms) -> absent clip + all invalid variants + good neighbor shot
+    _write_asset_index(
+        app.asset_index_path,
+        [_asset_entry_with_versions("clip-ok", "正常素材", [_version_entry(1, fp_ok, duration_ms=8000)])],
+        revision=2,
+    )
+    bad_cases = [
+        ("missing_key", {"fingerprint": fp_ok, "startMs": 0, "endMs": 3000}),
+        ("extra_key", {"fingerprint": fp_ok, "startMs": 0, "endMs": 3000, "title": secret_title, "extra": 1}),
+        ("reversed_span", {"fingerprint": fp_ok, "startMs": 5000, "endMs": 2000, "title": secret_title}),
+        ("equal_span", {"fingerprint": fp_ok, "startMs": 2000, "endMs": 2000, "title": secret_title}),
+        ("bad_fingerprint", {"fingerprint": "A" * 64, "startMs": 0, "endMs": 3000, "title": secret_title}),
+        ("exceeds_duration", {"fingerprint": fp_ok, "startMs": 1000, "endMs": 8001, "title": secret_title}),
+        ("bool_ms", {"fingerprint": fp_ok, "startMs": False, "endMs": 3000, "title": secret_title}),
+    ]
+    mixed_shots = [
+        _handoff_shot(
+            "hs_absent", 0.0, 2.0, "断更一个月，我以为是懒。", "缺片",
+            own_footage={"fingerprint": fp_absent, "startMs": 0, "endMs": 2000, "title": "本地无此片"},
+        ),
+    ]
+    for idx_case, (case_name, bad_payload) in enumerate(bad_cases, 1):
+        mixed_shots.append(
+            _handoff_shot(
+                f"hs_bad_{idx_case}", 2.0 * idx_case, 2.0 * (idx_case + 1),
+                "断更一个月，我以为是懒。", f"坏样例 {case_name}",
+                own_footage=bad_payload,
+            )
+        )
+    mixed_shots.append(
+        _handoff_shot(
+            "hs_good", 20.0, 24.0, "其实是怕：怕发出去没人看。", "好镜",
+            own_footage={"fingerprint": fp_ok, "startMs": 1000, "endMs": 5000, "title": "正常命中"},
+        )
+    )
+
+    p_mixed, _ = _seed_delivered_handoff(store, media_root, job_id="job-mixed", shots=mixed_shots)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=sb.__name__):
+        b_mixed = sb.read_shots(app, p_mixed["id"])
+
+    by_id = {s["id"]: s for s in b_mixed["shots"]}
+    assert by_id["hs_absent"]["asset"] is None
+    assert by_id["hs_absent"].get("note") == sb.DESK_OWN_FOOTAGE_MISSING_MESSAGE
+    for idx_case in range(1, len(bad_cases) + 1):
+        shot_bad = by_id[f"hs_bad_{idx_case}"]
+        assert shot_bad["asset"] is None
+        assert shot_bad.get("note") == sb.DESK_OWN_FOOTAGE_INVALID_MESSAGE
+    assert by_id["hs_good"]["asset"] == {
+        "assetId": "clip-ok",
+        "version": 1,
+        "label": "正常命中",
+        "startMs": 1000,
+        "endMs": 5000,
+        "by": "desk",
+    }
+    assert b_mixed["missing"] == list(range(1, len(bad_cases) + 2))
+    assert len(caplog.records) == len(bad_cases)
+    assert all(secret_title not in rec.getMessage() for rec in caplog.records)
+
+    # 3. Corrupt index still raises 503 asset_library_unavailable (BE-11)
+    app.asset_index_path.write_text("{corrupt", encoding="utf-8")
+    with pytest.raises(service.ScriptSheetError) as exc_info:
+        sb.read_shots(app, p_mixed["id"])
+    assert exc_info.value.http_status == 503
+    assert exc_info.value.code == "asset_library_unavailable"
+
+
+def test_desk_own_footage_note_priority_order(tmp_path, monkeypatch):
+    app, store, media_root = _make_app(tmp_path, monkeypatch, with_asset_index=True)
+    fp_ok = hashlib.sha256(b"prio-ok").hexdigest()
+    fp_absent = hashlib.sha256(b"prio-absent").hexdigest()
+    _write_asset_index(
+        app.asset_index_path,
+        [_asset_entry_with_versions("clip-prio", "优先级素材", [_version_entry(1, fp_ok, duration_ms=10000)])],
+        revision=2,
+    )
+
+    unmatched_line = "这句旁白在口播稿里完全对不上。"
+    shots = [
+        _handoff_shot(
+            "hs_1", 0.0, 3.0, unmatched_line, "镜一：本人选片丢了",
+            own_footage={"fingerprint": fp_absent, "startMs": 0, "endMs": 3000, "title": "不会被用到"},
+        ),
+        _handoff_shot(
+            "hs_2", 3.0, 6.0, unmatched_line, "镜二：策划台没找到",
+            own_footage={"fingerprint": fp_absent, "startMs": 0, "endMs": 3000, "title": "本地缺失"},
+        ),
+        _handoff_shot(
+            "hs_3", 6.0, 9.0, unmatched_line, "镜三：策划台读不懂",
+            own_footage={"fingerprint": "bad", "startMs": 0, "endMs": 3000, "title": "坏指纹"},
+        ),
+        _handoff_shot(
+            "hs_4", 9.0, 12.0, unmatched_line, "镜四：策划台命中但旁白没对上",
+            own_footage={"fingerprint": fp_ok, "startMs": 0, "endMs": 3000, "title": "命中片"},
+        ),
+    ]
+    project, _ = _seed_delivered_handoff(store, media_root, job_id="job-prio", shots=shots)
+    pid = project["id"]
+    b0 = sb.read_shots(app, pid)
+    # Put a deleted user asset on hs_1
+    sb.write_shot(
+        app, pid, "hs_1",
+        {"asset": {"assetId": "deleted-clip", "version": 1, "label": "已删", "startMs": 0, "endMs": 2000}},
+        base_version=b0["version"],
+    )
+
+    board = sb.read_shots(app, pid)
+    assert board["shots"][0].get("assetMissing") is True
+    assert board["shots"][0].get("note") == sb.ASSET_LOST_MESSAGE
+    assert board["shots"][1].get("note") == sb.DESK_OWN_FOOTAGE_MISSING_MESSAGE
+    assert board["shots"][2].get("note") == sb.DESK_OWN_FOOTAGE_INVALID_MESSAGE
+    assert board["shots"][3]["asset"]["by"] == "desk"
+    assert board["shots"][3].get("note") == sb.UNMATCHED_MESSAGE
