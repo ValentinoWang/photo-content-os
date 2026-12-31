@@ -44,8 +44,8 @@ ARCHIVE_MARKDOWN_DOCUMENTS = [
 ]
 SEVEN_ARCHIVE_DOCUMENTS = ARCHIVE_MARKDOWN_DOCUMENTS + [TERMINOLOGY_MANIFEST]
 
-ARCHIVE_REL_DIR_PATTERN = re.compile(r"^素材归档/\d{4}/\d{8}_[^/]+$")
-ARCHIVE_FILENAME_PATTERN = re.compile(r"^\d{8}_[^/_]+_[^/_]+_\d{2,}\.[A-Za-z0-9]+$")
+ARCHIVE_REL_DIR_PATTERN = re.compile(r"^素材归档/\d{4}/\d{8}_[^/_]+_[^/_]+$")
+ARCHIVE_FILENAME_PATTERN = re.compile(r"^\d{8}_[^/_]+_[^/_]+_[^/_]+_\d{2,}\.[A-Za-z0-9]+$")
 FORBIDDEN_STATUS_TOKENS = (
     "_待防抖",
     "_待修复",
@@ -231,7 +231,7 @@ class ContentOsV2DocumentLinksTest(unittest.TestCase):
                 directory.mkdir(parents=True, exist_ok=True)
 
             source_name = "IMG_0001.jpg"
-            planned_name = "20260515_海边_日落背影_01.jpg"
+            planned_name = "20260515_海边_海岸徒步_日落背影_01.jpg"
             payload = (b"f14-archive-doc-test-" * 128)
             digest = _sha256(payload)
             source_path = source_dir / source_name
@@ -263,10 +263,11 @@ class ContentOsV2DocumentLinksTest(unittest.TestCase):
                     "assetId": asset_id,
                     "original": source_name,
                     "name": planned_name,
-                    "directory": "2026/20260515_海边",
+                    "directory": "2026/20260515_海边_海岸徒步",
                     "directoryOnly": False,
                     "date": "2026-05-15",
                     "place": "海边",
+                    "event": "海岸徒步",
                     "scene": "风景",
                     "sha256": digest,
                     "tier": "可能有用",
@@ -335,6 +336,9 @@ class ContentOsV2DocumentLinksTest(unittest.TestCase):
 
                 published_rel = res["publishedDir"]
                 self.assertRegex(published_rel, ARCHIVE_REL_DIR_PATTERN)
+                self.assertEqual(published_rel, "素材归档/2026/20260515_海边_海岸徒步")
+                archived = asset_library_index.load_index(index_path)["assets"][0]
+                self.assertEqual((archived["place"], archived["event"]), ("海边", "海岸徒步"))
                 local_file = local_root / published_rel / planned_name
                 self.assertTrue(local_file.is_file())
                 self.assertRegex(local_file.name, ARCHIVE_FILENAME_PATTERN)
@@ -345,8 +349,8 @@ class ContentOsV2DocumentLinksTest(unittest.TestCase):
 
                 # Confirm layout and format are documented.
                 materials_doc = (SYSTEM_ROOT / "docs/project-materials.md").read_text(encoding="utf-8")
-                self.assertIn("素材归档/<年份>/<日期>_<地点或活动>/", materials_doc)
-                self.assertIn("日期_地点或活动_画面_序号", materials_doc)
+                self.assertIn("素材归档/<年份>/<日期>_<地点>_<事件>/", materials_doc)
+                self.assertIn("日期_地点_事件_画面_序号", materials_doc)
 
                 # 2. Automatic second copy to external disk (temp directory simulating another volume).
                 sync_res = archive_replica.sync_replicas(app)

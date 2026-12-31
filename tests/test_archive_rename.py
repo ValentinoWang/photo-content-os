@@ -218,6 +218,33 @@ def _snapshot_preserved(asset: dict) -> dict:
 
 
 class ArchiveRenameTests(unittest.TestCase):
+    def test_name_entry_preserves_new_place_event_and_legacy_place(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            app, local_root, _, _ = _make_app(Path(td))
+            cases = (
+                ("new", "20260515_山路_第8届青禾赛_选手热身_01.jpg", "第8届青禾赛",
+                 "20260515_山路_第8届青禾赛_A12冲线_01.jpg"),
+                ("legacy", "20260515_山路_选手热身_01.jpg", None, "20260515_山路_A12冲线_01.jpg"),
+            )
+            for aid, filename, event, expected in cases:
+                with self.subTest(asset=aid):
+                    _seed_asset(app, local_root, asset_id=aid, file_name=filename,
+                                content=aid.encode(), original_filename=f"{aid}.jpg")
+                    if event is not None:
+                        index = asset_library_index.load_index(app.asset_index_path)
+                        asset = asset_library_index.get_asset(index, aid)
+                        index, _ = asset_library_index.upsert_asset(index, dict(asset, event=event))
+                        asset_library_index.save_index(app.asset_index_path, index)
+                    plan = archive_rename.plan_names(app, [{"assetId": aid, "what": "A12冲线"}], mode="names")
+                    self.assertEqual(plan["groups"][0]["members"][0]["to"], expected)
+
+        self.assertEqual(
+            archive_rename._extract_name_context(
+                {}, "素材归档/2026/20260515_山路_第8届青禾赛/20260515_山路_第8届青禾赛_选手热身_01.jpg",
+            ),
+            ("20260515", "山路_第8届青禾赛"),
+        )
+
     def test_live_pair_and_raw_pair_rename_together_and_preserve_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             app, local_root, _, _ = _make_app(Path(td))

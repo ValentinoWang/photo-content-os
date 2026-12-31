@@ -64,18 +64,19 @@ def scan(rows, **values):
 
 def test_preview_no_apply_manual_precedence_and_reread(desk):
     batch = scan([member(1), member(2)], incomplete=True)
-    manual = [{"assetId": str(i), "picture": "合影_待防抖", "tags": ["人物"]} for i in (1, 2)]
+    manual = [{"assetId": str(i), "picture": "游客合影_待防抖", "event": "第8届青禾摄影节", "tags": ["人物"]} for i in (1, 2)]
     status, body = desk.run(batchId=batch, place="湖边", scene="03 湖边", manual=manual)
     assert status == 200, body
     plan = body["data"]
     assert plan["incomplete"] and not plan["uncertain"]
-    assert [n["name"] for n in plan["names"]] == ["20260515_湖边_合影_01.jpg", "20260515_湖边_合影_02.jpg"]
+    assert [n["name"] for n in plan["names"]] == ["20260515_湖边_第8届青禾摄影节_游客合影_01.jpg", "20260515_湖边_第8届青禾摄影节_游客合影_02.jpg"]
+    assert all(n["directory"] == "2026/20260515_湖边_第8届青禾摄影节" for n in plan["names"])
     assert plan["tags"] == ["人物", "待防抖"]
     updated = naming.draft_names(SCAN, place="山路", batchId=batch, planRevision=plan["revision"],
                                  manual=[{"assetId": "2", "scene": "04 铁路"}])
     assert updated["names"][1]["scene"] == "04 铁路"
     assert updated["names"][0]["scene"] == "03 湖边"
-    assert all("_山路_" in n["name"] for n in updated["names"])
+    assert all("_山路_第8届青禾摄影节_" in n["name"] for n in updated["names"])
     assert updated["revision"] == plan["revision"] + 1 and updated["changedBy"] == "manual"
     assert naming.draft_names(SCAN, batchId=batch)["names"] == updated["names"]
     assert naming.load_name_plan(plan["planId"])["revision"] == updated["revision"]
@@ -85,11 +86,15 @@ def test_preview_no_apply_manual_precedence_and_reread(desk):
 
 def test_resume_keeps_only_unchanged_member_edits(desk):
     batch = scan([member(1), member(2)], incomplete=True)
-    naming.draft_names(SCAN, batchId=batch, manual=[dict(assetId="1", picture="山顶"), dict(assetId="2", picture="河边")])
+    naming.draft_names(SCAN, batchId=batch, manual=[dict(assetId="1", picture="山顶", event="登山徒步"),
+                                                  dict(assetId="2", picture="河边", event="河岸勘察")])
     batch = scan([member(1), member(2, sha256="e"*64), member(3)])
     after = naming.draft_names(SCAN, batchId=batch)
     assert not after["incomplete"] and after["uncertain"] == ["2", "3"]
     assert after["names"][0]["picture"] == "山顶"
+    assert after["names"][0]["event"] == "登山徒步"
+    assert after["names"][1]["event"] == ""
+    assert "缺事件" in after["names"][1]["tags"]
 
 
 def test_paired_originals_missing_fields_and_cross_destination_numbers(desk):
@@ -102,7 +107,7 @@ def test_paired_originals_missing_fields_and_cross_destination_numbers(desk):
     assert a["name"] == "20260515_桥_08.jpg" and Path(b["name"]).stem == Path(a["name"]).stem
     assert c["directoryOnly"] and c["directory"] == d["directory"]
     assert (c["name"], d["name"]) == ("IMG_3.insv", "IMG_4.lrv")
-    assert e["name"] == "落日_01.jpg" and set(e["tags"]) == {"缺日期", "缺地点"}
+    assert e["name"] == "落日_01.jpg" and set(e["tags"]) == {"缺日期", "缺地点", "缺事件"}
     scan([member(6, group_id="live:same"), member(7, group_id="live:same")])
     status, body = desk.run()
     assert status == 409 and body["error"]["code"] == "name_collision"
@@ -436,6 +441,7 @@ def test_interrupted_second_call_keeps_first_and_resumes_remaining(desk, monkeyp
             raise RuntimeError("simulated drop")
         return {item["assetId"]: dict(
             picture=f"第{len(attempts)}次-{item['assetId']}", facts="", story="", fit="", tags=[],
+            place="松桥站", event=f"第{len(attempts)}届青禾摄影节",
             tier="可能有用", tierReason="正常", confidence="high", scene="01 测试",
             segments=[]) for item in inputs}
 
@@ -491,6 +497,8 @@ def test_interrupted_second_call_keeps_first_and_resumes_remaining(desk, monkeyp
     assert len(all_seen) == 148 and set(all_seen) == {str(i) for i in range(1, 149)}
     by_id = {n["assetId"]: n for n in body["data"]["names"]}
     assert all(by_id[aid]["picture"] == f"第1次-{aid}" for aid in first_ids)
+    assert all(by_id[aid]["event"] == "第1届青禾摄影节" for aid in first_ids)
+    assert all(by_id[aid]["event"] in {"第3届青禾摄影节", "第4届青禾摄影节"} for aid in resumed_ids)
     assert not body["data"]["uncertain"]
     assert desk.run()[1]["data"]["reviewRecovery"] is None
 

@@ -327,7 +327,7 @@ def _archive_subdir(
     *,
     roots: tuple[Path, ...] = (),
 ) -> str:
-    """Build ``素材归档/<year>/<date>_<place_or_event>[_<batch_no>]`` avoiding occupied folders."""
+    """Build ``素材归档/<year>/<date>_<place>_<event>[_<batch_no>]`` avoiding occupied folders."""
     first = plan_entries[0]
     raw_dir = str(first.get("directory") or "").strip("/")
     parts = [p for p in raw_dir.split("/") if p and p not in (".", "..", "~")]
@@ -339,7 +339,8 @@ def _archive_subdir(
         year = date_str[:4] if len(date_str) >= 4 and date_str[:4].isdigit() else "未定年份"
         day = date_str[:8] if len(date_str) >= 8 and date_str[:8].isdigit() else "未定日期"
         place = _safe_rel_part(batch_note_place or str(first.get("place") or ""), "")
-        folder = f"{day}_{place}" if place else f"{day}_{batch_id[:8]}"
+        event = _safe_rel_part(str(first.get("event") or ""), "")
+        folder = "_".join(filter(None, (day, place, event))) if place or event else f"{day}_{batch_id[:8]}"
     base_rel = f"{ARCHIVE_ROOT_DIRNAME}/{year}/{folder}"
     if not roots or not any((root / base_rel).exists() for root in roots):
         return base_rel
@@ -359,7 +360,7 @@ def _entry_rel_path(entry: JsonRecord, *, rename: bool) -> str:
         raise ArchiveBatchError(422, "invalid_filename", "归档文件名不合法。")
     raw_dir = str(entry.get("directory") or "").strip("/")
     parts = [p for p in raw_dir.split("/") if p and p not in (".", "..", "~")]
-    # Preserve raw360 nested folder segment (year/date_place/<stem>) when present.
+    # Preserve raw360 nested folder segment (year/date_place_event/<stem>) when present.
     if len(parts) >= 3:
         sub = _safe_rel_part(parts[2], "")
         if sub:
@@ -502,7 +503,8 @@ def _prepare_items(
             "directory": str(plan_entry.get("directory") or ""),
             "date": str(plan_entry.get("date") or scan_row.get("captured_local") or ""),
             "captured_at": facts_meta["capturedAt"],
-            "place": str(plan_entry.get("place") or plan.get("place") or ""),
+            "place": str(plan_entry.get("place", plan.get("place")) or ""),
+            **({"event": plan_entry["event"]} if "event" in plan_entry else {}),
             "scene": str(plan_entry.get("scene") or plan.get("scene") or ""),
             "source_path": str(source_path),
             "source_kind": source_kind,
@@ -1221,6 +1223,7 @@ def _update_index_for_batch(
                 "sourceKind": item["source_kind"],
                 "originalFilename": item["original"],
                 "place": item["place"],
+                **({"event": item["event"]} if "event" in item else {}),
                 "scene": scene,
                 "capturedAt": captured_at,
                 "tags": tag_rows,

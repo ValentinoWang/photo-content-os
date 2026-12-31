@@ -630,40 +630,34 @@ def _discover_group_assets(
     )
 
 
-def _extract_date_and_place(asset: Mapping[str, JsonValue], rel_path: str) -> tuple[str, str]:
+def _extract_name_context(asset: Mapping[str, JsonValue], rel_path: str) -> tuple[str, ...]:
     posix = PurePosixPath(rel_path)
     stem, _ = _split_edited_suffix(Path(posix.name).stem)
-    date_part = ""
-    place_part = ""
-    asset_place = str(asset.get("place") or "").strip()
-
     match = _ARCHIVE_STEM_DATE_BODY_RE.fullmatch(stem)
-    if match:
-        date_part = match.group("date")
-        body = match.group("body")
-        if asset_place and (body == asset_place or body.startswith(f"{asset_place}_")):
-            place_part = asset_place
-        elif "_" in body:
-            place_part = body.split("_", 1)[0]
-
-    parent_name = posix.parent.name
-    dir_match = _ARCHIVE_DIR_DATE_PLACE_RE.fullmatch(parent_name)
-    if dir_match:
-        if not date_part:
-            date_part = dir_match.group("date")
-        if not place_part and dir_match.group("place"):
-            place_part = dir_match.group("place")
-
+    dir_match = _ARCHIVE_DIR_DATE_PLACE_RE.fullmatch(posix.parent.name)
+    date_part = (match or dir_match).group("date") if match or dir_match else ""
     if not date_part:
         captured = str(asset.get("capturedAt") or _latest_version(asset).get("capturedAt") or "").strip()
         digits = re.sub(r"[^0-9]", "", captured[:10])
         if len(digits) == 8:
             date_part = digits
 
-    if not place_part and asset_place:
-        place_part = asset_place
+    place = naming._part(str(asset.get("place") or ""))
+    if "event" in asset:
+        return tuple(filter(None, (date_part, place, naming._event_part(asset["event"]))))
 
-    return naming._part(date_part), naming._part(place_part)
+    # Old index rows lack separate fields. Preserve a folder prefix corroborated by
+    # the filename as a whole, without guessing where place ends and event begins.
+    folder_context = dir_match.group("place") if dir_match else ""
+    if match:
+        body = match.group("body")
+        if folder_context and body.startswith(f"{folder_context}_"):
+            return date_part, folder_context
+        if place and (body == place or body.startswith(f"{place}_")):
+            return date_part, place
+        if "_" in body:
+            return date_part, naming._part(body.split("_", 1)[0])
+    return tuple(filter(None, (date_part, naming._part(folder_context or "") or place)))
 
 
 def _build_index_lookups(index: Mapping[str, JsonValue]) -> tuple[JsonRecord, JsonRecord, JsonRecord, JsonRecord, JsonRecord]:
@@ -902,8 +896,8 @@ def plan_names(app: StudioApplication, items: Sequence[Mapping[str, JsonValue]],
             what_part = naming._part(raw_what)
             if not what_part:
                 raise ArchiveRenameError(422, "invalid_name", "这个名字里没有能用的字。")
-            date_part, place_part = _extract_date_and_place(group_assets[0], primary_rel)
-            base = "_".join(filter(None, (date_part, place_part, what_part)))
+            context = _extract_name_context(group_assets[0], primary_rel)
+            base = "_".join((*context, what_part))
             if dir_key not in dir_counts:
                 existing_names = set()
                 for entry in _dir_casefold_map(dir_abs, dir_cache).values():

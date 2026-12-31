@@ -4729,39 +4729,57 @@ class PhotosTriageTests(unittest.TestCase):
         self.assertEqual(item["info"]["event"], "校园春季运动会")
         self.assertTrue(item.get("infoTruncated"))
 
-        # Read-only archive naming: UTC+8 date + info.event (or fallback place) + picture; no names/numbers/addresses.
+        # Read-only archive naming: UTC+8 date + place + info.event + picture; no names/numbers/addresses.
         item_before = json.loads(json.dumps(item, ensure_ascii=False))
-        existing = ["20261231_校园春季运动会_起跑线前俯身系鞋带_01.jpg"]
+        existing = ["20261231_操场北看台_校园春季运动会_起跑线前俯身系鞋带_01.jpg"]
         existing_before = list(existing)
 
         base_stem = triage_mod.archive_stem_for_item(item)
-        self.assertEqual(base_stem, "20261231_校园春季运动会_起跑线前俯身系鞋带")
+        self.assertEqual(base_stem, ("20261231_操场北看台_校园春季运动会_起跑线前俯身系鞋带", ()))
         dedup_stem = triage_mod.archive_stem_for_item(item, existing=existing)
-        self.assertEqual(dedup_stem, "20261231_校园春季运动会_起跑线前俯身系鞋带_02")
+        self.assertEqual(dedup_stem, ("20261231_操场北看台_校园春季运动会_起跑线前俯身系鞋带_02", ()))
         burst_stem = triage_mod.archive_stem_for_item(item, existing=[], burst="BURST-1")
-        self.assertEqual(burst_stem, "20261231_校园春季运动会_起跑线前俯身系鞋带_G01-01")
+        self.assertEqual(burst_stem, ("20261231_操场北看台_校园春季运动会_起跑线前俯身系鞋带_G01-01", ()))
         self.assertEqual(item, item_before)
         self.assertEqual(existing, existing_before)
         for forbidden in ("张三丰", "A1023", "京A88888", "学院路99号", "严禁翻越"):
-            self.assertNotIn(forbidden, base_stem)
-            self.assertNotIn(forbidden, dedup_stem)
+            self.assertNotIn(forbidden, base_stem[0])
+            self.assertNotIn(forbidden, dedup_stem[0])
 
-        # Fallback to cleaned place when info.event is empty; coordinates & unsafe path chars stripped.
+        # Keep the place when info.event is empty; coordinates & unsafe path chars stripped.
         no_event_item = {
             **item,
-            "info": dict(sample_info, event=""),
+            "info": dict(sample_info, event="", place=""),
             "place": "深圳/大鹏湾",
             "picture": "海边/逆光:冲刺",
         }
-        self.assertEqual(triage_mod.archive_stem_for_item(no_event_item), "20261231_深圳_大鹏湾_海边_逆光_冲刺")
+        self.assertEqual(triage_mod.archive_stem_for_item(no_event_item), ("20261231_深圳_大鹏湾_海边_逆光_冲刺", ("缺事件",)))
 
         coord_place_item = {
             **item,
-            "info": dict(sample_info, event=""),
+            "info": dict(sample_info, event="", place=""),
             "place": "22.5431, 114.0579",
             "picture": "操场跑步",
         }
-        self.assertEqual(triage_mod.archive_stem_for_item(coord_place_item), "20261231_操场跑步")
+        self.assertEqual(triage_mod.archive_stem_for_item(coord_place_item), ("20261231_操场跑步", ("缺地点", "缺事件")))
+
+        for event in (" ", "日常", "资料留存", "随拍", "记录", "打卡", "留档", " / "):
+            with self.subTest(event=event):
+                draft = {**item, "place": "北操场", "info": {"event": event}, "picture": "系鞋带"}
+                self.assertEqual(triage_mod.archive_stem_for_item(draft),
+                                 ("20261231_北操场_系鞋带", ("缺事件",)))
+        self.assertEqual(
+            triage_mod.archive_stem_for_item({
+                **coord_place_item, "info": {"event": "第18届青禾田径赛"}, "picture": "A1023冲线",
+            }, existing=[]),
+            ("20261231_第18届青禾田径赛_A1023冲线_01", ("缺地点",)),
+        )
+        self.assertEqual(
+            triage_mod.archive_stem_for_item({
+                **coord_place_item, "info": {"place": "手机截图", "event": "核对报名结果"},
+            }),
+            ("20261231_手机截图_核对报名结果_操场跑步", ()),
+        )
 
         # apply_opinions preserves info/infoTruncated across retries, and drops info when switching back to r4.
         vdir = Path(res["batch_dir"]) / "viewing"

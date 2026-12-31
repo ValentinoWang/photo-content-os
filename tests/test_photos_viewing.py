@@ -3251,6 +3251,10 @@ class TestJudgeRulebookSingleSource(unittest.TestCase):
             ):
                 self.assertIn(token, prompt)
 
+        for prompt in (photo_prompt, video_prompt):
+            for token in ("手机截图", "电脑截图", "正式活动用全名", "号码布加动作", "最多12字", "2到8字"):
+                self.assertIn(token, prompt)
+
         sample_info = {
             "scene": "校园田径赛",
             "place": "操场北看台",

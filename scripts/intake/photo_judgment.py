@@ -158,8 +158,15 @@ def _build_judgment_record(
         tier = raw_tier
         tier4 = ""
 
+    info = item.get("info")
+    info = info if isinstance(info, Mapping) else {}
+    naming_fields = {
+        field: info[field] for field in ("place", "event")
+        if isinstance(info.get(field), str) and info[field].strip()
+    }
     return {
         "sha256": sha256,
+        **naming_fields,
         "tier": tier,
         "tier4": tier4,
         "tierReason": tier_reason,

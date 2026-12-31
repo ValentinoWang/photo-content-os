@@ -221,7 +221,7 @@ pending-review/
 - `review_output_video.py`：本地成片验收入口；用 ffprobe/ffmpeg/Pillow 生成 metrics、抽帧总览、场景变化图和 `_output_review.md`。可通过 `--bgm-review-dir` 接入外部 BGM/步点/切点审阅 JSON，通过 `--project-root` 读取项目平台目标，并生成作品策略审阅表，覆盖节奏、平台画幅、开头钩子、构图技术和选题命名。也可用 `--rhythm-sync --profile <profile>` 启用内建节奏同步评估，输出 `ai-analysis/output-review/rhythm_sync/rhythm_sync_metrics.json`、`rhythm_sync_result.yaml`、`rhythm_sync_report.md`，并为每个版本生成 `audio_events.json`、`visual_events.json`、`matches.json` 和审看帧。内建 V1 使用 RMS/onset/beat-grid 音频事件、ffmpeg scene select、帧差运动峰、顶部/底部字幕变化代理、下中部 ROI 步点代理和强运动 `pose_keyframe` 代理，按 `general_bgm_edit`、`single_person_stage_walk`、`split_screen_comparison` 等 profile 加权排序，并输出 `edit_suggestions` 与动态路径候选，供剪映人工微调切点、整体偏移、裁黑场或局部变速参考。加 `--run-vlm-review` 时会把各版本 contact sheet 作为图片交给 Codex VLM，补充人物状态、真实构图美感、开头钩子、选题表达和平台观感语义分，并与规则分合并；脚本仍只能给版本倾向和人工审看点，最终发布由人确认。
 - `check_obsidian_doc_sync.py`：读取 `doc-sync-contract.json`，检查本地执行文档和 Obsidian 协议页的关键口径、目标 marker 和修改时间，防止一边改了另一边没同步。
 - `tooling/sync_obsidian_docs.py`：按 `doc-sync-contract.json` 的目标白名单同步 Obsidian 协议页引用；支持 `--only` 只写点名目标（点到不存在的目标报错）和 `--dry-run` 只列出每页会改的行不写盘，目标页比源文件新时报错 `target_stale` 且不覆盖。
-- `media_ops/archive_rename.py`：`plan_names` / `apply_names` / `undo_names` / `find_moved`，支持归档后批量改名（`日期_地点或活动_画面_序号`）、改回拍摄原名、认回在访达里直接改过的名字，以及按批或按组撤回；Live Photo、Raw+JPG、360/LRV 和已修副本整组同步，两阶段防覆盖改名并记操作日志，外接盘离线时记 `pendingPath` 待插回后同步。
+- `media_ops/archive_rename.py`：`plan_names` / `apply_names` / `undo_names` / `find_moved`，支持归档后批量改名（`日期_地点_事件_画面_序号`）、改回拍摄原名、认回在访达里直接改过的名字，以及按批或按组撤回；Live Photo、Raw+JPG、360/LRV 和已修副本整组同步，两阶段防覆盖改名并记操作日志，外接盘离线时记 `pendingPath` 待插回后同步。
 - `intake/archive_replica.py`：后台把已核对的本机归档原片自动复制第二份到已登记的不同卷外接盘，没插盘或卷变更时标「还差一份」/ 等待，支持暂停、继续、失败重试与离线改名补同步。
 - `intake/work_copies.py`：发布满 30 天（`REMIND_AFTER_DAYS = 30`）只提醒清理作品副本；`plan_clear` 只查元数据，`clear_copies` 删前重算双端指纹、确认不和归档在同一块盘且工程未占用并先原子写入 `ai-analysis/cleared-copies.json`，`restore_copies` 可放回原位。
 - `intake/archive_eviction.py`：`evict_copy` 移走本机归档原片前，须核对另外两块独立盘的近期有效副本和两个不同剪辑软件的重新打开演练，先写清理清单再移进 30 天可恢复的删除区；另提供按条目清理重复/过短/代理冗余的 `list_cleanable`、`clean_redundant` 及恢复入口 `list_recent_trashed`、`restore_copy`。
@@ -388,7 +388,7 @@ ai-analysis/prompts/workflows/
 
 这些 prompt 分别处理：L3 结构、单文件重命名、剪辑内容类型判读、批量重命名计划、80/资产库/交付命名。脚本不把“比赛、自拍、成绩表”等词硬编码成目录或文件名。
 
-命名时区分素材层和作品层：项目内 L3 文件名遵守 `日期_地点或活动_画面_序号`（日期和地点由程序补入，缺项省略打标，不猜日期，不加期数，只给画面短语）；标签另给，未修、待防抖、太暗、待修复、模糊待选、已修等状态写入标签而不写进文件名，只有修好的副本由程序标记。L3 原素材文件名只写画面事实和素材特质，不被 `第一视角全景跑400米`、`400米比赛记录`、`全景相机幕后感` 等单一作品风格锁死；作品风格写进 summary、资产卡片、`draft-project` 剪辑方案和 `output` 成片名。只有风格化衍生物、发布成片、封面候选或交付副本，才在文件名里写作品风格。
+命名时区分素材层和作品层：项目内 L3 文件名遵守 `日期_地点_事件_画面_序号`（地点、事件分开写，缺项留空打标，画面用主体加动作的短语）；标签另给，未修、待防抖、太暗、待修复、模糊待选、已修等状态写入标签而不写进文件名，只有修好的副本由程序标记。L3 原素材文件名只写画面事实和素材特质，不被 `第一视角全景跑400米`、`400米比赛记录`、`全景相机幕后感` 等单一作品风格锁死；作品风格写进 summary、资产卡片、`draft-project` 剪辑方案和 `output` 成片名。只有风格化衍生物、发布成片、封面候选或交付副本，才在文件名里写作品风格。
 
 ## 注意
 
@@ -473,7 +473,7 @@ raw              待修 / 待确认，进入 raw-pending
 
 原则：不再设置备用目录，也不建立 `99_To_Delete_7days`。AI 不负责高光筛选；可归类照片全部并入对应 L3 主题目录，无法确认人物、需要修复或暂不可直用的照片进入 Raw。
 
-L3 项目归档层遵守 `日期_地点或活动_画面_序号`（连拍、合影共用画面，组内按 `G01-01`、`G01-02` 编号），未修、待修复等状态写入标签而不写进文件名；`代表`、`情绪`、`封面候选` 只用于 80 或发布层。普通 JPG 合照不要用 `_原片` 后缀，避免和 Live Photo 原始组或相机 Raw 混淆。
+L3 项目归档层遵守 `日期_地点_事件_画面_序号`（连拍、合影共用画面，组内按 `G01-01`、`G01-02` 编号），未修、待修复等状态写入标签而不写进文件名；`代表`、`情绪`、`封面候选` 只用于 80 或发布层。普通 JPG 合照不要用 `_原片` 后缀，避免和 Live Photo 原始组或相机 Raw 混淆。
 
 计划填好后执行：
 

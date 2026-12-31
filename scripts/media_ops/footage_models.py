@@ -285,6 +285,10 @@ def _validate_decision(entry: Mapping[str, JsonValue], *, provider: str | None, 
     if not isinstance(picture, str) or not picture.strip():
         raise _friendly_error("invalid_output", provider, kind="vision")
     result: dict[str, Any] = {"picture": picture.strip()}
+    for key in ("place", "event"):
+        value = entry.get(key)
+        if isinstance(value, str):
+            result[key] = value.strip()
     for key in ("scene", "facts", "story", "fit", "reason", "tierReason"):
         val = entry.get(key, "")
         if val is None and key == "tierReason" and tier_locked:
@@ -356,7 +360,7 @@ class FootageVision:
             _load_vision_prompt_template(),
             (
                 "输出必须是单个 JSON 对象，顶层键严格等于本次素材的 assetId 列表（不能多、不能少）。"
-                "每个值包含：picture、scene、facts、story、fit、tags（字符串数组）、"
+                "每个值包含：picture、place、event、scene、facts、story、fit、tags（字符串数组）、"
                 "confidence（high|medium|low）、reason、"
                 "segments（{startMs,endMs,line} 数组，每段可选加 "
                 "shot（远景|中景|近景）、bestMs（落在该段内的整数毫秒，指最清楚那一刻，不是好不好）、"

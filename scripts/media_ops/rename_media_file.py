@@ -830,7 +830,7 @@ def _merge_chunk_decisions(parts):
     all_motion = []
     for _, motion in parts:
         all_motion.extend(motion)
-    for key in ("picture", "facts", "story", "fit", "scene", "reason", "tierReason"):
+    for key in ("picture", "facts", "story", "fit", "scene", "reason", "tierReason", "place", "event"):
         values = [d.get(key) for d, _ in parts if isinstance(d.get(key), str)]
         merged[key] = next((v for v in values if v.strip()), values[0] if values else "")
     merged["tier"] = next((d.get("tier") for d, _ in parts if d.get("tier")), None)
@@ -1614,6 +1614,13 @@ def _part(text):
     return cleaned[:28].rstrip(" ._")
 
 
+def _event_part(value):
+    from intake.photos_viewing import _clean_place_name
+
+    event = _part(_clean_place_name(value))
+    return "" if event in ("日常", "资料留存", "随拍", "记录", "打卡", "留档") else event
+
+
 def _numbering(existing):
     # Sequence is shared across extensions and all archive/project destinations.
     counts = Counter()
@@ -1716,6 +1723,8 @@ def content_decision(unit, manual, analysis, place, scene, judgment=None):
       3. photo judge (judgment with decidedBy == 'photo_judge')
       4. retagging vision model (analysis)
     """
+    from intake.photos_viewing import _clean_place_name
+
     valid_tiers = ("特别好", "可能有用", "建议删")
     row = unit["row"]
     auto = analysis.get(unit["leader"], {})
@@ -1730,7 +1739,9 @@ def content_decision(unit, manual, analysis, place, scene, judgment=None):
         picture = judge_picture.strip()
     else:
         picture = auto.get("picture", "")
-    location = user.get("place", row.get("place") or place)
+    location = user.get("place", row.get("place") or place
+                        or _clean_place_name((judge or {}).get("place")) or _clean_place_name(auto.get("place")))
+    event = _event_part(user.get("event", _event_part((judge or {}).get("event")) or auto.get("event")))
     day = unit["stamp"].strftime("%Y%m%d") if unit["stamp"] else ""
     raw_user_date = user.get("date")
     if isinstance(raw_user_date, str) and raw_user_date.strip():
@@ -1740,7 +1751,7 @@ def content_decision(unit, manual, analysis, place, scene, judgment=None):
     tags = user.get("tags", auto.get("tags", []))
     if not isinstance(picture, str) or not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
         raise ValueError("标签读不到")
-    tags = list(dict.fromkeys(t.strip() for t in tags if t.strip()))
+    tags = list(dict.fromkeys(t.strip() for t in tags if t.strip() not in ("", "缺地点", "缺事件")))
     for token in ("未修", "待修复", "待修", "待防抖", "待截取", "待降噪", "待转码", "待重构", "太暗", "模糊待选"):
         if picture.endswith(token) or token in row["filename"]:
             if token not in tags:
@@ -1749,8 +1760,10 @@ def content_decision(unit, manual, analysis, place, scene, judgment=None):
     picture = re.sub(r"^第[零〇一二两三四五六七八九十百0-9]+期[_ ]*", "", picture).strip()
     if not day:
         tags.append("缺日期")
-    if not location:
+    if isinstance(location, str) and not _part(location):
         tags.append("缺地点")
+    if not event:
+        tags.append("缺事件")
     if not picture and not unit["raw"]:
         tags.append("缺画面")
     confidence = "high" if user.get("picture") or user.get("confirmed") else auto.get("confidence", "low")
@@ -1796,7 +1809,7 @@ def content_decision(unit, manual, analysis, place, scene, judgment=None):
         tier_reason = auto.get("tierReason")
 
     result = dict(
-        assetId=row["assetId"], original=row["filename"], picture=picture, date=day, place=location,
+        assetId=row["assetId"], original=row["filename"], picture=picture, date=day, place=location, event=event,
         placeBy="manual" if "place" in user else "batch",
         scene=user.get("scene", scene or auto.get("scene", "")), tags=list(dict.fromkeys(tags)),
         confidence=confidence, uncertain=uncertain, reason=auto.get("reason") or "还没说画面是什么",
@@ -1827,7 +1840,7 @@ def _render_names(units, records, analysis, existing):
     assign_tiers(records)
     for unit, record in zip(units, records):
         day, location = record["date"], _part(record["place"])
-        folder = "_".join(filter(None, (day, location)))
+        folder = "_".join(filter(None, (day, location, record["event"])))
         directory = "/".join(filter(None, (day[:4], folder)))
         burst = unit["burst"]
         picture = record["picture"]
@@ -2602,7 +2615,7 @@ _draft.quote = _quote_draft
 def footage_bindings():
     text = {"type": "string", "maxLength": 1000}
     manual = {"type": "object", "additionalProperties": False, "required": ["assetId"], "properties": {
-        **dict.fromkeys(("assetId", "place", "picture", "scene", "facts", "story", "fit", "date"), text),
+        **dict.fromkeys(("assetId", "place", "event", "picture", "scene", "facts", "story", "fit", "date"), text),
         "tags": {"type": "array", "items": text}, "confirmed": {"type": "boolean"}}}
     quote = {
         "type": "object",

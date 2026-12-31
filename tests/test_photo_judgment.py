@@ -412,7 +412,10 @@ def test_four_level_per_field_precedence_and_non_manual_picture(tmp_path: Path, 
         "batch-prec",
         [
             _folder_item(sha1, tier="建议删", detail="判图理由1", picture="判图短语1", flaw="闭眼"),
-            _folder_item(sha2, tier="特别好", detail="判图理由2", picture="判图短语2", flaw="无"),
+            {
+                **_folder_item(sha2, tier="特别好", detail="判图理由2", picture="判图短语2", flaw="无"),
+                "info": {"place": "青禾体育场", "event": "第8届青禾田径赛"},
+            },
         ],
         prompt_version="v1.3",
     )
@@ -465,6 +468,8 @@ def test_four_level_per_field_precedence_and_non_manual_picture(tmp_path: Path, 
                 "fit": "旅行短片",
                 "tags": [f"标签{aid}"],
                 "scene": f"场景{aid}",
+                "place": "松桥站",
+                "event": "考察站内换乘",
                 "tier": "建议删" if aid == "2" else "可能有用",
                 "tierReason": f"模型理由{aid}",
                 "confidence": "high",
@@ -526,6 +531,8 @@ def test_four_level_per_field_precedence_and_non_manual_picture(tmp_path: Path, 
     assert by_name["2"]["fit"] == "旅行短片"
     assert by_name["2"]["scene"] == "场景2"
     assert "标签2" in by_name["2"]["tags"]
+    assert by_name["2"]["name"] == "20260515_青禾体育场_第8届青禾田径赛_判图短语2_01.jpg"
+    assert by_name["3"]["name"] == "20260515_松桥站_考察站内换乘_模型短语3_01.jpg"
 
     # Confirm judge picture was NOT written into persisted manual edits.
     saved_plan = naming.load_name_plan(body["data"]["planId"])
@@ -1043,13 +1050,14 @@ def test_background_draft_path_and_legacy_index_without_judgments(
     ]
     write_json_atomic(_cache(scan_id + ".json"), {"manifest_version": 1, "items": rows})
 
+    naming.draft_names(scan_id, manual=[dict(assetId="1", event="登山徒步")])
     state = naming._compute_draft_state(scan_id, None)
     state["old"]["scanId"] = scan_id
     ctx = SimpleNamespace(app=app)
     plan, names = naming._persist_draft_plan(
         state,
         {
-            "1": {"picture": "模型1", "facts": "事实1", "story": "", "fit": "", "tags": [], "confidence": "high", "reason": "", "tier": "建议删", "tierReason": "模型判删"},
+            "1": {"picture": "模型1", "event": "预览登山路线", "facts": "事实1", "story": "", "fit": "", "tags": [], "confidence": "high", "reason": "", "tier": "建议删", "tierReason": "模型判删"},
             "2": {"picture": "模型2", "facts": "事实2", "story": "", "fit": "", "tags": [], "confidence": "high", "reason": "", "tier": "可能有用", "tierReason": "模型保留"},
         },
         manual=(),
@@ -1066,6 +1074,7 @@ def test_background_draft_path_and_legacy_index_without_judgments(
     assert by_id["1"]["picture"] == "判图背景短语"
     assert by_id["1"]["tierBy"] == "photo_judge"
     assert by_id["1"]["facts"] == "事实1"
+    assert by_id["1"]["event"] == "登山徒步"
     assert by_id["2"]["tier"] == "可能有用"
     assert by_id["2"]["picture"] == "模型2"
     assert by_id["2"]["tierBy"] == "model"

@@ -149,6 +149,10 @@ def build_prompt(kind: str, *, rules_path: Path | None = None) -> str:
     rules_text = "\n".join(_format_rules_section(book, kind))
     hits_text = "、".join(PERFECT_HITS)
 
+    place_hint = "地点写到能确认的最细一级，拿不准写到城市；截图写手机截图或电脑截图；认不出写空"
+    event_hint = "正式活动用全名，带可确认的年份或届次；其他写做了什么，如修电动车坐垫；不用日常、资料留存、随拍、记录、打卡、留档；认不出写空"
+    picture_hint = "画面短语，写谁或什么在做什么，2到8字，不重复地点和事件；同一画面用同一个词；比赛写号码布加动作，最多12字，号码只抄看得清的，如A23冲线"
+
     if kind == "photo":
         flaws_text = "、".join(R4_PHOTO_FLAWS)
         return (
@@ -168,9 +172,9 @@ def build_prompt(kind: str, *, rules_path: Path | None = None) -> str:
             f'"flaw":"{flaws_text} 选一","rule":"上面规矩里存在的主要编号，如 完1、好4、冷3、删1",'
             '"fix":"待修要做什么，没有写无",'
             f'"hit":"完美时必选 {hits_text} 之一，不是完美写无",'
-            '"picture":"画面短语，谁在做什么，6到14字，会用进文件名，单独读也明白，例如 起跑线前俯身系鞋带","info":{\n'
+            f'"picture":"{picture_hint}","info":{{\n'
             ' "scene":"具体是什么场合，如 校园田径赛、机场候机、火锅店吃饭",\n'
-            ' "place":"最像在哪，写到能认出的最细一级；认不出写空",\n'
+            f' "place":"{place_hint}",\n'
             ' "place_why":"凭什么这么说：招牌、路牌、地标、车牌归属地、校服；没有写空",\n'
             ' "text":["画面里所有看得清的字，原样抄：招牌、横幅、号码布、屏幕标题、票据、包装"],\n'
             ' "numbers":["号码布号、车牌、门牌、航班、房号、电话、价格、比分、成绩，注明是什么，如 号码布 A1023"],\n'
@@ -179,7 +183,7 @@ def build_prompt(kind: str, *, rules_path: Path | None = None) -> str:
             ' "count":"总人数，数不清写大约",\n'
             ' "objects":["重要物件、品牌、型号、食物、交通工具、奖牌证书"],\n'
             ' "time_hint":"早上、中午、傍晚、夜里，和看得出的节日、天气",\n'
-            ' "event":"像哪一次活动，4到12字，会用进文件夹名；认不出写空",\n'
+            f' "event":"{event_hint}",\n'
             ' "use":"适合当什么：封面、配图、空镜、过场、纪念、资料",\n'
             ' "note":"别的值得记的"}}\n\n'
             "输出约束：\n"
@@ -218,7 +222,7 @@ def build_prompt(kind: str, *, rules_path: Path | None = None) -> str:
         "    {\n"
         '      "startMs": 0,\n'
         '      "endMs": 32000,\n'
-        '      "line": "这一段是什么，说清谁在做什么或拍到什么",\n'
+        f'      "line": "{picture_hint}",\n'
         '      "tier": "完美|不错|冷处理|删除",\n'
         '      "reason": "为什么给这一档，用大白话",\n'
         f'      "flaw": "{flaws_text}",\n'
@@ -228,7 +232,7 @@ def build_prompt(kind: str, *, rules_path: Path | None = None) -> str:
         '      "bestMs": 14000,\n'
         '      "info": {\n'
         '        "scene": "具体是什么场合，如 校园田径赛、机场候机、火锅店吃饭",\n'
-        '        "place": "最像在哪，写到能认出的最细一级；认不出写空",\n'
+        f'        "place": "{place_hint}",\n'
         '        "place_why": "凭什么这么说：招牌、路牌、地标、车牌归属地、校服；没有写空",\n'
         '        "text": ["画面里所有看得清的字，原样抄：招牌、横幅、号码布、屏幕标题、票据、包装"],\n'
         '        "numbers": ["号码布号、车牌、门牌、航班、房号、电话、价格、比分、成绩，注明是什么，如 号码布 A1023"],\n'
@@ -237,7 +241,7 @@ def build_prompt(kind: str, *, rules_path: Path | None = None) -> str:
         '        "count": "总人数，数不清写大约",\n'
         '        "objects": ["重要物件、品牌、型号、食物、交通工具、奖牌证书"],\n'
         '        "time_hint": "早上、中午、傍晚、夜里，和看得出的节日、天气",\n'
-        '        "event": "像哪一次活动，4到12字，会用进文件夹名；认不出写空",\n'
+        f'        "event": "{event_hint}",\n'
         '        "use": "适合当什么：封面、配图、空镜、过场、纪念、资料",\n'
         '        "note": "别的值得记的"\n'
         '      }\n'

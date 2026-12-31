@@ -205,11 +205,11 @@ def archive_stem_for_item(
     *,
     existing: Sequence[str] | None = None,
     burst: str | None = None,
-) -> str:
-    """Read-only archive stem builder: 「日期_地点或活动_画面」 reusing rename_media_file cleaning & dedup.
+) -> tuple[str, tuple[str, ...]]:
+    """Return a read-only draft stem and the missing naming fields.
 
-    Date uses 8-digit UTC+8 from `creationDate`; activity prefers `info.event` and falls back to cleaned
-    `place`; picture uses `picture`. Names, numbers, addresses, and OCR text never enter the filename.
+    The optional existing names are used only to allocate a sequence number.
+    Only the picture phrase may contain a clearly visible race bib number.
     """
     from intake import photos_viewing
     from media_ops import rename_media_file
@@ -217,24 +217,23 @@ def archive_stem_for_item(
     dt = _parse_datetime(item.get("creationDate"))
     day = dt.astimezone(_UTC8).strftime("%Y%m%d") if dt is not None else ""
 
-    raw_event = ""
     info = item.get("info")
-    if isinstance(info, Mapping) and isinstance(info.get("event"), str):
-        raw_event = info["event"].strip()
-    place_or_event = rename_media_file._part(raw_event) if raw_event else ""
-    if not place_or_event:
-        clean_place = photos_viewing._clean_place_name(item.get("place"))
-        place_or_event = rename_media_file._part(clean_place) if clean_place else ""
+    info = info if isinstance(info, Mapping) else {}
+    place = (photos_viewing._clean_place_name(item.get("place"))
+             or photos_viewing._clean_place_name(info.get("place")))
+    place_part = rename_media_file._part(place)
+    event_part = rename_media_file._event_part(info.get("event"))
+    raw_picture = item.get("picture")
+    picture_part = rename_media_file._part(raw_picture) if isinstance(raw_picture, str) else ""
+    missing = tuple(label for label, part in (
+        ("缺日期", day), ("缺地点", place_part), ("缺事件", event_part), ("缺画面", picture_part),
+    ) if not part)
 
-    raw_picture = item.get("picture") if isinstance(item.get("picture"), str) else ""
-    picture_part = rename_media_file._part(raw_picture) if raw_picture.strip() else ""
-
-    base = "_".join(filter(None, (day, place_or_event, picture_part)))
+    base = "_".join(filter(None, (day, place_part, event_part, picture_part)))
     if existing is None:
-        return base
+        return base, missing
     counts = rename_media_file._numbering(existing)
-    group_numbers: dict[Any, list[int]] = {}
-    return rename_media_file._allocate(counts, base, burst=burst, group_numbers=group_numbers)
+    return rename_media_file._allocate(counts, base, burst=burst, group_numbers={}), missing
 
 
 def _safe_preview_path(batch_dir: Path, filename: JsonValue, *, allow_part: bool = False) -> Path | None:
