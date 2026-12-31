@@ -1,6 +1,6 @@
 """Installed Agent ``watch`` lands every formal handoff in the project the operator confirmed.
 
-The MediaPilot 0.3.0, 0.4.0, 0.4.1, 0.5.0, 0.6.0 or 0.7.0 wheel (``P1A_AGENT_WHEEL``) is installed non-editable into an isolated venv; the shared
+The MediaPilot 0.3.0, 0.4.0, 0.4.1, 0.5.0, 0.6.0, 0.7.0 or 0.8.0 wheel (``P1A_AGENT_WHEEL``) is installed non-editable into an isolated venv; the shared
 ``.venv`` is only read for third-party dependencies. Media's server, Studio's confirmation UI and
 rendering are doubles. No hand-written binding, ``PHOTO_STUDIO_VIDEO_BINDING`` or root ``video.json``
 takes part in the delivered path.
@@ -226,12 +226,12 @@ def test_rejects_unverified_agent_before_selecting_a_project(agent_install, worl
     assert not (selection_root(world.media) / 'requests').exists()
 
 
-def test_rejects_unsupported_0_8_0_wheel_version(tmp_path, monkeypatch):
-    with _install_fake_agent(tmp_path, monkeypatch, '0.8.0'):
+def test_rejects_unsupported_0_9_0_wheel_version(tmp_path, monkeypatch):
+    with _install_fake_agent(tmp_path, monkeypatch, '0.9.0'):
         dist = importlib.metadata.distribution('mediapilot')
         result = contract.compatibility(wheel_metadata=dist)
         assert result.compatible is False
-        assert result.package_version == '0.8.0'
+        assert result.package_version == '0.9.0'
         assert result.reason == 'wheel_version_unsupported'
         with pytest.raises(contract.ProductContractError) as caught:
             contract.assert_compatible(wheel_metadata=dist)
