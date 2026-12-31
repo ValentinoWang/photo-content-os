@@ -1,0 +1,16 @@
+{
+  "source_commit": "9667c46a1fcfd0e49a40de2e07bc4260d91fd7f8",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-31/photo-four-tiers/acceptance/unit/result.md",
+      "result_sha256": "c5de9d1f21ca20e5874e759ec852a97c49ea1f6ef393b80906fd8e23642cd850",
+      "source_identity": "9667c46a1fcfd0e49a40de2e07bc4260d91fd7f8",
+      "layer": "machine/unit",
+      "run_id": "pft-3-1"
+    }
+  ],
+  "patch_id": "7ed3ba0c6b8474e23f5ab6cb84df03cca222601b",
+  "preimage": {
+    "scripts/prompt-templates/judge-rulebook/render.py": "a28947e75dc611467996b5e01cc6cad82c324cb8"
+  }
+}
