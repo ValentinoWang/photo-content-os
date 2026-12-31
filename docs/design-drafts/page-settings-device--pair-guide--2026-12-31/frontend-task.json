@@ -1,0 +1,48 @@
+{
+  "mode": "改旧页",
+  "device": "两端",
+  "section": null,
+  "public": false,
+  "session_id": "f99e1c40-4f9e-4bb4-810b-f83242520a5a",
+  "controller": "claude",
+  "pages": [
+    {
+      "draft": "index.html",
+      "route": "/settings/desk",
+      "states": [
+        "unpaired"
+      ],
+      "files": [
+        "studio/static/pages/settings-device.js"
+      ],
+      "answers": {
+        "normal": [
+          "unpaired"
+        ],
+        "empty": {
+          "none": true,
+          "reason": "没配对就是这张表的起始样子，没有另外的空样子"
+        },
+        "offline": {
+          "none": true,
+          "reason": "这句说明不随联网变化，断网样子没改"
+        },
+        "error": {
+          "none": true,
+          "reason": "配对失败的提示没改，仍由原有页面测试核对"
+        },
+        "loading": {
+          "none": true,
+          "reason": "说明是写死的一句话，没有读取过程"
+        }
+      }
+    }
+  ],
+  "role": "总控",
+  "created_at": "2026-12-31T06:36:03.696695+00:00",
+  "owner": {
+    "pid": 76530,
+    "started_at": "2026-12-31T06:26:38Z"
+  },
+  "design_tool": "ok"
+}
