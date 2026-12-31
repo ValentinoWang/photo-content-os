@@ -1,0 +1,36 @@
+{
+  "project": "photo-content-os",
+  "id": "2026-12-31-Pho_R42-pair-guide",
+  "title": "设置里连策划台的说明，换成新的点法",
+  "raw_request": "（没有用户原话）用户认可策划台新的「连上你的电脑」弹层（PG_R339）后，制作台设置页还写着旧的点法，照着做会找不到。",
+  "author": {
+    "agent": "claude",
+    "session": "f99e1c40-4f9e-4bb4-810b-f83242520a5a"
+  },
+  "confirmation_required": false,
+  "executors": [],
+  "understanding": [
+    "策划台生成配对码的地方换了：素材与资料 → 连接电脑 → 用配对码连 → 生成配对码。（我补充的）",
+    "制作台设置里那句说明和「复制说明」复制出来的字一起换成新点法。（我补充的）"
+  ],
+  "out_of_scope": [
+    "配对的接口、有效期和按钮不动",
+    "设置页别的文字不动"
+  ],
+  "criteria": [
+    {
+      "key": "H-01",
+      "steps": [
+        "在制作台打开「设置」，点「策划台」。",
+        "照配对码下面那句说明，到策划台一步步点。"
+      ],
+      "expected": "说明里的每个按钮名在策划台都找得到，最后能拿到配对码。"
+    }
+  ],
+  "schema": "request-card/v1",
+  "created_at": "2026-12-31T06:29:01.376350Z",
+  "status": "待确认",
+  "confirmation": null,
+  "revisions": [],
+  "remote_read_warnings": []
+}

@@ -66,7 +66,7 @@ const STYLES = `
 `;
 
 const DEFAULT_TARGET = 'https://mediapilot.cloud';
-const PAIR_GUIDE = '在策划台打开「素材与资料」，点开「连接素材所在的终端」，再点「设备配对与历史任务」，生成配对码后粘到这里。';
+const PAIR_GUIDE = '在策划台打开「素材与资料」，点「连接电脑」，选「用配对码连」（手机上不用选），再点「生成配对码」，把码粘到这里。';
 const AGENT_GUIDE = '用策划台帮我做内容。先读 https://mediapilot.cloud/media/agent.md 照着登录，再告诉我现在卡在哪。';
 
 function toast(message, bad = false) {

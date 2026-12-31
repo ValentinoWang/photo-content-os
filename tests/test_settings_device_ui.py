@@ -68,6 +68,7 @@ def test_settings_device_browser_drawers_states_and_captures() -> None:
         "set-desk-390",
         "set-desk-paused-1440",
         "set-desk-notrunning-1440",
+        "set-desk-unpaired-390",
         "set-desk-unpaired-1440",
         "set-desk-unpaired-hover-1440",
         "set-agent-1440",
@@ -454,8 +455,10 @@ try {
     assert.equal(await page.locator('label[for="sdev-grant-input"]').textContent(), '配对码');
     assert.equal(await page.locator('#sdev-grant-input').getAttribute('placeholder'), '粘贴策划台生成的配对码');
     const pairFormText = await page.locator('[data-sdev-pair-form]').textContent();
-    assert.ok(pairFormText.includes('素材与资料') && pairFormText.includes('连接素材所在的终端') && pairFormText.includes('设备配对与历史任务') && pairFormText.includes('生成配对码'), pairFormText);
-    assert.ok(!pairFormText.includes('/media-agent') && !pairFormText.includes('授权码') && !pairFormText.includes('连接电脑'), pairFormText);
+    const guide = page.locator('[data-sdev-pair-form] .sdev-guide p');
+    assert.equal(await guide.textContent(), '在策划台打开「素材与资料」，点「连接电脑」，选「用配对码连」（手机上不用选），再点「生成配对码」，把码粘到这里。');
+    assert.ok(!pairFormText.includes('连接素材所在的终端') && !pairFormText.includes('设备配对与历史任务'), pairFormText);
+    assert.ok(!pairFormText.includes('/media-agent') && !pairFormText.includes('授权码'), pairFormText);
     const loginBtn = page.locator('[data-open-login]');
     assert.equal(await loginBtn.textContent(), '登录账号');
     assert.equal(await loginBtn.evaluate(el => el.classList.contains('pri')), false, '登录账号 must be secondary');
@@ -463,6 +466,10 @@ try {
     assert.ok((await page.locator('[data-desk-body]').textContent()).includes('登录以后能打开策划台看稿；后台接稿要在下面配对'));
     assert.notEqual(await loginBtn.evaluate(el => getComputedStyle(el).color), 'rgb(255, 255, 255)', '登录账号 must not be white-on-primary');
     await shot(page, 'set-desk-unpaired-1440');
+    await page.setViewportSize({width: 390, height: 844});
+    await shot(page, "set-desk-unpaired-390");
+    assert.ok(await guide.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth), '390px 配对说明横向溢出');
+    await page.setViewportSize({width: 1440, height: 900});
     await loginBtn.hover();
     assert.notEqual(await loginBtn.evaluate(el => getComputedStyle(el).color), 'rgb(255, 255, 255)', '登录账号 hover must stay secondary');
     await shot(page, 'set-desk-unpaired-hover-1440', {keepMouse: true});
