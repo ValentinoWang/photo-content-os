@@ -1,0 +1,20 @@
+{
+  "source_commit": "33ff925e775ea4e652e80108e3f69aab359b7548",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-31/place-event-fields/acceptance/unit/result.md",
+      "result_sha256": "b4c1a408b1e33db6c5f1d27a9c1b69cfdba0a8b49c5001b0aed748272f36ed3e",
+      "source_identity": "33ff925e775ea4e652e80108e3f69aab359b7548",
+      "layer": "machine/unit",
+      "run_id": "pe1-1"
+    }
+  ],
+  "patch_id": "131df1b34e973ab5c3296a17828bf688232ef3ad",
+  "preimage": {
+    "docs/design-drafts/page-inbox--place-event-fields--2026-12-31/components.json": "",
+    "docs/design-drafts/page-inbox--place-event-fields--2026-12-31/contract.json": "",
+    "docs/design-drafts/page-inbox--place-event-fields--2026-12-31/index.html": "",
+    "docs/design-drafts/page-inbox--place-event-fields--2026-12-31/visual-review.md": "",
+    "docs/tasks/place-event-fields/TASK.md": ""
+  }
+}
