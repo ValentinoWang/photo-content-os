@@ -2,8 +2,8 @@
 
 本文件由验收事实确定性生成，禁止手工修改。人工验收集中在机器开发完成后的独立末端阶段；入队不会打断中间开发。
 
-- 事实时间：2026-12-30T23:57:19.423090Z
-- 来源事实 SHA-256：3a25fbf446d02ec3060c1cd65dacb0b741e4c1072f3a1cc49d9502e356850ec4
+- 事实时间：2026-12-31T06:41:39.642218Z
+- 来源事实 SHA-256：e3d6967717f3a1fb6297e60ca141cea1690dcd89a86b4d4e62f24f36fe459c15
 - 生成命令：`manage_acceptance_artifacts.py log --project-root <project-root>`
 
 ## 阻塞发布项
@@ -50,6 +50,7 @@
 
 | 时间 | 任务 | 业务闭环 | 角色 | 分钟 | 清单 | 最新记录 | 历史验证 |
 | --- | --- | --- | --- | ---: | --- | --- | --- |
+| 2026-12-31T06:41:39.642218Z | 2026-12-31-Pho_R42-pair-guide | 设置里连策划台的说明，换成新的点法 | 产品负责人 | 2 | acceptance/human/2026-W53/未-2026-12-31-Pho_R42-pair-guide/checklist.md | - | - |
 | 2026-12-30T23:57:19.423090Z | 2026-12-31-Pho_R41-cli-0-7-0 | 电脑端连接 | 产品负责人 | 3 | acceptance/human/2026-W53/未-2026-12-31-Pho_R41-cli-0-7-0/checklist.md | - | - |
 | 2026-12-30T22:33:59.627956Z | 2026-12-31-Pho_R40-compare-fixes | 分镜表默认收起右边空栏，连接策划台的弹窗按稿重画 | 产品负责人 | 5 | acceptance/human/2026-W53/未-2026-12-31-Pho_R40-compare-fixes/checklist.md | - | - |
 | 2026-12-30T10:03:44.895688Z | 2026-12-26-Pho_R35-footage-text-to-planning | 新视频自动传文字和小图到策划台，能补传也能撤回 | 产品负责人 | 5 | acceptance/human/2026-W52/未-2026-12-26-Pho_R35-footage-text-to-planning/checklist.md | - | - |

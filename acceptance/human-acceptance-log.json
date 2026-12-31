@@ -1,7 +1,26 @@
 {
   "blocking_entries": [],
-  "generated_at": "2026-12-30T23:57:19.423090Z",
+  "generated_at": "2026-12-31T06:41:39.642218Z",
   "non_blocking_entries": [
+    {
+      "blocking": false,
+      "checklist_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R42-pair-guide/checklist.md",
+      "estimated_minutes": 2,
+      "handoff_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R42-pair-guide/handoff.json",
+      "invalidation_keys": [
+        "photo.pair-guide"
+      ],
+      "latest_run": null,
+      "loop_name": "设置里连策划台的说明，换成新的点法",
+      "ready_at": "2026-12-31T06:41:39.642218Z",
+      "release_slice": "pair-guide",
+      "required_role": "产品负责人",
+      "scope_hints": [],
+      "status": "PENDING",
+      "summary": "按未配对时的说明，在策划台 1.5.0 找到每个按钮并生成配对码。",
+      "task_id": "2026-12-31-Pho_R42-pair-guide",
+      "workspace": "acceptance/human/2026-W53/2026-12-31-Pho_R42-pair-guide"
+    },
     {
       "blocking": false,
       "checklist_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R41-cli-0-7-0/checklist.md",
@@ -107,5 +126,5 @@
     }
   ],
   "schema_version": 1,
-  "source_facts_sha256": "3a25fbf446d02ec3060c1cd65dacb0b741e4c1072f3a1cc49d9502e356850ec4"
+  "source_facts_sha256": "e3d6967717f3a1fb6297e60ca141cea1690dcd89a86b4d4e62f24f36fe459c15"
 }
