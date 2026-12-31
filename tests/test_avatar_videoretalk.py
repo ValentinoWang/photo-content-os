@@ -3,6 +3,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import get_args, get_type_hints
 
 import pytest
 import requests
@@ -59,7 +60,10 @@ def run(media, tmp_path, fake, **kw):
 
 def test_submit_upload_completed_and_metadata(media, tmp_path):
     f = Fake(media[0])
-    run(media, tmp_path, f)
+    result = run(media, tmp_path, f)
+    result_type = get_type_hints(generate_avatar_clip)['return']
+    assert result.keys() == get_type_hints(result_type).keys()
+    assert result['output'] == str(tmp_path / 'out' / 'avatar.mp4')
     assert f.submits == 1
     upload = next(x for x in f.posts if x[0] == 'https://upload.test')[1]
     assert set(upload['data']) == {'OSSAccessKeyId', 'Signature', 'policy', 'x-oss-object-acl', 'x-oss-forbid-overwrite', 'key', 'success_action_status'}
@@ -75,6 +79,13 @@ def test_submit_upload_completed_and_metadata(media, tmp_path):
     info = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format_tags=comment', '-of', 'json', str(out / 'avatar.mp4')], capture_output=True, text=True, check=True)
     assert json.loads(info.stdout)['format']['tags']['comment'] == 'AI生成'
     ledger = json.loads((out / 'avatar-ledger.json').read_text())
+    assert videoretalk.read_ledger(out / 'avatar-ledger.json') == ledger
+    ledger_type = get_type_hints(videoretalk.read_ledger)['return']
+    assert ledger.keys() == get_type_hints(ledger_type).keys()
+    row_type, = get_args(get_type_hints(ledger_type)['segments'])
+    row = ledger['segments'][0]
+    assert row.keys() <= get_type_hints(row_type).keys()
+    assert row['status'] == 'completed' and row['task_id'] == 'task-1'
     assert ledger['updated_at'].endswith('Z')
     assert json.loads((out / 'avatar.ai-label.json').read_text())['generated_at'].endswith('Z')
     run(media, tmp_path, f)
@@ -136,7 +147,13 @@ def test_invalid_url_and_errors(media, tmp_path, capsys):
 
 def test_dry_and_consent(media, tmp_path):
     v, a = media
-    assert generate_avatar_clip(v, a, tmp_path, material='public-sample', owner_consent=None, api_key='', live=False)['estimated_yuan'] == .16
+    estimate = generate_avatar_clip(v, a, tmp_path, material='public-sample', owner_consent=None, api_key='', live=False)
+    assert estimate['estimated_yuan'] == .16
+    result_type = get_type_hints(generate_avatar_clip)['return']
+    assert estimate.keys() == result_type.__required_keys__ == {'segments', 'total_seconds', 'estimated_yuan'}
+    assert result_type.__optional_keys__ == {'output'}
+    segment_type, = get_args(get_type_hints(result_type)['segments'])
+    assert estimate['segments'][0].keys() == segment_type.__required_keys__
     with pytest.raises(AvatarError, match='avatar_input_invalid'):
         generate_avatar_clip(v, a, tmp_path, material='self', owner_consent=None, api_key='', live=False)
     with pytest.raises(AvatarError, match='avatar_api_key_missing'):

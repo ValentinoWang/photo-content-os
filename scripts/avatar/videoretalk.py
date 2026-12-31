@@ -11,6 +11,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal, NoReturn, TypedDict
 from urllib.parse import parse_qsl, urlsplit
 
 import requests
@@ -38,6 +39,53 @@ else:
         )
 
 
+CutReason = Literal['silence', 'hard', 'end']
+
+
+class AudioSegment(TypedDict):
+    start: float
+    end: float
+    cut: CutReason
+
+
+class AvatarEstimate(TypedDict):
+    segments: list[AudioSegment]
+    total_seconds: float
+    estimated_yuan: float
+
+
+class AvatarResult(AvatarEstimate, total=False):
+    output: str
+
+
+class LedgerSegment(TypedDict, total=False):
+    """Resume can read partial rows from earlier runs."""
+    start: float
+    end: float
+    cut: CutReason
+    audio_sha256: str
+    video_sha256: str
+    parameters_sha256: str
+    status: Literal['ready', 'submitting', 'rejected', 'submitted', 'completed']
+    task_id: str | None
+    provider_code: str
+    rejected_at: str
+    forgotten_at: str
+    forget_reason: str
+    result_sha256: str
+
+
+class _LedgerRows(TypedDict):
+    segments: list[LedgerSegment]
+
+
+class AvatarLedger(_LedgerRows, total=False):
+    model: Literal['videoretalk']
+    material: Literal['self', 'public-sample']
+    owner_consent: str | None
+    updated_at: str
+
+
 class AvatarError(Exception):
     def __init__(self, code: str, *, provider_code: str | None = None, http_status: int | None = None):
         self.code = code
@@ -51,7 +99,7 @@ class AvatarError(Exception):
         super().__init__(message)
 
 
-def fail(code):
+def fail(code: str) -> NoReturn:
     raise AvatarError(code) from None
 
 
@@ -72,7 +120,7 @@ def write_json(path, value):
                       fsync=True, cleanup='write_error')
 
 
-def read_ledger(path: Path) -> dict:
+def read_ledger(path: Path) -> AvatarLedger:
     try:
         ledger = json.loads(path.read_text(encoding='utf-8'))
         segments = ledger['segments']
@@ -126,7 +174,7 @@ def duration(path, stream_type):
         fail('avatar_input_invalid')
 
 
-def plan_audio(audio, maximum):
+def plan_audio(audio, maximum) -> tuple[float, list[AudioSegment]]:
     total = duration(audio, 'audio')
     if total <= maximum:
         return total, [{'start': 0.0, 'end': total, 'cut': 'end'}]
@@ -137,7 +185,7 @@ def plan_audio(audio, maximum):
     intervals = list(zip(starts, ends))
     if len(starts) > len(ends):
         intervals.append((starts[-1], total))
-    segments = []
+    segments: list[AudioSegment] = []
     start = 0.0
     while total - start > maximum:
         lower = start + min(90, maximum * 0.8)
@@ -247,13 +295,13 @@ class Client:
             fail('avatar_download_failed')
 
 
-def generate_avatar_clip(video: Path, audio: Path, out_dir: Path, *, material: str, owner_consent: str | None, api_key: str, live: bool, max_seconds: float = 110, wait_seconds: float = 900, transport=None) -> dict:
+def generate_avatar_clip(video: Path, audio: Path, out_dir: Path, *, material: str, owner_consent: str | None, api_key: str, live: bool, max_seconds: float = 110, wait_seconds: float = 900, transport=None) -> AvatarResult:
     video, audio, out_dir = Path(video), Path(audio), Path(out_dir)
     if not video.is_file() or not audio.is_file() or material not in ('self', 'public-sample') or (material == 'self' and not (owner_consent or '').strip()) or not 0 < max_seconds < 120 or not 0 < wait_seconds:
         fail('avatar_input_invalid')
     duration(video, 'video')
     total, segments = plan_audio(audio, max_seconds)
-    result = {'segments': segments, 'total_seconds': total, 'estimated_yuan': round(total * 0.08, 2)}
+    result: AvatarResult = {'segments': segments, 'total_seconds': total, 'estimated_yuan': round(total * 0.08, 2)}
     if not live:
         return result
     if not api_key:
