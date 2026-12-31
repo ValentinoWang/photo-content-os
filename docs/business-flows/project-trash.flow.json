@@ -288,7 +288,7 @@
         {
           "type": "source",
           "path": "studio/work_trash.py",
-          "symbol": "restore",
+          "symbol": "WorkTrash.restore",
           "lines": "373-373",
           "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
           "label": "恢复删除作品",
@@ -351,7 +351,7 @@
         {
           "type": "source",
           "path": "studio/work_trash.py",
-          "symbol": "restore",
+          "symbol": "WorkTrash.restore",
           "lines": "373-373",
           "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
           "label": "恢复删除作品",
@@ -429,7 +429,7 @@
         {
           "type": "source",
           "path": "studio/work_trash.py",
-          "symbol": "restore",
+          "symbol": "WorkTrash.restore",
           "lines": "373-373",
           "sha256": "bc50bec68b5b9e2aecc0ebf67c53ef92b228e1b9171f763dabcfe13c5bfc4d8e",
           "label": "恢复删除作品",
