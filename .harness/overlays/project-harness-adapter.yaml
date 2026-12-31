@@ -12,6 +12,11 @@ full_suite:
   collect: "python3 scripts/tooling/full_suite.py photo collect"
   status: "python3 scripts/tooling/full_suite.py photo status"
 acceptance:
+  # 改了页面就要有左右对比凭据，没有就不许推集成分支。用户 2026-12-31 手机原话：「先开吧」。
+  # enforce_from 之前写的提交不查。不要写 paths，写了会把测试和生成文件也算进来。
+  compare_gate:
+    mode: enforce
+    enforce_from: '2026-12-31T14:00:00+08:00'
   delivery_gate_by_branch:
     main: warn
   # 用户看不到的仓库工具和设计契约；可见路径仍优先。

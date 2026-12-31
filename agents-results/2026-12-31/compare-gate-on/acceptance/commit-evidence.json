@@ -1,0 +1,17 @@
+{
+  "source_commit": "9e4f3c455dd7860baccd0197975f39a32aea1675",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-31/compare-gate-on/acceptance/unit/result.md",
+      "result_sha256": "f5c133c5be0ba23314b822910aa49abad55b9f730ecb73768f059fab52e6941c",
+      "source_identity": "9e4f3c455dd7860baccd0197975f39a32aea1675",
+      "layer": "machine/unit",
+      "run_id": "20261231T130438"
+    }
+  ],
+  "patch_id": "227cfa562d8318cfa0507a5a303d5619f0250c08",
+  "preimage": {
+    ".harness/overlays/project-harness-adapter.yaml": "f1a08a27c5bbc6fcde640447a3e69bfc2657d255"
+  },
+  "binding": "folded-patch/v1"
+}
