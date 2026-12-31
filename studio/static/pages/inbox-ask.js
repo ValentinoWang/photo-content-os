@@ -195,6 +195,7 @@ function toPeekItem(q, desk) {
     ext,
     capturedAt: meta.date || '',
     place: meta.place || '',
+    event: meta.event || '',
     scene: meta.scene || '',
     tags: Array.isArray(meta.tags) ? meta.tags : [],
     clipUrl: desk?.scanId && aid ? `/api/footage/clip/${encodeURIComponent(desk.scanId)}/${encodeURIComponent(aid)}` : '',

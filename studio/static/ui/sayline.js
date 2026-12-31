@@ -161,15 +161,18 @@ function safeActionText(field, value) {
   return `${field.name || field.key}改成「${Array.isArray(value) ? value.join('、') : value}」`;
 }
 
+let choiceId = 0;
+
 export function mountSayline(host, opts = {}) {
   if (!host) throw new TypeError('mountSayline requires a host element');
 
+  const split = opts.splitForm;
   const scope = SCOPE_DEFAULTS[opts.scope] ? opts.scope : 'ask';
   const defaults = SCOPE_DEFAULTS[scope];
   const designId = opts.designId || defaults.designId;
   const title = opts.title || defaults.title;
   const placeholder = opts.placeholder || defaults.placeholder;
-  const buttonLabel = opts.buttonLabel || defaults.buttonLabel;
+  const buttonLabel = split ? '拆解' : opts.buttonLabel || defaults.buttonLabel;
   const isSticky = opts.sticky ?? defaults.sticky;
   const showUnchanged = Boolean(opts.showUnchanged);
   const dockSelector = opts.dockSelector || '.dock';
@@ -258,6 +261,37 @@ export function mountSayline(host, opts = {}) {
 
   formActs.append(cancelBtn, confirmBtn);
   form.append(formNote, rowsList, formActs);
+
+  const kept = el('small', 'ty-note');
+  const preview = el('span', 'ty-row-title');
+  if (split) {
+    root.classList.add('split-form');
+    if (scope === 'put') root.dataset.sayline = 'album';
+
+    tellLabel.append(kept);
+    confirmBtn.textContent = split.action;
+    formNote.className = 'sec-title ty-card-title aifh';
+    formNote.dataset.typoRole = 'heading';
+    if (split.preview) {
+      const block = el('p', 'name-preview');
+      block.append(el('small', 'ty-body', '入库后的名字，例如第一张'), preview);
+      form.insertBefore(block, formActs);
+    }
+    cancelBtn.hidden = true;
+    cancelBtn.disabled = true;
+  }
+
+  function syncSplit() {
+    const loading = currentState === 'loading';
+    submitBtn.disabled = loading || busyApply || !textarea.value.trim();
+    submitWord.textContent = loading ? '正在拆' : form.hidden ? '拆解' : '重新识别';
+    submitBtn.setAttribute('aria-label', submitWord.textContent);
+    if (split.preview && !form.hidden) {
+      const values = Object.fromEntries([...rowsList.children].map(row => [row._field.key, rowValue(row)]));
+      preview.textContent = split.preview(values);
+    }
+    confirmBtn.disabled = loading || busyApply || Boolean(rowsList.querySelector('[aria-invalid=true]'));
+  }
 
   // State block (five states from states-inbox-say)
   const stateBox = el('div', 'sayl-state');
@@ -398,6 +432,13 @@ export function mountSayline(host, opts = {}) {
       return;
     }
 
+    if (f.required) {
+      note.hidden = Boolean(value.trim());
+      li.querySelector('input').setAttribute('aria-invalid', String(!note.hidden));
+      tag.hidden = true;
+      desc.textContent = `还差${f.name}，补上才能入库`;
+      return;
+    }
     note.hidden = !on;
     tag.hidden = own;
     desc.textContent = originText(f, own, value);
@@ -411,8 +452,9 @@ export function mountSayline(host, opts = {}) {
     confirmBtn.disabled = total === 0 || busyApply;
     root.classList.toggle('asking', open);
     const hostPanel = host.closest('.bp, .peek, .tage');
-    if (hostPanel) hostPanel.classList.toggle('asking', open);
-    lockDock(open, total);
+    if (hostPanel && !split) hostPanel.classList.toggle('asking', open);
+    if (split) syncSplit();
+    else lockDock(open, total);
     return total;
   }
 
@@ -434,7 +476,8 @@ export function mountSayline(host, opts = {}) {
 
     const li = el('li', `air${isChips ? ' chips' : ''}`);
     li._field = normalized;
-    li._aiSet = isChips ? initialValue.slice() : initialValue;
+    if (split) li.dataset.key = field.key;
+    li._aiSet = field.baseline ?? (isChips ? initialValue.slice() : initialValue);
 
     if (isChips) {
       const chipWrap = el('div', 'aichips');
@@ -473,6 +516,13 @@ export function mountSayline(host, opts = {}) {
         input.type = 'text';
         input.value = initialValue;
         if (normalized.hint) input.placeholder = normalized.hint;
+        if (field.choices?.length) {
+          const list = el('datalist');
+          list.id = `choices-${++choiceId}`;
+          for (const choice of field.choices) list.append(new Option(choice, choice));
+          input.setAttribute('list', list.id);
+          label.append(list);
+        }
         label.append(input);
       }
       li.append(label);
@@ -519,6 +569,7 @@ export function mountSayline(host, opts = {}) {
       submitWord.textContent = buttonLabel;
     }
 
+    if (split) syncSplit();
     if (currentState === 'idle') {
       clearStateBox();
       opts.onStateChange?.(currentState);
@@ -560,7 +611,15 @@ export function mountSayline(host, opts = {}) {
     if (detail) stc.append(el('small', 'pp ty-note', detail));
 
     const actionLabel = info.actionLabel !== undefined ? info.actionLabel : spec.actionLabel;
-    if (isOff) {
+    if (split && ['offline', 'error', 'empty'].includes(currentState)) {
+      const manual = el('button', 'btn ty-body', '自己填');
+      manual.type = 'button';
+      manual.addEventListener('click', () => {
+        if (form.hidden) openForm({fields: split.fields.map(f => ({...f, show: true}))});
+        else setState('idle');
+      });
+      stc.append(manual);
+    } else if (isOff) {
       const acts = el('div', 'acts');
       const offBtn = el('button', 'btn sm ty-note', `AI ${buttonLabel}`);
       offBtn.type = 'button';
@@ -603,6 +662,10 @@ export function mountSayline(host, opts = {}) {
 
   function fold(silent = false) {
     form.hidden = true;
+    if (split) {
+      rowsList.replaceChildren();
+      kept.textContent = '';
+    }
     syncCount();
     if (!silent) announce('什么都没改，原话还在');
   }
@@ -622,7 +685,9 @@ export function mountSayline(host, opts = {}) {
     }
 
     const hasOn = Boolean(rowsList.querySelector('.air.on'));
-    if (proposal.note) {
+    if (split) {
+      formNote.textContent = '拆好了，不对直接改';
+    } else if (proposal.note) {
       formNote.textContent = proposal.note;
     } else if (!hasOn) {
       formNote.textContent = `${miss.join('；') || '这句没听懂'}。说具体一点，或者自己填`;
@@ -677,7 +742,7 @@ export function mountSayline(host, opts = {}) {
   }
 
   async function submit() {
-    if (currentState === 'offline' || currentState === 'loading') return;
+    if ((!split && currentState === 'offline') || busyApply || currentState === 'loading') return;
     const text = textarea.value.trim();
     if (!text) {
       textarea.focus();
@@ -697,16 +762,41 @@ export function mountSayline(host, opts = {}) {
         ? await opts.onTell(text, { scope, signal: controller.signal, currentChanges: form.hidden ? [] : getChanges() })
         : { fields: [] };
       if (controller.signal.aborted || pendingAbort !== controller) return;
-      pendingAbort = null;
-
+      if (split && !result?.fields?.length && result?.needsModel) {
+        setState('offline', {title: '这句暂时拆不了', detail: '请重试，或自己填'});
+        return;
+      }
       if (result && result.state && result.state !== 'ready') {
         setState(result.state, result);
         return;
       }
-      openForm(result || { fields: [] });
+      if (split) {
+        if (!result.fields?.length && result.unheard?.length) {
+          setState('error', {title: result.unheard.join('；')});
+          return;
+        }
+        const hits = new Map((result.fields || []).map(f => [f.key, f.to]));
+        const prior = new Map([...rowsList.children].map(row => [row._field.key, row]));
+        const names = [];
+        const fields = split.fields.map(f => {
+          const row = prior.get(f.key);
+          const manual = row?.classList.contains('mine');
+          if (manual && !hits.has(f.key)) names.push(f.name);
+          const value = hits.has(f.key) ? hits.get(f.key) : row ? rowValue(row) : f.was;
+          return {...f, show: true, value, baseline: manual && !hits.has(f.key) ? row._aiSet : value};
+        });
+        kept.textContent = names.length ? `保留了你改的${names.join('、')}` : '';
+        openForm({fields});
+      } else openForm(result || { fields: [] });
+      pendingAbort = null;
     } catch (error) {
       if (controller.signal.aborted || pendingAbort !== controller) return;
       pendingAbort = null;
+      if (isConflictError(error) && split) {
+        setState('idle');
+        await opts.onConflict?.(error);
+        return;
+      }
       if (isConflictError(error)) {
         handleConflict(error, 'tell');
         return;
@@ -722,7 +812,7 @@ export function mountSayline(host, opts = {}) {
     if (busyApply) return;
     const changes = getChanges();
     const total = changes.reduce((sum, item) => sum + (item.count || 0), 0);
-    if (!total) return;
+    if (confirmBtn.disabled || (!total && !split)) return;
 
     const textBefore = textarea.value;
     busyApply = true;
@@ -733,6 +823,13 @@ export function mountSayline(host, opts = {}) {
         ? await opts.onApply(changes, { text: textBefore, count: total, scope })
         : {};
       busyApply = false;
+      if (split) {
+        fold(true);
+        textarea.value = '';
+        syncSplit();
+        split.onSaved?.(result);
+        return;
+      }
       lastText = textBefore;
       lastUndoToken = result?.undoToken ?? null;
       const summary = result?.summary || changes.map(c => c.summary).join('；');
@@ -747,6 +844,11 @@ export function mountSayline(host, opts = {}) {
       announce(`改好了 ${total} 处，还能撤回`);
     } catch (error) {
       busyApply = false;
+      if (isConflictError(error) && split) {
+        await opts.onConflict?.(error);
+        syncCount();
+        return;
+      }
       if (isConflictError(error)) {
         handleConflict(error, 'apply');
         return;
@@ -798,6 +900,7 @@ export function mountSayline(host, opts = {}) {
     if (event.target === textarea) {
       if (textarea.value.trim()) root.classList.remove('done');
       grow();
+      if (split) syncSplit();
       return;
     }
     const row = event.target.closest('.air');
@@ -856,6 +959,7 @@ export function mountSayline(host, opts = {}) {
     textarea.value = opts.initialText;
   }
   grow();
+  if (split) syncSplit();
   if (opts.initialState && opts.initialState !== 'idle') {
     setState(opts.initialState, opts.stateOptions || {});
   }
@@ -871,11 +975,12 @@ export function mountSayline(host, opts = {}) {
     setText: text => {
       textarea.value = String(text ?? '');
       grow();
+      if (split) syncSplit();
     },
     getChanges,
     destroy: () => {
       if (pendingAbort) pendingAbort.abort();
-      lockDock(false, 0);
+      if (!split) lockDock(false, 0);
       resizeObserver?.disconnect();
       root.removeEventListener('input', onInput);
       root.removeEventListener('change', onChange);

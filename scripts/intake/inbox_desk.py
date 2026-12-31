@@ -803,9 +803,9 @@ def _date_label(ymd: str) -> str:
 
 
 def _item_place(row: JsonRecord, name_entry: JsonRecord | None = None) -> str:
-    if isinstance(name_entry, dict) and isinstance(name_entry.get("place"), str) and name_entry["place"].strip():
+    if isinstance(name_entry, dict) and isinstance(name_entry.get("place"), str):
         return name_entry["place"].strip()
-    for key in ("place", "location", "placeOrEvent", "place_or_event"):
+    for key in ("place", "location", "place_or_event", "placeOrEvent"):
         val = row.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip()
@@ -1184,6 +1184,7 @@ def _classify_cuts(
                 "sha256": sha,
                 "capturedDate": _item_date(row, entry),
                 "place": _item_place(row, entry),
+                "event": str(entry.get("event") or ""),
                 "inUse": False,
             }
             if sha and sha_counts.get(sha, 0) >= 2:
@@ -1233,6 +1234,7 @@ def _classify_cuts(
             "sha256": sha,
             "capturedDate": _item_date(row, entry),
             "place": _item_place(row, entry),
+            "event": str(entry.get("event") or ""),
             "inUse": False,
         }
         # Only attach path for duplicate-SHA candidates so Boundary 3 can verify the live keeper.
@@ -1412,6 +1414,7 @@ def _build_questions(
                 "meta": {
                     "date": _item_date(row, entry),
                     "place": _item_place(row, entry),
+                    "event": str(entry.get("event") or ""),
                     "scene": str(entry.get("scene") or ""),
                     "ext": _item_ext(row),
                     "tags": list(entry.get("tags") or []),
@@ -1628,6 +1631,8 @@ def _build_albums(
     kept_ids: set[str] | None = None,
     defect_warnings: dict[str, str] | None = None,
 ) -> list[JsonRecord]:
+    from media_ops.rename_media_file import _part
+
     judgments_map = judgments_by_sha if isinstance(judgments_by_sha, dict) else {}
     kept_set = {str(x) for x in (kept_ids or ())}
     warnings_map = defect_warnings if isinstance(defect_warnings, dict) else {}
@@ -1670,7 +1675,9 @@ def _build_albums(
         items = bucket["items"]
         ov = overrides.get(album_id) if isinstance(overrides.get(album_id), dict) else {}
         item_edits = ov.get("itemEdits") if isinstance(ov.get("itemEdits"), dict) else {}
-        effective_place = str(ov.get("place") or place)
+        effective_place = str(ov.get("place", place)).strip()
+        if effective_place == "未写地点":
+            effective_place = ""
         videos = sum(1 for r in items if _is_video_row(r))
         photos = len(items) - videos
         best_count = 0
@@ -1758,7 +1765,8 @@ def _build_albums(
                     "fileName": str(entry.get("name") or entry.get("fileName") or r.get("filename") or f"{aid}.{_item_ext(r)}"),
                     "best": bool(ed.get("best", r.get("best") or entry.get("best") or eff_tier == footage_tiers.TIER_BEST)),
                     "ext": _item_ext(r),
-                    "place": _item_place(r, entry) or effective_place,
+                    "place": _item_place(r, entry),
+                    "event": str(entry.get("event") or ""),
                     "what": what,
                     "scene": s_name,
                     "tags": list(ed.get("tags") or entry.get("tags") or []),
@@ -1789,7 +1797,7 @@ def _build_albums(
 
         raw_dir = str(first_entry.get("directory") or "").strip("/")
         dir_parts = [p for p in raw_dir.split("/") if p]
-        if len(dir_parts) >= 2 and re.fullmatch(r"\d{4}", dir_parts[0]) and not ov.get("place"):
+        if len(dir_parts) >= 2 and re.fullmatch(r"\d{4}", dir_parts[0]):
             archive_dir = f"{dir_parts[0]} / {dir_parts[1]}"
         else:
             year = ymd[:4] if len(ymd) >= 4 and ymd[:4].isdigit() else "未写日期"
@@ -1798,11 +1806,22 @@ def _build_albums(
         to_options: list[JsonRecord] = [dict(o) for o in work_options]
         if _is_pending_new_work(to_work) and not any(o["id"] == to_work["id"] for o in to_options):
             to_options.insert(0, dict(to_work))
+        events = [str((name_lookup.get(_item_asset_id(r)) or {}).get("event") or "").strip() for r in items]
+        sample = str(first_entry.get("name") or first_entry.get("fileName") or first.get("filename") or f"{first_id}.{_item_ext(first)}")
+        number = re.search(r"_(G\d+-\d+|\d+)$", Path(sample).stem)
+        mixed = len(set(events)) > 1
+        missing_places = sum(not _item_place(r, name_lookup.get(_item_asset_id(r))) for r in items)
         albums.append({
             "id": album_id,
             "date": ymd if ymd != "unknown" else "",
             "dayLabel": _date_label(ymd),
             "place": effective_place,
+            "event": "" if mixed else events[0],
+            "eventMixed": mixed,
+            "missingEvent": "" in events,
+            "missingEventCount": events.count(""),
+            "missingPlace": bool(missing_places),
+            "missingPlaceCount": missing_places,
             "checked": bool(ov.get("checked", True)),
             "toWork": to_work,
             "toOptions": to_options,
@@ -1811,7 +1830,15 @@ def _build_albums(
             "photoCount": photos,
             "bestCount": best_count,
             "memo": str(ov.get("memo") or ""),
-            "sampleName": str(first_entry.get("name") or first_entry.get("fileName") or first.get("filename") or f"{first_id}.{_item_ext(first)}"),
+            "sampleName": sample,
+            "sampleParts": {
+                "date": str(first_entry.get("date") or ymd).replace("-", ""),
+                "place": _part(effective_place),
+                "event": events[0],
+                "picture": _part(str(first_entry.get("picture") or "")),
+                "number": number[1] if number else "01",
+                "extension": Path(sample).suffix,
+            },
             "archiveDir": archive_dir,
             "coverFrame": _frame_url(scan_id, first_id, first_sha),
             "longVideos": long_videos,
@@ -2594,6 +2621,7 @@ def read_desk(
             "clipUrl": _clip_url(resolved_scan_id, aid),
             "date": _item_date(row, entry),
             "place": _item_place(row, entry),
+            "event": str(entry.get("event") or ""),
             "what": str(entry.get("picture") or (judgment or {}).get("picture") or row.get("what") or aid),
             "seq": str(entry.get("seq") or "01"),
             "ext": _item_ext(row),
@@ -3347,6 +3375,7 @@ def _commit_albums(
 
     # Phase 2: Check space once up front, then process remaining checked albums listed on the desk.
     pending_albums: list[tuple[JsonRecord, str, list[str]]] = []
+    skipped: list[JsonRecord] = []
     for album in desk["albums"]:
         if not album.get("checked"):
             continue
@@ -3359,7 +3388,17 @@ def _commit_albums(
         ]
         if not members:
             continue
+        missing = [label for key, label in (("missingPlace", "还差地点"), ("missingEvent", "还差事件"))
+                   if album.get(key)]
+        if missing:
+            skipped.append({"albumId": album_id, "missing": missing})
+            continue
         pending_albums.append((album, album_id, members))
+
+    desk["skippedAlbums"] = skipped
+    if skipped and not pending_albums and not archive_receipts:
+        reasons = dict.fromkeys(label for row in skipped for label in row["missing"])
+        raise DeskError(422, "missing_name_fields", "、".join(reasons) + "，请补齐后再入库。")
 
     target_location_id: str | None = None
     if pending_albums:
@@ -3724,7 +3763,7 @@ def _album_op(app: StudioApplication, value: JsonRecord) -> JsonRecord:
                 "originKey": [target_album["date"], target_album["place"]],
             }
 
-        for field in ("checked", "place", "memo", "longMode"):
+        for field in ("checked", "place", "event", "memo", "longMode"):
             if field in value:
                 ov[field] = value[field]
         if "toWork" in value:
@@ -3775,13 +3814,15 @@ def _album_op(app: StudioApplication, value: JsonRecord) -> JsonRecord:
                     matched = next((o for o in opts if o["id"] == text or o["title"] == text), None)
                     ov["toWork"] = dict(matched) if matched is not None else {"id": text, "title": text}
 
-        if "place" in value and isinstance(value["place"], str) and value["place"].strip() and target_album is not None:
-            new_place = value["place"].strip()
-            undo_key = f"{album_id}:place"
-            if undo_key not in album_undo:
-                album_undo[undo_key] = _snapshot_manual_fields(fresh_plan, target_album["memberIds"], ("place",))
-            for aid in target_album["memberIds"]:
-                manual_edits.append({"assetId": aid, "place": new_place})
+        if target_album is not None:
+            for field in ("place", "event"):
+                if not isinstance(value.get(field), str):
+                    continue
+                undo_key = f"{album_id}:{field}"
+                if undo_key not in album_undo:
+                    album_undo[undo_key] = _snapshot_manual_fields(fresh_plan, target_album["memberIds"], (field,))
+                for aid in target_album["memberIds"]:
+                    manual_edits.append({"assetId": aid, field: value[field].strip()})
 
         if isinstance(value.get("longVideo"), dict):
             lv = value["longVideo"]
@@ -3811,9 +3852,10 @@ def _album_op(app: StudioApplication, value: JsonRecord) -> JsonRecord:
                     plan_edit["picture"] = edit["title"].strip()
                     plan_edit["confirmed"] = True
                     undo_fields.extend(["picture", "confirmed"])
-                if "place" in edit and isinstance(edit["place"], str):
-                    plan_edit["place"] = edit["place"].strip()
-                    undo_fields.append("place")
+                for field in ("place", "event"):
+                    if isinstance(edit.get(field), str):
+                        plan_edit[field] = edit[field].strip()
+                        undo_fields.append(field)
                 if "scene" in edit and isinstance(edit["scene"], str):
                     plan_edit["scene"] = edit["scene"].strip()
                     undo_fields.append("scene")
@@ -4496,6 +4538,11 @@ def _commit_op(app: StudioApplication, value: JsonRecord) -> JsonRecord:
                 resumed_rounds.append(prev_round)
 
         desk = read_desk(app, scan_id=scan_id, plan_id=plan_id)
+        if value.get("albumId"):
+            selected = [a for a in desk["albums"] if a["id"] == value["albumId"]]
+            if not selected:
+                raise DeskError(404, "album_missing", "找不到这本相册。")
+            desk = {**desk, "albums": [{**selected[0], "checked": True}]}
         commit_id = f"commit-{stable_json_hash([plan_id, value.get('key') or _now_iso(), len(commits) + 1])[:16]}"
         round_entry: JsonRecord = {
             "commitId": commit_id,
@@ -4604,6 +4651,7 @@ def _commit_op(app: StudioApplication, value: JsonRecord) -> JsonRecord:
     primary_rcpt = archive_rcpts[0]["receiptId"] if archive_rcpts else None
     return {
         "commitId": commit_id,
+        "skippedAlbums": desk["skippedAlbums"],
         "receiptId": primary_rcpt,  # 仅作显示（第一本）
         "receipts": [
             {"albumId": r["albumId"], "receiptId": r["receiptId"], "archivedCount": r["archivedCount"]}
@@ -4708,6 +4756,7 @@ def apply_desk_all(
                 if key and journal.get("key") == key:
                     return {
                         "runId": journal["runId"],
+                        "skippedAlbums": journal["steps"]["archive"].get("skippedAlbums", []),
                         "steps": journal["steps"],
                         "desk": read_desk(app, scan_id=resolved_scan_id, plan_id=resolved_plan_id),
                     }
@@ -4921,6 +4970,7 @@ def apply_desk_all(
                     _bump_and_save(state_path, state)
                 journal["steps"]["archive"] = {
                     "status": "done",
+                    "skippedAlbums": desk_now["skippedAlbums"],
                     "archiveReceipts": archive_rcpts,
                     "splitReceipts": split_rcpts,
                     "notSplit": not_split,
@@ -4980,6 +5030,7 @@ def apply_desk_all(
 
     return {
         "runId": journal["runId"],
+        "skippedAlbums": journal["steps"]["archive"].get("skippedAlbums", []),
         "steps": journal["steps"],
         "desk": read_desk(app, scan_id=resolved_scan_id, plan_id=resolved_plan_id),
     }
@@ -5309,6 +5360,8 @@ def _told_target(app: StudioApplication, scope: str, target_ref: str) -> JsonRec
         batches: list[JsonRecord] = []
         for alb in desk["albums"]:
             bid = str(alb["id"])
+            if asset_id and bid != asset_id:
+                continue
             label = str(alb.get("place") or bid)
             day_label = str(alb.get("dayLabel") or "")
             alb_date = str(alb.get("date") or "")
@@ -5332,7 +5385,11 @@ def _told_target(app: StudioApplication, scope: str, target_ref: str) -> JsonRec
                 "key": f"{bid}:place",
                 "name": f"{label}地点",
                 "kind": "place",
-                "value": label,
+                "value": str(alb.get("place") or ""),
+            }
+            fields[f"{bid}:event"] = {
+                "key": f"{bid}:event", "name": f"{label}事件", "kind": "event",
+                "value": str(alb.get("event") or ""),
             }
             fields[f"{bid}:memo"] = {
                 "key": f"{bid}:memo",
@@ -5352,6 +5409,7 @@ def _told_target(app: StudioApplication, scope: str, target_ref: str) -> JsonRec
             "scope": scope,
             "revision": int(desk["revision"]),
             "fields": fields,
+            "selectedBatch": asset_id,
             "batches": batches,
             "options": {},
             "by": by_map,
@@ -5385,6 +5443,7 @@ def _told_target(app: StudioApplication, scope: str, target_ref: str) -> JsonRec
             fields = {
                 "what": {"key": "what", "name": "画面", "kind": "what", "value": str(found_item.get("what") or "")},
                 "place": {"key": "place", "name": "地点", "kind": "place", "value": str(found_item.get("place") or "")},
+                "event": {"key": "event", "name": "事件", "kind": "text", "value": str(found_item.get("event") or "")},
                 "scene": {
                     "key": "scene",
                     "name": "场景",
@@ -5541,10 +5600,10 @@ def _apply_told_fields(
             ov_before = raw_overrides.get(bid) if isinstance(raw_overrides.get(bid), dict) else {}
             rec = undo_albums.setdefault(bid, {"fields": {}, "priorManual": {}})
             patch = by_album.setdefault(bid, {"scanId": scan_id, "planId": plan_id, "albumId": bid})
-            if sub == "place":
-                rec["fields"]["place"] = (ov_before["place"] if "place" in ov_before else None, "place" in ov_before)
-                rec["priorManual"].update(_snapshot_manual_fields(plan_before, alb["memberIds"], ("place",)))
-                patch["place"] = item["to"]
+            if sub in ("place", "event"):
+                rec["fields"][sub] = (ov_before.get(sub), sub in ov_before)
+                rec["priorManual"].update(_snapshot_manual_fields(plan_before, alb["memberIds"], (sub,)))
+                patch[sub] = item["to"]
             elif sub == "memo":
                 rec["fields"]["memo"] = (ov_before["memo"] if "memo" in ov_before else None, "memo" in ov_before)
                 patch["memo"] = item["to"]
@@ -5588,7 +5647,7 @@ def _apply_told_fields(
                 if key == "memo":
                     undo_one["priorMemo"] = (ov_before["memo"] if "memo" in ov_before else None, "memo" in ov_before)
                     patch["memo"] = item["to"]
-                elif key in ("what", "place", "scene", "tags"):
+                elif key in ("what", "place", "event", "scene", "tags"):
                     undo_one["priorItemEdit"][key] = (
                         ie_before[key] if isinstance(ie_before, dict) and key in ie_before else None,
                         isinstance(ie_before, dict) and key in ie_before,
@@ -5886,6 +5945,7 @@ def footage_bindings():
                 "checked": {"type": "boolean"},
                 "toWork": {"type": ["object", "string", "null"]},
                 "place": {"type": "string", "maxLength": 120},
+                "event": {"type": "string", "maxLength": 120},
                 "memo": {"type": "string", "maxLength": 1000},
                 "longMode": {"type": "string", "enum": ["cut", "whole"]},
                 "longVideo": {"type": "object"},
@@ -5928,6 +5988,7 @@ def footage_bindings():
                 **common_ref,
                 "action": {"type": "string", "enum": ["commit", "undo", "take"]},
                 "mode": {"type": "string", "enum": ["name", "keep"]},
+                "albumId": {"type": "string", "minLength": 1},
                 "commitId": nullable_text,
                 "receiptId": nullable_text,
                 "askId": nullable_text,

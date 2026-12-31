@@ -21,7 +21,7 @@ const PILE_SLOTS = [
 ];
 
 const NAMING_RULES = [
-  '写成「日期_地点或活动_画面_序号」，修过的最后加「已修」。没有日期，就从地点写起',
+  '写成「日期_地点_事件_画面_序号」，修过的最后加「已修」。没有日期，就从地点写起',
   '待防抖、太暗这些会变的，记在标签里，名字不跟着变',
   '同名的接着编号。连拍共用一个名字，写成 G01-01、G01-02。实况照片和它的小视频同名',
 ];
@@ -858,7 +858,7 @@ export function mount(ctx = {}) {
         <summary class="ty-body">更多${ICONS.down}</summary>
         <div class="mn">
           <button type="button" data-menu="rescan"><span class="ty-body">重新分批</span><small class="ty-note">按现在的文件重新分</small></button>
-          <button type="button" data-menu="rules"><span class="ty-body">起名规则</span><small class="ty-note">日期_地点或活动_画面_序号</small></button>
+          <button type="button" data-menu="rules"><span class="ty-body">起名规则</span><small class="ty-note">日期_地点_事件_画面_序号</small></button>
           ${hasDesk ? `<button type="button" data-menu="gone"><span class="ty-body">最近移走的 ${goneCount} 个</span><small class="ty-note">30 天内能放回来</small></button>` : ''}
           <button type="button" data-menu="import"><span class="ty-body">导入</span><small class="ty-note">先扫描，不动原件</small></button>
         </div>

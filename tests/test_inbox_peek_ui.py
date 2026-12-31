@@ -72,6 +72,9 @@ def test_inbox_peek_browser_interactions_and_captures():
         'inbox-one-said-m',
         'inbox-one-said-pc-cut',
         'inbox-one-said-m-cut',
+        'inbox-one-missing-pc',
+        'inbox-one-missing-m',
+        'inbox-one-missing-m-bottom',
     }
     assert required_shots.issubset(set(saved)), f'missing shots: {required_shots - set(saved)}'
     print(f"PEEK_SHOTS={len(saved)} TY_BODY={report['tyBodySize']} GAPS={report['stageGaps']} CHECKS_OK=True")
@@ -131,7 +134,7 @@ function makeInitialDesk() {
             key: 's1',
             name: '02 山路',
             items: [
-              {assetId: 'clip-1', title: '林间路 02', what: '林间路', place: '山路', scene: '02 山路', tags: ['空镜', '树林', '公路', '逆光'], fileName: '20260515_山路_林间路_02.mp4', ext: 'mp4', frame: F('202')},
+              {assetId: 'clip-1', event: '徒步', title: '林间路 02', what: '林间路', place: '山路', scene: '02 山路', tags: ['空镜', '树林', '公路', '逆光'], fileName: '20260515_山路_林间路_02.mp4', ext: 'mp4', frame: F('202')},
               {assetId: 'clip-2', title: '弯道 03', what: '弯道', place: '山路', scene: '02 山路', tags: ['空镜'], fileName: '20260515_山路_弯道_03.mp4', ext: 'mp4', frame: F('204')},
             ],
           },
@@ -276,6 +279,8 @@ try {
             } else if (f.key === 'place') {
               item.place = f.to;
               item.fileName = `20260515_${f.to}_${item.what}_02.mp4`;
+            } else if (f.key === 'event') {
+              item.event = f.to;
             } else if (f.key === 'scene') {
               item.scene = f.to;
             } else if (f.key === 'tags') {
@@ -426,7 +431,7 @@ try {
   assert.ok(typoCheck.fileToLineGap >= 18, `expected file-to-line gap >= 18px, got ${typoCheck.fileToLineGap}px`);
   await snap('inbox-one-pc');
 
-  // Sayline proposal state (with unchanged "地点或活动" visible and NO "AI 已填")
+  // Sayline proposal state (with unchanged "地点" visible and NO "AI 已填")
   const dlg = page.locator('dialog.clipd');
   await dlg.locator('[data-saytext]').fill('是隧道口，放进铁路，加上夜景');
   await dlg.locator('[data-saygo]').click();
@@ -435,7 +440,7 @@ try {
   const formCheck = await page.evaluate(() => {
     const rows = [...document.querySelectorAll('dialog.clipd [data-airows] .air')];
     const labels = rows.map(r => r.querySelector('.field-label')?.textContent?.trim() || '标签');
-    const placeRow = rows.find(r => r.querySelector('.field-label')?.textContent?.trim() === '地点或活动');
+    const placeRow = rows.find(r => r.querySelector('.field-label')?.textContent?.trim() === '地点');
     const placeTagHidden = placeRow ? Boolean(placeRow.querySelector('.airn')?.hidden) : false;
     const noteRect = document.querySelector('dialog.clipd [data-ainote]').getBoundingClientRect();
     const rowsRect = document.querySelector('dialog.clipd [data-airows]').getBoundingClientRect();
@@ -446,32 +451,30 @@ try {
       noteToRowsGap: Math.round(rowsRect.top - noteRect.bottom),
     };
   });
-  assert.equal(formCheck.count, 4, `expected 4 rows in AI form, got ${JSON.stringify(formCheck)}`);
+  assert.equal(formCheck.count, 5, `expected 5 rows in AI form, got ${JSON.stringify(formCheck)}`);
   assert.equal(formCheck.placeTagHidden, true, 'unchanged place row must not show AI 已填');
   assert.ok(formCheck.noteToRowsGap >= 12, `expected note-to-rows gap >= 12px, got ${formCheck.noteToRowsGap}px`);
   await snap('inbox-one-said-pc');
   await snap('inbox-one-said-pc-cut', 'dialog.clipd .sayl');
 
-  // Confirm -> sentence & filename update, onDesk receives real unwrapped desk with scanId & planId
+  assert.equal(await dlg.locator('[data-aiyes]').innerText(), '就这样');
   await dlg.locator('[data-aiyes]').click();
-  await dlg.locator('[data-heard]:not([hidden])').waitFor();
-  assert.equal(await dlg.locator('[data-as="file"]').textContent(), '20260515_山路_隧道口_02.mp4');
-  assert.ok((await dlg.locator('[data-as="line"]').textContent()).includes('隧道口'));
-  assert.equal(await page.evaluate(() => document.querySelector('dialog.clipd').open), true);
+  await page.waitForFunction(() => !document.querySelector('dialog.clipd'));
+  assert.equal(server.desk.albums[0].scenes[0].items[0].what, '隧道口');
   const lastDeskAfterApply = await page.evaluate(() => window.__onDeskHistory.at(-1));
   assert.equal(lastDeskAfterApply?.scanId, 'scan148');
   assert.equal(lastDeskAfterApply?.planId, 'plan148');
+  assert.equal(server.calls.find(c => c.op === 'footage.tell').args.allowModel, true);
   const applyCall = server.calls.find(c => c.op === 'footage.tell.apply');
   assert.ok(applyCall.args.fields.every(f => f.by === 'human'));
-
-  // Undo -> reverts back via real desk.js run
-  await dlg.locator('[data-sayback]').click();
-  await page.waitForFunction(() => document.querySelector('dialog.clipd [data-as="file"]').textContent === '20260515_山路_林间路_02.mp4');
+  await page.locator('body > [data-heard] [data-sayback]').click();
+  await page.waitForFunction(() => !document.querySelector('body > [data-heard]'));
+  assert.equal(server.desk.albums[0].scenes[0].items[0].what, '林间路');
 
   // Real withApproval flow on 428
   await openFor('clip-1');
   server.requireApprovalOps.add('footage.tell');
-  server.tellOverride = [{key: 'place', name: '地点或活动', to: '东湖'}];
+  server.tellOverride = [{key: 'place', name: '地点', to: '东湖'}];
   await dlg.locator('[data-saytext]').fill('是在东湖拍的');
   await dlg.locator('[data-saygo]').click();
   const approveDlg = page.locator('dialog.home-askd');
@@ -479,8 +482,8 @@ try {
   await approveDlg.locator('[data-start]').click();
   await dlg.locator('[data-aiform]:not([hidden])').waitFor();
   await dlg.locator('[data-aiyes]').click();
-  await dlg.locator('[data-heard]:not([hidden])').waitFor();
-  assert.ok((await dlg.locator('[data-as="line"]').textContent()).includes('在东湖拍的'));
+  await page.waitForFunction(() => !document.querySelector('dialog.clipd'));
+  assert.equal(server.desk.albums[0].scenes[0].items[0].place, '东湖');
   const deskAfterPlace = await page.evaluate(() => window.__onDeskHistory.at(-1));
   assert.equal(deskAfterPlace?.scanId, 'scan148');
   assert.equal(deskAfterPlace?.planId, 'plan148');
@@ -495,20 +498,55 @@ try {
   await snap('inbox-one-said-m');
   await snap('inbox-one-said-m-cut', 'dialog.clipd .sayl');
 
-  // 2) Separate edit: no change + click 就这样 closes; with change saves, notifies "改好了", AND closes
+  async function reveal() {
+    await dlg.locator('[data-saytext]').fill('是隧道口');
+    await dlg.locator('[data-saygo]').click();
+    await dlg.locator('[data-aiform]:not([hidden])').waitFor();
+  }
+  const missingDesk = makeInitialDesk();
+  missingDesk.albums[0].scenes[0].items[0].event = '';
+  for (const [width, height, suffix] of [[1440, 900, 'pc'], [390, 844, 'm']]) {
+    await page.setViewportSize({width, height});
+    await openFor('clip-1', missingDesk);
+    await reveal();
+    const form = dlg.locator('[data-aiform]');
+    const eventInput = form.locator('[data-key="event"] input');
+    const placeInput = form.locator('[data-key="place"] input');
+    const eventHint = form.getByText('还差事件，补上才能入库', {exact: true});
+    const placeHint = form.getByText('还差地点，补上才能入库', {exact: true});
+    assert.equal(await eventInput.inputValue(), '');
+    assert.equal(await eventHint.isVisible(), true);
+    assert.equal(await placeHint.isHidden(), true);
+    const warnColor = await eventHint.evaluate(el => getComputedStyle(el).color);
+    assert.equal(await eventInput.evaluate(el => getComputedStyle(el).borderTopColor), warnColor);
+    await eventHint.evaluate(el => el.scrollIntoView({block: 'center'}));
+    await snap(`inbox-one-missing-${suffix}`);
+    assert.ok(await form.evaluate(f => f.scrollWidth <= f.clientWidth + 1));
+    assert.ok(await form.locator('input,button:visible').evaluateAll(nodes =>
+      nodes.every(el => el.getBoundingClientRect().height >= 44)));
+    if (width === 390) {
+      await form.locator('[data-key="tags"] input').evaluate(el => el.scrollIntoView({block: 'end'}));
+      await snap('inbox-one-missing-m-bottom');
+    }
+    await eventInput.fill('夜游');
+    assert.equal(await eventHint.boundingBox(), null, 'hidden hint must consume no space');
+    assert.notEqual(await eventInput.evaluate(el => getComputedStyle(el).borderTopColor), warnColor);
+    await placeInput.fill('');
+    assert.equal(await placeHint.isVisible(), true);
+    assert.equal(await placeInput.evaluate(el => getComputedStyle(el).borderTopColor), warnColor);
+  }
+
   await page.setViewportSize({width: 1440, height: 900});
   await openFor('clip-1');
-  await dlg.locator('[data-sep-toggle]').click();
-  assert.equal(await page.evaluate(() => document.querySelector('dialog.clipd [data-sep-form]').hidden), false);
-  const sceneOpts = await page.evaluate(() => [...document.querySelectorAll('dialog.clipd [data-sep="scene"] option')].map(o => o.value));
-  assert.deepEqual(sceneOpts, ['02 山路', '03 湖边', '04 铁路']);
-  await dlg.locator('[data-added]').click();
-  assert.equal(await page.evaluate(() => !document.querySelector('dialog.clipd')), true);
-
+  await reveal();
+  const scenes = await dlg.locator('[data-key="scene"] option').evaluateAll(opts => opts.map(o => o.value));
+  assert.deepEqual(scenes, ['02 山路', '03 湖边', '04 铁路']);
+  await dlg.locator('[data-aiyes]').click();
+  await page.waitForFunction(() => !document.querySelector('dialog.clipd'));
   await openFor('clip-1');
-  await dlg.locator('[data-sep-toggle]').click();
-  await dlg.locator('[data-sep="place"]').fill('老城区');
-  await dlg.locator('[data-added]').click();
+  await reveal();
+  await dlg.locator('[data-key="place"] input').fill('老城区');
+  await dlg.locator('[data-aiyes]').click();
   await page.waitForFunction(() => !document.querySelector('dialog.clipd'));
   const noticesAfterSave = await page.evaluate(() => window.__notices);
   assert.ok(noticesAfterSave.includes('改好了'), `expected notice 改好了, got ${JSON.stringify(noticesAfterSave)}`);
@@ -517,8 +555,8 @@ try {
   // 3) Unsaved guard on X, Esc, backdrop outside click (for BOTH dirty sep edit AND unsubmitted sayline text)
   for (const closeMethod of ['x', 'esc', 'outside']) {
     await openFor('clip-1');
-    await dlg.locator('[data-sep-toggle]').click();
-    await dlg.locator('[data-sep="what"]').fill('古街夜景');
+    await reveal();
+    await dlg.locator('[data-key="what"] input').fill('古街夜景');
     if (closeMethod === 'x') await dlg.locator('[data-close]').click();
     else if (closeMethod === 'esc') await page.keyboard.press('Escape');
     else await page.mouse.click(10, 10);
@@ -527,7 +565,7 @@ try {
     const promptTxt = await dlg.locator('[data-unsaved]').textContent();
     assert.ok(promptTxt.includes('存好再关') && promptTxt.includes('不存') && promptTxt.includes('留在这儿'), `${closeMethod} prompt missing 3 choices: ${promptTxt}`);
     await dlg.locator('[data-unsaved-stay]').click();
-    assert.equal(await dlg.locator('[data-sep="what"]').inputValue(), '古街夜景');
+    assert.equal(await dlg.locator('[data-key="what"] input').inputValue(), '古街夜景');
 
     // Now test discard on close
     if (closeMethod === 'x') await dlg.locator('[data-close]').click();
@@ -553,36 +591,38 @@ try {
 
   // "存好再关" saves dirty sep edit and closes with notice
   await openFor('clip-1');
-  await dlg.locator('[data-sep-toggle]').click();
-  await dlg.locator('[data-sep="place"]').fill('北站');
+  await reveal();
+  await dlg.locator('[data-key="event"] input').fill('接站');
+  await dlg.locator('[data-key="place"] input').fill('北站');
   await page.keyboard.press('Escape');
   await dlg.locator('[data-unsaved]:not([hidden])').waitFor();
   await dlg.locator('[data-unsaved-save]').click();
   await page.waitForFunction(() => !document.querySelector('dialog.clipd'));
+  assert.equal(server.desk.albums[0].scenes[0].items[0].event, '接站');
   assert.equal(server.desk.albums[0].scenes[0].items[0].place, '北站');
 
   // 4) Unsaved guard on next/ArrowRight
   await openFor('clip-1');
-  await dlg.locator('[data-sep-toggle]').click();
-  await dlg.locator('[data-sep="what"]').fill('古街夜景');
+  await reveal();
+  await dlg.locator('[data-key="what"] input').fill('古街夜景');
   await dlg.locator('[data-next]').click();
   await dlg.locator('[data-unsaved]:not([hidden])').waitFor();
   assert.ok((await dlg.locator('[data-unsaved]').textContent()).includes('还没存，要存吗'));
   await dlg.locator('[data-unsaved-stay]').click();
-  assert.equal(await dlg.locator('[data-sep="what"]').inputValue(), '古街夜景');
+  assert.equal(await dlg.locator('[data-key="what"] input').inputValue(), '古街夜景');
   await dlg.locator('[data-next]').click();
   await dlg.locator('[data-unsaved-discard]').click();
   await page.waitForFunction(() => document.querySelector('dialog.clipd [data-as="name"]').textContent === '弯道 03');
 
   // 5) 409 conflict keeps user input and dialog open, shows "内容有变化，已刷新"
   await openFor('clip-1');
-  await dlg.locator('[data-sep-toggle]').click();
-  await dlg.locator('[data-sep="what"]').fill('我的草稿字');
+  await reveal();
+  await dlg.locator('[data-key="what"] input').fill('我的草稿字');
   server.force409 = true;
-  await dlg.locator('[data-added]').click();
+  await dlg.locator('[data-aiyes]').click();
   await dlg.locator('.peek-banner:not([hidden])').waitFor();
   assert.equal(await dlg.locator('.peek-banner').textContent(), '内容有变化，已刷新');
-  assert.equal(await dlg.locator('[data-sep="what"]').inputValue(), '我的草稿字');
+  assert.equal(await dlg.locator('[data-key="what"] input').inputValue(), '我的草稿字');
   assert.equal(await page.evaluate(() => Boolean(document.querySelector('dialog.clipd')?.open)), true);
 
   // 6) Open from question ("说几句"): can tell, apply answers question
@@ -591,10 +631,8 @@ try {
   await dlg.locator('[data-saygo]').click();
   await dlg.locator('[data-aiform]:not([hidden])').waitFor();
   await dlg.locator('[data-aiyes]').click();
-  await dlg.locator('[data-heard]:not([hidden])').waitFor();
+  await page.waitForFunction(() => !document.querySelector('dialog.clipd'));
   assert.equal(server.desk.questions[0].answer, '隧道口');
-  await dlg.locator('[data-next]').click();
-  await page.waitForFunction(() => document.querySelector('dialog.clipd [data-as="name"]').textContent === '隧道口');
 
   console.log('REPORT ' + JSON.stringify({errors, unexpected404, tyBodySize, stageGaps, typoCheck, formCheck}));
 } finally {

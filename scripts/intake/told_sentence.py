@@ -459,6 +459,7 @@ def _infer_field_map(target: JsonRecord, scope: str) -> dict[str, JsonRecord]:
             }
     if scope == "one":
         defaults = (
+            ("event", "事件", "event", ""),
             ("what", "画面", "what", ""),
             ("place", "地点", "place", ""),
             ("scene", "场景", "scene", ""),
@@ -474,6 +475,7 @@ def _infer_field_map(target: JsonRecord, scope: str) -> dict[str, JsonRecord]:
             bid = str(batch["id"])
             label = str(batch.get("label") or bid)
             out.setdefault(f"{bid}:to", {"key": f"{bid}:to", "name": f"{label}去向", "kind": "to", "value": str(batch.get("to", ""))})
+            out.setdefault(f"{bid}:event", {"key": f"{bid}:event", "name": f"{label}事件", "kind": "event", "value": str(batch.get("event") or "")})
             out.setdefault(f"{bid}:place", {"key": f"{bid}:place", "name": f"{label}地点", "kind": "place", "value": str(batch.get("place", ""))})
             out.setdefault(f"{bid}:memo", {"key": f"{bid}:memo", "name": f"{label}备注", "kind": "memo", "value": str(batch.get("memo", ""))})
     return out
@@ -621,7 +623,7 @@ def _parse_put_clause(
     last_batch: JsonRecord | None,
 ) -> tuple[JsonRecord | None, str | None, JsonRecord | None, bool]:
     """Return (updates, miss, new_last_batch, needs_fallback)."""
-    batch, remainder = _match_batch(clause, batches)
+    batch, remainder = _match_batch(clause, batches) if batches else (None, clause)
     if batch is None:
         if last_batch is None:
             return None, f"「{clause}」没说是哪一批", None, False
@@ -631,6 +633,10 @@ def _parse_put_clause(
     bid = str(batch["id"])
     if not remainder:
         return None, f"「{clause}」没听懂要改什么", batch, False
+
+    naming = _naming_clause(remainder)
+    if naming:
+        return {f"{bid}:{key}": val for key, val in naming.items()}, None, batch, False
 
     batch_opts = list(batch.get("options") or options.get("projects") or [])
     m_to = _PUT_TO_RE.match(remainder)
@@ -650,6 +656,11 @@ def _parse_put_clause(
     m_place = _PLACE_RE.match(remainder)
     if m_place and not (m_place.group("rest") or "").strip():
         return {f"{bid}:place": _norm_place(m_place.group("place"))}, None, batch, False
+
+    if not batches:
+        if remainder.startswith("在") and remainder[1:] in (batch.get("place"), now_fn(f"{bid}:place"), *(options.get("places") or [])):
+            return {f"{bid}:place": remainder[1:]}, None, batch, False
+        return None, None, batch, True
 
     m_place_simple = _PLACE_SIMPLE_RE.match(remainder)
     if m_place_simple:
@@ -673,12 +684,30 @@ def _apply_tag_op(current_tags: list[str], op_word: str, items_raw: str) -> list
     return [t for t in current_tags if t not in remove_set]
 
 
+def _naming_clause(clause: str) -> JsonRecord | None:
+    event = re.fullmatch(r"事件(?:是|叫|：|:)\s*(.+)", clause)
+    if event:
+        return {"event": _clean(event[1])}
+    action = re.fullmatch(r"在(.+?)(做了?|帮|参加|举行|举办|庆祝|练习|修理|骑行|跑步|散步|玩)(.+|$)", clause)
+    if action and not _PLACE_RE.match(clause):
+        return {"place": _norm_place(action[1]), "event": _clean(action[2] + action[3])}
+    return None
+
+
 def _parse_one_clause(
     clause: str,
     fields: dict[str, JsonRecord],
     options: JsonRecord,
     now_fn: Callable[[str], JsonValue],
 ) -> tuple[JsonRecord | None, str | None]:
+    naming = _naming_clause(clause)
+    if naming:
+        return naming, None
+    if re.match(r"^\d+\s*号\s*\S+", clause):
+        return {"what": clause}, None
+    if re.fullmatch(r".*(?:运动会|校运会|比赛|锦标赛).*", clause):
+        return {"event": clause}, None
+
     m_scene = _ONE_SCENE_RE.match(clause)
     if m_scene:
         scene_opts = list(fields.get("scene", {}).get("options") or options.get("scenes") or [])
@@ -704,9 +733,11 @@ def _parse_one_clause(
             updates["what"] = tail
         return updates, None
 
-    m_place_simple = _PLACE_SIMPLE_RE.match(clause)
-    if m_place_simple:
-        return {"place": _norm_place(m_place_simple.group("place"))}, None
+    if clause.startswith("在"):
+        known = [now_fn("place"), *(fields.get("place", {}).get("options") or []), *(options.get("places") or [])]
+        if clause[1:] in known:
+            return {"place": clause[1:]}, None
+        return None, None
 
     m_what = _ONE_WHAT_RE.match(clause)
     if m_what:
@@ -863,7 +894,10 @@ def hear_sentence(
     leftover: list[tuple[int, str, tuple[int, int]]] = []
     matched_spans: list[list[int]] = []
     memo_parts: list[str] = []
-    last_batch: JsonRecord | None = None
+    selected = loaded.get("selectedBatch")
+    last_batch = next((b for b in batches if b["id"] == selected), None)
+    if selected and last_batch is None:
+        raise DeskError(404, "target_missing", "找不到这本相册。")
     memo_batch_keys: dict[int, str] = {}
 
     def now_fn(key: str) -> JsonValue:
@@ -882,7 +916,7 @@ def hear_sentence(
             updates, miss = _parse_ask_clause(clause, fields, default_month)
         elif canonical == "put":
             updates, miss, last_batch, needs_fallback = _parse_put_clause(
-                clause, batches, options, now_fn, last_batch
+                clause, [] if selected else batches, options, now_fn, last_batch
             )
             if needs_fallback and updates:
                 memo_key = next(iter(updates))
@@ -957,7 +991,7 @@ def hear_sentence(
             elif not model_updates:
                 for idx, clause, _ in leftover:
                     if idx not in memo_batch_keys:
-                        if canonical == "one":
+                        if canonical == "one" and not clause.startswith("在"):
                             memo_parts.append(clause)
                         else:
                             unheard.append(f"「{clause}」没听懂")
@@ -967,7 +1001,7 @@ def hear_sentence(
                 reported_leftover = leftover_clauses
             for idx, clause, _ in leftover:
                 if idx not in memo_batch_keys:
-                    if canonical == "one":
+                    if canonical == "one" and not clause.startswith("在"):
                         memo_parts.append(clause)
                     else:
                         unheard.append(f"「{clause}」没听懂")

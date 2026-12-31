@@ -42,8 +42,8 @@ def test_inbox_put_static_contracts_and_css_hygiene():
         assert did in js, f"missing designId {did}"
 
     # Typography contract primitives
-    assert "data-field" in js
-    assert "field-label" in js
+    assert "splitForm:" in js
+    assert "field-label" in (PAGE_JS.parents[1] / "ui/sayline.js").read_text()
     assert "data-typo-role" in js
     assert "sec-title" in js
 
@@ -317,7 +317,7 @@ function makeInitialDesk() {
     ],
     albums: [
       {
-        id: 'b2',
+        id: 'b2', event: '徒步',
         date: '20260515',
         dayLabel: '5 月 15 日',
         place: '山路',
@@ -332,6 +332,7 @@ function makeInitialDesk() {
         photoCount: 12,
         bestCount: 7,
         memo: '',
+        sampleParts: {date: '20260515', place: '山路', event: '徒步', picture: '山脊背影', number: '02', extension: '.mov'},
         sampleName: '20260515_山路_山脊背影_02.mov',
         archiveDir: '2026 / 20260515_山路',
         coverFrame: mkFrame('road_cover'),
@@ -549,6 +550,11 @@ try {
                 alb.sampleName = `${alb.date}_${args.place}_推车走_02.mov`;
                 alb.archiveDir = `2026 / ${alb.date}_${args.place}`;
               }
+              if ('event' in args) {
+                alb.event = args.event;
+                alb.missingEvent = !args.event;
+                alb.missingEventCount = args.event ? 0 : alb.count;
+              }
               if ('memo' in args) alb.memo = args.memo;
               if ('toWork' in args) {
                 if (args.toWork === null) alb.toWork = null;
@@ -566,6 +572,12 @@ try {
             window.__desk.revision += 1;
             return {data: structuredClone(window.__desk)};
           }
+          if (op === 'footage.tell' && args.targetRef.endsWith('/b2')) {
+            return {data: {fields: [{key: 'b2:place', to: '北山'}]}};
+          }
+          if (op === 'footage.tell' && args.targetRef.endsWith('/b1')) {
+            return {data: {fields: [{key: 'b1:place', to: '湖边'}]}};
+          }
           if (op === 'footage.tell') {
             return {
               data: {
@@ -577,6 +589,9 @@ try {
                 revision: window.__desk.revision,
               },
             };
+          }
+          if (op === 'footage.tell.apply' && args.targetRef.endsWith('/b2')) {
+            return {data: {revision: ++window.__desk.revision}};
           }
           if (op === 'footage.tell.apply') {
             const b1 = window.__desk.albums.find(a => a.id === 'b1');
@@ -620,8 +635,8 @@ try {
     await page.waitForTimeout(200);
   };
 
-  const shot = async name => {
-    const buf = await page.screenshot({fullPage: false, animations: 'disabled'});
+  const shot = async (name, fullPage = false) => {
+    const buf = await page.screenshot({fullPage, animations: 'disabled'});
     console.log(`PNG ${name} ${buf.toString('base64')}`);
   };
   const checkOverflow = async () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -732,6 +747,54 @@ try {
   assert.equal(await page.evaluate(() => window.__calls.filter(c => c.op === 'peek').length), 1, 'scene click must delegate to openPeek');
   assert.equal(await page.evaluate(() => Boolean(window.__calls.find(c => c.op === 'peek')?.assetId)), true);
 
+  const missingDesk = {...initialDesk, albums: initialDesk.albums.map(a => ({
+    ...a, missingEvent: true, missingEventCount: 3,
+    ...(a.id === 'b2' ? {missingPlace: true, missingPlaceCount: 1} : {}),
+  }))};
+  await mountFresh(missingDesk);
+  assert.equal(await page.locator('[data-putin="name"]').isDisabled(), true);
+  const b1 = page.locator('[data-album="b1"]');
+  const b2 = page.locator('[data-album="b2"]');
+  const visibleHint = card => card.locator('.ab > .missing-name-hint:visible');
+  for (const [width, height, suffix] of [[1440, 900, 'pc'], [390, 844, 'm']]) {
+    await page.setViewportSize({width, height});
+    assert.equal(await b1.locator('[data-sepbox]').isHidden(), true);
+    assert.equal(await b2.locator('[data-sepbox]').isHidden(), true);
+    assert.equal(await visibleHint(b1).innerText(), '还差事件（3 张）');
+    assert.equal(await visibleHint(b2).innerText(), '还差地点（1 张）、还差事件（3 张）');
+    await shot(`inbox-put-missing-${suffix}`, true);
+  }
+  await page.setViewportSize({width: 1440, height: 900});
+  const partialDesk = {...initialDesk, albums: initialDesk.albums.map(a => a.id === 'b2'
+    ? {...a, event: '', missingEvent: true, missingEventCount: 1}
+    : {...a, eventMixed: true, event: ''})};
+  await mountFresh(partialDesk);
+  assert.equal(await page.locator('[data-putin="name"]').isDisabled(), false);
+  const dock = page.locator('.inbox-put .dock');
+  const dockHint = dock.getByText('有 1 本还差事件，这次先不入库', {exact: true});
+  for (const [width, height, suffix] of [[1440, 900, 'pc'], [390, 844, 'm']]) {
+    await page.setViewportSize({width, height});
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const countBox = await dock.locator('[data-putline]').boundingBox();
+    const noteBox = await dock.getByText(/不动画质，整批能撤回/).boundingBox();
+    const hintBox = await dockHint.boundingBox();
+    const lastBox = await page.locator('.inbox-put [data-album]').last().boundingBox();
+    const dockBox = await dock.boundingBox();
+    assert.ok(Math.abs(countBox.x - hintBox.x) <= 1, `${width}px: dock hint must align with count`);
+    assert.ok(noteBox.y + noteBox.height <= hintBox.y + 1, `${width}px: dock hint must be below note`);
+    assert.ok(lastBox.y + lastBox.height <= dockBox.y + 1, `${width}px: dock covers the last album`);
+    await shot(`inbox-put-partial-${suffix}-bottom`);
+    await shot(`inbox-put-partial-${suffix}-full`, true);
+  }
+  await page.setViewportSize({width: 1440, height: 900});
+  assert.equal(await visibleHint(b1).count(), 0);
+  assert.equal(await visibleHint(b2).innerText(), '还差事件（1 张）');
+  await b1.locator('[data-sep]').click();
+  await b1.locator('[data-saytext]').fill('是湖边');
+  await b1.locator('[data-saygo]').click();
+  assert.equal(await b1.locator('[data-key="event"] input').getAttribute('placeholder'),
+    '这本里有几件不同的事，填了就整本改成一样');
+
   // 5. Uncheck both albums -> disable commit buttons
   await mountFresh(initialDesk);
   await page.locator('[data-album="b2"] [data-albumck]').uncheck();
@@ -742,20 +805,71 @@ try {
   assert.match(await page.locator('[data-putnone]').textContent(), /两本都没勾/);
 
   // 6. 分开改 (apart) PC & Mobile: fresh mounts + server naming refresh
-  await mountFresh(initialDesk);
+  await mountFresh(partialDesk);
   await page.locator('[data-album="b2"] [data-sep]').click();
   await page.waitForTimeout(100);
-  await shot('inbox-apart-pc');
-  await page.locator('[data-album="b2"] [data-batchplace]').fill('北山');
-  await page.locator('[data-album="b2"] [data-batchplace]').dispatchEvent('change');
-  await page.waitForTimeout(80);
-  assert.match(await page.locator('[data-album="b2"] .nm2').textContent(), /20260515_北山_推车走_02\.mov/);
-
-  await page.setViewportSize({width: 390, height: 844});
-  await mountFresh(initialDesk);
-  await page.locator('[data-album="b2"] [data-sep]').click();
-  await page.waitForTimeout(100);
-  await shot('inbox-apart-m');
+  const split = b2.locator('[data-sepbox]');
+  assert.equal(await split.locator('[data-saygo]').isDisabled(), true);
+  assert.equal(await split.locator('[data-aiform]').isHidden(), true);
+  await split.locator('[data-saytext]').fill('地点是北山');
+  await split.locator('[data-saygo]').click();
+  assert.equal(await split.locator('[data-key="place"] input').inputValue(), '北山');
+  assert.equal(await split.locator('[data-aiyes]').isDisabled(), true);
+  assert.ok(await split.getByText('还差事件，补上才能入库').isVisible());
+  assert.ok((await split.innerText()).includes('20260515_北山_？_山脊背影_02.mov'));
+  await split.locator('[data-key="event"] input').fill('登山');
+  assert.ok((await split.innerText()).includes('20260515_北山_登山_山脊背影_02.mov'));
+  assert.equal(await split.locator('[data-aiyes]').isEnabled(), true);
+  assert.equal(await page.evaluate(() => window.__calls.some(c => c.op === 'footage.tell.apply')), false);
+  for (const [width, height, suffix] of [[1440, 900, 'pc'], [390, 844, 'm']]) {
+    await page.setViewportSize({width, height});
+    assert.ok(await checkOverflow() <= 1);
+    await split.evaluate(host => {
+      const title = host.querySelector('[data-ainote]');
+      const rows = host.querySelector('.airs');
+      const choice = rows.querySelector('[data-key="to"] input');
+      const preview = host.querySelector('.name-preview');
+      const gap = (a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().bottom;
+      if (getComputedStyle(title).color !== getComputedStyle(choice).color ||
+          !title.classList.contains('ty-card-title') || gap(title, rows) !== 12)
+        throw Error('Unexpected split title style or gap');
+      if (!choice.list?.options.length || getComputedStyle(choice).backgroundImage === 'none')
+        throw Error('Missing editable dropdown arrow');
+      if (gap(rows, preview) !== 12 || gap(preview, preview.nextElementSibling) !== 12 ||
+          getComputedStyle(preview).backgroundColor === 'rgba(0, 0, 0, 0)' ||
+          Number(getComputedStyle(preview.lastElementChild).fontWeight) < 500)
+        throw Error('Unexpected name preview spacing or emphasis');
+    });
+    await split.evaluate(host => {
+      const count = document.querySelector('.inbox-put [data-putline]');
+      const form = host.querySelector('[data-aiform]');
+      const center = node => {
+        const box = node.getBoundingClientRect();
+        return box.y + box.height / 2;
+      };
+      window.scrollBy(0, center(form) - center(count));
+    });
+    await page.waitForTimeout(50);
+    assert.ok(await split.evaluate(host => {
+      const count = document.querySelector('.inbox-put [data-putline]').getBoundingClientRect();
+      const form = host.querySelector('[data-aiform]').getBoundingClientRect();
+      const x = Math.max(count.left, form.left) + 4;
+      const y = count.top + count.height / 2;
+      return x < Math.min(count.right, form.right) && y > form.top && y < form.bottom &&
+        !!document.elementFromPoint(x, y)?.closest('.dock');
+    }), `${width}px: dock must win over the expanded album`);
+    await shot(`inbox-apart-${suffix}-overlap`);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await shot(`inbox-apart-${suffix}`, true);
+  }
+  await split.locator('[data-aiyes]').click();
+  await page.waitForFunction(() => window.__calls.some(c => c.op === 'footage.desk.commit'));
+  const saved = await page.evaluate(() => window.__calls.filter(c => c.op.startsWith('footage.')));
+  assert.deepEqual(saved.map(c => c.op), ['footage.tell', 'footage.tell.apply', 'footage.desk.commit']);
+  assert.equal(saved[0].args.allowModel, true);
+  assert.equal(saved[2].args.albumId, 'b2');
+  assert.ok(saved[1].args.fields.some(f => f.key === 'b2:event' && f.to === '登山'));
+  assert.ok(saved[1].args.fields.some(f => f.key === 'b2:place' && f.to === '北山'));
 
   // 7. 起名规则 (rules) PC & Mobile: fresh mounts
   await page.setViewportSize({width: 1440, height: 900});

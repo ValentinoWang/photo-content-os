@@ -4,7 +4,7 @@ import {stateBlock as defaultStateBlock, toldOr, withFrameWidth} from '/ui/desk.
 import {workHead} from '/ui/workframe.js';
 
 const NAMING_RULES = [
-  '写成「日期_地点或活动_画面_序号」，修过的最后加「已修」。没有日期，就从地点写起',
+  '写成「日期_地点_事件_画面_序号」，修过的最后加「已修」。没有日期，就从地点写起',
   '待防抖、太暗这些会变的，记在标签里，名字不跟着变',
   '同名的接着编号。连拍共用一个名字，写成 G01-01、G01-02。实况照片和它的小视频同名',
 ];

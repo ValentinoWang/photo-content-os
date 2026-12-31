@@ -41,18 +41,6 @@ const CSS = `
 .inbox-peek-dlg .peek-unsaved-acts .btn.pri{
   border-color:var(--ac-soft);background:var(--ac-soft);color:var(--on-ac);
 }
-.inbox-peek-dlg .peek-sep{display:grid;gap:10px}
-.inbox-peek-dlg .peek-sep[hidden]{display:none!important}
-.inbox-peek-dlg .peek-sep label{display:grid;gap:4px;min-width:0}
-.inbox-peek-dlg .peek-sep input,
-.inbox-peek-dlg .peek-sep select{
-  width:100%;min-width:0;min-height:40px;padding:8px 12px;
-  border:1px solid var(--rule-2);border-radius:var(--r-md);
-  background:var(--panel);color:var(--ink);font:inherit;
-}
-.inbox-peek-dlg .peek-sep input:focus,
-.inbox-peek-dlg .peek-sep select:focus{outline:2px solid var(--ac);outline-offset:1px}
-.inbox-peek-dlg.is-sep .peek-say-host{display:none}
 .inbox-peek-dlg .crf.acts{
   display:flex;align-items:center;justify-content:space-between;gap:12px;
   padding:14px 24px 16px 16px;border-top:1px solid var(--rule);
@@ -80,8 +68,6 @@ const CSS = `
   .inbox-peek-dlg .crf.acts .btn.bare,
   .inbox-peek-dlg .crf.acts .btn.pri{min-height:44px}
   .inbox-peek-dlg .peek-unsaved-acts .btn{min-height:40px}
-  .inbox-peek-dlg .peek-sep input,
-  .inbox-peek-dlg .peek-sep select{min-height:44px}
 }
 `;
 
@@ -134,17 +120,6 @@ function splitTags(raw) {
   return String(raw || '').split(/[、,，\s]+/).map(x => x.trim()).filter(Boolean);
 }
 
-function sameTags(a, b) {
-  const sa = splitTags(a);
-  const sb = splitTags(b);
-  if (sa.length !== sb.length) return false;
-  return sa.every((v, i) => v === sb[i]);
-}
-
-function isConflictError(err) {
-  return Boolean(err && (err.status === 409 || err.code === 'stale_revision'));
-}
-
 function unwrapRunData(res) {
   if (res && typeof res === 'object' && 'data' in res && 'state' in res) {
     return res.data;
@@ -192,6 +167,7 @@ function normalizeClipItem(raw, fallback = {}) {
     title,
     what,
     place,
+    event: raw?.event ?? fallback.event ?? '',
     scene,
     tags,
     fileName,
@@ -245,6 +221,7 @@ function buildBatch(desk, assetId) {
             title: what || pile.what || id,
             what,
             place,
+            event: pile.event || '',
             scene: pile.scene || '',
             tags: pile.tags || [],
             fileName: pile.fileName || '',
@@ -333,12 +310,8 @@ export function openPeek(ctx = {}, {assetId} = {}) {
   const releaseStyles = acquireStyles();
   const abort = new AbortController();
   let closed = false;
-  let sepOpen = false;
-  let busySave = false;
   let pendingAction = null;
   let sayline = null;
-  let bodyHost = null;
-  let sepBaseline = {place: '', what: '', scene: '', tags: []};
 
   // Persistent DOM controls inside right-hand body.
   const banner = el('div', 'peek-banner ty-note');
@@ -365,36 +338,6 @@ export function openPeek(ctx = {}, {assetId} = {}) {
 
   const sayHost = el('div', 'peek-say-host');
 
-  const sepForm = el('div', 'peek-sep');
-  sepForm.dataset.sepForm = '';
-  sepForm.hidden = true;
-
-  function makeSepInput(labelText, key) {
-    const lbl = el('label');
-    lbl.setAttribute('data-field', '');
-    lbl.append(el('span', 'field-label ty-field-label', labelText));
-    const input = el('input', 'ty-body');
-    input.type = 'text';
-    input.dataset.sep = key;
-    lbl.append(input);
-    return {lbl, input};
-  }
-
-  const placeField = makeSepInput('地点或活动', 'place');
-  const whatField = makeSepInput('画面是什么', 'what');
-
-  const sceneLbl = el('label');
-  sceneLbl.setAttribute('data-field', '');
-  sceneLbl.append(el('span', 'field-label ty-field-label', '放进哪个场景'));
-  const sceneSelect = el('select', 'ty-body');
-  sceneSelect.dataset.sep = 'scene';
-  sceneLbl.append(sceneSelect);
-
-  const tagsField = makeSepInput('标签', 'tags');
-  tagsField.input.placeholder = '用顿号隔开，比如：空镜、树林';
-
-  sepForm.append(placeField.lbl, whatField.lbl, sceneLbl, tagsField.lbl);
-
   function currentItem() {
     return batch.items[batch.index] || batch.items[0];
   }
@@ -409,49 +352,6 @@ export function openPeek(ctx = {}, {assetId} = {}) {
     banner.hidden = false;
   }
 
-  function fillSceneOptions(sceneValue) {
-    const cur = currentItem();
-    const opts = batch.source === 'album'
-      ? collectAlbumScenes((desk?.albums || []).find(a => a.id === batch.albumId), sceneValue || cur?.scene || '')
-      : collectAllScenes(desk, sceneValue || cur?.scene || '');
-    sceneSelect.replaceChildren();
-    if (!opts.length && !sceneValue) {
-      sceneSelect.append(new Option('未分组', ''));
-    }
-    opts.forEach(name => sceneSelect.append(new Option(name, name)));
-    sceneSelect.value = sceneValue || '';
-  }
-
-  function syncSepInputs(item) {
-    sepBaseline = {
-      place: String(item?.place || ''),
-      what: String(item?.what || ''),
-      scene: String(item?.scene || ''),
-      tags: splitTags(item?.tags),
-    };
-    placeField.input.value = sepBaseline.place;
-    whatField.input.value = sepBaseline.what;
-    fillSceneOptions(sepBaseline.scene);
-    tagsField.input.value = sepBaseline.tags.join('、');
-  }
-
-  function getSepDiff() {
-    const changes = [];
-    const nextPlace = placeField.input.value.trim();
-    const nextWhat = whatField.input.value.trim();
-    const nextScene = sceneSelect.value;
-    const nextTags = splitTags(tagsField.input.value);
-    if (nextPlace !== sepBaseline.place) changes.push({key: 'place', to: nextPlace, by: 'human'});
-    if (nextWhat !== sepBaseline.what) changes.push({key: 'what', to: nextWhat, by: 'human'});
-    if (nextScene !== sepBaseline.scene) changes.push({key: 'scene', to: nextScene, by: 'human'});
-    if (!sameTags(nextTags, sepBaseline.tags)) changes.push({key: 'tags', to: nextTags, by: 'human'});
-    return changes;
-  }
-
-  function isSepDirty() {
-    return sepOpen && getSepDiff().length > 0;
-  }
-
   function isSayDirty() {
     if (!sayline) return false;
     const formEl = sayline.el?.querySelector('[data-aiform]');
@@ -460,22 +360,7 @@ export function openPeek(ctx = {}, {assetId} = {}) {
     return formOpen || hasDraft;
   }
 
-  function hasUnsavedChanges() {
-    return isSepDirty() || isSayDirty();
-  }
-
-  function setSepOpen(open) {
-    sepOpen = Boolean(open);
-    sepForm.hidden = !sepOpen;
-    cv.dialog.classList.toggle('is-sep', sepOpen);
-    sepToggleBtn.textContent = sepOpen ? '收起' : '分开改';
-    if (sepOpen) {
-      syncSepInputs(currentItem());
-      placeField.input.focus({preventScroll: true});
-    }
-  }
-
-  async function refreshDesk({preserveInputs = false} = {}) {
+  async function refreshDesk() {
     if (typeof run !== 'function') return desk;
     const res = await run('footage.desk', {
       scanId: desk.scanId,
@@ -490,46 +375,21 @@ export function openPeek(ctx = {}, {assetId} = {}) {
       batch = rebuilt;
     }
     onDesk?.(desk);
-    if (!preserveInputs) {
-      syncSepInputs(currentItem());
-    } else {
-      const keptScene = sceneSelect.value;
-      fillSceneOptions(keptScene);
-      sceneSelect.value = keptScene;
-    }
     return desk;
   }
 
-  function mapTellProposal(data, item) {
-    const rawFields = Array.isArray(data?.fields) ? data.fields : [];
-    const byKey = new Map(rawFields.map(f => [String(f.key), f]));
-    const sceneOpts = batch.sceneOptions.slice();
-    if (item.scene && !sceneOpts.includes(item.scene)) sceneOpts.push(item.scene);
-    const proposedScene = byKey.get('scene')?.to;
-    if (proposedScene && !sceneOpts.includes(String(proposedScene))) {
-      sceneOpts.push(String(proposedScene));
-    }
-
+  function namingFields(item) {
     const defs = [
-      {key: 'place', name: '地点或活动', was: item.place || ''},
-      {key: 'what', name: '画面是什么', was: item.what || ''},
-      {key: 'scene', name: '放进哪个场景', was: item.scene || '', options: sceneOpts},
+      {key: 'place', name: '地点', was: item.place || ''},
+      {key: 'event', name: '事件', was: item.event || ''},
+      {key: 'what', name: '画面', was: item.what || ''},
+      {key: 'scene', name: '场景', was: item.scene || '', choices: batch.sceneOptions},
       {key: 'tags', name: '标签', was: splitTags(item.tags).join('、')},
     ];
-    const fields = defs.map(def => {
-      const hit = byKey.get(def.key);
-      if (!hit) {
-        return {...def, value: def.was};
-      }
-      const val = def.key === 'tags'
-        ? splitTags(hit.to).join('、')
-        : String(hit.to ?? '');
-      return {...def, value: val};
-    });
-    const miss = Array.isArray(data?.unheard) && data.unheard.length
-      ? data.unheard.map(String)
-      : (Array.isArray(data?.leftover) && data.leftover.length ? [`没听懂：${data.leftover.join('、')}`] : []);
-    return {fields, miss, note: data?.note || ''};
+    return defs.map(f => ({
+      ...f,
+      required: batch.source === 'album' && ['place', 'event'].includes(f.key),
+    }));
   }
 
   function updateModalHeader() {
@@ -556,9 +416,13 @@ export function openPeek(ctx = {}, {assetId} = {}) {
     sayline = mountSayline(sayHost, {
       scope: 'one',
       designId: 'inbox-say-one',
-      title: '不对就说一句，AI 一键改好',
-      placeholder: '比如：是隧道口，放进铁路',
-      buttonLabel: '一键改好',
+      title: '说一句，AI 帮你拆',
+      placeholder: '比如：校运会一百米，02 号冲线，加上夜景',
+      splitForm: {
+        fields: namingFields(item),
+        action: '就这样',
+        onSaved: () => cv.close(),
+      },
       sticky: false,
       showUnchanged: true,
       onNotice,
@@ -567,44 +431,18 @@ export function openPeek(ctx = {}, {assetId} = {}) {
         const res = await run('footage.tell', {
           scope: 'one',
           targetRef,
+          allowModel: true,
           text,
           revision: desk.revision,
         }, {signal: tellSignal});
         const data = unwrapRunData(res);
-        return mapTellProposal(data || {}, currentItem());
+        return {...data, fields: (data?.fields || []).map(f =>
+          f.key === 'tags' ? {...f, to: splitTags(f.to).join('、')} : f)};
       },
-      onApply: async changes => {
-        showBanner('');
-        const fields = changes.map(c => ({
-          key: c.key,
-          to: c.key === 'tags' ? splitTags(c.value) : String(c.value ?? ''),
-          by: 'human',
-        }));
-        const res = await run('footage.tell.apply', {
-          scope: 'one',
-          targetRef,
-          fields,
-          expectedRevision: desk.revision,
-        });
-        const applied = unwrapRunData(res);
-        await refreshDesk({preserveInputs: false});
-        updateModalHeader();
-        return {
-          undoToken: applied?.undoToken ?? null,
-          summary: changes.map(c => c.summary).join('；'),
-        };
-      },
-      onUndo: async undoToken => {
-        showBanner('');
-        if (!undoToken) return;
-        const res = await run('footage.tell.undo', {undoToken});
-        unwrapRunData(res);
-        await refreshDesk({preserveInputs: false});
-        updateModalHeader();
-      },
+      onApply: saveFields,
       onConflict: async () => {
         try {
-          await refreshDesk({preserveInputs: true});
+          await refreshDesk();
           updateModalHeader();
         } catch {}
         showBanner('内容有变化，已刷新');
@@ -613,86 +451,68 @@ export function openPeek(ctx = {}, {assetId} = {}) {
     });
   }
 
-  async function saveSepChanges() {
-    if (busySave) return false;
-    const changes = getSepDiff();
-    if (!changes.length) return true;
-    busySave = true;
-    showBanner('');
-    const primaryBtn = cv.dialog.querySelector('[data-added]');
-    if (primaryBtn) primaryBtn.disabled = true;
-    const item = currentItem();
-    const targetRef = `${desk.planId}/${item.assetId}`;
-    try {
-      await run('footage.tell.apply', {
-        scope: 'one',
-        targetRef,
-        fields: changes,
-        expectedRevision: desk.revision,
-      });
-      await refreshDesk({preserveInputs: false});
-      updateModalHeader();
-      setSepOpen(false);
-      onNotice?.('改好了');
-      return true;
-    } catch (err) {
-      if (isConflictError(err)) {
+  async function saveFields(changes) {
+    if (!changes.length) return;
+    const fields = changes.map(c => ({
+      key: c.key,
+      to: c.key === 'tags' ? splitTags(c.value) : c.value.trim(),
+      by: 'human',
+    }));
+    const result = await run('footage.tell.apply', {
+      scope: 'one', targetRef: `${desk.planId}/${currentItem().assetId}`,
+      fields, expectedRevision: desk.revision,
+    });
+    await refreshDesk();
+    updateModalHeader();
+    onNotice?.('改好了');
+    const token = unwrapRunData(result)?.undoToken;
+    if (token) {
+      document.querySelector('body > [data-heard]')?.remove();
+      const bar = el('div', 'heard');
+      bar.dataset.heard = '';
+      const back = el('button', 'btn ty-note bare', '撤回');
+      back.dataset.sayback = '';
+      back.type = 'button';
+      bar.append(el('small', 'ty-note', '改好了'), back);
+      document.body.append(bar);
+      const timer = setTimeout(() => bar.remove(), 10000);
+      back.addEventListener('click', async () => {
+        clearTimeout(timer);
+        back.disabled = true;
         try {
-          await refreshDesk({preserveInputs: true});
-          updateModalHeader();
-        } catch {}
-        showBanner('内容有变化，已刷新');
-        onNotice?.('内容有变化，已刷新');
-      } else {
-        showBanner(err?.message && !/[a-zA-Z]{4,}/.test(err.message) ? err.message : '没存上，再试一次');
-      }
-      return false;
-    } finally {
-      busySave = false;
-      if (primaryBtn) primaryBtn.disabled = false;
+          await run('footage.tell.undo', {undoToken: token});
+          await refreshDesk();
+          bar.remove();
+        } catch {
+          bar.textContent = '没能撤回，请刷新后再看';
+          setTimeout(() => bar.remove(), 4000);
+        }
+      }, {once: true});
     }
   }
 
   async function savePendingUnsaved() {
-    if (isSepDirty()) return saveSepChanges();
-    const formOpen = Boolean(sayline?.el?.querySelector('[data-aiform]:not([hidden])'));
-    if (formOpen) {
-      const yesBtn = sayline.el.querySelector('[data-aiyes]');
-      if (yesBtn && !yesBtn.disabled) {
-        const changes = sayline.getChanges();
-        if (!changes.length) return true;
-        const fields = changes.map(c => ({
-          key: c.key,
-          to: c.key === 'tags' ? splitTags(c.value) : String(c.value ?? ''),
-          by: 'human',
-        }));
-        const item = currentItem();
-        try {
-          await run('footage.tell.apply', {
-            scope: 'one',
-            targetRef: `${desk.planId}/${item.assetId}`,
-            fields,
-            expectedRevision: desk.revision,
-          });
-          await refreshDesk({preserveInputs: false});
+    if (sayline.el.querySelector('[data-aiform]:not([hidden])')) {
+      const yes = sayline.el.querySelector('[data-aiyes]');
+      if (yes.disabled) {
+        showBanner('请先补齐地点和事件');
+        return false;
+      }
+      try {
+        await saveFields(sayline.getChanges());
+        return true;
+      } catch (err) {
+        if (err.status === 409 || err.code === 'stale_revision') {
+          await refreshDesk();
           updateModalHeader();
-          onNotice?.('改好了');
-          return true;
-        } catch (err) {
-          if (isConflictError(err)) {
-            try { await refreshDesk({preserveInputs: true}); updateModalHeader(); } catch {}
-            showBanner('内容有变化，已刷新');
-            onNotice?.('内容有变化，已刷新');
-          } else {
-            showBanner(err?.message && !/[a-zA-Z]{4,}/.test(err.message) ? err.message : '没存上，再试一次');
-          }
-          return false;
-        }
+          showBanner('内容有变化，已刷新');
+        } else showBanner('没存上，再试一次');
+        return false;
       }
     }
     if (isSayDirty()) {
       const discardLabel = pendingAction?.type === 'close' ? '不存' : '不存切换';
-      showBanner(`这句还没提交给 AI，先点「一键改好」或选「${discardLabel}」`);
+      showBanner(`这句还没提交给 AI，先点「拆解」或选「${discardLabel}」`);
       return false;
     }
     return true;
@@ -714,7 +534,7 @@ export function openPeek(ctx = {}, {assetId} = {}) {
 
   function requestClose() {
     if (closed) return;
-    if (hasUnsavedChanges()) {
+    if (isSayDirty()) {
       showUnsaved({type: 'close'});
       return;
     }
@@ -727,29 +547,20 @@ export function openPeek(ctx = {}, {assetId} = {}) {
     unsavedBox.hidden = true;
     showBanner('');
     batch.index = nextIdx;
-    sepOpen = false;
-    sepForm.hidden = true;
-    cv.dialog.classList.remove('is-sep', 'asking');
-    sepToggleBtn.textContent = '分开改';
     cv.update({items: batch.items, item: batch.items[nextIdx], index: nextIdx});
     updateModalHeader();
-    syncSepInputs(currentItem());
     mountSaylineForCurrent();
   }
 
   function requestNavigate(delta) {
     const nextIdx = batch.index + delta;
     if (nextIdx < 0 || nextIdx >= batch.items.length) return;
-    if (hasUnsavedChanges()) {
+    if (isSayDirty()) {
       showUnsaved({type: 'nav', index: nextIdx});
       return;
     }
     switchTo(nextIdx);
   }
-
-  const sepToggleBtn = el('button', 'btn ty-body bare', '分开改');
-  sepToggleBtn.type = 'button';
-  sepToggleBtn.dataset.sepToggle = '';
 
   const cv = openClipView({
     mode: 'peek',
@@ -762,15 +573,14 @@ export function openPeek(ctx = {}, {assetId} = {}) {
     frameUrl: it => withFrameWidth(it?.frame, 1280),
     clipUrl: it => it?.clipUrl || '',
     renderBody: host => {
-      bodyHost = host;
       if (!banner.isConnected || banner.parentNode !== host) {
-        host.append(banner, unsavedBox, sayHost, sepForm);
+        host.append(banner, unsavedBox, sayHost);
       }
     },
     footer: {
       primaryLabel: '就这样',
       onPrimary: async () => {
-        if (hasUnsavedChanges()) {
+        if (isSayDirty()) {
           const ok = await savePendingUnsaved();
           if (!ok) return;
         }
@@ -789,19 +599,7 @@ export function openPeek(ctx = {}, {assetId} = {}) {
 
   cv.dialog.classList.add('inbox-peek-dlg');
   const footerEl = cv.dialog.querySelector('[data-footer]');
-  if (footerEl) {
-    footerEl.classList.add('acts');
-    const addto = footerEl.querySelector('.addto');
-    if (addto) {
-      footerEl.insertBefore(sepToggleBtn, addto);
-    } else {
-      footerEl.prepend(sepToggleBtn);
-    }
-  }
-
-  sepToggleBtn.addEventListener('click', () => {
-    setSepOpen(!sepOpen);
-  }, {signal: abort.signal});
+  footerEl?.classList.add('acts');
 
   saveSwitchBtn.addEventListener('click', async () => {
     const action = pendingAction;
@@ -898,7 +696,6 @@ export function openPeek(ctx = {}, {assetId} = {}) {
     initialTitle.setAttribute('tabindex', '-1');
     initialTitle.focus({preventScroll: true});
   }
-  syncSepInputs(currentItem());
   mountSaylineForCurrent();
 
   return {

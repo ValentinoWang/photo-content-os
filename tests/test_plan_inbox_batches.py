@@ -142,9 +142,10 @@ class InboxBatchPlannerTests(unittest.TestCase):
             self.assertEqual(len(set(batch["members"])), 2)
             self.assertTrue(batch["thumbnails"][0].startswith("data:image/jpeg;base64,"))
             self.assertEqual(len(data["pending"]), 1)
-            invoke("footage.add", grant, batchId=batch["id"], placeOrEvent="山路", note="保留开头")
+            invoke("footage.add", grant, batchId=batch["id"], place="山路", event="徒步", note="保留开头")
             again = invoke("footage.list", dropped)
             self.assertEqual(again["batches"][0]["place"], "山路")
+            self.assertEqual(again["batches"][0]["event"], "徒步")
             self.assertEqual(again["batches"][0]["note"], "保留开头")
             self.assertIn("山路", again["places"])
             dated = invoke("footage.add", grant, batchId=data["pending"][0]["id"], capturedDate="2026-05-13")
@@ -198,7 +199,7 @@ class InboxBatchPlannerTests(unittest.TestCase):
                     self.assertIn("看过 3 个，共 4 个", view["step"])
                     self.assertIn("%", view["step"])
                     changed = scan_call(registry, ctx, "footage.add", folderRef=ref,
-                                        batchId=batch["id"], placeOrEvent="山路")
+                                        batchId=batch["id"], place="山路")
                     self.assertIn("山路", changed["places"])
                     clock += 301
                     advance.set()
@@ -447,14 +448,22 @@ try {
         assert.equal(args.jobId,'reading');
         return ok(mode==='stopped'?{...fixture,counts:{...fixture.counts,incomplete:true}}:fixture);
       }
-      if (path.endsWith('footage.desk.album')) {
-        const al = deskFixture.albums.find(a=>a.id===args.albumId);
-        assert.ok(al, `missing album ${args.albumId}`);
-        if (args.place !== undefined) al.place = args.place;
-        if (args.memo !== undefined) al.memo = args.memo;
+      if (path.endsWith('footage.tell')) {
+        assert.equal(args.scope, 'put');
+        assert.equal(args.targetRef, deskFixture.planId);
+        assert.equal(args.text, '山路那本记一句，保留这一段');
+        return ok({fields:[{key:'a:memo',name:'山路备注',from:'',to:'保留这一段'}]});
+      }
+      if (path.endsWith('footage.tell.apply')) {
+        assert.equal(args.scope, 'put');
+        assert.equal(args.targetRef, deskFixture.planId);
+        assert.equal(args.expectedRevision, deskFixture.revision);
+        assert.deepEqual(args.fields, [{key:'a:memo',to:'保留开头',by:'human'}]);
+        const al = deskFixture.albums.find(a=>a.id==='a');
+        al.memo = args.fields[0].to;
         deskFixture.revision += 1;
-        albumEdits.push({albumId: args.albumId, place: al.place, memo: al.memo});
-        return ok(deskFixture);
+        albumEdits.push({albumId: al.id, memo: al.memo});
+        return ok({revision:deskFixture.revision});
       }
       if (path.endsWith('footage.desk')) {
         deskReadCount += 1;
@@ -473,7 +482,8 @@ try {
       if (mode==='error') return ok({});
       if (args.batchId) {
         const b=fixture.batches.find(b=>b.id===args.batchId);
-        b.place=args.placeOrEvent;
+        b.place=args.place;
+        b.event=args.event;
         b.note=args.note;
         return ok(fixture);
       }
@@ -489,7 +499,7 @@ try {
     await page.goto('http://127.0.0.1:8765/');
     const image = await page.evaluate(async ()=>{
       const {mountPage,configureDesk}=await import('/ui/desk.js');
-      configureDesk('test',['works.list','folders.pick','footage.add','footage.list','footage.job','footage.desk','footage.desk.album'].map(op=>({op})));
+      configureDesk('test',['works.list','folders.pick','footage.add','footage.list','footage.job','footage.desk','footage.tell','footage.tell.apply'].map(op=>({op})));
       window.draft={};
       const mountInbox = () => {
         const params = new URLSearchParams(location.hash.slice(1));
@@ -549,19 +559,19 @@ try {
     await page.locator('[data-design-id="inbox-gate"]').waitFor({state:'visible'});
     await capture('hub');
 
-    // Open put lane, edit memo via footage.desk.album, read back
+    // Open put lane, edit and confirm a memo via the shared sayline, then read it back.
     await page.locator('[data-lane="put"]').first().click();
     const firstAlbum = page.locator('[data-album="a"]');
     await firstAlbum.waitFor({state:'visible'});
-    await firstAlbum.locator('[data-sep]').click();
-    const memo = firstAlbum.locator('[data-memo]');
-    await memo.waitFor({state:'visible'});
+    const sayline = page.locator('[data-sayline="put"]');
+    await sayline.locator('[data-saytext]').fill('山路那本记一句，保留这一段');
+    await sayline.locator('[data-saygo]').click();
+    const memo = sayline.locator('[data-airows] input');
     await memo.fill('保留开头');
-    const saved = page.waitForResponse(r=>r.url().endsWith('/footage.desk.album'));
-    await memo.dispatchEvent('change');
-    await saved;
+    await sayline.locator('[data-aiyes]').click();
+    await sayline.locator('[data-heard]').waitFor({state:'visible'});
     assert.equal(deskFixture.albums[0].memo,'保留开头');
-    assert.equal(albumEdits.at(-1)?.memo,'保留开头');
+    assert.deepEqual(albumEdits, [{albumId:'a',memo:'保留开头'}]);
     await capture('put');
 
     // Return to hub, drop a folder onto inbox-hub, verify droppedPath and preserved memo readback
@@ -578,8 +588,9 @@ try {
     assert.deepEqual(drops,['/synthetic/card']);
     await page.locator('[data-design-id="inbox-gate"]').waitFor({state:'visible'});
     await page.locator('[data-lane="put"]').first().click();
-    await page.locator('[data-album="a"] [data-sep]').click();
-    assert.equal(await page.locator('[data-album="a"] [data-memo]').inputValue(),'保留开头');
+    const restoredMemo = firstAlbum.locator('[data-tell="memo"]');
+    await restoredMemo.waitFor({state:'visible'});
+    assert.match(await restoredMemo.innerText(), /保留开头/);
 
     // Return to hub and check error / denied / offline recovery via 更多 -> 重新分批
     await page.getByRole('button',{name:/整理台/}).first().click();

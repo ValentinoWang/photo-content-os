@@ -179,6 +179,7 @@ def _seed_round(media_root: Path, state_dir: Path, templates: Path, round_no: in
             "assetId": aid,
             "picture": fname.rsplit(".", 1)[0],
             "place": place,
+            "event": "郊游",
             "date": date_s,
             "scene": "01 测试",
             "confirmed": True,

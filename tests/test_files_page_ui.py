@@ -61,7 +61,7 @@ def test_files_page_static_contracts_and_css_hygiene():
     assert "field-label" in js
 
     # Rules text copied from inbox.js
-    assert "写成「日期_地点或活动_画面_序号」" in js
+    assert "写成「日期_地点_事件_画面_序号」" in js
     assert "待防抖、太暗这些会变的" in js
     assert "同名的接着编号" in js
 

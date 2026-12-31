@@ -34,7 +34,7 @@ def _sha(label: str) -> str:
     return hashlib.sha256(label.encode("utf-8")).hexdigest()
 
 
-def _write_148_fixture(media_root: Path, *, external: bool = False, unreadable_count: int = 0, name_plan_done: bool = True):
+def _write_148_fixture(media_root: Path, *, external: bool = False, unreadable_count: int = 0, name_plan_done: bool = True, named_for_archive: bool = False):
     """Build 148 synthetic items: 31 ask + 109 put (66+43) + 8 cut."""
     scan_id = _sha("scan-148-" + ("ext" if external else "int") + f"-{unreadable_count}")
     base_dir = Path("/Volumes/FakeCardTest/DCIM") if external else (media_root / "inbox-raw")
@@ -70,6 +70,7 @@ def _write_148_fixture(media_root: Path, *, external: bool = False, unreadable_c
         items.append(row)
         names.append({
             "assetId": aid,
+            "event": "郊游",
             "fileName": f"{date_str.replace('-', '') or 'nodate'}_{place or 'noplace'}_{aid}.{ext}",
             "picture": f"画面{aid}",
             "place": place,
@@ -78,6 +79,7 @@ def _write_148_fixture(media_root: Path, *, external: bool = False, unreadable_c
         })
         if name_plan_done:
             analysis[aid] = {
+                "event": "郊游",
                 "picture": f"画面{aid}",
                 "confidence": "low" if aid.startswith("ask_name_") else "high",
             }
@@ -99,9 +101,13 @@ def _write_148_fixture(media_root: Path, *, external: bool = False, unreadable_c
         add_item(aid, "2026-05-15", "山路")
         uncertain.append(aid)
     for i in range(1, 20):
-        add_item(f"ask_place_{i:02d}", "2026-05-09", "")
+        aid = f"ask_place_{i:02d}"
+        add_item(aid, "2026-05-09", "老城区" if named_for_archive else "")
+        if named_for_archive:
+            uncertain.append(aid)
+            analysis[aid]["confidence"] = "low"
     for i in range(1, 9):
-        add_item(f"ask_date_{i:02d}", "", "", ext="jpg", media_type="image", duration=0.0)
+        add_item(f"ask_date_{i:02d}", "", "公园", ext="jpg", media_type="image", duration=0.0)
 
     # 109 put items: 66 in 山路 + 43 in 湖边
     for i in range(1, 67):
@@ -133,7 +139,8 @@ def _write_148_fixture(media_root: Path, *, external: bool = False, unreadable_c
         "note": "",
         "scene": "",
         "names": names,
-        "manual": {},
+        "manual": {n["assetId"]: {"place": n["place"], "event": n["event"]}
+                   for n in names if named_for_archive},
         "analysis": analysis,
         "uncertain": uncertain,
         "revision": 1,
@@ -467,7 +474,7 @@ def _seed_fake_archive_receipt(app, rcpt_id: str, members: list[str], *, batch_i
 
 def test_apply_all_resume_zero_duplicate_and_undo_all_returns_148(env_roots, monkeypatch):
     tmp_path, media = env_roots
-    scan_id, plan_id, _ = _write_148_fixture(media, external=True)
+    scan_id, plan_id, _ = _write_148_fixture(media, external=True, named_for_archive=True)
     app = _make_app(tmp_path)
 
     archive_calls = []
@@ -829,7 +836,7 @@ def test_2_multi_album_and_multi_round_commits_undo(env_roots, monkeypatch):
 def test_3_partial_album_failure_persists_first_album_for_resume_and_undo(env_roots, monkeypatch):
     """Item 3: Out of 3 albums, album 2 fails with 507 -> album 1 is persisted; resume skips album 1, undo_all reverts album 1."""
     tmp_path, media = env_roots
-    scan_id, plan_id, _ = _write_148_fixture(media, external=True)
+    scan_id, plan_id, _ = _write_148_fixture(media, external=True, named_for_archive=True)
     # Split put_lake into 2 dates so we have 3 albums (b1, b2, b3).
     sroot = staging_root()
     scan_path = sroot / f"{scan_id}.json"
@@ -1302,3 +1309,123 @@ def test_f40_r2_done_summary_skipped_count_and_take_without_commit_id(env_roots,
     ds_after = take_res["desk"]["doneSummary"]
     w_entry = next(w for w in ds_after["works"] if w["id"] == work["id"])
     assert w_entry["count"] == 2, w_entry
+
+
+def test_album_event_roundtrip(env_roots):
+    tmp_path, media = env_roots
+    scan_id, plan_id, _ = _write_148_fixture(media, external=True)
+    app = _make_app(tmp_path)
+    ref = {"scanId": scan_id, "planId": plan_id}
+    plan_path = staging_root() / f"names-{plan_id}.json"
+    legacy = json.loads(plan_path.read_text(encoding="utf-8"))
+    for entry in legacy["names"]:
+        entry.pop("event", None)
+    write_json_atomic(plan_path, legacy, random_temp=True, fsync=True)
+    desk = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    album = desk["albums"][0]
+    assert album["place"] and album["event"] == "" and album["missingEvent"]
+    with pytest.raises(inbox_desk.DeskError, match="还差事件"):
+        inbox_desk._commit_albums(app, scan_id, plan_id, desk, {}, {})
+    inbox_desk._album_op(app, {**ref, "albumId": album["id"], "event": "散步", "expectedRevision": 0})
+    refreshed = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    updated = next(a for a in refreshed["albums"] if a["id"] == album["id"])
+    assert updated["event"] == "散步"
+    assert updated["missingEvent"] is False
+
+
+@pytest.fixture
+def partial_archive_desk(env_roots, monkeypatch):
+    from media_ops.rename_media_file import _plan_id_for_value
+
+    tmp_path, media = env_roots
+    scan_id, plan_id, _ = _write_148_fixture(media, external=True)
+    members = ["put_lake_01", "put_lake_02", "put_road_01"]
+    scan_path = staging_root() / f"{scan_id}.json"
+    scan = json.loads(scan_path.read_text(encoding="utf-8"))
+    scan["items"] = [row for row in scan["items"] if row["assetId"] in members]
+    write_json_atomic(scan_path, scan, random_temp=True, fsync=True)
+    original_path = staging_root() / f"names-{plan_id}.json"
+    plan = json.loads(original_path.read_text(encoding="utf-8"))
+    plan["members"] = members
+    plan["names"] = [entry for entry in plan["names"] if entry["assetId"] in members]
+    for entry in plan["names"]:
+        if entry["assetId"] == "put_lake_01":
+            entry["event"] = "划船"
+        if entry["assetId"] == "put_road_01":
+            entry.pop("event")
+    plan_id = _plan_id_for_value({"scanId": scan_id, "batchId": plan.get("batchId")})
+    plan["planId"] = plan_id
+    write_json_atomic(staging_root() / f"names-{plan_id}.json", plan, random_temp=True, fsync=True)
+    app = _make_app(tmp_path)
+    archived = []
+
+    def archive_only_ready_album(*, members, **kwargs):
+        archived.append(list(members))
+        _seed_fake_archive_receipt(app, "only-lake", list(members), batch_id="lake", plan_id=plan_id)
+        return {"receiptId": "only-lake", "batchId": "lake", "verified": True}
+
+    monkeypatch.setattr(archive_batch, "archive_batch", archive_only_ready_album)
+    return app, scan_id, plan_id, archived
+
+
+def test_mixed_events_partial_archive_and_legacy_place(partial_archive_desk):
+    app, scan_id, plan_id, archived = partial_archive_desk
+    ref = {"scanId": scan_id, "planId": plan_id}
+    assert inbox_desk._item_place({"placeOrEvent": "旧街"}) == "旧街"
+    desk = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    lake = next(a for a in desk["albums"] if a["place"] == "湖边")
+    road = next(a for a in desk["albums"] if a["place"] == "山路")
+    assert lake["eventMixed"] and lake["event"] == "" and not lake["missingEvent"]
+    assert road["sampleParts"]["place"] == "山路"
+    assert road["sampleParts"]["event"] == ""
+    assert road["sampleParts"]["picture"] == "画面put_road_01"
+    assert road["missingEventCount"] == 1
+    result = inbox_desk._commit_op(app, {**ref, "action": "commit", "expectedRevision": 0, "key": "mixed"})
+    assert len(archived) == 1
+    assert set(archived[0]) == {"put_lake_01", "put_lake_02"}
+    assert [r["albumId"] for r in result["receipts"]] == [lake["id"]]
+    assert result["skippedAlbums"] == [{"albumId": road["id"], "missing": ["还差事件"]}]
+    # 替身不写素材库索引，已入库相册从台面消失由 tests/test_inbox_browser_walk.py 覆盖。
+    remaining_road = next(a for a in result["desk"]["albums"] if a["id"] == road["id"])
+    assert remaining_road["missingEventCount"] == 1
+
+
+def test_apply_all_archives_complete_album_and_reports_missing_event(partial_archive_desk):
+    app, scan_id, plan_id, archived = partial_archive_desk
+    desk = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    assert len(desk["albums"]) == 2
+    lake = next(a for a in desk["albums"] if a["place"] == "湖边")
+    road = next(a for a in desk["albums"] if a["place"] == "山路")
+    result = inbox_desk.apply_desk_all(
+        app, scan_id=scan_id, plan_id=plan_id, expected_revision=desk["revision"], key="partial-auto"
+    )
+
+    assert len(archived) == 1
+    assert set(archived[0]) == {"put_lake_01", "put_lake_02"}
+    assert [r["albumId"] for r in result["steps"]["archive"]["archiveReceipts"]] == [lake["id"]]
+    assert result["skippedAlbums"] == [{"albumId": road["id"], "missing": ["还差事件"]}]
+    # 替身不写素材库索引，已入库相册从台面消失由 tests/test_inbox_browser_walk.py 覆盖。
+    remaining_road = next(a for a in result["desk"]["albums"] if a["id"] == road["id"])
+    assert remaining_road["missingEventCount"] == 1
+
+
+def test_note_place_before_event():
+    from intake.batch_note import render_batch_note_markdown
+
+    note = render_batch_note_markdown({"place": "湖边", "event": "划船"})
+    assert note.index("地点：湖边") < note.index("事件：划船")
+
+
+def test_selected_album_tell_commit(partial_archive_desk):
+    app, scan_id, plan_id, archived = partial_archive_desk
+    desk = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    road = next(a for a in desk["albums"] if a["place"] == "山路")
+    ref = f"{plan_id}/{road['id']}"
+    target = inbox_desk._told_target(app, "put", ref)
+    key = f"{road['id']}:event"
+    assert target["selectedBatch"] == road["id"] and key in target["fields"]
+    rev, _ = inbox_desk._apply_told_fields(app, "put", ref, [{"key": key, "to": "骑行"}])
+    result = inbox_desk._commit_op(app, {"planId": plan_id, "scanId": scan_id, "action": "commit",
+                                      "albumId": road["id"], "expectedRevision": rev, "key": "single"})
+    assert [r["albumId"] for r in result["receipts"]] == [road["id"]]
+    assert len(archived) == 1

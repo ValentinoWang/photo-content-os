@@ -14,13 +14,11 @@ const ICONS = {
 };
 
 const NAMING_RULES = [
-  '写成「日期_地点或活动_画面_序号」，修过的最后加「已修」。没有日期，就从地点写起',
+  '写成「日期_地点_事件_画面_序号」，修过的最后加「已修」。没有日期，就从地点写起',
   '待防抖、太暗这些会变的，记在标签里，名字不跟着变',
   '同名的接着编号。连拍共用一个名字，写成 G01-01、G01-02。实况照片和它的小视频同名',
 ];
 
-const NEW_WORK_VAL = '__new__';
-const ARCHIVE_ONLY_VAL = '__none__';
 const DEFAULT_SCENE_PREVIEW = 4;
 
 const STYLES = `
@@ -144,6 +142,7 @@ const STYLES = `
 .inbox-put .arow{display:flex;align-items:center;gap:8px;min-width:0}
 .inbox-put .arow .nm2{flex:1;min-width:0;color:var(--ink-2);word-break:break-all}
 .inbox-put .arow .nm2 b{color:var(--ac-soft)}
+.inbox-put .missing-name-hint{color:var(--warn-ink)}
 .inbox-put .asep{flex:none}
 
 /* Rules popover menu */
@@ -160,32 +159,6 @@ const STYLES = `
 .inbox-put .menu:not([open]) .mn{display:none}
 .inbox-put .rulem .mn ul{display:grid;gap:10px}
 .inbox-put .rulem .mn .btn{justify-self:start;min-height:34px;margin:6px 0 0 -8px;padding:5px 8px}
-
-/* Separate edit form */
-.inbox-put .form{
-  display:grid;grid-template-columns:96px minmax(0,1fr);gap:8px 14px;
-  align-items:center;padding:14px 0 2px;border-top:1px solid var(--rule);
-}
-.inbox-put .form label{display:contents}
-.inbox-put .form .field-label{color:var(--ink)}
-.inbox-put .form .ty-note{grid-column:2;margin-top:-2px}
-.inbox-put .form input[type=text],.inbox-put .form select{
-  width:100%;min-width:0;min-height:38px;padding:6px 12px;
-  border:1px solid var(--rule-2);border-radius:var(--r-md);
-  background:var(--panel);color:var(--ink);
-  font-size:var(--ty-body-size);font-weight:var(--ty-body-weight);line-height:var(--ty-body-lh);
-}
-.inbox-put .form select{
-  appearance:none;-webkit-appearance:none;padding-right:32px;
-  background-image:linear-gradient(45deg,transparent 50%,var(--ink-3) 50%),linear-gradient(135deg,var(--ink-3) 50%,transparent 50%);
-  background-position:calc(100% - 17px) 55%,calc(100% - 12px) 55%;
-  background-size:5px 5px,5px 5px;background-repeat:no-repeat;
-}
-.inbox-put .form input[type=text]:focus,.inbox-put .form select:focus{
-  outline:0;border-color:var(--ac);box-shadow:var(--ring-ac);
-}
-.inbox-put .new-work-row{grid-column:2;display:flex;gap:8px;align-items:center;min-width:0}
-.inbox-put .new-work-row input{flex:1;min-width:0}
 
 /* Long video cards (outer 16, padding 12, inner thumb 4 => 16 = 4 + 12) */
 .inbox-put .longs{display:grid;gap:10px}
@@ -288,6 +261,7 @@ const STYLES = `
 .inbox-put .commit-note-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 
 /* Sticky bottom dock */
+.inbox-put [data-sayline=album]{z-index:auto}
 .inbox-put .dock{
   position:sticky;bottom:14px;z-index:5;
   display:flex;align-items:center;gap:8px;margin-top:6px;
@@ -312,8 +286,6 @@ const STYLES = `
   .inbox-put .acv{height:180px}
   .inbox-put .amiss{flex-wrap:wrap;padding:10px 12px 10px 16px}
   .inbox-put .ab{padding:14px 16px 16px}
-  .inbox-put .form{grid-template-columns:minmax(0,1fr);gap:6px}
-  .inbox-put .form .ty-note,.inbox-put .new-work-row{grid-column:1}
   .inbox-put .scn{grid-template-columns:minmax(0,1fr)}
   .inbox-put .sg{grid-column:1/-1}
   .inbox-put .cells,.inbox-put .cells.is-expanded{grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -395,6 +367,10 @@ function mountImage(box, rawUrl, width, alt = '', fallbackText = '这张读不�
   box.append(img);
 }
 
+function missingNameHint(label, count) {
+  return count ? `还差${label}（${count} 张）` : '';
+}
+
 function normalizeToOptions(album) {
   const raw = Array.isArray(album?.toOptions) ? album.toOptions : [];
   return raw.map(opt => {
@@ -438,6 +414,7 @@ function sceneItemToClip(item, album) {
     fileName: item.fileName || '',
     kind: ['jpg', 'jpeg', 'png', 'heic', 'webp'].includes(String(item.ext || '').toLowerCase()) ? 'photo' : 'video',
     place: item.place || album.place || '',
+    event: item.event || '',
     what: item.what || item.title || '',
     scene: item.scene || '',
     tags: Array.isArray(item.tags) ? item.tags : [],
@@ -515,7 +492,7 @@ export function mount(ctx = {}) {
   const run = ctx.run;
 
   const openSepIds = new Set();
-  const openNewWorkIds = new Set();
+  const albumEditors = new Map();
   const expandedSceneKeys = new Set();
   const openExtraLongIds = new Set();
   const confirmedCutKeys = new Set();
@@ -1244,7 +1221,6 @@ export function mount(ctx = {}) {
     card.dataset.designId = `inbox-album-${album.id}`;
     card.dataset.designComponent = 'album';
     const toOptions = normalizeToOptions(album);
-    const useObjectContract = toOptions.some(o => o.isObject) || Boolean(toWork?.isObject);
 
     // Cover
     const acv = el('div', 'acv');
@@ -1338,119 +1314,80 @@ export function mount(ctx = {}) {
     sepBtn.type = 'button';
     sepBtn.dataset.sep = '';
     sepBtn.addEventListener('click', () => {
-      if (openSepIds.has(album.id)) openSepIds.delete(album.id);
-      else openSepIds.add(album.id);
-      paint();
+      if (openSepIds.has(album.id)) {
+        openSepIds.delete(album.id);
+        albumEditors.get(album.id)?.destroy();
+        albumEditors.delete(album.id);
+      } else {
+        openSepIds.add(album.id);
+        mountAlbumEditor();
+      }
+      host.hidden = !openSepIds.has(album.id);
+      sepBtn.textContent = host.hidden ? '分开改' : '收起来';
     });
 
     arow.append(nm2, rulem, sepBtn);
     ab.append(metaP, arow);
 
-    // Separate edit form
-    const form = el('div', 'form');
-    form.dataset.sepbox = '';
-    form.hidden = !sepOpen;
+    const placeMissing = missingNameHint('地点', album.missingPlaceCount);
+    const eventMissing = missingNameHint('事件', album.missingEventCount);
+    const missing = [placeMissing, eventMissing].filter(Boolean).join('、');
+    if (missing) ab.append(el('p', 'ty-note missing-name-hint', missing));
 
-    // 放进
-    const toLabel = el('label');
-    toLabel.setAttribute('data-field', '');
-    toLabel.append(el('span', 'field-label ty-field-label', '放进'));
-    const toSel = el('select', 'ty-body');
-    toSel.dataset.to = '';
-    toSel.disabled = offline;
-    for (const opt of toOptions) {
-      toSel.append(new Option(opt.title, opt.id));
+    const host = el('div');
+    host.dataset.sepbox = '';
+    host.hidden = !sepOpen;
+    ab.append(host);
+    if (sepOpen) mountAlbumEditor();
+
+    function mountAlbumEditor() {
+      const targetRef = `${desk.planId}/${album.id}`;
+      const fields = [
+        {key: 'place', name: '地点', was: album.place || '', required: true},
+        {key: 'event', name: '事件', was: album.event || '', required: true,
+          hint: album.eventMixed ? '这本里有几件不同的事，填了就整本改成一样' : '正式活动写全名，其他写做了什么'},
+        {key: 'to', name: '放进', was: toWork?.title || '', choices: toOptions.map(o => o.title),
+          hint: '选已有作品，或写新作品名，留空只入库'},
+        {key: 'memo', name: '记一句', was: album.memo || ''},
+      ];
+      let revision = desk.revision;
+      const editor = mountSayline(host, {
+        scope: 'put', designId: `inbox-say-put-${album.id}`, sticky: false, title: '说一句，AI 帮你拆',
+        placeholder: '比如：在湖边村村口帮朋友修车坐垫，放进骑行周记',
+        splitForm: {
+          fields,
+          preview: ({place, event}) => {
+            const parts = album.sampleParts;
+            if (!parts) return album.sampleName || '';
+            const name = [parts.date, place.trim() || '？', event.trim() || '？', parts.picture, parts.number];
+            return `${name.join('_')}${parts.extension}`;
+          },
+          action: `入库 ${album.count} 张`,
+        },
+        onTell: async (text, info) => {
+          const res = await run('footage.tell', {scope: 'put', targetRef, text, revision, allowModel: true}, {signal: info.signal});
+          const data = res?.data || res;
+          const prefix = `${album.id}:`;
+          return {...data, fields: data.fields.filter(f => f.key.startsWith(prefix))
+            .map(f => ({...f, key: f.key.slice(prefix.length)}))};
+        },
+        onApply: async changes => {
+          if (busy || offline) throw new Error('制作台正忙，请稍后再试');
+          if (changes.length) {
+            const res = await run('footage.tell.apply', {
+              scope: 'put', targetRef, expectedRevision: revision,
+              fields: changes.map(c => ({key: `${album.id}:${c.key}`, to: c.value.trim(), by: 'human'})),
+            }, {signal});
+            revision = (res?.data || res).revision;
+            desk.revision = revision;
+          }
+          await runCommit('name', album.id);
+        },
+        onConflict: () => refreshDesk(),
+      });
+      albumEditors.set(album.id, editor);
+
     }
-    toSel.append(new Option('新建一件作品', NEW_WORK_VAL));
-    toSel.append(new Option('只入库，不放进作品', ARCHIVE_ONLY_VAL));
-    if (openNewWorkIds.has(album.id)) {
-      toSel.value = NEW_WORK_VAL;
-    } else if (!toWork) {
-      toSel.value = ARCHIVE_ONLY_VAL;
-    } else {
-      toSel.value = toOptions.some(o => o.id === toWork.id) ? toWork.id : ARCHIVE_ONLY_VAL;
-    }
-
-    const newWorkRow = el('div', 'new-work-row');
-    newWorkRow.hidden = !openNewWorkIds.has(album.id);
-    const newWorkInput = el('input', 'ty-body');
-    newWorkInput.type = 'text';
-    newWorkInput.placeholder = '新作品的名字';
-    newWorkInput.maxLength = 120;
-    const newWorkOk = el('button', 'btn sm ty-note pri', '建好并用');
-    newWorkOk.type = 'button';
-    newWorkOk.disabled = offline;
-    const submitNewWork = async () => {
-      const title = newWorkInput.value.trim();
-      if (!title) {
-        newWorkInput.focus();
-        return;
-      }
-      openNewWorkIds.delete(album.id);
-      await mutateAlbum(album.id, {toWork: useObjectContract ? {newTitle: title} : title});
-    };
-    newWorkOk.addEventListener('click', submitNewWork);
-    newWorkInput.addEventListener('keydown', e => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        submitNewWork();
-      }
-    });
-    newWorkRow.append(newWorkInput, newWorkOk);
-
-    toSel.addEventListener('change', async () => {
-      const val = toSel.value;
-      if (val === NEW_WORK_VAL) {
-        openNewWorkIds.add(album.id);
-        newWorkRow.hidden = false;
-        newWorkInput.focus();
-        return;
-      }
-      openNewWorkIds.delete(album.id);
-      newWorkRow.hidden = true;
-      if (val === ARCHIVE_ONLY_VAL) {
-        await mutateAlbum(album.id, {toWork: useObjectContract ? null : '只入库，不放进作品'});
-      } else {
-        await mutateAlbum(album.id, {toWork: useObjectContract ? {id: val} : val});
-      }
-    });
-    toLabel.append(toSel);
-    form.append(toLabel, newWorkRow, el('small', 'ty-note', '和它前后只差一天的，放同一件'));
-
-    // 地点或活动
-    const placeLabel = el('label');
-    placeLabel.setAttribute('data-field', '');
-    placeLabel.append(el('span', 'field-label ty-field-label', '地点或活动'));
-    const placeInput = el('input', 'ty-body');
-    placeInput.type = 'text';
-    placeInput.maxLength = 120;
-    placeInput.value = String(album.place || '');
-    placeInput.disabled = offline;
-    placeInput.dataset.batchplace = '';
-    placeInput.addEventListener('change', () => {
-      mutateAlbum(album.id, {place: placeInput.value.trim()});
-    });
-    placeLabel.append(placeInput);
-    form.append(placeLabel, el('small', 'ty-note', '整本一起改。出门写地点，活动写活动名'));
-
-    // 记一句
-    const memoLabel = el('label');
-    memoLabel.setAttribute('data-field', '');
-    memoLabel.append(el('span', 'field-label ty-field-label', '记一句'));
-    const memoInput = el('input', 'ty-body');
-    memoInput.type = 'text';
-    memoInput.maxLength = 1000;
-    memoInput.value = String(album.memo || '');
-    memoInput.placeholder = '谁入镜了、哪几条必须留';
-    memoInput.disabled = offline;
-    memoInput.dataset.memo = '';
-    memoInput.addEventListener('change', () => {
-      mutateAlbum(album.id, {memo: memoInput.value.trim()});
-    });
-    memoLabel.append(memoInput);
-    form.append(memoLabel, el('small', 'ty-note', '可以不写。AI 看不出来的才写，以后找它用得上'));
-
-    ab.append(form);
 
     // Long videos directly above scenes
     const longSec = buildLongSection(album);
@@ -1476,7 +1413,13 @@ export function mount(ctx = {}) {
     return card;
   }
 
+  function clearAlbumEditors() {
+    for (const editor of albumEditors.values()) editor.destroy();
+    albumEditors.clear();
+  }
+
   function paintAlbums() {
+    clearAlbumEditors();
     albumsSlot.replaceChildren();
     const albums = Array.isArray(desk?.albums) ? desk.albums : [];
     for (const album of albums) {
@@ -1539,7 +1482,7 @@ export function mount(ctx = {}) {
     }
   }
 
-  async function runCommit(mode) {
+  async function runCommit(mode, albumId) {
     if (busy || offline || typeof run !== 'function') return;
     busy = true;
     paintDock();
@@ -1547,6 +1490,7 @@ export function mount(ctx = {}) {
       const args = {
         ...deskRef(),
         action: 'commit',
+        ...(albumId ? {albumId} : {}),
         mode,
         expectedRevision: safeCount(desk?.revision),
       };
@@ -1571,7 +1515,7 @@ export function mount(ctx = {}) {
         lastCommit.notSplit.map(ns => String(ns?.assetId || '')).filter(Boolean),
       );
       for (const album of (desk?.albums || [])) {
-        if (album.checked === false) continue;
+        if (albumId ? album.id !== albumId : album.checked === false) continue;
         const {list} = normalizeLongVideos(album);
         for (const lv of list) {
           const k = `${album.id}:${lv.assetId}`;
@@ -1589,6 +1533,7 @@ export function mount(ctx = {}) {
       else await refreshDesk({preserveBanner: true});
       banner = null;
       announce(`${lastCommit.archivedCount} 个入库了`);
+      if (albumId && desk?.albums?.length) return;
       const nextCutTodo = desk?.lanes?.cut !== 'done'
         && (safeCount(desk?.counts?.cut) > 0 || (Array.isArray(desk?.cutItems) && desk.cutItems.length > 0));
       const allDone = desk?.lanes?.ask === 'done' && desk?.lanes?.put === 'done' && desk?.lanes?.cut === 'done';
@@ -1687,9 +1632,10 @@ export function mount(ctx = {}) {
     const textWrap = el('div');
     if (!done) {
       const checkedAlbums = albums.filter(a => a.checked !== false);
-      const checkedCount = checkedAlbums.reduce((s, a) => s + safeCount(a.count), 0);
-      const worksCount = new Set(checkedAlbums.map(a => normalizeToWork(a)?.id).filter(Boolean)).size;
-      const totalParts = checkedAlbums.reduce((sum, a) => {
+      const readyAlbums = checkedAlbums.filter(a => !a.missingPlace && !a.missingEvent);
+      const checkedCount = readyAlbums.reduce((s, a) => s + safeCount(a.count), 0);
+      const worksCount = new Set(readyAlbums.map(a => normalizeToWork(a)?.id).filter(Boolean)).size;
+      const totalParts = readyAlbums.reduce((sum, a) => {
         const {list} = normalizeLongVideos(a);
         return sum + list
           .filter(lv => lv.state === 'default' && lv.mode === 'cut')
@@ -1715,17 +1661,23 @@ export function mount(ctx = {}) {
       const partsText = totalParts > 0 ? `长视频切成 ${totalParts} 段；` : '';
       subLine.textContent = `${partsText}不动画质，整批能撤回`;
       textWrap.append(mainLine, subLine);
+      for (const [key, label] of [['missingPlace', '地点'], ['missingEvent', '事件']]) {
+        const count = checkedAlbums.filter(a => a[key]).length;
+        if (count) {
+          const hint = el('p', 'ty-note missing-name-hint', `有 ${count} 本还差${label}，这次先不入库`);
+          textWrap.append(hint);
+        }
+      }
 
       const keepBtn = el('button', 'btn ty-body', '入库，不改名');
       keepBtn.type = 'button';
       keepBtn.dataset.putin = 'keep';
-      keepBtn.disabled = offline || busy || checkedAlbums.length === 0;
       keepBtn.addEventListener('click', () => runCommit('keep'));
 
       const putBtn = el('button', 'btn pri ty-body', '入库');
       putBtn.type = 'button';
       putBtn.dataset.putin = 'name';
-      putBtn.disabled = offline || busy || checkedAlbums.length === 0;
+      keepBtn.disabled = putBtn.disabled = offline || busy || readyAlbums.length === 0;
       putBtn.addEventListener('click', () => runCommit('name'));
 
       dock.append(textWrap, keepBtn, putBtn);
@@ -1883,6 +1835,7 @@ export function mount(ctx = {}) {
     stopSplitPoll();
     activeModal?.close?.();
     activeModal = null;
+    clearAlbumEditors();
     sayline?.destroy?.();
     sayline = null;
     releaseStyles();

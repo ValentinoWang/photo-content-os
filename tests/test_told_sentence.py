@@ -632,3 +632,38 @@ def test_one_scope_from_question_answers_and_undoes(tmp_path, monkeypatch):
     plan4 = naming.load_name_plan(plan_id)
     assert (plan4.get("manual") or {}).get(aid, {}).get("place") != "隧道外"
 
+
+
+def test_scoped_album_and_one_naming(tmp_path):
+    album = _put_target()
+    album["batches"] = album["batches"][:1]
+    album["selectedBatch"] = "b1"
+    album["options"] = {"places": ["东湖"]}
+    for scope, target, text, expected in [
+        ("put", album, "在湖边村帮朋友修车坐垫，放进骑行周记", {"b1:place": "湖边村", "b1:event": "帮朋友修车坐垫", "b1:to": "骑行周记"}),
+        ("put", album, "在东湖", {"b1:place": "东湖"}),
+        ("one", _one_target(), "校运会一百米，02 号冲线，加上夜景", {"event": "校运会一百米", "what": "02 号冲线", "tags": ["空镜", "模糊", "夜景"]}),
+    ]:
+        result = ts.hear_sentence(scope, target["targetRef"], text, target=target, state_dir=tmp_path)
+        assert {f["key"]: f["to"] for f in result["fields"]} == expected
+
+
+def test_ambiguous_action_uses_authorized_model(tmp_path):
+    album = _put_target()
+    album["selectedBatch"] = "b1"
+    for scope, target, prefix in [("put", album, "b1:"), ("one", _one_target(), "")]:
+        def fake(**kwargs):
+            assert kwargs["text"] == "在大鹏海边看日出"
+            return {"fields": [{"key": prefix + "place", "to": "大鹏海边"},
+                               {"key": prefix + "event", "to": "看日出"}]}
+
+        def hear(**kwargs):
+            return ts.hear_sentence(scope, target["targetRef"], "在大鹏海边看日出",
+                                    target=target, state_dir=tmp_path, **kwargs)
+
+        offline = hear()
+        assert offline["unheard"] and not offline["fields"]
+        assert hear(text_model=fake)["needsModel"]
+        result = hear(text_model=fake, allow_model=True)
+        assert {f["key"]: f["to"] for f in result["fields"]} == {
+            prefix + "place": "大鹏海边", prefix + "event": "看日出"}

@@ -906,7 +906,7 @@ def test_reading_stopped_ai_look_archive_then_resume(tmp_path, monkeypatch):
         # Seed place on the 4 dated photos so they form an archivable album while b_nodate.jpg stays in questions.
         by_name = _write_codex_responses(scan_id, responses_path)
         manual_places = [
-            {"assetId": aid, "place": "海边"}
+            {"assetId": aid, "event": "郊游", "place": "海边"}
             for fname, aid in by_name.items()
             if fname.startswith("a_")
         ]

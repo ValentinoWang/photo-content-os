@@ -943,40 +943,37 @@ try {
   await shot(page3, '04-ask-done.png');
   report.steps.push('04');
 
+  async function completeNames(page) {
+    const albums = (await ctl('read-desk')).desk.albums;
+    const parts = albums.filter(a => a.checked && (a.missingPlace || a.missingEvent))
+      .map(a => a.id + (a.missingPlace ? ' 地点是公园，' : ' ') + '事件是散步');
+    if (!parts.length) return;
+    const top = page.locator('[data-design-id="inbox-say-put"]');
+    await top.locator('[data-saytext]').fill(parts.join('，'));
+    await top.locator('[data-saygo]').click();
+    await top.locator('[data-aiyes]:enabled').click();
+    await top.locator('[data-aiform]').waitFor({state: 'hidden'});
+  }
+
   // Step 5: 入库
   await page3.locator('button[data-lane="put"]').first().click();
   await page3.locator('.album').first().waitFor({state: 'visible', timeout: 10000});
   const albumCount = await page3.locator('.album').count();
   assert.ok(albumCount >= 3, `Step 5 应至少有 3 本，实际 ${albumCount}`);
 
-  // Expand all separate-edit forms.
-  for (let i = 0; i < albumCount; i++) {
-    await page3.locator('.album').nth(i).locator('[data-sep]').click();
-  }
-  await page3.waitForTimeout(200);
-
-  // Edit place of first album.
-  const placeIn = page3.locator('.album').nth(0).locator('[data-batchplace]');
-  const oldPlace = await placeIn.inputValue();
-  await placeIn.fill(oldPlace === '湖边' ? '湖畔晨光' : '滨江老街');
-  await placeIn.press('Enter');
-  await placeIn.blur();
-  await page3.waitForTimeout(300);
-
-  // Put album 0 into existing work 「两天一夜」.
-  const toSel0 = page3.locator('.album').nth(0).locator('[data-to]');
-  const existingOpt = await toSel0.locator('option', {hasText: '两天一夜'}).getAttribute('value');
-  assert.ok(existingOpt, 'Step 5 下拉里应该有「两天一夜」');
-  await toSel0.selectOption(existingOpt);
-  await page3.waitForTimeout(300);
-
-  // Put album 1 into a new work name.
-  const toSel1 = page3.locator('.album').nth(1).locator('[data-to]');
-  await toSel1.selectOption('__new__');
-  const nwInput = page3.locator('.album').nth(1).locator('.new-work-row input');
-  await nwInput.fill('新作品·老城区');
-  await page3.locator('.album').nth(1).locator('.new-work-row button').click();
-  await page3.waitForTimeout(350);
+  const initialAlbums = (await ctl('read-desk')).desk.albums;
+  const firstAlbum = initialAlbums[0];
+  const otherAlbum = initialAlbums[1];
+  const existing = firstAlbum.toOptions.find(o => (o.title || o).includes('两天一夜'));
+  assert.ok(existing, '已有作品选项缺失');
+  const topPut = page3.locator('[data-design-id="inbox-say-put"]');
+  await topPut.locator('[data-saytext]').fill(
+    `${firstAlbum.id} 事件是徒步，地点是${firstAlbum.place === '湖边' ? '湖畔晨光' : '滨江老街'}，放进两天一夜，${otherAlbum.id} 放进新作品·老城区`);
+  await topPut.locator('[data-saygo]').click();
+  await topPut.locator('[data-aiyes]:enabled').click();
+  await topPut.locator('[data-aiform]').waitFor({state:'hidden'});
+  const savedAlbums = (await ctl('read-desk')).desk.albums;
+  assert.equal(savedAlbums.find(a => a.id === firstAlbum.id).event, '徒步');
 
   // Uncheck album 2.
   const ck2 = page3.locator('.album').nth(2).locator('[data-albumck]');
@@ -1023,6 +1020,7 @@ try {
   await page3.setViewportSize({width: 1440, height: 900});
   await page3.waitForTimeout(100);
 
+  await completeNames(page3);
   await page3.locator('[data-putin="name"]').click();
   await page3.locator('[data-putnone], [data-putundo]').first().waitFor({state: 'visible', timeout: 60000});
   const disk5 = await ctl('verify-disk');
@@ -1095,6 +1093,7 @@ try {
     await page3.locator('.album [data-albumck]:not(:checked)').first().check();
     await page3.waitForTimeout(250);
   }
+  await completeNames(page3);
   await page3.locator('[data-putin="name"]').click();
   await page3.locator('.gate.fin, [data-putundo]').first().waitFor({state: 'visible', timeout: 60000});
   if ((await page3.locator('.gate.fin').count()) === 0) {
@@ -1154,6 +1153,22 @@ try {
   report.steps.push('08');
 
   // Step 9: 都按建议来，断在一半 -> 接着做 -> 全部撤回
+  // Supply required places before automatic answers bring the remaining items into albums.
+  await page3.locator('button[data-lane="ask"]').first().click();
+  await page3.locator('.qgrid').waitFor({state: 'visible'});
+  const requiredAnswers = (await ctl('read-desk')).desk.questions
+    .filter(q => ['day', 'date'].includes(q.kind))
+    .map(q => q.no + (q.kind === 'day' ? ' 在公园' : ' 是 16 日拍的'));
+  await page3.locator('[data-saytext]').fill(requiredAnswers.join('，'));
+  await page3.locator('[data-saygo]').click();
+  await page3.locator('[data-aiyes]:not([disabled])').click();
+  await page3.locator('[data-aiyes]').waitFor({state: 'hidden'});
+  await page3.locator('[data-hub]').first().click();
+  await page3.locator('[data-deskall]').waitFor({state: 'visible'});
+  const countsBefore9 = await readCardCounts(page3);
+  assert.equal(countsBefore9.ask, 2, 'Step 9 还要自动回答两道画面题');
+  assert.equal(countsBefore9.put + countsBefore9.ask, countsAfter2.put + countsAfter2.ask);
+  assert.equal(countsBefore9.cut, countsAfter2.cut);
   const diskBefore9 = await ctl('verify-disk');
   if (!diskBefore9.isRoot && diskBefore9.archiveYearDir) {
     await ctl('block-dir', {dir: diskBefore9.archiveYearDir});
@@ -1188,7 +1203,7 @@ try {
   assert.equal(disk9Undo.changedOrigShas.length, 0, 'Step 9 二次撤回后原片指纹变化');
   await assertNotDoneCardsAfterUndo(page3, '09-after-undo');
   const countsAfter9 = await readCardCounts(page3);
-  assert.deepEqual(countsAfter9, countsAfter2, `Step 9 二次撤回后三个数(${JSON.stringify(countsAfter9)})应与第 2 步(${JSON.stringify(countsAfter2)})逐个相等`);
+  assert.deepEqual(countsAfter9, countsBefore9, `Step 9 二次撤回后三个数(${JSON.stringify(countsAfter9)})应与自动入库前(${JSON.stringify(countsBefore9)})逐个相等`);
   await shot(page3, '09-after-undo.png');
   report.steps.push('09');
 
@@ -1199,12 +1214,17 @@ try {
   await peekDlg.waitFor({state: 'visible', timeout: 10000});
   await peekDlg.locator('[data-saytext]').fill('改叫 晨光湖面');
   await peekDlg.locator('[data-saygo]').click();
+  await peekDlg.locator('[data-aiform]:not([hidden])').waitFor();
+  for (const key of ['place', 'event']) {
+    const field = peekDlg.locator(`[data-key="${key}"] input`);
+    if (!(await field.inputValue())) await field.fill(key === 'place' ? '公园' : '晨跑');
+  }
   await peekDlg.locator('[data-aiyes]:not([disabled])').waitFor({state: 'visible', timeout: 10000});
   await peekDlg.locator('[data-aiyes]').click();
   await peekDlg.locator('[data-aiyes]').waitFor({state: 'hidden', timeout: 10000});
   await page3.waitForTimeout(300);
   await shot(page3, '10-peek-renamed.png');
-  await peekDlg.locator('[data-close], [data-assetshut]').first().click();
+  await peekDlg.waitFor({state: 'hidden'});
   await page3.waitForTimeout(250);
   const outsideSnap = await page3.evaluate(() => {
     const labels = [...document.querySelectorAll('.inbox-hub .pile [data-peek]')].map(el => el.getAttribute('aria-label') || '');
@@ -1215,8 +1235,9 @@ try {
   // Reopen, edit separate field without saving, click outside -> 「存好再关」
   await page3.locator('.inbox-hub .pile [data-peek]').first().click();
   await peekDlg.waitFor({state: 'visible', timeout: 10000});
-  await peekDlg.locator('button:has-text("分开改")').click();
-  const whatIn = peekDlg.locator('[data-sep="what"]');
+  await peekDlg.locator('[data-saytext]').fill('画面是晨光湖面');
+  await peekDlg.locator('[data-saygo]').click();
+  const whatIn = peekDlg.locator('[data-key="what"] input');
   await whatIn.fill('没存的新画面');
   const box = await peekDlg.boundingBox();
   await page3.mouse.click(Math.max(4, box.x - 16), Math.max(4, box.y + 16));
@@ -1253,6 +1274,7 @@ try {
   await pageM.locator('.album').first().waitFor({state: 'visible', timeout: 10000});
   await checkMobileLayout(pageM, '11-05-put');
   await checkMobileScrolledClearOfDock(pageM, '11-05-put', '.album');
+  await completeNames(pageM);
   await pageM.locator('[data-putin="name"]').click();
   await pageM.locator('[data-putundo]').waitFor({state: 'visible', timeout: 60000});
   await checkToastClearsDock(pageM, '11-05-put');

@@ -127,9 +127,9 @@ def _capture_real_halfway_desk(tmp_path: Path, monkeypatch) -> dict:
         by_name = _write_codex_responses(scan_id, responses_path)
 
         manual_places = [
-            {"assetId": by_name[n], "place": "湖边"} for n in ("lake_photo.jpg", "lake_video.mp4")
+            {"assetId": by_name[n], "event": "泛舟", "place": "湖边"} for n in ("lake_photo.jpg", "lake_video.mp4")
         ] + [
-            {"assetId": by_name[n], "place": "山路"}
+            {"assetId": by_name[n], "event": "郊游", "place": "山路"}
             for n in (
                 "road_photo.jpg", "road_video.mp4", "long_ride.mp4", "black_oops.mp4",
                 "dup_a.jpg", "dup_b.jpg", "uncertain_1.jpg", "uncertain_2.jpg",
@@ -142,6 +142,17 @@ def _capture_real_halfway_desk(tmp_path: Path, monkeypatch) -> dict:
         assert s_seed == 200, (s_seed, b_seed)
         plan_id = b_seed["data"]["planId"]
 
+        # The next synthetic look and judgment disagree with both manual fields.
+        from media_ops import rename_media_file
+
+        original_judgment = rename_media_file._unit_judgment
+
+        def revised_judgment(unit, judgments):
+            if unit["row"]["assetId"] == by_name["lake_photo.jpg"]:
+                return {"place": "河岸", "event": "钓鱼", "decidedBy": "photo_judge"}
+            return original_judgment(unit, judgments)
+
+        monkeypatch.setattr(rename_media_file, "_unit_judgment", revised_judgment)
         s_428, b_428 = _post_op(port, headers, "footage.draft", {"scanId": scan_id, "look": True})
         assert s_428 == 428, (s_428, b_428)
         ask_id = b_428["askId"]
@@ -188,6 +199,18 @@ def _capture_real_halfway_desk(tmp_path: Path, monkeypatch) -> dict:
             desk = b_ans["data"]
         road_album = next(a for a in desk["albums"] if a["place"] == "山路")
         lake_album = next(a for a in desk["albums"] if a["place"] == "湖边")
+        assert lake_album["event"] == "泛舟"
+        for event in ("", "划船"):
+            status, body = _post_op(port, headers, "footage.desk.album", {
+                "scanId": scan_id, "planId": plan_id, "expectedRevision": desk["revision"],
+                "albumId": lake_album["id"], "event": event,
+            })
+            assert status == 200, body
+            desk = body["data"]
+            lake_album = next(a for a in desk["albums"] if a["place"] == "湖边")
+            assert lake_album["missingEvent"] == (not event)
+        assert "_湖边_划船_" in lake_album["sampleName"]
+        assert not [a["place"] for a in desk["albums"] if a["missingPlace"] or a["missingEvent"]]
         lake_members = set(lake_album["memberIds"])
 
         lake_photo = files["lake_photo"]

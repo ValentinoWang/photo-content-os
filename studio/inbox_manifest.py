@@ -364,6 +364,7 @@ def _project_plan(scan_id, manifest, label, places, *, generate=False, observer=
             if image:
                 thumbnails.append(image)
         return {"id": stable_json_hash(sorted(members)), "members": members, "groups": list(groups.values()),
+                "event": next((i["event"] for i in items if i.get("event")), ""),
                 "place": next((i["place"] for i in items if i.get("place")), ""),
                 "note": next((i["note"] for i in items if i.get("note")), ""),
                 "start": entry.get("captured_at_start"), "end": entry.get("captured_at_end"),
@@ -389,8 +390,9 @@ def _edit(manifest, batch, changes, places):
         except ValueError as exc:
             raise DeskError(422, "invalid_date", "请检查拍摄日期。") from exc
         updates.update(captured_local=day.isoformat() + "T00:00:00", captured_at=None, timeSource="manual")
-    if "placeOrEvent" in changes:
-        updates["place"] = changes["placeOrEvent"].strip()
+    for field in ("place", "event"):
+        if field in changes:
+            updates[field] = changes[field].strip()
     if "note" in changes:
         updates["note"] = changes["note"].strip()
     selected = set(batch["members"])
@@ -635,7 +637,7 @@ def _footage(ctx, op, value):
 def footage_bindings():
     jobs.register_resumer("footage", _resume)
     text = {"type": "string", "minLength": 1}
-    edits = {"batchId": text, "placeOrEvent": {"type": "string", "maxLength": 120},
+    edits = {"batchId": text, "place": {"type": "string", "maxLength": 120}, "event": {"type": "string", "maxLength": 120},
              "note": {"type": "string", "maxLength": 1000}, "capturedDate": {"type": "string", "format": "date"}}
 
     def success(*names):

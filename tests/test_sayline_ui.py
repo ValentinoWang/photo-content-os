@@ -179,6 +179,41 @@ try {
   await page.goto(`${origin}/`);
 
   // 1) Mount scope=ask with dock & verify IME, Shift+Enter, auto-grow, dock lock, manual edit, cancel, confirm, undo
+  await page.evaluate(async () => {
+    const {mountSayline} = await import('/ui/sayline.js');
+    const host = document.createElement('div');
+    document.body.append(host);
+    const ctrl = mountSayline(host, {
+      scope: 'one',
+      splitForm: {fields: [{key:'place', name:'地点', was:''}, {key:'event', name:'事件', was:''}], action:'就这样'},
+      onTell: async text => {
+        if (text === '失败') throw new Error('暂时读不到');
+        return {fields: [{key:'event', to:text}]};
+      },
+    });
+    window.splitCtrl = ctrl;
+  });
+  const splitBox = page.locator('.split-form');
+  assert.ok(await splitBox.locator('[data-saygo]').isDisabled());
+  assert.ok(await splitBox.locator('[data-aiform]').isHidden());
+  await splitBox.locator('[data-saytext]').fill('失败');
+  await splitBox.locator('[data-saygo]').click();
+  await splitBox.getByText('自己填', {exact:true}).waitFor();
+  assert.equal(await splitBox.locator('[data-saytext]').inputValue(), '失败');
+  await splitBox.locator('[data-saytext]').fill('骑行');
+  await splitBox.locator('[data-saygo]').click();
+  await splitBox.locator('[data-key=place] input').fill('湖边');
+  await splitBox.locator('[data-saytext]').fill('修车');
+  await splitBox.locator('[data-saygo]').click();
+  assert.equal(await splitBox.locator('[data-key=place] input').inputValue(), '湖边');
+  assert.equal(await splitBox.locator('[data-key=event] input').inputValue(), '修车');
+  assert.match(await splitBox.innerText(), /保留了你改的地点/);
+  await page.evaluate(() => {
+    const host = window.splitCtrl.el.parentNode;
+    window.splitCtrl.destroy();
+    host.remove();
+  });
+
   const askResult = await page.evaluate(async () => {
     const {mountSayline} = await import('/ui/sayline.js');
     const stage = document.getElementById('stage');

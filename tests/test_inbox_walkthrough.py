@@ -419,6 +419,15 @@ def _write_codex_responses(scan_id: str, path: Path) -> dict[str, str]:
                 "fit": "vlog", "tags": [], "confidence": "high", "reason": "清楚",
                 "segments": [], "tier": "可能有用", "tierReason": "正常",
             }
+    for name, aid in by_name.items():
+        if name == "nodate_1.jpg":
+            table[aid]["place"] = "公园"
+        elif name in ("black_oops.mp4", "dup_a.jpg", "dup_b.jpg"):
+            table[aid]["place"] = "山路"
+        elif name in ("uncertain_1.jpg", "uncertain_2.jpg"):
+            table[aid]["place"] = "桥头"
+    for response in table.values():
+        response["event"] = "郊游"
     write_json_atomic(path, table, random_temp=True, fsync=True)
     return by_name
 
@@ -455,9 +464,9 @@ def test_inbox_walkthrough_nine_steps(tmp_path, monkeypatch):
 
         # Seed the two known places so only the 3 missing-place items trigger the day question.
         manual_places = [
-            {"assetId": by_name[n], "place": "湖边"} for n in ("lake_photo.jpg", "lake_video.mp4")
+            {"assetId": by_name[n], "event": "郊游", "place": "湖边"} for n in ("lake_photo.jpg", "lake_video.mp4")
         ] + [
-            {"assetId": by_name[n], "place": "山路"}
+            {"assetId": by_name[n], "event": "郊游", "place": "山路"}
             for n in ("road_photo.jpg", "road_video.mp4", "long_ride.mp4", "black_oops.mp4",
                       "dup_a.jpg", "dup_b.jpg", "uncertain_1.jpg", "uncertain_2.jpg")
         ]
@@ -831,12 +840,16 @@ def _setup_walkthrough_scan(port: int, headers: dict[str, str], raw_dir: Path, r
     scan_id = scan_list["scanId"]
     by_name = _write_codex_responses(scan_id, responses_path)
     manual_places = [
-        {"assetId": by_name[n], "place": "湖边"} for n in ("lake_photo.jpg", "lake_video.mp4")
+        {"assetId": by_name[n], "event": "郊游", "place": "湖边"} for n in ("lake_photo.jpg", "lake_video.mp4")
     ] + [
-        {"assetId": by_name[n], "place": "山路"}
+        {"assetId": by_name[n], "event": "郊游", "place": "山路"}
         for n in ("road_photo.jpg", "road_video.mp4", "long_ride.mp4", "black_oops.mp4",
                   "dup_a.jpg", "dup_b.jpg", "uncertain_1.jpg", "uncertain_2.jpg")
     ]
+    manual_places.extend(
+        {"assetId": aid, "place": "老街", "event": "游街"}
+        for name, aid in by_name.items() if name.startswith("noplace_")
+    )
     s_seed, b_seed = _post_op(port, headers, "footage.draft", {
         "scanId": scan_id,
         "manual": manual_places,
@@ -1698,8 +1711,8 @@ def test_apply_all_resume_waits_for_background_batch_lock(tmp_path, monkeypatch)
         s_seed, b_seed = _post_op(port, headers, "footage.draft", {
             "scanId": scan_id,
             "manual": [
-                {"assetId": by_name[road_photo.name], "place": "山路", "picture": "山道", "confirmed": True},
-                {"assetId": by_name[photo.name], "place": "湖边", "picture": "湖面", "confirmed": True},
+                {"assetId": by_name[road_photo.name], "event": "郊游", "place": "山路", "picture": "山道", "confirmed": True},
+                {"assetId": by_name[photo.name], "event": "郊游", "place": "湖边", "picture": "湖面", "confirmed": True},
             ],
         })
         assert s_seed == 200, (s_seed, b_seed)
