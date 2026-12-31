@@ -1408,6 +1408,30 @@
     "acceptance/human/2026-W53/未-2026-12-31-Pho_R42-pair-guide/evidence/H-01-1b64d370c05d.png": {
       "reason": "制作台未配对界面实拍，仅测试样例，无私人素材",
       "sha256": "1b64d370c05d521c9b5ff2d84218f1fe9d4f8e9bcdea8ba84c41c1ad417c1bdc"
+    },
+    "acceptance/human/2026-W53/未-2026-12-31-Pho_R43-speech-cut-fixes/evidence/H-01-120599212ea8.jpg": {
+      "reason": "Pho_R43 口播粗剪验收截图，已随 e2aca705 公开，用户 2026-12-31 看到说明后回复没有问题",
+      "sha256": "120599212ea8bc2eaace9dfcf5a7aec85df3294e03ab010f90e6865cd0fbdc1d"
+    },
+    "acceptance/human/2026-W53/未-2026-12-31-Pho_R43-speech-cut-fixes/evidence/H-01-717b476ccaef.jpg": {
+      "reason": "Pho_R43 口播粗剪验收截图，已随 e2aca705 公开，用户 2026-12-31 看到说明后回复没有问题",
+      "sha256": "717b476ccaef9b43303d85c8f55606f2f77952030ed274e13d961bf9ef2a8949"
+    },
+    "acceptance/human/2026-W53/未-2026-12-31-Pho_R43-speech-cut-fixes/evidence/H-02-38e60db9e09c.jpg": {
+      "reason": "Pho_R43 口播粗剪验收截图，已随 e2aca705 公开，用户 2026-12-31 看到说明后回复没有问题",
+      "sha256": "38e60db9e09c0db4bc4b2d053fa5f0c4fbec48de639e09b323d77ac8105cc49a"
+    },
+    "acceptance/requests/2026-W53/2026-12-31-Pho_R43-speech-cut-fixes/evidence/H-01-120599212ea8.jpg": {
+      "reason": "Pho_R43 口播粗剪验收截图，已随 e2aca705 公开，用户 2026-12-31 看到说明后回复没有问题",
+      "sha256": "120599212ea8bc2eaace9dfcf5a7aec85df3294e03ab010f90e6865cd0fbdc1d"
+    },
+    "acceptance/requests/2026-W53/2026-12-31-Pho_R43-speech-cut-fixes/evidence/H-01-717b476ccaef.jpg": {
+      "reason": "Pho_R43 口播粗剪验收截图，已随 e2aca705 公开，用户 2026-12-31 看到说明后回复没有问题",
+      "sha256": "717b476ccaef9b43303d85c8f55606f2f77952030ed274e13d961bf9ef2a8949"
+    },
+    "acceptance/requests/2026-W53/2026-12-31-Pho_R43-speech-cut-fixes/evidence/H-02-38e60db9e09c.jpg": {
+      "reason": "Pho_R43 口播粗剪验收截图，已随 e2aca705 公开，用户 2026-12-31 看到说明后回复没有问题",
+      "sha256": "38e60db9e09c0db4bc4b2d053fa5f0c4fbec48de639e09b323d77ac8105cc49a"
     }
   }
 }
