@@ -56,6 +56,7 @@ FOOTAGE_DEFAULTS_COMMAND = ("footage", "defaults")
 DESK_WHOAMI_COMMAND = ("whoami", "--studio")
 # Planning Desk phone photos CLI contract (mediapilot >= 0.6.0).
 PHOTOS_CAPABILITY = "desk_photos_v1"
+PHOTO_SOURCE_CAPABILITY = "desk_photo_source_v1"
 FOOTAGE_VERSION_TIMEOUT_SECONDS = 10.0
 FOOTAGE_LIST_TIMEOUT_SECONDS = 10.0
 FOOTAGE_DEFAULTS_TIMEOUT_SECONDS = 10.0

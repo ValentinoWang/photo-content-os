@@ -29,7 +29,7 @@ from intake import footage_tiers
 from intake import photos_triage as triage_mod
 
 HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
-EXPECTED_BATCH_KEYS = frozenset({"batchId", "title", "shotFrom", "shotTo", "itemCount", "items"})
+EXPECTED_BATCH_KEYS = frozenset({"batchId", "title", "shotFrom", "shotTo", "itemCount", "items", "sourceKind"})
 EXPECTED_ITEM_KEYS = frozenset({
     "itemId",
     "ordinal",
@@ -347,6 +347,7 @@ class TestPhonePack(unittest.TestCase):
 
         pack = res1["pack"]
         self.assertEqual(set(pack.keys()), EXPECTED_BATCH_KEYS)
+        self.assertEqual(pack["sourceKind"], triage_mod.SOURCE_KIND_ICLOUD)
         self.assertRegex(pack["batchId"], HEX32_RE)
         self.assertEqual(pack["itemCount"], 5)
         self.assertEqual(pack["shotFrom"], "2026-12-28T08:10:00+08:00")
@@ -425,6 +426,7 @@ class TestPhonePack(unittest.TestCase):
         expected_digest = hashlib.sha256(
             _canonical_json_bytes({
                 "title": pack["title"],
+                "sourceKind": triage_mod.SOURCE_KIND_ICLOUD,
                 "shotFrom": pack["shotFrom"],
                 "shotTo": pack["shotTo"],
                 "itemCount": pack["itemCount"],
@@ -625,6 +627,38 @@ class TestPhonePack(unittest.TestCase):
         for secret in (id_corrupt, id_missing, id_symlink, "outside_original.jpg", str(self.media_root)):
             self.assertNotIn(secret, issues_blob)
             self.assertNotIn(secret, json.dumps(res["pack"], ensure_ascii=False))
+
+    def test_picture_uses_reason_sanitizer_without_changing_reason_or_triage(self) -> None:
+        phone_pack = self._import_mod()
+        secret_album = "张三家庭相册"
+        pictures = ["  湖边逆光  ", "/Users/synthetic/photo.jpg", secret_album, ""]
+        items = [
+            {**_make_batch_item(f"PHOTO-{i}/L0/001", detail="主体清晰"), "picture": picture}
+            for i, picture in enumerate(pictures)
+        ]
+        batch_dir = _write_synthetic_batch(
+            self.media_root,
+            "triage-pictures",
+            items=items,
+            trips=[{
+                "trip_id": "trip-20261228-01",
+                "kind": "trip",
+                "asset_ids": [row["localIdentifier"] for row in items],
+            }],
+            exclude_albums=[secret_album],
+            model_name="gemini-helium-high",
+            previews={"preview_0001.jpg": _make_jpeg_with_metadata(size=(960, 720))},
+        )
+        original = (batch_dir / "batch.json").read_bytes()
+        result = phone_pack.build_pack("triage-pictures", media_root=self.media_root)
+        self.assertTrue(result["ok"], result)
+        kept, path, album, empty = result["pack"]["items"]
+        self.assertEqual(kept["picture"], "湖边逆光")
+        for row in (kept, path, album, empty):
+            self.assertEqual(row["reasonText"], "主体清晰")
+        for row in (path, album, empty):
+            self.assertNotIn("picture", row)
+        self.assertEqual((batch_dir / "batch.json").read_bytes(), original)
 
     def test_excluded_albums_and_unreadable_album_ownership_never_leak(self) -> None:
         phone_pack = self._import_mod()
@@ -1524,6 +1558,7 @@ class TestPhonePack(unittest.TestCase):
         f_pack = phone_pack.build_pack("triage-folder-pack-1", media_root=self.media_root)
         self.assertTrue(f_pack["ok"], f_pack)
         self.assertEqual(f_pack["pack"]["title"], "海边合集")
+        self.assertEqual(f_pack["pack"]["sourceKind"], photos_triage.SOURCE_KIND_FOLDER)
         blob = json.dumps(f_pack["pack"], ensure_ascii=False)
         for secret in (str(src_folder), "私密旅行目录", "shot_01.jpg", "folder:sha256:"):
             self.assertNotIn(secret, blob)

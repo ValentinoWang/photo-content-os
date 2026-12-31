@@ -579,6 +579,7 @@ def send_pack(
                 )
 
             resumed_from_pending = False
+            rebuilt_digest: str | None = None
             prev_sent_receipt: dict[str, Any] | None = None
             prev_result_receipts: dict[str, Any] = {}
             if existing is not None:
@@ -591,10 +592,16 @@ def send_pack(
                         )
                     if pending.get("op") == "send":
                         if pending.get("digest") != batch_digest:
-                            raise PhoneTransferError(
-                                "上一次发送结果未知，必须使用同一批次与同一摘要重试对账。",
-                                code="pending_digest_mismatch",
+                            legacy_pack, legacy_digest = phone_port.validate_photo_batch_payload(
+                                phone_port._legacy_photo_batch(normalized_pack)
                             )
+                            if pending.get("digest") != legacy_digest:
+                                raise PhoneTransferError(
+                                    "上一次发送结果未知，必须使用同一批次与同一摘要重试对账。",
+                                    code="pending_digest_mismatch",
+                                )
+                            rebuilt_digest = batch_digest
+                            normalized_pack, batch_digest = legacy_pack, legacy_digest
                         resumed_from_pending = True
                 if isinstance(existing.get("sentReceipt"), dict):
                     prev_sent_receipt = dict(existing["sentReceipt"])
@@ -644,8 +651,10 @@ def send_pack(
                     code="send_unsure",
                     retry="later",
                 ) from exc
-            # Clear pending only if it wasn't an already-uncertain prior send that hit an auth/capacity error.
+            # A failed preflight, auth, or capacity check cannot resolve a prior uncertain send.
             _preserve_prior_pending = resumed_from_pending and isinstance(exc, (DeskAway, DeskPortError)) and exc.code in {
+                phone_port.DESKTOP_OUTDATED_CODE,
+                phone_port.VERSION_UNREADABLE_CODE,
                 "unauthenticated",
                 "unauthorized",
                 "expired",
@@ -699,7 +708,10 @@ def send_pack(
             fresh["state"] = "sent"
             fresh["digest"] = batch_digest
             fresh["pending"] = None
-            fresh["sentReceipt"] = sent_receipt
+            fresh["sentReceipt"] = (
+                {**sent_receipt, "rebuiltDigest": rebuilt_digest}
+                if rebuilt_digest is not None else sent_receipt
+            )
             fresh["updatedAt"] = done_at
             if triage_batch_id:
                 fresh["triageBatchId"] = triage_batch_id

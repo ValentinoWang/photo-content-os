@@ -2,6 +2,7 @@
   "schemaVersion": "desk-phone-v1",
   "source": "apps/media/web/contracts/desk-phone.json",
   "limits": {
+    "maxPictureLength": 30,
     "maxItemsPerBatch": 1500,
     "maxItemsPerPart": 50,
     "maxPartRequestBytes": 4194304,
@@ -19,6 +20,7 @@
     "maxRulesPerAccount": 50
   },
   "enums": {
+    "sourceKind": ["icloud_photos", "local_folder"],
     "kind": [
       "photo",
       "live",
@@ -998,6 +1000,7 @@
           {
             "batchId": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
             "title": "合成行程样例一",
+            "sourceKind": "local_folder",
             "shotFrom": "2026-12-28T08:00:00Z",
             "shotTo": "2026-12-28T18:30:00Z",
             "counts": {
@@ -1093,6 +1096,7 @@
       "response": {
         "batchId": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
         "title": "合成行程样例一",
+        "sourceKind": "local_folder",
         "shotFrom": "2026-12-28T08:00:00Z",
         "shotTo": "2026-12-28T18:30:00Z",
         "counts": {
@@ -1117,6 +1121,7 @@
             "groupKey": "dup_group_01",
             "keepItemId": "00000000000000000000000000000001",
             "reasonText": "连拍组内清晰度最高",
+            "picture": "湖边",
             "judge": "local",
             "unsure": false
           },
@@ -1129,6 +1134,7 @@
             "groupKey": "dup_group_01",
             "keepItemId": "00000000000000000000000000000001",
             "reasonText": "同组重复且边缘略虚",
+            "picture": null,
             "judge": "local",
             "unsure": false
           },
@@ -1141,6 +1147,7 @@
             "groupKey": "blur_group_01",
             "keepItemId": null,
             "reasonText": "主体虚焦",
+            "picture": null,
             "judge": "local",
             "unsure": false
           },
@@ -1153,6 +1160,7 @@
             "groupKey": null,
             "keepItemId": null,
             "reasonText": "构图完整光线自然",
+            "picture": null,
             "judge": "local",
             "unsure": true
           },
@@ -1165,6 +1173,7 @@
             "groupKey": null,
             "keepItemId": null,
             "reasonText": "预览无法读取，默认保留",
+            "picture": null,
             "judge": "local",
             "unsure": false
           }
@@ -1186,6 +1195,7 @@
       "confirmedWithResultResponse": {
         "batchId": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
         "title": "合成行程样例一",
+        "sourceKind": null,
         "shotFrom": "2026-12-28T08:00:00Z",
         "shotTo": "2026-12-28T18:30:00Z",
         "counts": {
@@ -1210,6 +1220,7 @@
             "groupKey": "dup_group_01",
             "keepItemId": "00000000000000000000000000000001",
             "reasonText": "连拍组内清晰度最高",
+            "picture": null,
             "judge": "local",
             "unsure": false
           },
@@ -1222,6 +1233,7 @@
             "groupKey": "dup_group_01",
             "keepItemId": "00000000000000000000000000000001",
             "reasonText": "同组重复且边缘略虚",
+            "picture": null,
             "judge": "local",
             "unsure": false
           },
@@ -1234,6 +1246,7 @@
             "groupKey": "blur_group_01",
             "keepItemId": null,
             "reasonText": "主体虚焦",
+            "picture": null,
             "judge": "local",
             "unsure": false
           },
@@ -1246,6 +1259,7 @@
             "groupKey": null,
             "keepItemId": null,
             "reasonText": "构图完整光线自然",
+            "picture": null,
             "judge": "local",
             "unsure": true
           },
@@ -1258,6 +1272,7 @@
             "groupKey": null,
             "keepItemId": null,
             "reasonText": "预览无法读取，默认保留",
+            "picture": null,
             "judge": "local",
             "unsure": false
           }
@@ -1344,6 +1359,7 @@
       "emptyItemsResponse": {
         "batchId": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
         "title": "合成空批次样例",
+        "sourceKind": null,
         "shotFrom": null,
         "shotTo": null,
         "counts": {

@@ -2,7 +2,7 @@
   "schemaVersion": "desk-phone-replay-v1",
   "contractSchemaVersion": "desk-phone-v1",
   "contractSource": "apps/media/web/contracts/desk-phone.json",
-  "contractMirrorSha256": "23c8476c9a5cc59e7bcc64cc99278b6dc15d943ebb83ad068ff3eb71ac4cca34",
+  "contractMirrorSha256": "f2997b1d0e57063763e405cdb36e54edbde89ed28df3809bbcd043f69768f074",
   "contractChecks": {
     "sendStandardDigest": "fc5291d28ab8ff3f0ba6b9e4fbeb7ccb67b3b984ec8402f4387ad80205171ca5",
     "sendEmptyDigest": "43026dbd0a8e34d3eb345d0ac1af7f8160a003a77596c00733c6637ec032dd3e",

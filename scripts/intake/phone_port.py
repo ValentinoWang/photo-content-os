@@ -27,8 +27,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from intake import phone_pack
-from studio.script_sheet.constants import PHOTOS_CAPABILITY
+from intake import phone_pack, photos_triage
+from studio.script_sheet.constants import PHOTO_SOURCE_CAPABILITY, PHOTOS_CAPABILITY
 from studio.script_sheet.desk_port import (
     DeskAway,
     DeskChanged,
@@ -86,7 +86,7 @@ _BASE64_BLOB_RE = re.compile(r"(?:/9j/[A-Za-z0-9+/]{16,}|[A-Za-z0-9+/]{120,}={0,
 _FORBIDDEN_ERROR_TEXT_RE = re.compile(r"(?:file://|特别好|建议删|私密)", re.IGNORECASE)
 
 _BATCH_REQUIRED_KEYS = frozenset({"batchId", "title", "shotFrom", "shotTo", "items"})
-_BATCH_OPTIONAL_KEYS = frozenset({"itemCount"})
+_BATCH_OPTIONAL_KEYS = frozenset({"itemCount", "sourceKind"})
 _ITEM_KEYS = frozenset({
     "itemId",
     "ordinal",
@@ -101,6 +101,7 @@ _ITEM_KEYS = frozenset({
     "largeJpeg",
     "unsure",
 })
+_ITEM_OPTIONAL_KEYS = frozenset({"picture"})
 _RULE_ITEM_KEYS = frozenset({"ruleId", "text", "createdAt"})
 _SEND_RECEIPT_KEYS = frozenset({"batchId", "revision", "state"})
 _DECISION_BATCH_KEYS = frozenset({"batchId", "decisionId", "revision", "items"})
@@ -380,6 +381,10 @@ def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, 
     )
     assert title is not None
 
+    source_kind = batch.get("sourceKind")
+    if "sourceKind" in batch and source_kind not in (photos_triage.SOURCE_KIND_ICLOUD, photos_triage.SOURCE_KIND_FOLDER):
+        raise DeskRefused("照片批次来源不支持。", code="invalid_arguments")
+
     raw_items = batch["items"]
     if not isinstance(raw_items, list):
         raise DeskRefused("照片批次 items 必须是数组。", code="invalid_arguments")
@@ -416,7 +421,8 @@ def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, 
     for idx, raw_item in enumerate(raw_items, start=1):
         loc = f"第 {idx} 项照片"
         item = _check_exact_keys(
-            raw_item, _ITEM_KEYS, error_cls=DeskRefused, code="invalid_arguments", location=loc
+            raw_item, _ITEM_KEYS, optional=_ITEM_OPTIONAL_KEYS,
+            error_cls=DeskRefused, code="invalid_arguments", location=loc,
         )
         item_id = _check_hex32(
             item["itemId"], error_cls=DeskRefused, code="invalid_arguments", label=f"{loc}编号"
@@ -458,6 +464,16 @@ def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, 
             code="invalid_arguments",
             label=f"{loc}保留项编号",
         )
+        picture = item.get("picture")
+        picture = _check_clean_text(
+            picture.strip() if isinstance(picture, str) else picture,
+            max_length=phone_pack.MAX_PICTURE_LENGTH,
+            allow_none=True,
+            error_cls=DeskRefused,
+            code="invalid_arguments",
+            label=f"{loc}画面短语",
+        )
+        picture_field = {"picture": picture} if picture is not None else {}
         reason_text = _check_clean_text(
             item["reasonText"],
             max_length=phone_pack.MAX_REASON_TEXT_LENGTH,
@@ -519,6 +535,7 @@ def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, 
             "groupKey": group_key,
             "keepItemId": keep_item_id,
             "reasonText": reason_text,
+            **picture_field,
             "judge": judge,
             "thumbJpeg": thumb_val,
             "largeJpeg": large_val,
@@ -533,6 +550,7 @@ def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, 
             "groupKey": group_key,
             "keepItemId": keep_item_id,
             "reasonText": reason_text,
+            **picture_field,
             "judge": judge,
             "thumbSha256": thumb_sha,
             "largeSha256": large_sha,
@@ -548,6 +566,7 @@ def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, 
         shot_from=shot_from,
         shot_to=shot_to,
         digest_items=sorted_digest_items,
+        source_kind=source_kind,
     )
     normalized_batch = {
         "batchId": batch_id,
@@ -556,8 +575,24 @@ def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, 
         "shotTo": shot_to,
         "itemCount": len(sorted_items),
         "items": sorted_items,
+        **({"sourceKind": source_kind} if source_kind is not None else {}),
     }
     return normalized_batch, batch_digest
+
+
+def _legacy_photo_batch(batch: Mapping[str, Any], *, fold_picture: bool = False) -> dict[str, Any]:
+    legacy = dict(batch)
+    legacy.pop("sourceKind", None)
+    legacy["items"] = []
+    for row in batch["items"]:
+        item = dict(row)
+        picture = item.pop("picture", None)
+        if fold_picture and picture:
+            combined = f'{picture}。{item["reasonText"]}'
+            if len(combined) <= phone_pack.MAX_REASON_TEXT_LENGTH:
+                item["reasonText"] = combined
+        legacy["items"].append(item)
+    return legacy
 
 
 def _validate_album_summary(value: Any, *, label: str) -> dict[str, int] | None:
@@ -996,7 +1031,7 @@ class PhonePort(DeskPort):
             raise DeskAway(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
         raise DeskFailed(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
 
-    def ensure_photos_supported(self, *, timeout: float | None = None) -> None:
+    def ensure_photos_supported(self, *, timeout: float | None = None) -> frozenset[str]:
         """Probe ``--version --json`` via the shared DeskPort cache and verify ``desk_photos_v1``."""
         sig = _command_signature(self.command)
         status, caps, _ = self._probe_cli_capabilities(
@@ -1011,6 +1046,7 @@ class PhonePort(DeskPort):
             raise DeskFailed(VERSION_UNREADABLE_MESSAGE, code=VERSION_UNREADABLE_CODE)
         if PHOTOS_CAPABILITY not in caps:
             raise DeskUnsupported(DESKTOP_OUTDATED_MESSAGE, code=DESKTOP_OUTDATED_CODE)
+        return caps
 
     def _run_photo(
         self,
@@ -1023,7 +1059,9 @@ class PhonePort(DeskPort):
         if not args or args[0] not in {"photos", "whoami", "login"}:
             raise DeskUnsupported("照片通道禁止调用非照片命令。", code="unsupported_operation")
         if args[0] == "photos":
-            self.ensure_photos_supported(timeout=timeout)
+            capabilities = self.ensure_photos_supported(timeout=timeout)
+            if tuple(args[1:2]) == ("send",) and payload is not None and PHOTO_SOURCE_CAPABILITY not in capabilities:
+                payload = _legacy_photo_batch(payload, fold_picture=True)
         # Reuse DeskPort._run subprocess execution, stdin piping, timeout process-group kill,
         # and strict JSON envelope checks. footage=True activates optional-subcommand unsupported
         # detection and routes error envelopes to this class's _raise_footage_error override.

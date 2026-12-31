@@ -61,6 +61,7 @@ DEFAULT_THUMB_LONG_EDGE = 360
 
 MAX_REASON_TEXT_LENGTH = 60
 MAX_MODEL_REASON_LENGTH = 30
+MAX_PICTURE_LENGTH = 30
 MAX_TITLE_LENGTH = 80
 MAX_GROUP_KEY_LENGTH = 64
 MAX_JUDGE_LENGTH = 64
@@ -487,9 +488,11 @@ def _compute_batch_digest(
     shot_from: str | None,
     shot_to: str | None,
     digest_items: list[dict[str, Any]],
+    source_kind: str | None = None,
 ) -> str:
     sorted_items = sorted(digest_items, key=lambda x: x["ordinal"])
     payload = {
+        **({"sourceKind": source_kind} if source_kind is not None else {}),
         "title": title,
         "shotFrom": shot_from,
         "shotTo": shot_to,
@@ -951,6 +954,13 @@ def build_pack(
                 if len(reason_text) > MAX_REASON_TEXT_LENGTH:
                     reason_text = reason_text[:MAX_REASON_TEXT_LENGTH]
 
+                picture = _sanitize_model_reason(
+                    raw.get("picture"),
+                    forbidden_local_ids=forbidden_local_ids,
+                    excluded_albums=excluded_albums,
+                )
+                picture_field = {"picture": picture} if picture is not None else {}
+
                 if p_state == "ok" and thumb_raw is not None and large_raw is not None:
                     thumb_b64: str | None = base64.b64encode(thumb_raw).decode("ascii")
                     large_b64: str | None = base64.b64encode(large_raw).decode("ascii")
@@ -982,6 +992,7 @@ def build_pack(
                         "groupKey": group_key,
                         "keepItemId": keep_item_id,
                         "reasonText": reason_text,
+                        **picture_field,
                         "judge": judge,
                         "thumbJpeg": thumb_b64,
                         "largeJpeg": large_b64,
@@ -998,6 +1009,7 @@ def build_pack(
                         "groupKey": group_key,
                         "keepItemId": keep_item_id,
                         "reasonText": reason_text,
+                        **picture_field,
                         "judge": judge,
                         "thumbSha256": thumb_sha,
                         "largeSha256": large_sha,
@@ -1027,6 +1039,7 @@ def build_pack(
                 shot_from=shot_from,
                 shot_to=shot_to,
                 digest_items=digest_items,
+                source_kind=batch_source_kind,
             )
 
             # Persist private mapping strictly locally (0700 dir / 0600 file).
@@ -1085,6 +1098,7 @@ def build_pack(
             pack_payload = {
                 "batchId": remote_batch_id,
                 "title": resolved_title,
+                "sourceKind": batch_source_kind,
                 "shotFrom": shot_from,
                 "shotTo": shot_to,
                 "itemCount": len(pack_items),

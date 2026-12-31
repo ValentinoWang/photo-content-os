@@ -822,7 +822,7 @@ def _check_trip_already_sent(
     batch_id: str,
     expected_digest: str,
 ) -> tuple[bool, str | None]:
-    """Check strictly if this exact pack batchId+digest already has a confirmed sent receipt (BE-11)."""
+    """Check the receipt for this pack or its reconciled pre-upgrade send (BE-11)."""
     transfer_root = phone_transfer._transfer_state_root(media_root)
     if transfer_root.is_symlink():
         return False, "transfer_state_unreadable"
@@ -839,12 +839,12 @@ def _check_trip_already_sent(
         return False, exc.code
     if rec is None:
         return False, None
-    if (
-        rec.get("state") == "sent"
-        and isinstance(rec.get("sentReceipt"), dict)
-        and rec.get("digest") == expected_digest
-    ):
-        return True, None
+    receipt = rec.get("sentReceipt")
+    if rec.get("state") == "sent" and isinstance(receipt, dict):
+        if rec.get("digest") == expected_digest:
+            return True, None
+        if rec.get("pending") is None and receipt.get("rebuiltDigest") == expected_digest:
+            return True, None
     return False, None
 
 

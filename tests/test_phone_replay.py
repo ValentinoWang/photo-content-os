@@ -1775,6 +1775,7 @@ def _run_scenario_standard_with_viewing(tmp_root: Path, contract: dict[str, Any]
     pack_res = phone_pack.build_pack("p07-std-judged", trip_id=photo_trip_id, media_root=env.media_root, now_fn=env.clock)
     assert pack_res["ok"], pack_res
     assert pack_res["counts"]["total"] == 10
+    assert pack_res["pack"]["sourceKind"] == "icloud_photos"
     assert pack_res["omitted"]["excludedAlbum"] == 1
     pack_items = pack_res["pack"]["items"]
     assert all(isinstance(it["unsure"], bool) for it in pack_items)
@@ -2945,6 +2946,7 @@ def test_unit_b_folder_source_full_replay_end_to_end(tmp_path: Path) -> None:
     pack_res = phone_pack.build_pack("p07-folder-e2e", media_root=env.media_root, now_fn=env.clock)
     assert pack_res["ok"] is True, pack_res
     assert pack_res["pack"]["title"] == "北京秋游"
+    assert pack_res["pack"]["sourceKind"] == "local_folder"
     assert pack_res["counts"]["total"] == 2
     pack_blob = json.dumps({k: v for k, v in pack_res["pack"].items() if k != "items"}, ensure_ascii=False)
     assert "私密文件夹原片" not in pack_blob and str(src_folder) not in pack_blob

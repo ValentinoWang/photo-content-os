@@ -29,7 +29,7 @@ if str(REPO_ROOT) not in sys.path:
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from intake import footage_tiers, phone_pack, phone_port, phone_transfer, photos_triage
+from intake import footage_tiers, phone_desk, phone_pack, phone_port, phone_transfer, photos_triage
 from studio.script_sheet.desk_port import (
     DeskAway,
     DeskChanged,
@@ -183,13 +183,16 @@ FAKE_PHOTOS_CLI_SOURCE = textwrap.dedent(
                 "groupKey": row["groupKey"],
                 "keepItemId": row["keepItemId"],
                 "reasonText": row["reasonText"],
+                **({"picture": row["picture"]} if "picture" in row else {}),
                 "judge": row["judge"],
+                "unsure": row["unsure"],
                 "thumbSha256": None if tb is None else hashlib.sha256(base64.b64decode(tb, validate=True)).hexdigest(),
                 "largeSha256": None if lb is None else hashlib.sha256(base64.b64decode(lb, validate=True)).hexdigest(),
             })
         return hashlib.sha256(
             _canonical_json_bytes({
                 "title": payload["title"],
+                **({"sourceKind": payload["sourceKind"]} if "sourceKind" in payload else {}),
                 "shotFrom": payload["shotFrom"],
                 "shotTo": payload["shotTo"],
                 "itemCount": len(items),
@@ -363,7 +366,10 @@ FAKE_PHOTOS_CLI_SOURCE = textwrap.dedent(
                 state = _read_state(state_path)
                 fault = _consume_fault(state, "send")
                 account = state.get("activeAccount")
+                supports_source = "desk_photo_source_v1" in state.get("capabilities", [])
                 _write_state(state_path, state)
+            if not supports_source and ("sourceKind" in payload or any("picture" in row for row in payload["items"])):
+                return _emit_err("invalid_arguments", "当前电脑端不支持照片来源或画面短语")
             if not isinstance(account, dict):
                 return _emit_err("unauthenticated", "请先连接简序衍化")
             acct_key = f"{account['tenant_id']}:{account['user_id']}"
@@ -856,6 +862,34 @@ def test_contract_mirror_rejects_missing_source_and_drift_without_echo(tmp_path:
     assert sample_thumb not in str(sha_drift_exc.value)
 
 
+def test_old_batch_digests_stay_fixed():
+    empty = {"batchId": "1" * 32, "title": "旧", "shotFrom": None, "shotTo": None, "items": []}
+    _, empty_digest = phone_port.validate_photo_batch_payload(empty)
+    assert empty_digest == "7fe668d2463ebbbaa06eb637de073159deb4d04e3c3b0d98e158463a0c091e1b"
+
+    one_photo = {
+        **empty,
+        "shotFrom": "2026-12-28T08:00:00Z",
+        "shotTo": "2026-12-28T08:00:00Z",
+        "items": [{
+            "itemId": "0" * 32,
+            "ordinal": 1,
+            "kind": "photo",
+            "tier": "keep",
+            "group": "none",
+            "groupKey": None,
+            "keepItemId": None,
+            "reasonText": "主体清晰",
+            "judge": "local",
+            "thumbJpeg": None,
+            "largeJpeg": None,
+            "unsure": False,
+        }],
+    }
+    _, photo_digest = phone_port.validate_photo_batch_payload(one_photo)
+    assert photo_digest == "a2911070c7262b7921922e39af2b38f6c63c3601853d3e2472c302d7f7933abe"
+
+
 def test_contract_stdin_digests_match_phone_port_canonical_computation():
     contract = _load_verified_contract()
     send_op = contract["agentOperations"]["sendPhotoBatch"]
@@ -872,6 +906,106 @@ def test_contract_stdin_digests_match_phone_port_canonical_computation():
 # ---------------------------------------------------------------------------
 # 2. End-to-End Send, Timeout, Restart Recovery, Withdraw & Repeat Withdraw
 # ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("supports_source", [True, False])
+def test_send_photo_source_negotiates_wire_format_without_changing_local_digest(tmp_path: Path, supports_source: bool):
+    command, state_path = _make_fake_cli(tmp_path)
+    if supports_source:
+        _update_fake_state(state_path, lambda s: s.update({"capabilities": ["desk_photos_v1", "desk_photo_source_v1"]}))
+    contract = _load_verified_contract()
+    pack = copy.deepcopy(contract["agentOperations"]["sendPhotoBatch"]["cliStdin"]["standard"])
+    pack["sourceKind"] = "local_folder"
+    pack["items"][0].update(picture="湖边", reasonText="主体清晰")
+    pack["items"][1].update(picture="逆光", reasonText="清" * 60)
+    original = copy.deepcopy(pack)
+    _, expected = phone_port.validate_photo_batch_payload(pack)
+    _, different_source = phone_port.validate_photo_batch_payload({**pack, "sourceKind": "icloud_photos"})
+    assert different_source != expected
+    no_picture = copy.deepcopy(pack)
+    no_picture["items"][0].pop("picture")
+    _, different_picture = phone_port.validate_photo_batch_payload(no_picture)
+    assert different_picture != expected
+    _update_fake_state(state_path, lambda s: s["faults"].update({
+        "send": [{"kind": "error", "code": "result_unknown", "afterCommit": True}],
+    }))
+    with pytest.raises(phone_transfer.PhoneTransferError) as pending:
+        phone_transfer.send_pack(pack, command=command, media_root=tmp_path)
+    assert pending.value.code == "send_unsure"
+    sent = phone_transfer.send_pack(pack, command=command, media_root=tmp_path)
+    assert sent["resumedFromPending"] is True
+    assert sent["revision"] == 1
+    remote_record = _read_fake_state(state_path)["batches"][pack["batchId"]]
+    remote = remote_record["payload"]
+    if supports_source:
+        assert remote["sourceKind"] == "local_folder"
+        assert remote["items"][0]["picture"] == "湖边"
+        assert remote["items"][0]["reasonText"] == "主体清晰"
+        assert remote["items"][1]["picture"] == "逆光"
+        assert remote_record["digest"] == expected
+    else:
+        assert "sourceKind" not in remote
+        assert all("picture" not in row for row in remote["items"])
+        assert remote["items"][0]["reasonText"] == "湖边。主体清晰"
+        assert remote_record["digest"] != expected
+    assert remote["items"][1]["reasonText"] == "清" * 60
+    assert pack == original
+    assert sent["digest"] == sent["receipt"]["digest"] == expected
+    record = phone_transfer._read_batch_record(phone_transfer._transfer_state_root(tmp_path), pack["batchId"])
+    assert record["digest"] == record["sentReceipt"]["digest"] == expected
+
+
+def test_pending_preupgrade_pack_resumes_as_exact_old_payload(tmp_path: Path):
+    media_root = tmp_path / "media"
+    media_root.mkdir()
+    triage_id = _write_synthetic_triage_batch(media_root)
+    command, state_path = _make_fake_cli(tmp_path)
+    _update_fake_state(state_path, lambda s: s.update({
+        "faults": {"send": [{"kind": "error", "code": "result_unknown", "afterCommit": True}]},
+    }))
+    trip_id = "trip-20261228-01"
+    batch_file = media_root / ".desk-state" / "photos-triage" / triage_id / "batch.json"
+    triage = json.loads(batch_file.read_text(encoding="utf-8"))
+    triage["items"][0]["picture"] = "湖边"
+    batch_file.write_text(json.dumps(triage, ensure_ascii=False), encoding="utf-8")
+    built = phone_pack.build_pack(triage_id, trip_id=trip_id, media_root=media_root)
+    assert built["pack"]["sourceKind"] == "icloud_photos"
+    assert any(row.get("picture") == "湖边" for row in built["pack"]["items"])
+    old_pack = {key: value for key, value in built["pack"].items() if key != "sourceKind"}
+    old_pack["items"] = [{key: value for key, value in row.items() if key != "picture"} for row in old_pack["items"]]
+    old_pack, old_digest = phone_port.validate_photo_batch_payload(old_pack)
+    assert built["digest"] != old_digest
+    with pytest.raises(phone_transfer.PhoneTransferError) as exc_info:
+        phone_transfer.send_pack(old_pack, command=command, media_root=media_root)
+    assert exc_info.value.code == "send_unsure"
+    _update_fake_state(state_path, lambda s: s.update({"capabilities": ["footage_text_v1"]}))
+    outdated_cli = tmp_path / "outdated_mediapilot.py"
+    outdated_cli.write_text(FAKE_PHOTOS_CLI_SOURCE, encoding="utf-8")
+    command[1] = str(outdated_cli)
+    with pytest.raises(DeskUnsupported) as outdated:
+        phone_transfer.send_pack(triage_id, trip_id=trip_id, command=command, media_root=media_root)
+    assert outdated.value.code == "desktop_outdated"
+    transfer_root = phone_transfer._transfer_state_root(media_root)
+    record = phone_transfer._read_batch_record(transfer_root, old_pack["batchId"])
+    assert record["pending"]["digest"] == old_digest
+
+    _update_fake_state(state_path, lambda s: s.update({"capabilities": ["desk_photos_v1", "desk_photo_source_v1"]}))
+    upgraded_cli = tmp_path / "upgraded_mediapilot.py"
+    upgraded_cli.write_text(FAKE_PHOTOS_CLI_SOURCE, encoding="utf-8")
+    command[1] = str(upgraded_cli)
+    sent = phone_transfer.send_pack(triage_id, trip_id=trip_id, command=command, media_root=media_root)
+    assert sent["resumedFromPending"] is True
+    assert sent["digest"] == sent["receipt"]["digest"] == old_digest
+    assert sent["revision"] == 1
+    remote = _read_fake_state(state_path)["batches"][old_pack["batchId"]]
+    assert remote["payload"] == old_pack
+    # A restart before the desk records the completed trip must skip the already delivered pack.
+    assert phone_desk._check_trip_already_sent(
+        media_root, batch_id=old_pack["batchId"], expected_digest=built["digest"]
+    ) == (True, None)
+    assert phone_desk._check_trip_already_sent(
+        media_root, batch_id=old_pack["batchId"], expected_digest="f" * 64
+    ) == (False, None)
+
 
 def test_full_lifecycle_send_timeout_restart_withdraw_repeat_and_resend_new_batch(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -1380,6 +1514,16 @@ def test_strict_validation_rejects_drifted_requests_and_malformed_receipts(tmp_p
     bad_enum["items"][0]["tier"] = "archive"
     with pytest.raises(DeskRefused):
         port.send_photo_batch(bad_enum)
+
+    for source in ("unknown", None, ["local_folder"]):
+        with pytest.raises(DeskRefused):
+            port.send_photo_batch({**std_pack, "sourceKind": source})
+
+    for picture in ("", "长" * 31, "/Users/synthetic/photo.jpg"):
+        bad_picture = copy.deepcopy(std_pack)
+        bad_picture["items"][0]["picture"] = picture
+        with pytest.raises(DeskRefused):
+            port.send_photo_batch(bad_picture)
 
     bad_null_pair = copy.deepcopy(std_pack)
     bad_null_pair["items"][0]["thumbJpeg"] = None
