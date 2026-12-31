@@ -1,0 +1,34 @@
+{
+  "id": "2026-12-31-Pho_R44-avatar-result-types",
+  "project": "photo-content-os",
+  "title": "明确数字人估价结果和续跑记录里的字段",
+  "raw_request": "还有没有其他的这个通知副本目录工作区域之类的东西，然后这个检查的那些技术债务前端的后端的变量的那些都给我赶紧收拾一下吧，所有项目都好好的",
+  "author": {
+    "agent": "codex",
+    "session": "01a2cd27-38c1-7d10-b30d-a69e4739979e"
+  },
+  "confirmation_required": false,
+  "understanding": [
+    "修复数字人估价和续跑记录中两处字段不明确的提示，保留离线估价和已完成片段的续跑行为。（我补充的）"
+  ],
+  "out_of_scope": [
+    "不改页面、计价和生成流程，不调用付费服务。"
+  ],
+  "criteria": [
+    {
+      "key": "H-01",
+      "steps": [
+        "查看数字人模块的检查结果和两秒音频的离线估算。",
+        "查看模拟生成完成后再执行一次的记录。"
+      ],
+      "expected": "两处返回字段不明确的提示已消失。离线估算为 0.16 元，未列出生成文件。模拟生成后列出视频路径，重复执行仍只提交一次。"
+    }
+  ],
+  "schema": "request-card/v1",
+  "executors": [],
+  "created_at": "2026-12-31T19:02:13.676124Z",
+  "status": "待确认",
+  "confirmation": null,
+  "revisions": [],
+  "remote_read_warnings": []
+}
