@@ -569,7 +569,7 @@ FAKE_MEDIAPILOT_SOURCE = textwrap.dedent(
         digest_items = []
         for r in items:
             tb, lb = r["thumbJpeg"], r["largeJpeg"]
-            digest_items.append({
+            entry = {
                 "itemId": r["itemId"],
                 "ordinal": r["ordinal"],
                 "kind": r["kind"],
@@ -582,8 +582,13 @@ FAKE_MEDIAPILOT_SOURCE = textwrap.dedent(
                 "thumbSha256": None if tb is None else hashlib.sha256(base64.b64decode(tb, validate=True)).hexdigest(),
                 "largeSha256": None if lb is None else hashlib.sha256(base64.b64decode(lb, validate=True)).hexdigest(),
                 "unsure": bool(r.get("unsure", False)),
-            })
+            }
+            for opt_key in ("picture", "ruleId", "ruleEdition", "ruleText", "event"):
+                if opt_key in r:
+                    entry[opt_key] = r[opt_key]
+            digest_items.append(entry)
         return _sha256_json({
+            **({"sourceKind": payload["sourceKind"]} if "sourceKind" in payload else {}),
             "title": payload["title"],
             "shotFrom": payload["shotFrom"],
             "shotTo": payload["shotTo"],
@@ -777,7 +782,7 @@ FAKE_MEDIAPILOT_SOURCE = textwrap.dedent(
                 # Store metadata without huge JPEG base64 inside state JSON for fast 1200-item runs.
                 stored_items = []
                 for row in part_items:
-                    stored_items.append({
+                    stored_row = {
                         "itemId": row["itemId"],
                         "ordinal": row["ordinal"],
                         "kind": row["kind"],
@@ -790,7 +795,11 @@ FAKE_MEDIAPILOT_SOURCE = textwrap.dedent(
                         "unsure": bool(row.get("unsure", False)),
                         "hasThumb": row["thumbJpeg"] is not None,
                         "hasLarge": row["largeJpeg"] is not None,
-                    })
+                    }
+                    for opt_key in ("picture", "ruleId", "ruleEdition", "ruleText", "event"):
+                        if opt_key in row:
+                            stored_row[opt_key] = row[opt_key]
+                    stored_items.append(stored_row)
                 cur_up["parts"][str(idx)] = {"digest": part_digest, "items": stored_items}
                 st.setdefault("uploadLog", []).append({
                     "step": "part",
@@ -852,10 +861,16 @@ FAKE_MEDIAPILOT_SOURCE = textwrap.dedent(
             return _emit_err("invalid_arguments", "缺少命令")
 
         if args == ["--version"]:
+            with _lock(state_path):
+                st = _read_state(state_path)
+                caps = st.get(
+                    "capabilities",
+                    ["footage_text_v1", "desk_photos_v1", "desk_photo_source_v1", "desk_photo_four_tiers_v1"],
+                )
             print(json.dumps({
                 "name": "mediapilot",
                 "version": "0.6.0",
-                "capabilities": ["footage_text_v1", "desk_photos_v1"],
+                "capabilities": caps,
             }, ensure_ascii=False, separators=(",", ":")))
             return 0
 
@@ -1620,6 +1635,10 @@ def _sanitize_pack_items_for_fixture(pack_items: list[dict[str, Any]], id_map: d
             "groupKey": canon_gk,
             "keepItemId": None if row["keepItemId"] is None else id_map.get(row["keepItemId"], row["keepItemId"]),
             "reasonText": row["reasonText"],
+            **({"ruleId": row["ruleId"]} if "ruleId" in row else {}),
+            **({"ruleEdition": row["ruleEdition"]} if "ruleEdition" in row else {}),
+            **({"ruleText": row["ruleText"]} if "ruleText" in row else {}),
+            **({"event": row["event"]} if "event" in row else {}),
             "judge": row["judge"],
             "unsure": bool(row["unsure"]),
             "hasImages": row["thumbJpeg"] is not None and row["largeJpeg"] is not None,
@@ -1763,7 +1782,8 @@ def _run_scenario_standard_with_viewing(tmp_root: Path, contract: dict[str, Any]
     assert by_lid[lids[1]]["reasonLabel"] == photos_triage.REASON_CLOSED_EYES_KEPT_OPEN
     assert by_lid[lids[1]]["keepAssetId"] == lids[0]
     assert by_lid[lids[2]]["suggestedTier"] == footage_tiers.TIER_MAYBE  # different action B kept!
-    assert by_lid[lids[3]]["suggestedTier"] == footage_tiers.TIER_MAYBE  # sole closed-eyes action rescued & capped!
+    assert by_lid[lids[3]]["suggestedTier"] == footage_tiers.TIER_CUT  # sole closed-eyes cut (9240f102)
+    assert by_lid[lids[3]]["unsure"] is False
     assert by_lid[lids[4]]["unsure"] is True
     assert by_lid[lids[5]]["suggestedTier"] == footage_tiers.TIER_BEST
     assert by_lid[lids[10]]["modelAllowed"] is False
@@ -1832,9 +1852,10 @@ def _run_scenario_standard_with_viewing(tmp_root: Path, contract: dict[str, Any]
     assert sync_res["completedCount"] == 1
     batch_out = sync_res["batches"][0]
     assert batch_out["status"] == "done"
-    # All cuts were rescued -> no cut targets left -> cutExpectedCount must be None (fix3 §4 item 6).
-    assert batch_out["result"]["cutExpectedCount"] is None
+    # lids[1] was rescued, while lids[3] stayed cut -> 1 cut target enters 建议删.
+    assert batch_out["result"]["cutExpectedCount"] == 1
     assert batch_out["result"]["albumGood"]["added"] == 2  # lids[5] + edited lids[0]
+    assert batch_out["result"]["albumCut"]["added"] == 1  # lids[3]
     assert len(batch_out["result"]["originals"]) == 1
     assert batch_out["result"]["originals"][0]["state"] == "done"
     # Excluded-album photo from the same trip must never enter either album.
@@ -1889,8 +1910,8 @@ def _run_scenario_standard_with_viewing(tmp_root: Path, contract: dict[str, Any]
         },
         "expectedSideEffects": {
             "albumGoodCount": 2,
-            "albumCutCount": 0,
-            "cutExpectedCount": None,
+            "albumCutCount": 1,
+            "cutExpectedCount": 1,
             "originalsPulledCount": 1,
             "decisionFilesCount": 1,
         },
@@ -2295,8 +2316,8 @@ def _run_scenario_ten_live_groups(tmp_root: Path) -> dict[str, Any]:
     # Encode 20 unique tag RGBs across 10 Live Photo pairs.
     # Groups 1-3: same action A, open vs closed -> open kept, closed cut (有人闭眼，留了都睁眼的)
     # Groups 4-6: different actions A vs B -> both kept!
-    # Groups 7-8: same action A, both open -> higher score kept, lower cut (动作一样，留了更好的一张)
-    # Group 9:    sole closed action A (model cut) vs open B -> closed rescued & capped at 可能有用, open B kept!
+    # Groups 7-8: same action A, both open -> higher score kept, lower yields to 可能有用 (动作一样，留了更好的一张)
+    # Group 9:    sole closed action A (model cut) vs open B -> closed rescued & capped at 可能有用 + unsure=True, open B kept!
     # Group 10:   uncertain (sure=False) -> both kept, unsure=True!
     tags: list[dict[str, Any]] = []
     lids: list[str] = []
@@ -2366,10 +2387,10 @@ def _run_scenario_ten_live_groups(tmp_root: Path) -> dict[str, Any]:
     pack_items = pack_res["pack"]["items"]
     assert len(pack_items) == 20
     assert all(it["kind"] == "live" for it in pack_items)
-    # No group may be completely cut: 15 kept/good, 5 duplicate cuts (groups 1-3 + 7-8).
-    assert pack_res["counts"]["cut"] == 5
+    # No group may be completely cut: 3 closed-eye dup cuts (groups 1-3) + 2 same-action dup cuts (groups 7-8) + 1 sole closed cut (group 9A).
+    assert pack_res["counts"]["cut"] == 6
     assert pack_res["counts"]["good"] == 1  # group 9B
-    assert pack_res["counts"]["keep"] == 14
+    assert pack_res["counts"]["keep"] == 13
     assert sum(1 for it in pack_items if it["unsure"]) == 2  # group 10
 
     send_res = phone_transfer.send_pack(pack_res, port=env.make_port(), media_root=env.media_root, now_fn=env.clock)
@@ -2392,7 +2413,7 @@ def _run_scenario_ten_live_groups(tmp_root: Path) -> dict[str, Any]:
     env.enqueue_decision(account_key=acct_key, batch_id=send_res["batchId"], decision_id=_canon_hex32("ten_live:dec:1"), revision=1, items=dec_items)
     sync_res = env.sync_once()
     assert sync_res["ok"] is True, sync_res
-    assert sync_res["batches"][0]["result"]["cutExpectedCount"] == 5
+    assert sync_res["batches"][0]["result"]["cutExpectedCount"] == 6
 
     # Verify both .HEIC and .MOV paired files landed on external disk with shared 8-hex digest stem.
     landed = sorted(p.name for p in env.external_disk.rglob("*") if p.is_file() and p.suffix.upper() in {".HEIC", ".MOV"})
@@ -2597,6 +2618,217 @@ def _run_scenario_lost_response_exact_once(tmp_root: Path) -> dict[str, Any]:
     }
 
 
+def _run_scenario_four_tiers_r4(tmp_root: Path) -> dict[str, Any]:
+    """r4 four-tier batch (完美/不错/冷处理/删除) with ruleId/ruleEdition/ruleText/event;
+    user edits 2 items (不错->完美, 冷处理->删除), leaves other 2 untouched, verifies recorded humanTier.
+    """
+    env = _ReplayEnv(tmp_root, account=ACCOUNT_A, name="four_tiers_r4")
+    acct_key = f"{ACCOUNT_A['tenant_id']}:{ACCOUNT_A['user_id']}"
+    batch_title = "四档海边合成行程"
+
+    specs = [
+        {
+            "lid": _make_local_id("R4", 1),
+            "creationDate": "2026-12-28T09:00:00+08:00",
+            "rgb": (20, 180, 180),
+            "tier4": photos_triage.TIER4_BEST,
+            "wireTier": "good",
+            "rule": "完1",
+            "place": "大鹏",
+            "detail": "光影层次丰富",
+        },
+        {
+            "lid": _make_local_id("R4", 2),
+            "creationDate": "2026-12-28T09:05:00+08:00",
+            "rgb": (40, 140, 210),
+            "tier4": photos_triage.TIER4_GOOD,
+            "wireTier": "fine",
+            "rule": "好1",
+            "place": "大鹏",
+            "detail": "构图稳当适合配图",
+        },
+        {
+            "lid": _make_local_id("R4", 3),
+            "creationDate": "2026-12-28T09:10:00+08:00",
+            "rgb": (110, 150, 90),
+            "tier4": photos_triage.TIER4_COLD,
+            "wireTier": "cold",
+            "rule": "冷1",
+            "place": "大鹏",
+            "detail": "普通场景先留网盘",
+        },
+        {
+            "lid": _make_local_id("R4", 4),
+            "creationDate": "2026-12-28T09:15:00+08:00",
+            "rgb": (210, 50, 50),
+            "tier4": photos_triage.TIER4_CUT,
+            "wireTier": "cut",
+            "rule": "删1",
+            "place": "大鹏",
+            "detail": "主体跑焦无法补救",
+        },
+    ]
+    lids = [sp["lid"] for sp in specs]
+    for idx, sp in enumerate(specs, start=1):
+        env.add_asset(
+            local_id=sp["lid"],
+            creation_date=sp["creationDate"],
+            preview_bytes=_make_encoded_preview(tag_rgb=sp["rgb"], variant=100 + idx),
+        )
+
+    scan_res = photos_triage.scan_library(
+        since="2026-12-27T00:00:00Z",
+        until="2026-12-29T23:59:59Z",
+        batch_id="p07-r4-judged",
+        media_root=env.media_root,
+        launcher=env.launcher,
+        free_bytes_fn=lambda _: 50 * GIB,
+        now_fn=env.clock,
+    )
+    assert scan_res["ok"], scan_res
+    batch_dir = Path(scan_res["batch_dir"])
+    batch_path = batch_dir / "batch.json"
+    batch_doc = json.loads(batch_path.read_text(encoding="utf-8"))
+    batch_doc["judgePromptVersion"] = "r4"
+    batch_doc["model_name"] = "gemini-helium-high"
+    spec_by_lid = {sp["lid"]: sp for sp in specs}
+    for item in batch_doc["items"]:
+        sp = spec_by_lid[item["localIdentifier"]]
+        item.update(
+            suggestedTier=sp["tier4"],
+            rule=sp["rule"],
+            place=sp["place"],
+            detail=sp["detail"],
+            reasonCode="",
+            reasonLabel="",
+            keepAssetId=None,
+            duplicateAdvisory=False,
+            modelAllowed=True,
+        )
+    batch_path.write_text(json.dumps(batch_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    pack_res = phone_pack.build_pack(
+        "p07-r4-judged",
+        title=batch_title,
+        media_root=env.media_root,
+        now_fn=env.clock,
+    )
+    assert pack_res["ok"], pack_res
+    assert pack_res["pack"]["title"] == batch_title
+    assert pack_res["counts"] == {"cut": 1, "cold": 1, "fine": 1, "good": 1, "total": 4}
+    pack_items = pack_res["pack"]["items"]
+    assert [it["tier"] for it in pack_items] == [sp["wireTier"] for sp in specs]
+    assert [it["ruleId"] for it in pack_items] == [sp["rule"] for sp in specs]
+    assert all(it["ruleEdition"] == 4 for it in pack_items)
+    assert all(isinstance(it.get("ruleText"), str) and 1 <= len(it["ruleText"]) <= phone_pack.MAX_ITEM_RULE_TEXT_LENGTH for it in pack_items)
+    assert all(it.get("event") == "12 月 28 日 大鹏" for it in pack_items)
+    _, validated_digest = phone_port.validate_photo_batch_payload(pack_res["pack"])
+    assert validated_digest == pack_res["digest"]
+
+    send_res = phone_transfer.send_pack(pack_res, port=env.make_port(), media_root=env.media_root, now_fn=env.clock)
+    assert send_res["ok"], send_res
+    assert send_res["revision"] == 1
+    remote_items = env.read_desk_state()["batches"][send_res["batchId"]]["items"]
+    assert [it["tier"] for it in remote_items] == ["good", "fine", "cold", "cut"]
+    assert [it["ruleId"] for it in remote_items] == ["完1", "好1", "冷1", "删1"]
+    assert all(it["ruleEdition"] == 4 and it.get("ruleText") and it.get("event") == "12 月 28 日 大鹏" for it in remote_items)
+
+    mapping = json.loads(Path(pack_res["mappingFile"]).read_text(encoding="utf-8"))
+    iid_by_lid = mapping["itemByLocalId"]
+    decision_id = _canon_hex32("four_tiers_r4:dec:1")
+    # User edits 2 items: item 2 (不错->完美, toEdit=True) and item 3 (冷处理->删除); items 1 & 4 untouched.
+    decision_items = [
+        {"itemId": iid_by_lid[lids[0]], "tier": "good", "reason": None, "reviewed": "batch", "toEdit": False},
+        {"itemId": iid_by_lid[lids[1]], "tier": "good", "reason": "表情很自然", "reviewed": "viewed", "toEdit": True},
+        {"itemId": iid_by_lid[lids[2]], "tier": "cut", "reason": "画面太杂用不上", "reviewed": "viewed", "toEdit": False},
+        {"itemId": iid_by_lid[lids[3]], "tier": "cut", "reason": None, "reviewed": "batch", "toEdit": False},
+    ]
+    env.enqueue_decision(
+        account_key=acct_key,
+        batch_id=send_res["batchId"],
+        decision_id=decision_id,
+        revision=1,
+        items=decision_items,
+    )
+    sync_res = env.sync_once()
+    assert sync_res["ok"] is True, sync_res
+    assert sync_res["completedCount"] == 1
+    batch_out = sync_res["batches"][0]
+    assert batch_out["status"] == "done"
+    assert batch_out["result"]["albumGood"]["added"] == 2
+    assert batch_out["result"]["albumCut"]["added"] == 2
+    assert batch_out["result"]["cutExpectedCount"] == 2
+    assert batch_out["result"]["originals"] == [{"itemId": iid_by_lid[lids[1]], "state": "done"}]
+
+    history = photos_triage._read_history(batch_dir, batch_doc)
+    assert history is not None
+    assert [history.latest[lid]["shownTier"] for lid in lids] == ["完美", "不错", "冷处理", "删除"]
+    assert [history.latest[lid]["humanTier"] for lid in lids] == ["完美", "完美", "删除", "删除"]
+
+    rep = photos_triage.report_batch("p07-r4-judged", media_root=env.media_root)
+    assert rep["ok"] is True
+    assert rep["viewed"]["decided_count"] == 2
+    assert rep["viewed"]["overridden_count"] == 2
+    assert rep["batch"]["decided_count"] == 2
+    assert rep["batch"]["agreed_count"] == 2
+    assert rep["overall"]["decided_count"] == 4
+
+    desk_state = env.read_desk_state()
+    action_order = [
+        f"{c['op']}:{c['status']}" if c["op"] == "result" else c["op"]
+        for c in desk_state["calls"]
+    ]
+    assert action_order == [
+        "whoami", "send",
+        "whoami", "decisions",
+        "whoami", "result:running",
+        "whoami", "result:done",
+    ]
+    _assert_no_privacy_leak(desk_state["results"][decision_id], local_ids=lids)
+
+    id_map = {send_res["batchId"]: _canon_hex32("four_tiers_r4:batch:1")}
+    for idx, lid in enumerate(lids, start=1):
+        id_map[iid_by_lid[lid]] = _canon_hex32(f"four_tiers_r4:item:{idx}")
+
+    recorded_decisions = [
+        {
+            "itemId": id_map[iid_by_lid[lid]],
+            "shownTier": history.latest[lid]["shownTier"],
+            "humanTier": history.latest[lid]["humanTier"],
+            "reviewMode": history.latest[lid]["reviewMode"],
+            "toEdit": bool(history.latest[lid]["toEdit"]),
+        }
+        for lid in lids
+    ]
+
+    return {
+        "scenario": "four_tiers_r4",
+        "title": batch_title,
+        "sourceKind": pack_res["pack"]["sourceKind"],
+        "judgePromptVersion": "r4",
+        "batchId": id_map[send_res["batchId"]],
+        "decisionId": decision_id,
+        "counts": pack_res["counts"],
+        "items": _sanitize_pack_items_for_fixture(pack_items, id_map),
+        "decisionItems": _remap_hex_ids(decision_items, id_map),
+        "recordedDecisions": recorded_decisions,
+        "actionOrder": action_order,
+        "finalResult": _canon_result_for_fixture(batch_out["result"], id_map),
+        "accuracyReport": {
+            "viewed": {k: rep["viewed"][k] for k in ("decided_count", "agreed_count", "overridden_count")},
+            "batch": {k: rep["batch"][k] for k in ("decided_count", "agreed_count", "overridden_count")},
+            "overall": {k: rep["overall"][k] for k in ("decided_count", "agreed_count", "overridden_count")},
+        },
+        "expectedSideEffects": {
+            "albumGoodCount": 2,
+            "albumCutCount": 2,
+            "cutExpectedCount": 2,
+            "originalsPulledCount": 1,
+            "decisionFilesCount": 1,
+        },
+    }
+
+
 def build_replay_document(tmp_root: Path) -> dict[str, Any]:
     """Run all P07 replay scenarios deterministically and emit the sanitized M12 replay fixture."""
     contract, mirror_sha, recorded_source = _load_verified_contract()
@@ -2629,6 +2861,7 @@ def build_replay_document(tmp_root: Path) -> dict[str, Any]:
         _run_scenario_ten_live_groups(tmp_root),
         _run_scenario_disk_unplug_reconnect_full(tmp_root),
         _run_scenario_lost_response_exact_once(tmp_root),
+        _run_scenario_four_tiers_r4(tmp_root),
     ]
 
     doc = {
@@ -2714,6 +2947,15 @@ def test_replay_fixture_matches_recomputed_output_and_has_no_leaks(tmp_path: Pat
     assert _format_replay_json(recomputed) == expected_text
     _assert_no_privacy_leak(expected_text, allow_album_names=True)
     parsed = json.loads(expected_text)
+    assert len(parsed["scenarios"]) == 9
+    r4_sc = next(sc for sc in parsed["scenarios"] if sc["scenario"] == "four_tiers_r4")
+    assert r4_sc["judgePromptVersion"] == "r4"
+    assert [it["tier"] for it in r4_sc["items"]] == ["good", "fine", "cold", "cut"]
+    assert all(
+        it.get("ruleId") and it.get("ruleEdition") == 4 and it.get("ruleText") and it.get("event")
+        for it in r4_sc["items"]
+    )
+    assert [d["humanTier"] for d in r4_sc["recordedDecisions"]] == ["完美", "完美", "删除", "删除"]
     for sc in parsed["scenarios"]:
         if "finalResult" in sc:
             _assert_no_privacy_leak(sc["finalResult"])

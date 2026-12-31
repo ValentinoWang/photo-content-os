@@ -75,6 +75,13 @@ _WIRE_TIER_TO_CN: Mapping[str, str] = {
     "good": footage_tiers.TIER_BEST,
 }
 
+_WIRE_TIER4_TO_CN: Mapping[str, str] = {
+    "cut": photos_triage.TIER4_CUT,
+    "cold": photos_triage.TIER4_COLD,
+    "fine": photos_triage.TIER4_GOOD,
+    "good": photos_triage.TIER4_BEST,
+}
+
 _UNREADABLE_ORIGINALS_CODES = frozenset({
     "queue_unreadable",
     "config_unreadable",
@@ -433,15 +440,13 @@ def _verify_existing_submission_matches(existing_path: Path, expected_rows: Sequ
     rows = doc.get("decisions")
     if not isinstance(rows, list) or len(rows) != len(expected_rows):
         return False
-    actual_by_lid = {
-        r.get("localIdentifier"): (r.get("modificationDate"), r.get("humanTier"), r.get("overrideReason"), r.get("reviewMode"))
-        for r in rows
-        if isinstance(r, dict)
-    }
-    return all(
-        actual_by_lid.get(exp["localIdentifier"]) == (exp["modificationDate"], exp["humanTier"], exp["overrideReason"], exp["reviewMode"])
-        for exp in expected_rows
-    )
+    by_id = {r.get("localIdentifier"): r for r in rows if isinstance(r, dict)}
+    for expected in expected_rows:
+        saved = by_id.get(expected["localIdentifier"])
+        if saved is None or any(saved.get(k) != v for k, v in expected.items()
+                                if k in saved or k not in ("shownTier", "toEdit")):
+            return False
+    return True
 
 
 def _collect_album_skips(
@@ -753,6 +758,15 @@ def _process_single_decision(
     mapped_decisions: list[tuple[dict[str, Any], dict[str, Any]]] = []
     seen_item_ids: set[str] = set()
 
+    pack_is_four_tier = (
+        mapping.get("tierMode") == "four"
+        or photos_triage.is_four_tier_batch(batch_doc)
+        or any(m.get("packTier") in ("fine", "cold") for m in items_by_item_id.values())
+    )
+    decisions_use_four_tier = pack_is_four_tier or any(d["tier"] in ("fine", "cold") for d in dec_items)
+    pack_tier_map = _WIRE_TIER4_TO_CN if pack_is_four_tier else _WIRE_TIER_TO_CN
+    dec_tier_map = _WIRE_TIER4_TO_CN if decisions_use_four_tier else _WIRE_TIER_TO_CN
+
     for dec_item in dec_items:
         iid = dec_item["itemId"]
         mapped = items_by_item_id.get(iid)
@@ -764,6 +778,10 @@ def _process_single_decision(
             return _reject("trip_mismatch")
         if mapped.get("modificationDate") != batch_item.get("modificationDate"):
             return _reject("modification_mismatch")
+        if "packTier" in mapped and mapped["packTier"] not in pack_tier_map:
+            return _reject("pack_mapping_unreadable")
+        if dec_item["tier"] not in dec_tier_map:
+            return _reject("invalid_decisions")
         seen_item_ids.add(iid)
         local_to_item_id[lid] = iid
         mapped_decisions.append((dec_item, mapped))
@@ -911,7 +929,9 @@ def _process_single_decision(
                     {
                         "localIdentifier": m["localIdentifier"],
                         "modificationDate": m.get("modificationDate"),
-                        "humanTier": _WIRE_TIER_TO_CN[d["tier"]],
+                        "humanTier": dec_tier_map[d["tier"]],
+                        "toEdit": d["toEdit"],
+                        **({"shownTier": pack_tier_map[m["packTier"]]} if "packTier" in m else {}),
                         "reviewMode": d["reviewed"],
                         "overrideReason": (d["reason"] or "").strip(),
                     }

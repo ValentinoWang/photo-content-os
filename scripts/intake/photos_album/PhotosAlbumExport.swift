@@ -1553,6 +1553,7 @@ private func handlePreview(_ opts: CLIOptions) -> [String: Any] {
             "creationDate": iso8601String(asset.creationDate),
             "modificationDate": iso8601String(asset.modificationDate),
             "mediaType": mediaTypeString(asset.mediaType),
+            "favorite": asset.isFavorite,
             "isLivePhoto": asset.mediaSubtypes.contains(.photoLive),
             "isScreenshot": asset.mediaSubtypes.contains(.photoScreenshot),
             "albumsReadable": albumsReadable,

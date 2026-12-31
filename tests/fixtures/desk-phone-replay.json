@@ -2,7 +2,7 @@
   "schemaVersion": "desk-phone-replay-v1",
   "contractSchemaVersion": "desk-phone-v1",
   "contractSource": "apps/media/web/contracts/desk-phone.json",
-  "contractMirrorSha256": "f2997b1d0e57063763e405cdb36e54edbde89ed28df3809bbcd043f69768f074",
+  "contractMirrorSha256": "89e847bd3d573bf2507cf9830d8c13af9136c5538173237561852e8751c0f6f5",
   "contractChecks": {
     "sendStandardDigest": "fc5291d28ab8ff3f0ba6b9e4fbeb7ccb67b3b984ec8402f4387ad80205171ca5",
     "sendEmptyDigest": "43026dbd0a8e34d3eb345d0ac1af7f8160a003a77596c00733c6637ec032dd3e",
@@ -20,8 +20,8 @@
       "similarityGroupCount": 2,
       "omittedExcluded": 1,
       "counts": {
-        "cut": 1,
-        "keep": 8,
+        "cut": 2,
+        "keep": 7,
         "good": 1,
         "total": 10
       },
@@ -69,7 +69,7 @@
           "itemId": "26aa358e12774568619769663bdcaeb2",
           "ordinal": 4,
           "kind": "photo",
-          "tier": "keep",
+          "tier": "cut",
           "group": "none",
           "groupKey": "none_group_02",
           "keepItemId": null,
@@ -181,7 +181,7 @@
         },
         {
           "itemId": "26aa358e12774568619769663bdcaeb2",
-          "tier": "keep",
+          "tier": "cut",
           "reason": null,
           "reviewed": "batch",
           "toEdit": false
@@ -253,13 +253,13 @@
           "total": 2
         },
         "albumCut": {
-          "added": 0,
+          "added": 1,
           "skippedExisting": 0,
           "skippedModified": 0,
           "notFound": 0,
-          "total": 0
+          "total": 1
         },
-        "cutExpectedCount": null,
+        "cutExpectedCount": 1,
         "skipped": [],
         "originals": [
           {
@@ -287,8 +287,8 @@
       },
       "expectedSideEffects": {
         "albumGoodCount": 2,
-        "albumCutCount": 0,
-        "cutExpectedCount": null,
+        "albumCutCount": 1,
+        "cutExpectedCount": 1,
         "originalsPulledCount": 1,
         "decisionFilesCount": 1
       }
@@ -403,13 +403,13 @@
       "groupCount": 10,
       "itemCount": 20,
       "counts": {
-        "cut": 5,
-        "keep": 14,
+        "cut": 6,
+        "keep": 13,
         "good": 1,
         "total": 20
       },
       "unsureCount": 2,
-      "cutExpectedCount": 5,
+      "cutExpectedCount": 6,
       "pairedLiveExportCount": 2,
       "expectedSideEffects": {
         "noGroupCompletelyCut": true,
@@ -442,6 +442,212 @@
         "doneStatusImmutable": true,
         "albumsAndOriginalsExecutedOnce": true,
         "withdrawnBatchIdRetired": true
+      }
+    },
+    {
+      "scenario": "four_tiers_r4",
+      "title": "四档海边合成行程",
+      "sourceKind": "icloud_photos",
+      "judgePromptVersion": "r4",
+      "batchId": "9a33a2324d00557efb9867f159775486",
+      "decisionId": "3fa2abc3e9c18b9f4fbb54f53348fb98",
+      "counts": {
+        "cut": 1,
+        "cold": 1,
+        "fine": 1,
+        "good": 1,
+        "total": 4
+      },
+      "items": [
+        {
+          "itemId": "f0edaa89f97d0b580106c45a48626b2c",
+          "ordinal": 1,
+          "kind": "photo",
+          "tier": "good",
+          "group": "none",
+          "groupKey": null,
+          "keepItemId": null,
+          "reasonText": "光影层次丰富",
+          "ruleId": "完1",
+          "ruleEdition": 4,
+          "ruleText": "六条里占一条就行：场景佳、故事感佳、难以复刻、表情自然、光影好看、模特好看。理由里写明占了哪一条。",
+          "event": "12 月 28 日 大鹏",
+          "judge": "gemini-helium-high",
+          "unsure": false,
+          "hasImages": true
+        },
+        {
+          "itemId": "b6388ab2be9276cd1d3b6db6ddf7b18a",
+          "ordinal": 2,
+          "kind": "photo",
+          "tier": "fine",
+          "group": "none",
+          "groupKey": null,
+          "keepItemId": null,
+          "reasonText": "构图稳当适合配图",
+          "ruleId": "好1",
+          "ruleEdition": 4,
+          "ruleText": "说得出用在哪，才算不错：能当封面、配图、空镜、过场、铺垫，至少说得出一种。",
+          "event": "12 月 28 日 大鹏",
+          "judge": "gemini-helium-high",
+          "unsure": false,
+          "hasImages": true
+        },
+        {
+          "itemId": "9963652925153211c8bd04ccdc78a98d",
+          "ordinal": 3,
+          "kind": "photo",
+          "tier": "cold",
+          "group": "none",
+          "groupKey": null,
+          "keepItemId": null,
+          "reasonText": "普通场景先留网盘",
+          "ruleId": "冷1",
+          "ruleEdition": 4,
+          "ruleText": "没毛病但想不到用处，存网盘：不占手机，以后想用还找得回来。",
+          "event": "12 月 28 日 大鹏",
+          "judge": "gemini-helium-high",
+          "unsure": false,
+          "hasImages": true
+        },
+        {
+          "itemId": "4884b408442d08367b48bcfe6e8bb0d7",
+          "ordinal": 4,
+          "kind": "photo",
+          "tier": "cut",
+          "group": "none",
+          "groupKey": null,
+          "keepItemId": null,
+          "reasonText": "主体跑焦无法补救",
+          "ruleId": "删1",
+          "ruleEdition": 4,
+          "ruleText": "后期也救不回来的：闭眼、表情差、构图差、跑焦、脸被挡住。先想 P 图、调亮、AIGC 能不能救，救不了才删。",
+          "event": "12 月 28 日 大鹏",
+          "judge": "gemini-helium-high",
+          "unsure": false,
+          "hasImages": true
+        }
+      ],
+      "decisionItems": [
+        {
+          "itemId": "f0edaa89f97d0b580106c45a48626b2c",
+          "tier": "good",
+          "reason": null,
+          "reviewed": "batch",
+          "toEdit": false
+        },
+        {
+          "itemId": "b6388ab2be9276cd1d3b6db6ddf7b18a",
+          "tier": "good",
+          "reason": "表情很自然",
+          "reviewed": "viewed",
+          "toEdit": true
+        },
+        {
+          "itemId": "9963652925153211c8bd04ccdc78a98d",
+          "tier": "cut",
+          "reason": "画面太杂用不上",
+          "reviewed": "viewed",
+          "toEdit": false
+        },
+        {
+          "itemId": "4884b408442d08367b48bcfe6e8bb0d7",
+          "tier": "cut",
+          "reason": null,
+          "reviewed": "batch",
+          "toEdit": false
+        }
+      ],
+      "recordedDecisions": [
+        {
+          "itemId": "f0edaa89f97d0b580106c45a48626b2c",
+          "shownTier": "完美",
+          "humanTier": "完美",
+          "reviewMode": "batch",
+          "toEdit": false
+        },
+        {
+          "itemId": "b6388ab2be9276cd1d3b6db6ddf7b18a",
+          "shownTier": "不错",
+          "humanTier": "完美",
+          "reviewMode": "viewed",
+          "toEdit": true
+        },
+        {
+          "itemId": "9963652925153211c8bd04ccdc78a98d",
+          "shownTier": "冷处理",
+          "humanTier": "删除",
+          "reviewMode": "viewed",
+          "toEdit": false
+        },
+        {
+          "itemId": "4884b408442d08367b48bcfe6e8bb0d7",
+          "shownTier": "删除",
+          "humanTier": "删除",
+          "reviewMode": "batch",
+          "toEdit": false
+        }
+      ],
+      "actionOrder": [
+        "whoami",
+        "send",
+        "whoami",
+        "decisions",
+        "whoami",
+        "result:running",
+        "whoami",
+        "result:done"
+      ],
+      "finalResult": {
+        "batchId": "9a33a2324d00557efb9867f159775486",
+        "decisionId": "3fa2abc3e9c18b9f4fbb54f53348fb98",
+        "status": "done",
+        "albumGood": {
+          "added": 2,
+          "skippedExisting": 0,
+          "skippedModified": 0,
+          "notFound": 0,
+          "total": 2
+        },
+        "albumCut": {
+          "added": 2,
+          "skippedExisting": 0,
+          "skippedModified": 0,
+          "notFound": 0,
+          "total": 2
+        },
+        "cutExpectedCount": 2,
+        "skipped": [],
+        "originals": [
+          {
+            "itemId": "b6388ab2be9276cd1d3b6db6ddf7b18a",
+            "state": "done"
+          }
+        ]
+      },
+      "accuracyReport": {
+        "viewed": {
+          "decided_count": 2,
+          "agreed_count": 0,
+          "overridden_count": 2
+        },
+        "batch": {
+          "decided_count": 2,
+          "agreed_count": 2,
+          "overridden_count": 0
+        },
+        "overall": {
+          "decided_count": 4,
+          "agreed_count": 2,
+          "overridden_count": 2
+        }
+      },
+      "expectedSideEffects": {
+        "albumGoodCount": 2,
+        "albumCutCount": 2,
+        "cutExpectedCount": 2,
+        "originalsPulledCount": 1,
+        "decisionFilesCount": 1
       }
     }
   ]

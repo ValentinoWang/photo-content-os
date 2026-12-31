@@ -17,10 +17,16 @@
     "imageRetentionDays": 7,
     "decisionRetentionDays": 30,
     "maxRuleTextLength": 60,
-    "maxRulesPerAccount": 50
+    "maxRulesPerAccount": 50,
+    "maxRuleIdLength": 4,
+    "maxEventLength": 30,
+    "maxItemRuleTextLength": 120
   },
   "enums": {
-    "sourceKind": ["icloud_photos", "local_folder"],
+    "sourceKind": [
+      "icloud_photos",
+      "local_folder"
+    ],
     "kind": [
       "photo",
       "live",
@@ -29,7 +35,9 @@
     "tier": [
       "cut",
       "keep",
-      "good"
+      "good",
+      "fine",
+      "cold"
     ],
     "group": [
       "dup",
@@ -1007,6 +1015,8 @@
               "cut": 2,
               "keep": 2,
               "good": 1,
+              "fine": 0,
+              "cold": 0,
               "total": 5
             },
             "state": "ready",
@@ -1103,6 +1113,8 @@
           "cut": 2,
           "keep": 2,
           "good": 1,
+          "fine": 0,
+          "cold": 0,
           "total": 5
         },
         "state": "ready",
@@ -1123,7 +1135,11 @@
             "reasonText": "连拍组内清晰度最高",
             "picture": "湖边",
             "judge": "local",
-            "unsure": false
+            "unsure": false,
+            "ruleId": null,
+            "ruleEdition": null,
+            "ruleText": null,
+            "event": null
           },
           {
             "itemId": "00000000000000000000000000000002",
@@ -1136,7 +1152,11 @@
             "reasonText": "同组重复且边缘略虚",
             "picture": null,
             "judge": "local",
-            "unsure": false
+            "unsure": false,
+            "ruleId": null,
+            "ruleEdition": null,
+            "ruleText": null,
+            "event": null
           },
           {
             "itemId": "00000000000000000000000000000003",
@@ -1149,7 +1169,11 @@
             "reasonText": "主体虚焦",
             "picture": null,
             "judge": "local",
-            "unsure": false
+            "unsure": false,
+            "ruleId": null,
+            "ruleEdition": null,
+            "ruleText": null,
+            "event": null
           },
           {
             "itemId": "00000000000000000000000000000004",
@@ -1162,7 +1186,11 @@
             "reasonText": "构图完整光线自然",
             "picture": null,
             "judge": "local",
-            "unsure": true
+            "unsure": true,
+            "ruleId": null,
+            "ruleEdition": null,
+            "ruleText": null,
+            "event": null
           },
           {
             "itemId": "00000000000000000000000000000005",
@@ -1175,7 +1203,11 @@
             "reasonText": "预览无法读取，默认保留",
             "picture": null,
             "judge": "local",
-            "unsure": false
+            "unsure": false,
+            "ruleId": null,
+            "ruleEdition": null,
+            "ruleText": null,
+            "event": null
           }
         ],
         "draft": [
@@ -1202,6 +1234,8 @@
           "cut": 2,
           "keep": 1,
           "good": 2,
+          "fine": 0,
+          "cold": 0,
           "total": 5
         },
         "state": "partial",
@@ -1222,7 +1256,11 @@
             "reasonText": "连拍组内清晰度最高",
             "picture": null,
             "judge": "local",
-            "unsure": false
+            "unsure": false,
+            "ruleId": null,
+            "ruleEdition": null,
+            "ruleText": null,
+            "event": null
           },
           {
             "itemId": "00000000000000000000000000000002",
@@ -1235,7 +1273,11 @@
             "reasonText": "同组重复且边缘略虚",
             "picture": null,
             "judge": "local",
-            "unsure": false
+            "unsure": false,
+            "ruleId": null,
+            "ruleEdition": null,
+            "ruleText": null,
+            "event": null
           },
           {
             "itemId": "00000000000000000000000000000003",
@@ -1248,7 +1290,11 @@
             "reasonText": "主体虚焦",
             "picture": null,
             "judge": "local",
-            "unsure": false
+            "unsure": false,
+            "ruleId": null,
+            "ruleEdition": null,
+            "ruleText": null,
+            "event": null
           },
           {
             "itemId": "00000000000000000000000000000004",
@@ -1261,7 +1307,11 @@
             "reasonText": "构图完整光线自然",
             "picture": null,
             "judge": "local",
-            "unsure": true
+            "unsure": true,
+            "ruleId": null,
+            "ruleEdition": null,
+            "ruleText": null,
+            "event": null
           },
           {
             "itemId": "00000000000000000000000000000005",
@@ -1274,7 +1324,11 @@
             "reasonText": "预览无法读取，默认保留",
             "picture": null,
             "judge": "local",
-            "unsure": false
+            "unsure": false,
+            "ruleId": null,
+            "ruleEdition": null,
+            "ruleText": null,
+            "event": null
           }
         ],
         "draft": [
@@ -1366,6 +1420,8 @@
           "cut": 0,
           "keep": 0,
           "good": 0,
+          "fine": 0,
+          "cold": 0,
           "total": 0
         },
         "state": "ready",

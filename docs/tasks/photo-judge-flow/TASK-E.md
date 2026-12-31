@@ -7,6 +7,7 @@
 已定取舍：
 1. 新文件 `scripts/intake/photo_judge_eval.py`，四个子命令：`collect`（收对照）、`run --version v1.x`（拿对照集重判）、`compare --base v1.1 --new v1.3`（比较）、`activate --version v1.x`（启用）。都支持 `--media-root` 和 `--json`；给人看的只有一句话。
 2. 对照集只收 `reviewMode` 为 `viewed` 的最新人工决定，改过的和没改的都收；`batch`（整趟默认接受）不收。同一张在多趟里都有，取最近一次。截屏和 `modelAllowed` 不为真的不收。
+   2026-12-31 口径已改，已交的趟按提交档收录，没改的默认认可，未交不收。原话「如果和ai不一致或者人工改判的话 我们的标签就由这个来 没有改动认为没问题」。
 3. 存在 `<素材根>/.desk-state/photo-judge-eval/`：`cases.json`（来源、原片标识、修改时间、原建议、人工档位、改判原因、当时的说明版本、所属趟、拍摄时间、小图文件名和摘要）、`previews/<小图摘要>.jpg`（从批次小图复制，原批次清理后还能考）、`active-version.json`、`runs/<版本>/`。目录 0700、文件 0600，原子写。重复 `collect` 不产生重复项；原批次已清理的旧条目保留；读不出的批次照实报计数，不当成没有。
 4. `run` 不另写一套判图：在 `runs/<版本>/desk/` 下建一个独立的素材根，把对照集做成普通批次（形状和真批次一致，要能过 `_load_batch_file`、`_load_raw_items_file`），再调用现有的 `photos_viewing.view_batch` 和 `photos_triage.apply_opinions`，取最后的 `suggestedTier`。独立素材根保证评测批次永远不会被发到手机、收回改判或被整理台读到。
 5. `view_batch` 加两个可选参数：`prompt_version`、`rules`（已校验的规则快照），不给时行为和现在完全一样。比较的两版必须用同一份规则快照和同一份对照集，快照随 `runs/<版本>/` 存下来；对不上就拒绝比较，说清楚哪里不同。

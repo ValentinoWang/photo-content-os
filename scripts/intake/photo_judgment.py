@@ -121,13 +121,13 @@ def _build_judgment_record(
     sha256: str,
 ) -> dict[str, Any] | None:
     if isinstance(human_row, Mapping):
-        tier = human_row.get("humanTier")
-        if tier not in VALID_TIERS:
+        raw_tier = human_row.get("humanTier")
+        if raw_tier not in photos_triage.ALL_VALID_TIERS:
             return None
         override_reason = str(human_row.get("overrideReason") or "").strip()
         if override_reason:
             tier_reason = override_reason
-        elif tier == human_row.get("suggestedTier"):
+        elif raw_tier == human_row.get("suggestedTier"):
             tier_reason = str(human_row.get("suggestedReason") or item.get("detail") or "").strip()
         else:
             tier_reason = ""
@@ -136,8 +136,8 @@ def _build_judgment_record(
         unsure = False
         review_mode = str(human_row.get("reviewMode") or "")
     else:
-        tier = item.get("suggestedTier")
-        if tier not in VALID_TIERS:
+        raw_tier = item.get("suggestedTier")
+        if raw_tier not in photos_triage.ALL_VALID_TIERS:
             return None
         tier_reason = str(item.get("detail") or "").strip()
         decided_by = DECIDED_BY_JUDGE
@@ -145,9 +145,17 @@ def _build_judgment_record(
         unsure = bool(item.get("unsure"))
         review_mode = ""
 
+    if raw_tier in photos_triage.TIER4_TO_DESK_TIER:
+        tier = photos_triage.TIER4_TO_DESK_TIER[raw_tier]
+        tier4 = raw_tier
+    else:
+        tier = raw_tier
+        tier4 = ""
+
     return {
         "sha256": sha256,
         "tier": tier,
+        "tier4": tier4,
         "tierReason": tier_reason,
         "picture": str(item.get("picture") or "").strip(),
         "flaw": str(item.get("flaw") or "").strip(),

@@ -570,11 +570,36 @@ python3 scripts/check_outline_contract.py "/Users/vsiyo/Desktop/照片筛选"
 
 一键脚本会在检测到 `docs/media-workflow.md` 时自动执行这个检查。检查失败代表脚本说明、执行总纲或本地 SOP 子文档规则已经脱节，需要先修文档或脚本再继续跑项目分析。
 
+## 照片看图入口登记表
+
+`scripts/intake/photo_viewers.py` 是照片看图入口的唯一登记表，每条为只读数据类（`viewer_id`、`tool`、`account`、`model`、`enabled`、`authorization`），提供 `resolve_viewer`、`build_command`、`prepare_env` 与不依赖照片批次的 `run_in_dir`：
+
+- `ags-4`（`ags`、4 号、`gemini-helium-high`）：当前唯一开放入口，`photos_viewing.view_batch` 默认使用；保留既有 `agy -p` 参数、独立 `HOME`、账号停用与串号检查；停用名单仅在文件确实不存在时视为未停用，无权限/读写失败/内容损坏一律返回 `account_status_unreadable` 停下。
+- `ccs-3`（`ccs`、3 号、`claude-opus-5-6`，未开放）与 `cdx-2`（`cdx`、2 号、`gpt-6.3-astra`，未开放）：命令与环境适配已实现（`ccs` 走 `claude -p` + `CLAUDE_CONFIG_DIR`；`cdx` 走 `codex exec` + `CODEX_HOME` 常速且仅临时目录可写），**没有实测过**，仅用假命令验证过参数与解析链路。三家统一清除按量付费密钥环境变量（含 `HARNESS_API_KEY`、`HARNESS_RELAY_API_KEY` 及所有 `*_API_KEY`、`*_AUTH_TOKEN`、`*_BASE_URL`）。
+- 只有修改登记表代码才能开放新入口；环境变量、命令行参数或配置文件都不能打开未开放项。点名未开放入口会在打开图片、建临时目录、起进程之前直接返回 `viewer_not_authorized`，任何失败都不自动切换其他入口、账号或模型。
+- `run.json`、`progress.json`、`id-map.json` 记录 `viewerId` 与 `tool`，续跑要求同一家、同一号、同一模型；没有 `viewerId` 的旧文件在 `account=4` 且模型匹配时按 `ags-4` 续跑。传入随机种子时按「种子＋阶段名＋块号＋重试次」经 SHA-256 独立派生每块随机数，续跑与单块重试互不影响其他块顺序；未传种子沿用系统随机。
+
 ## 照片判图对照评测与版本启用
 
-`scripts/intake/photo_judge_eval.py` 提供 `collect`、`run --version v1.x`、`compare --base v1.1 --new v1.3`、`activate --version v1.x` 四个子命令（均支持 `--media-root` 与 `--json`，文本输出一句话），数据存在 `<素材根>/.desk-state/photo-judge-eval/`（目录 0700、文件 0600、原子写）：
+`scripts/intake/photo_judge_eval.py` 提供 `collect`、`run --version v1.x`、`compare --base v1.1 --new v1.3`、`activate --version v1.x` 等子命令（均支持 `--media-root` 与 `--json`，文本输出一句话），数据存在 `<素材根>/.desk-state/photo-judge-eval/`（目录 0700、文件 0600、原子写）：
 
-- `collect` 只收集各趟最新且 `reviewMode=viewed`、非截屏且 `modelAllowed=true` 的人工决定，同图跨趟取最近一次；小图复制到 `previews/<摘要>.jpg`，原批次清理后仍可重考，读不出的批次照实计数。
+- 同批只认最高版本，重收同版可补缺失的实发档。原图沿用文件夹导入的 HEIC 解码，单张打不开或指纹错各自跳过计数。素材盘未挂载请先挂回再收。
+- 初次留档沿用原目录。换名单、种子、规则或说明会另建带输入指纹的目录，切回同一份输入优先复用或续跑。只有 `--rerun` 会重置匹配输入的指定轮次。
+- `collect-direct --sent 清单 --judged 判断 --decisions 决定 [--shown 实发]` 读取 JSON。清单按批次号取 map（条目号到原图路径），判断按路径取 tier、sha256、ruleVersion，决定用手机 batches 回包，实发按批次号再按条目号取档。缺实发记未知。重复收取同批只接受更高 revision。线上改判按实发档对人工档，旧记录回退原判并另计未知数。离线只比预测与人工档，toEdit 单独保存。
+- `collect` 收集已提交的逐张决定和整趟默认认可（改过用提交档，没改沿用认可的 AI 档），只收非截屏且 `modelAllowed=true` 的人工决定，同图跨趟取最近一次；小图复制到 `previews/<摘要>.jpg`，原批次清理后仍可重考，读不出的批次照实计数。
+- `stability --version v1.3 --times 3` 逐次使用 `run --attempt 1` 等独立目录，默认种子 42，单次加 `--rerun` 只重置该次。可传 `--roster` JSON 数组，每项 path、group、source，不要求人工答案。三档一致率按每张所有轮次同档统计，特别好重合度取两两交集除以并集，双方都空的组合跳过。
 - `run` 在 `runs/<版本>/desk/` 独立素材根下构造普通批次，调用 `photos_viewing.view_batch`（支持传入 `prompt_version` 与已校验 `rules` 快照）和 `photos_triage.apply_opinions` 取最终 `suggestedTier`，不污染真实分档与手机同步；中断后同一版本续跑沿用原进度，对照集变化后要求重考。
+- 两种收集命令可重复传 `--exam-trip 趟号` 指定全部考试趟，其余为练习（字段 `set` 取 `exam` 或 `practice`）。省略保留已有分集，旧记录按练习。跨集同趟或相同图片指纹会拒收。指定考试趟后只重判考试集，`run` 和 `stability` 需传 `--rules 文件`（JSON 对象含 rules 数组，可明确传空数组）。规则可带 caseId、localIdentifier、tripId 或 previewSha256 标注来源。考试来源和包含考试改判原文的条目按条拒绝，校验后只把手机判法字段传给判图。规则与考试原因去空白标点后双向匹配，短于四字只认相等。报错序号从 1 开始。缺少来源又换过说法的仍拦不住。
 - `compare` 要求两版使用同一份对照集和同一份规则快照（不一致即拒绝并说明差异），汇报对上比例、「建议删」误判率（分母为零写「没有样本」）、漏删、「特别好」对上与多报、以及模型无结果张数。
-- `activate` 要求模型无结果张数为零、有效对照不少于 30 张（不足说明还差多少）、相对当前启用版本对上比例不下降且「建议删」误判张数不增加（误判率超 2% 只提醒不拦截），通过后写入 `active-version.json`。`photos_viewing.view_batch` 新开批次默认读取该文件（不存在则用 `JUDGE_PROMPT_VERSION`，损坏或版本不认识直接停下报错，续跑沿用原趟版本）。
+- `activate` 要求模型无结果张数为零、有效对照不少于 30 张（不足说明还差多少）、相对当前启用版本对上比例不下降且「建议删」误判张数不增加（误判率超 2% 只提醒不拦截）。特别好的选准率（命中占预测）与找回率（命中占人工）都不能下降，分母为零拒绝启用。30 张只够开始比较，不代表已学会。通过后写入 `active-version.json`。`photos_viewing.view_batch` 新开批次默认读取该文件（不存在则用 `JUDGE_PROMPT_VERSION`，损坏或版本不认识直接停下报错，续跑沿用原趟版本）。
+- 四档唯一规范：`scripts/prompt-templates/judge-rulebook/rules.json` 为照片与视频四档（完美／不错／冷处理／删除）的唯一规范源，`render.py` 同时生成给人看的网页与 `build_prompt("photo"|"video")` 给 AI 的 `r4` 说明书（版本号取 `r{edition}`，摘要写入 `batch.json` 的 `judgePromptSha256` / `promptSha256`）。`r4` 校验 `rule`、`fix`、`hit` 与扩展 `flaw`（加表情差、构图差、跑焦、什么都体现不了，仅删除允许 `flaw` 非无，可修项写 `fix` 不判删除），去掉判片线按一成截断；`清单.csv` 增加 `place` 列仅传地点名不传经纬度。相似组按动作分判：有合格留最好、其余按「删3」判删并指向留图；整组不合格且拿得准按「删4」全删不指向；拿不准放冷处理标 `unsure`；单张按自身毛病判。先验字段 `favorite`（升完美并记「你收藏过」）与 `madeAlbum`（至少不错）只读传入字段，人工改判永远优先。手机收发四档用 `good`/`fine`/`cold`/`cut`（`keep` 仅旧批次），`photo_judgment.py` 读四档往整理台换算为 完美→特别好、不错和冷处理→可能有用（`tier4` 保留原值）、删除→建议删。`photo_judge_eval.py` 支持四档对照与旧三档答案换算（单独报 `convertedThreeTierCount`），新旧版可比；默认版本暂不切换（仍为照片 `v1.3`、视频 `v1`），启用仍走比较和启用命令。
+
+## 视频初筛（按时间切段与逐段三档）
+
+`scripts/intake/video_triage.py` 提供 `run --list <清单> --batch <名>`、`status --batch <名>`、`export --batch <名>` 三个子命令（公共入口 `run_batch`、`export_batch`），只写时间段与三档机器结果，不剪、不移动、不改名、不删原片，不转写也不审声音（结果标记 `audioReviewed: false`），不改动整理台既有分段线路：
+
+- 核对输入清单（来源、相对路径、时长）对应的本地文件存在、可读且时长匹配；读内容前先复用 `archive_batch._is_dataless_placeholder`（`SF_DATALESS`）识别云端占位文件并直接记 `not_downloaded`（不调用 `ffprobe`、不算哈希），调用 `ffprobe` 前试读 1 字节以区分 `permission_denied`、缺失与损坏；读不到的单独计入 `unreadable` 不当成空内容，网盘未下载素材记 `not_downloaded` 且不触发下载。
+- 复用 `media_ops/rename_media_file.py` 的 `_window_sheet` 与 `_parse_model_segments` 生成 16 格带秒数拼图（10 分钟以内每张 32 秒，更长每张 64 秒），剥离位置和拍摄信息，在临时工作区仅以编号提供。
+- 经 `photo_viewers.run_in_dir` 调用已授权看图人（默认 `ags-4`，未开放入口直接拒绝且失败不换家），单次最多 40 张拼图并混入 1 张程序生成的假拼图核对；24 分钟及以上的视频按时间顺序拆成多轮再在接缝处合并。
+- 读取 `scripts/prompt-templates/video-segment-judge/v1.md`，严格校验每段 `startMs`、`endMs`、`line`、`tier`、`reason`、`flaw`（`误拍`、`糊`、`挡住`、`朝地`、`无`，仅非「无」可判 `建议删`）、`bestMs`，保证首尾相接、不重不漏、都在时长内且每段不超过 120 秒；不合格整个视频最多重看 1 次，仍不行记「没看懂在哪切」且不补假均分段；连续 3 个视频失败停止该批次并列出失败编号和错误码。
+- 结果写入 `<素材根>/.desk-state/video-triage/<批次>/batch.json`（目录 0700、文件 0600、原子写），带说明版本与内容摘要 `promptSha256`、模型与看图人编号，运行期间以 `photos_album_pull.acquire_file_lock` 加批次锁防并发写入（冲突返回 `busy`，不影响 `status`/`export`）。续跑核对说明版本与 `promptSha256`，保留 `unparsed`/`failed`（仅 `--retry-failed` 重看，连续失败计数从 0 起算），复核 `done` 视频的大小与 `sha256`（变动则作废重看并计 `invalidatedCount`，读不到则保留旧结果并标 `sourceMissing: true`），新清单删去的旧条目保留并标 `inCurrentList: false`；`--rerun` 先将旧 `batch.json` 留档为 `batch.<时间>.json`。`export` 导出不含本机绝对路径的批卷 JSON（带 `exportedBy` 标记），禁止覆盖非本工具导出文件、原片、`batch.json` 或素材根内非本批次 `export*.json`。

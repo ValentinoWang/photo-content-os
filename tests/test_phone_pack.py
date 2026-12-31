@@ -1566,6 +1566,367 @@ class TestPhonePack(unittest.TestCase):
         mapping = json.loads(Path(f_pack["mappingFile"]).read_text(encoding="utf-8"))
         self.assertEqual(mapping["sourceKind"], photos_triage.SOURCE_KIND_FOLDER)
 
+    def test_r4_four_tier_wire_mapping_never_emits_keep(self) -> None:
+        """Ruling 3: four-tier batch packs good/fine/cold/cut and uses cold (never keep) for unreadable/screenshot."""
+        phone_pack = self._import_mod()
+        items = [
+            _make_batch_item("R4-BEST", trip_id="trip-r4", preview_filename="preview_0001.jpg", suggested_tier="完美", detail="逆光好看"),
+            _make_batch_item("R4-GOOD", trip_id="trip-r4", preview_filename="preview_0002.jpg", suggested_tier="不错", detail="可用配图"),
+            _make_batch_item("R4-COLD", trip_id="trip-r4", preview_filename="preview_0003.jpg", suggested_tier="冷处理", detail="暂无用处"),
+            _make_batch_item("R4-CUT", trip_id="trip-r4", preview_filename="preview_0004.jpg", suggested_tier="删除", detail="闭眼救不回"),
+            _make_batch_item("R4-UNREAD", trip_id="trip-r4", preview_filename="preview_0005.jpg", suggested_tier="删除", preview_ok=False),
+            _make_batch_item("R4-FAV", trip_id="trip-r4", preview_filename="preview_0006.jpg", suggested_tier="完美", detail="你收藏过"),
+        ]
+        items[5]["priorSource"] = "你收藏过"
+        bdir = _write_synthetic_batch(
+            self.media_root,
+            "triage-r4-pack",
+            items=items,
+            trips=[{"trip_id": "trip-r4", "kind": "trip", "asset_ids": [it["localIdentifier"] for it in items]}],
+            model_name="gemini-helium-high",
+            previews={f"preview_{i:04d}.jpg": _make_jpeg_with_metadata(40 + i, (960, 720)) for i in (1, 2, 3, 4, 6)},
+        )
+        bjson = json.loads((bdir / "batch.json").read_text(encoding="utf-8"))
+        bjson["judgePromptVersion"] = "r4"
+        (bdir / "batch.json").write_text(json.dumps(bjson, ensure_ascii=False), encoding="utf-8")
+
+        res = phone_pack.build_pack("triage-r4-pack", trip_id="trip-r4", media_root=self.media_root)
+        self.assertTrue(res["ok"], res)
+        tiers = [it["tier"] for it in res["pack"]["items"]]
+        self.assertEqual(tiers, ["good", "fine", "cold", "cut", "cold", "good"])
+        self.assertNotIn("keep", tiers)
+        self.assertEqual(res["counts"], {"cut": 1, "cold": 2, "fine": 1, "good": 2, "total": 6})
+        self.assertEqual(res["pack"]["items"][5]["reasonText"], "你收藏过")
+        # Also passes phone_port strict validation!
+        from intake import phone_port
+        norm_pack, _ = phone_port.validate_photo_batch_payload(res["pack"])
+        self.assertEqual([it["tier"] for it in norm_pack["items"]], tiers)
+        mapping = json.loads(Path(res["mappingFile"]).read_text(encoding="utf-8"))
+        self.assertEqual(mapping["tierMode"], "four")
+
+    def test_r4_rule_and_event_fields_and_three_tier_unchanged(self) -> None:
+        phone_pack = self._import_mod()
+        from intake import phone_port, photos_viewing
+
+        rulebook_mod = photos_viewing._load_rulebook_module()
+        book = rulebook_mod.load_rulebook()
+        rules_by_id = {r["id"]: r for g in book["groups"] for r in g["rules"]}
+        cur_edition = book["edition"]
+
+        # 1. Four-tier batch: full fields, UTC+8 rollover, program-written rules, no place, coord place,
+        #    no creationDate, overlong event, unknown rule, overlong ruleId.
+        items = [
+            {
+                **_make_batch_item(
+                    "R4-FULL",
+                    trip_id="trip-meta",
+                    creation_date="2026-10-02T16:30:00Z",  # UTC+8 -> 2026-10-03 00:30
+                    preview_filename="preview_0001.jpg",
+                    suggested_tier="完美",
+                    detail="光影好看",
+                ),
+                "rule": "完1",
+                "place": "大鹏",
+            },
+            {
+                **_make_batch_item(
+                    "R4-FAV-RULE",
+                    trip_id="trip-meta",
+                    creation_date="2026-10-03T09:00:00+08:00",
+                    preview_filename="preview_0002.jpg",
+                    suggested_tier="完美",
+                    detail="你收藏过",
+                ),
+                "priorSource": "你收藏过",
+                "rule": "完2",
+                "place": "",
+            },
+            {
+                **_make_batch_item(
+                    "R4-ALBUM-RULE",
+                    trip_id="trip-meta",
+                    creation_date="2026-10-03T10:00:00+08:00",
+                    preview_filename="preview_0003.jpg",
+                    suggested_tier="不错",
+                    detail="你修过或发过",
+                ),
+                "priorSource": "你修过或发过",
+                "rule": "好3",
+                "place": "22.5431, 114.0579",  # coordinates stripped -> date only
+            },
+            {
+                **_make_batch_item(
+                    "R4-NO-TIME",
+                    trip_id="trip-meta",
+                    creation_date=None,
+                    preview_filename="preview_0004.jpg",
+                    suggested_tier="删除",
+                    detail="重复",
+                ),
+                "rule": "删3",
+                "place": "大鹏",
+            },
+            {
+                **_make_batch_item(
+                    "R4-LONG-EVENT",
+                    trip_id="trip-meta",
+                    creation_date="2026-10-03T11:00:00+08:00",
+                    preview_filename="preview_0005.jpg",
+                    suggested_tier="删除",
+                    detail="整组不合格",
+                ),
+                "rule": "删4",
+                "place": "一个特别长特别长特别长特别长特别长的海边景区分区名",
+            },
+            {
+                **_make_batch_item(
+                    "R4-BAD-RULE",
+                    trip_id="trip-meta",
+                    creation_date="2026-10-03T12:00:00+08:00",
+                    preview_filename="preview_0006.jpg",
+                    suggested_tier="冷处理",
+                    detail="一般",
+                ),
+                "rule": "不存在",
+                "place": "操场",
+            },
+        ]
+        previews = {f"preview_{i:04d}.jpg": _make_jpeg_with_metadata(100 + i, (960, 720)) for i in range(1, 7)}
+        bdir = _write_synthetic_batch(
+            self.media_root,
+            "triage-r4-meta",
+            items=items,
+            trips=[{"trip_id": "trip-meta", "kind": "trip", "asset_ids": [it["localIdentifier"] for it in items]}],
+            model_name="gemini-helium-high",
+            previews=previews,
+        )
+        bjson = json.loads((bdir / "batch.json").read_text(encoding="utf-8"))
+        bjson["judgePromptVersion"] = f"r{cur_edition}"
+        (bdir / "batch.json").write_text(json.dumps(bjson, ensure_ascii=False), encoding="utf-8")
+
+        res = phone_pack.build_pack("triage-r4-meta", trip_id="trip-meta", media_root=self.media_root)
+        self.assertTrue(res["ok"], res)
+        norm_pack, port_digest = phone_port.validate_photo_batch_payload(res["pack"])
+        self.assertEqual(port_digest, res["digest"])
+        p_items = norm_pack["items"]
+
+        # Full item with UTC+8 date + place
+        self.assertEqual(p_items[0]["ruleId"], "完1")
+        self.assertEqual(p_items[0]["ruleEdition"], cur_edition)
+        self.assertEqual(p_items[0]["ruleText"], f"{rules_by_id['完1']['title']}：{rules_by_id['完1']['body']}")
+        self.assertEqual(p_items[0]["event"], "10 月 3 日 大鹏")
+
+        # Program-written 完2 & no place -> date only
+        self.assertEqual(p_items[1]["ruleId"], "完2")
+        self.assertEqual(p_items[1]["ruleEdition"], cur_edition)
+        self.assertEqual(p_items[1]["ruleText"], f"{rules_by_id['完2']['title']}：{rules_by_id['完2']['body']}")
+        self.assertEqual(p_items[1]["event"], "10 月 3 日")
+
+        # Program-written 好3 & coordinate place -> date only
+        self.assertEqual(p_items[2]["ruleId"], "好3")
+        self.assertEqual(p_items[2]["ruleEdition"], cur_edition)
+        self.assertEqual(p_items[2]["event"], "10 月 3 日")
+
+        # Program-written 删3 & no creationDate -> no event
+        self.assertEqual(p_items[3]["ruleId"], "删3")
+        self.assertEqual(p_items[3]["ruleEdition"], cur_edition)
+        self.assertNotIn("event", p_items[3])
+
+        # Program-written 删4 & overlong event -> drops place, keeps date
+        self.assertEqual(p_items[4]["ruleId"], "删4")
+        self.assertEqual(p_items[4]["ruleEdition"], cur_edition)
+        self.assertEqual(p_items[4]["event"], "10 月 3 日")
+
+        # Unknown rule -> no ruleId/ruleEdition/ruleText, still keeps event
+        self.assertNotIn("ruleId", p_items[5])
+        self.assertNotIn("ruleEdition", p_items[5])
+        self.assertNotIn("ruleText", p_items[5])
+        self.assertEqual(p_items[5]["event"], "10 月 3 日 操场")
+
+        # 2. Edition mismatch (batch r3 vs current r4): keeps ruleId & ruleEdition=3, omits ruleText!
+        bdir_old_ed = _write_synthetic_batch(
+            self.media_root,
+            "triage-r3-meta",
+            items=[items[0]],
+            trips=[{"trip_id": "trip-meta", "kind": "trip", "asset_ids": ["R4-FULL"]}],
+            model_name="gemini-helium-high",
+            previews={"preview_0001.jpg": previews["preview_0001.jpg"]},
+        )
+        bjson_r3 = json.loads((bdir_old_ed / "batch.json").read_text(encoding="utf-8"))
+        bjson_r3["judgePromptVersion"] = "r3"
+        (bdir_old_ed / "batch.json").write_text(json.dumps(bjson_r3, ensure_ascii=False), encoding="utf-8")
+        res_r3 = phone_pack.build_pack("triage-r3-meta", trip_id="trip-meta", media_root=self.media_root)
+        self.assertTrue(res_r3["ok"], res_r3)
+        r3_item = res_r3["pack"]["items"][0]
+        self.assertEqual(r3_item["ruleId"], "完1")
+        self.assertEqual(r3_item["ruleEdition"], 3)
+        self.assertNotIn("ruleText", r3_item)
+
+        # 3. Overlong ruleText (>120 chars): falls back to title only!
+        long_book = json.loads(json.dumps(book, ensure_ascii=False))
+        for g in long_book["groups"]:
+            for r in g["rules"]:
+                if r["id"] == "完1":
+                    r["body"] = "很长的规矩正文说明" * 20
+        with mock.patch.object(rulebook_mod, "load_rulebook", return_value=long_book):
+            res_long = phone_pack.build_pack("triage-r4-meta", trip_id="trip-meta", media_root=self.media_root)
+        self.assertTrue(res_long["ok"], res_long)
+        self.assertEqual(res_long["pack"]["items"][0]["ruleText"], rules_by_id["完1"]["title"])
+
+        # 4. Old three-tier batch: payload & digest completely unchanged even when rule/place/creationDate present!
+        v13_with_meta = [{
+            **_make_batch_item(
+                "V13-ITEM",
+                trip_id="trip-v13",
+                creation_date="2026-10-03T08:00:00+08:00",
+                preview_filename="preview_0001.jpg",
+                suggested_tier=footage_tiers.TIER_BEST,
+                detail="画面通透",
+            ),
+            "rule": "完1",
+            "place": "大鹏",
+        }]
+        v13_plain = [_make_batch_item(
+            "V13-ITEM",
+            trip_id="trip-v13",
+            creation_date="2026-10-03T08:00:00+08:00",
+            preview_filename="preview_0001.jpg",
+            suggested_tier=footage_tiers.TIER_BEST,
+            detail="画面通透",
+        )]
+        bdir_v13a = _write_synthetic_batch(
+            self.media_root, "triage-v13-meta-a", items=v13_with_meta,
+            trips=[{"trip_id": "trip-v13", "kind": "trip", "asset_ids": ["V13-ITEM"]}],
+            model_name="gemini-helium-high", previews={"preview_0001.jpg": previews["preview_0001.jpg"]},
+        )
+        bdir_v13b = _write_synthetic_batch(
+            self.media_root, "triage-v13-meta-b", items=v13_plain,
+            trips=[{"trip_id": "trip-v13", "kind": "trip", "asset_ids": ["V13-ITEM"]}],
+            model_name="gemini-helium-high", previews={"preview_0001.jpg": previews["preview_0001.jpg"]},
+        )
+        for bd in (bdir_v13a, bdir_v13b):
+            bj = json.loads((bd / "batch.json").read_text(encoding="utf-8"))
+            bj["judgePromptVersion"] = "v1.3"
+            (bd / "batch.json").write_text(json.dumps(bj, ensure_ascii=False), encoding="utf-8")
+        res_v13a = phone_pack.build_pack("triage-v13-meta-a", trip_id="trip-v13", media_root=self.media_root)
+        res_v13b = phone_pack.build_pack("triage-v13-meta-b", trip_id="trip-v13", media_root=self.media_root)
+        self.assertTrue(res_v13a["ok"] and res_v13b["ok"])
+        v13_item = res_v13a["pack"]["items"][0]
+        self.assertEqual(set(v13_item.keys()), EXPECTED_ITEM_KEYS)
+        for k in ("ruleId", "ruleEdition", "ruleText", "event"):
+            self.assertNotIn(k, v13_item)
+        # Strip random IDs to prove payload content is identical.
+        a_norm = {k: v for k, v in v13_item.items() if k != "itemId"}
+        b_norm = {k: v for k, v in res_v13b["pack"]["items"][0].items() if k != "itemId"}
+        self.assertEqual(a_norm, b_norm)
+
+        # 5. phone_port validation rules: ruleEdition/ruleText require ruleId, and bounds are enforced.
+        from studio.script_sheet.desk_port import DeskRefused
+
+        def _mut_item(updates: dict[str, Any], remove: tuple[str, ...] = ()) -> dict[str, Any]:
+            p = json.loads(json.dumps(norm_pack, ensure_ascii=False))
+            for k in remove:
+                p["items"][0].pop(k, None)
+            p["items"][0].update(updates)
+            return p
+
+        for bad_pack in (
+            _mut_item({"ruleEdition": 4}, remove=("ruleId", "ruleText")),
+            _mut_item({"ruleText": "说明"}, remove=("ruleId", "ruleEdition")),
+            _mut_item({"ruleEdition": 0}),
+            _mut_item({"ruleEdition": True}),
+            _mut_item({"ruleId": "五字超长了"}),
+            _mut_item({"ruleText": "长" * 121}),
+            _mut_item({"event": "长" * 31}),
+        ):
+            with self.assertRaises(DeskRefused):
+                phone_port.validate_photo_batch_payload(bad_pack)
+
+    def test_r5_info_never_leaks_into_phone_pack_output(self) -> None:
+        """r5 info must stay in local batch files only; phone_pack output & mapping must contain zero info content."""
+        phone_pack = self._import_mod()
+        from intake import phone_port
+
+        secret_tokens = [
+            "CANARY_SCENE_X9",
+            "CANARY_PLACE_WHY_Z2",
+            "CANARY_SIGN_TEXT_Q7",
+            "CANARY_BIB_99881",
+            "CANARY_ADDR_ROAD_88",
+            "CANARY_PERSON_NAME_WANG",
+            "CANARY_LOOK_JACKET",
+            "CANARY_OBJ_MEDAL",
+            "CANARY_EVENT_RALLY",
+            "CANARY_NOTE_PRIVATE",
+        ]
+        items = [
+            {
+                **_make_batch_item(
+                    "R5-INFO-1",
+                    trip_id="trip-r5-info",
+                    creation_date="2026-12-31T09:00:00+08:00",
+                    preview_filename="preview_0001.jpg",
+                    suggested_tier="不错",
+                    detail="光影自然适合配图",
+                ),
+                "rule": "好1",
+                "place": "大鹏",
+                "picture": "海边栈道散步",
+                "info": {
+                    "scene": "CANARY_SCENE_X9",
+                    "place": "大鹏湾",
+                    "place_why": "CANARY_PLACE_WHY_Z2",
+                    "text": ["CANARY_SIGN_TEXT_Q7"],
+                    "numbers": ["CANARY_BIB_99881"],
+                    "address": "CANARY_ADDR_ROAD_88",
+                    "people": [
+                        {
+                            "where": "画面中央",
+                            "look": "CANARY_LOOK_JACKET",
+                            "doing": "挥手",
+                            "face": "微笑",
+                            "name": "CANARY_PERSON_NAME_WANG",
+                            "is_main": True,
+                        }
+                    ],
+                    "count": "1人",
+                    "objects": ["CANARY_OBJ_MEDAL"],
+                    "time_hint": "上午晴",
+                    "event": "CANARY_EVENT_RALLY",
+                    "use": "配图",
+                    "note": "CANARY_NOTE_PRIVATE",
+                },
+                "infoTruncated": True,
+            },
+        ]
+        previews = {"preview_0001.jpg": _make_jpeg_with_metadata(201, (960, 720))}
+        bdir = _write_synthetic_batch(
+            self.media_root,
+            "triage-r5-info-leak",
+            items=items,
+            trips=[{"trip_id": "trip-r5-info", "kind": "trip", "asset_ids": ["R5-INFO-1"]}],
+            model_name="gemini-helium-high",
+            previews=previews,
+        )
+        bjson = json.loads((bdir / "batch.json").read_text(encoding="utf-8"))
+        bjson["judgePromptVersion"] = "r5"
+        (bdir / "batch.json").write_text(json.dumps(bjson, ensure_ascii=False), encoding="utf-8")
+
+        res = phone_pack.build_pack("triage-r5-info-leak", trip_id="trip-r5-info", media_root=self.media_root)
+        self.assertTrue(res["ok"], res)
+        norm_pack, port_digest = phone_port.validate_photo_batch_payload(res["pack"])
+        self.assertEqual(port_digest, res["digest"])
+        pack_blob = json.dumps(norm_pack, ensure_ascii=False)
+        raw_pack_blob = json.dumps(res["pack"], ensure_ascii=False)
+        mapping_blob = Path(res["mappingFile"]).read_text(encoding="utf-8")
+        for p_item in res["pack"]["items"]:
+            self.assertNotIn("info", p_item)
+            self.assertNotIn("infoTruncated", p_item)
+        for token in secret_tokens:
+            self.assertNotIn(token, pack_blob)
+            self.assertNotIn(token, raw_pack_blob)
+            self.assertNotIn(token, mapping_blob)
+
 
 if __name__ == "__main__":
     unittest.main()

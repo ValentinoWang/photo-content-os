@@ -21,7 +21,7 @@ import re
 import secrets
 import struct
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -62,9 +62,14 @@ DEFAULT_THUMB_LONG_EDGE = 360
 MAX_REASON_TEXT_LENGTH = 60
 MAX_MODEL_REASON_LENGTH = 30
 MAX_PICTURE_LENGTH = 30
+MAX_ITEM_RULE_ID_LENGTH = 4
+MAX_ITEM_RULE_TEXT_LENGTH = 120
+MAX_EVENT_LENGTH = 30
 MAX_TITLE_LENGTH = 80
 MAX_GROUP_KEY_LENGTH = 64
 MAX_JUDGE_LENGTH = 64
+_UTC8 = timezone(timedelta(hours=8))
+_RULE_EDITION_RE = re.compile(r"\Ar([1-9]\d*)\Z")
 
 _LARGE_QUALITIES = (85, 80, 75, 70, 62, 55, 48, 40, 32, 25)
 _LARGE_FALLBACK_EDGES = (960, 840, 720, 600, 480, 360)
@@ -101,6 +106,16 @@ _TIER_CN_TO_WIRE: Mapping[str, str] = {
     footage_tiers.TIER_BEST: "good",
 }
 
+_TIER4_CN_TO_WIRE: Mapping[str, str] = {
+    photos_triage.TIER4_CUT: "cut",
+    photos_triage.TIER4_COLD: "cold",
+    photos_triage.TIER4_GOOD: "fine",
+    photos_triage.TIER4_BEST: "good",
+    footage_tiers.TIER_CUT: "cut",
+    footage_tiers.TIER_MAYBE: "cold",
+    footage_tiers.TIER_BEST: "good",
+}
+
 _REASON_CODE_TO_GROUP: Mapping[str, str] = {
     "duplicate": "dup",
     "blur": "blur",
@@ -121,6 +136,8 @@ _EXACT_SAFE_KEEP_DETAILS: Mapping[str, str] = {
     photos_triage.LIVE_PHOTO_COVER_UNCLEAR_DETAIL: "实况封面不清楚，动态可能有用",
     "预览图不足 800 像素，不按模糊判删。": "预览图偏小，不按模糊判删",
     "这天只有这一个": "当天只有这一张，先留着",
+    photos_triage.PRIOR_SOURCE_FAVORITE: "你收藏过",
+    photos_triage.PRIOR_SOURCE_MADE_ALBUM: "你修过或发过",
 }
 
 
@@ -348,6 +365,81 @@ def _item_kind(raw_item: Mapping[str, Any]) -> str:
     return "photo"
 
 
+def _parse_rule_edition(version: Any) -> int | None:
+    if not isinstance(version, str):
+        return None
+    m = _RULE_EDITION_RE.fullmatch(version.strip())
+    return int(m.group(1)) if m else None
+
+
+def _load_rulebook_index() -> tuple[int, dict[str, Mapping[str, Any]]]:
+    from intake import photos_viewing
+
+    book = photos_viewing._load_rulebook_module().load_rulebook()
+    edition = int(book["edition"])
+    rules_by_id = {
+        str(rule["id"]): rule
+        for group in book.get("groups", ())
+        for rule in group.get("rules", ())
+    }
+    return edition, rules_by_id
+
+
+def _resolve_four_tier_rule_fields(
+    raw_rule: Any,
+    *,
+    batch_edition: int | None,
+    current_edition: int,
+    rules_by_id: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    if not isinstance(raw_rule, str):
+        return {}
+    rid = raw_rule.strip()
+    if not rid or len(rid) > MAX_ITEM_RULE_ID_LENGTH or rid not in rules_by_id:
+        return {}
+    if not _is_clean_text(rid, max_length=MAX_ITEM_RULE_ID_LENGTH):
+        return {}
+    out: dict[str, Any] = {"ruleId": rid}
+    if batch_edition is not None:
+        out["ruleEdition"] = batch_edition
+        if batch_edition == current_edition:
+            rule = rules_by_id[rid]
+            title = str(rule.get("title") or "").strip()
+            body = str(rule.get("body") or "").strip()
+            full = f"{title}：{body}" if (title and body) else (title or body)
+            candidate = full if len(full) <= MAX_ITEM_RULE_TEXT_LENGTH else title
+            if candidate and _is_clean_text(candidate, max_length=MAX_ITEM_RULE_TEXT_LENGTH):
+                out["ruleText"] = candidate
+    return out
+
+
+def _resolve_four_tier_event(
+    raw_creation_date: Any,
+    raw_place: Any,
+    *,
+    forbidden_local_ids: set[str],
+    excluded_albums: set[str],
+) -> dict[str, Any]:
+    _, dt = _normalize_iso_timestamp(raw_creation_date)
+    if dt is None:
+        return {}
+    local_dt = dt.astimezone(_UTC8)
+    date_part = f"{local_dt.month} 月 {local_dt.day} 日"
+    from intake import photos_viewing
+
+    place = photos_viewing._clean_place_name(raw_place)
+    if (
+        place
+        and _is_clean_text(place, max_length=MAX_EVENT_LENGTH)
+        and not any(ex and ex in place for ex in excluded_albums)
+        and not any(fid and fid in place for fid in forbidden_local_ids)
+    ):
+        combined = f"{date_part} {place}"
+        if len(combined) <= MAX_EVENT_LENGTH:
+            return {"event": combined}
+    return {"event": date_part}
+
+
 def _resolve_default_title(
     selected_trip: str,
     shot_from: str | None,
@@ -420,6 +512,7 @@ def _resolve_whitelisted_reason(
     raw_detail: str,
     has_model: bool,
     model_allowed: bool = False,
+    is_four_tier: bool = False,
     forbidden_local_ids: set[str] | None = None,
     excluded_albums: set[str] | None = None,
 ) -> str:
@@ -478,7 +571,11 @@ def _resolve_whitelisted_reason(
             return _CUT_REASON_TEXT_WHITELIST[reason_code]
         return "模型建议删除" if has_model else "电脑初判建议删"
     if tier == "good":
-        return "模型建议标为特别好"
+        return "模型建议标为完美" if is_four_tier else "模型建议标为特别好"
+    if tier == "fine":
+        return "模型建议标为不错"
+    if tier == "cold":
+        return "模型建议冷处理" if has_model else "电脑初判先留着"
     return "模型建议先留着" if has_model else "电脑初判先留着"
 
 
@@ -785,6 +882,11 @@ def build_pack(
                 preview_results[lid] = ("ok", thumb_raw, large_raw)
 
             # Determine preliminary tiers and resolve valid duplicate clusters within this pack.
+            is_four_tier = photos_triage.is_four_tier_batch(batch)
+            batch_rule_edition = _parse_rule_edition(batch.get("judgePromptVersion")) if is_four_tier else None
+            current_rule_edition, rules_by_id = _load_rulebook_index() if is_four_tier else (0, {})
+            fallback_wire = "cold" if is_four_tier else "keep"
+            tier_cn_to_wire = _TIER4_CN_TO_WIRE if is_four_tier else _TIER_CN_TO_WIRE
             packable_by_local = {it["localIdentifier"]: it for it in packable_raw}
             prelim_tier_by_local: dict[str, str] = {}
             for raw in packable_raw:
@@ -792,14 +894,15 @@ def build_pack(
                 p_state, _, _ = preview_results[lid]
                 is_screenshot = bool(raw.get("isScreenshot", False))
                 if p_state != "ok":
-                    prelim_tier_by_local[lid] = "keep"
+                    prelim_tier_by_local[lid] = fallback_wire
                     continue
                 if is_screenshot:
-                    prelim_tier_by_local[lid] = "keep"
+                    prelim_tier_by_local[lid] = fallback_wire
                     continue
-                mapped = _TIER_CN_TO_WIRE.get(str(raw.get("suggestedTier") or ""), "keep")
-                if mapped == "good" and (not has_model or raw.get("modelAllowed") is not True):
-                    mapped = "keep"
+                mapped = tier_cn_to_wire.get(str(raw.get("suggestedTier") or ""), fallback_wire)
+                is_prior_fav = raw.get("priorSource") == photos_triage.PRIOR_SOURCE_FAVORITE
+                if mapped == "good" and not is_prior_fav and (not has_model or raw.get("modelAllowed") is not True):
+                    mapped = fallback_wire
                 prelim_tier_by_local[lid] = mapped
 
             valid_dup_keepers: set[str] = set()
@@ -886,7 +989,11 @@ def build_pack(
             pack_items: list[dict[str, Any]] = []
             digest_items: list[dict[str, Any]] = []
             private_items_by_item_id: dict[str, dict[str, Any]] = {}
-            counts = {"cut": 0, "keep": 0, "good": 0, "total": 0}
+            counts = (
+                {"cut": 0, "cold": 0, "fine": 0, "good": 0, "total": 0}
+                if is_four_tier
+                else {"cut": 0, "keep": 0, "good": 0, "total": 0}
+            )
 
             for ordinal, raw in enumerate(packable_raw, start=1):
                 lid = raw["localIdentifier"]
@@ -906,13 +1013,13 @@ def build_pack(
                 dup_downgrade = dup_downgrade_by_local.get(lid)
 
                 if p_state != "ok":
-                    tier = "keep"
+                    tier = fallback_wire
                     group = "none"
                 elif is_screenshot:
-                    tier = "keep"
+                    tier = fallback_wire
                     group = "screenshot"
                 elif dup_downgrade is not None:
-                    tier = "keep"
+                    tier = fallback_wire
                     group = "none"
                     group_key = sim_group_key_by_local.get(lid)
                 elif lid in dup_keeper_for_local:
@@ -932,8 +1039,9 @@ def build_pack(
                     group = _REASON_CODE_TO_GROUP.get(reason_code, "none") if tier == "cut" else "none"
                     group_key = sim_group_key_by_local.get(lid)
 
-                if not has_model and tier == "good":
-                    tier = "keep"
+                is_prior_fav = raw.get("priorSource") == photos_triage.PRIOR_SOURCE_FAVORITE
+                if not has_model and tier == "good" and not is_prior_fav:
+                    tier = fallback_wire
 
                 reason_text = _resolve_whitelisted_reason(
                     preview_state=p_state,
@@ -948,6 +1056,7 @@ def build_pack(
                     raw_detail=raw_detail,
                     has_model=has_model,
                     model_allowed=bool(raw.get("modelAllowed") is True),
+                    is_four_tier=is_four_tier,
                     forbidden_local_ids=forbidden_local_ids,
                     excluded_albums=excluded_albums,
                 )
@@ -960,6 +1069,22 @@ def build_pack(
                     excluded_albums=excluded_albums,
                 )
                 picture_field = {"picture": picture} if picture is not None else {}
+                if is_four_tier:
+                    rule_fields = _resolve_four_tier_rule_fields(
+                        raw.get("rule"),
+                        batch_edition=batch_rule_edition,
+                        current_edition=current_rule_edition,
+                        rules_by_id=rules_by_id,
+                    )
+                    event_field = _resolve_four_tier_event(
+                        raw.get("creationDate"),
+                        raw.get("place"),
+                        forbidden_local_ids=forbidden_local_ids,
+                        excluded_albums=excluded_albums,
+                    )
+                else:
+                    rule_fields = {}
+                    event_field = {}
 
                 if p_state == "ok" and thumb_raw is not None and large_raw is not None:
                     thumb_b64: str | None = base64.b64encode(thumb_raw).decode("ascii")
@@ -993,6 +1118,8 @@ def build_pack(
                         "keepItemId": keep_item_id,
                         "reasonText": reason_text,
                         **picture_field,
+                        **rule_fields,
+                        **event_field,
                         "judge": judge,
                         "thumbJpeg": thumb_b64,
                         "largeJpeg": large_b64,
@@ -1010,6 +1137,8 @@ def build_pack(
                         "keepItemId": keep_item_id,
                         "reasonText": reason_text,
                         **picture_field,
+                        **rule_fields,
+                        **event_field,
                         "judge": judge,
                         "thumbSha256": thumb_sha,
                         "largeSha256": large_sha,
@@ -1051,6 +1180,7 @@ def build_pack(
                 "triageBatchId": triage_batch_id,
                 "tripId": selected_trip,
                 "sourceKind": batch_source_kind,
+                **({"tierMode": "four"} if is_four_tier else {}),
                 "title": resolved_title,
                 "digest": batch_digest,
                 "createdAt": created_at,
@@ -1126,7 +1256,14 @@ def build_pack(
                     "total": thumb_total_bytes + large_total_bytes,
                 },
                 "message": (
-                    f"已打包 {counts['total']} 项（建议删 {counts['cut']}，"
-                    f"可能有用 {counts['keep']}，特别好 {counts['good']}）。"
+                    (
+                        f"已打包 {counts['total']} 项（删除 {counts['cut']}，"
+                        f"冷处理 {counts['cold']}，不错 {counts['fine']}，完美 {counts['good']}）。"
+                    )
+                    if is_four_tier
+                    else (
+                        f"已打包 {counts['total']} 项（建议删 {counts['cut']}，"
+                        f"可能有用 {counts['keep']}，特别好 {counts['good']}）。"
+                    )
                 ),
             }

@@ -216,12 +216,16 @@ def main():
         for idx, a in enumerate(selected):
             if a.get("previewStopCode"):
                 stopped_reason = a["previewStopCode"]
+                albums_readable = a.get("albumsReadable", True)
                 items.append({
                     "localIdentifier": a["localIdentifier"],
                     "creationDate": a.get("creationDate"),
                     "modificationDate": a.get("modificationDate"),
                     "mediaType": a.get("mediaType", "image"),
+                    "favorite": bool(a.get("favorite", False)),
                     "isLivePhoto": bool(a.get("isLivePhoto", False)),
+                    "albumsReadable": albums_readable,
+                    "albums": a.get("albums", []) if albums_readable is True else a.get("albums", None),
                     "hasLocation": bool(a.get("hasLocation", False)),
                     "latitude": a.get("latitude"),
                     "longitude": a.get("longitude"),
@@ -240,12 +244,16 @@ def main():
                 break
 
             if not a.get("previewOk", True):
+                albums_readable = a.get("albumsReadable", True)
                 items.append({
                     "localIdentifier": a["localIdentifier"],
                     "creationDate": a.get("creationDate"),
                     "modificationDate": a.get("modificationDate"),
                     "mediaType": a.get("mediaType", "image"),
+                    "favorite": bool(a.get("favorite", False)),
                     "isLivePhoto": bool(a.get("isLivePhoto", False)),
+                    "albumsReadable": albums_readable,
+                    "albums": a.get("albums", []) if albums_readable is True else a.get("albums", None),
                     "hasLocation": bool(a.get("hasLocation", False)),
                     "latitude": a.get("latitude"),
                     "longitude": a.get("longitude"),
@@ -267,15 +275,17 @@ def main():
             raw_bytes = base64.b64decode(a["preview_b64"]) if a.get("preview_b64") is not None else b""
             if not a.get("skipWritingFile"):
                 (dest / fname).write_bytes(raw_bytes)
+            albums_readable = a.get("albumsReadable", True)
             items.append({
                 "localIdentifier": a["localIdentifier"],
                 "creationDate": a.get("creationDate"),
                 "modificationDate": a.get("modificationDate"),
                 "mediaType": a.get("mediaType", "image"),
+                "favorite": bool(a.get("favorite", False)),
                 "isLivePhoto": bool(a.get("isLivePhoto", False)),
                 "isScreenshot": bool(a.get("isScreenshot", False)),
-                "albumsReadable": a.get("albumsReadable", True),
-                "albums": a.get("albums", []),
+                "albumsReadable": albums_readable,
+                "albums": a.get("albums", []) if albums_readable is True else a.get("albums", None),
                 "inExcludedAlbum": bool(a.get("inExcludedAlbum", False)),
                 "hasLocation": bool(a.get("hasLocation", False)),
                 "latitude": a.get("latitude"),
@@ -934,6 +944,8 @@ class PhotosTriageTests(unittest.TestCase):
         self.assertEqual(rep["batch"]["rescued_from_delete_count"], 0)
         # overall
         self.assertEqual(rep["overall"]["agreed_count"], 3)
+        self.assertIn("不知道实发档", rep["message"])
+        self.assertEqual(rep["overall"]["unknown_shown_count"], rep["overall"]["decided_count"])
         self.assertEqual(rep["overall"]["overridden_count"], 2)
         self.assertEqual(rep["overall"]["rescued_from_delete_count"], 1)
 
@@ -2345,20 +2357,23 @@ class PhotosTriageTests(unittest.TestCase):
         batch = json.loads(Path(res["batch_file"]).read_text(encoding="utf-8"))
         by_id = {it["localIdentifier"]: it for it in batch["items"]}
 
-        # Group 1 must keep G1-OPEN-BEST and cut G1-CLOSED + G1-OPEN-2 with plain Chinese reasonLabel.
+        # Group 1 keeps G1-OPEN-BEST, cuts G1-CLOSED and same-action loser G1-OPEN-2 (Ruling 4: 删3).
         self.assertEqual(by_id["G1-OPEN-BEST"]["suggestedTier"], "可能有用")
         self.assertEqual(by_id["G1-CLOSED"]["suggestedTier"], "建议删")
         self.assertEqual(by_id["G1-CLOSED"]["keepAssetId"], "G1-OPEN-BEST")
         self.assertEqual(by_id["G1-CLOSED"]["reasonLabel"], "有人闭眼，留了都睁眼的")
+        self.assertEqual(by_id["G1-CLOSED"]["rule"], "删3")
         self.assertEqual(by_id["G1-OPEN-2"]["suggestedTier"], "建议删")
         self.assertEqual(by_id["G1-OPEN-2"]["keepAssetId"], "G1-OPEN-BEST")
         self.assertEqual(by_id["G1-OPEN-2"]["reasonLabel"], "动作一样，留了更好的一张")
+        self.assertEqual(by_id["G1-OPEN-2"]["rule"], "删3")
 
-        # Group 2 must keep G2-BEST as 特别好 and cut G2-KEEP!
+        # Group 2 keeps G2-BEST as 特别好 and cuts same-action loser G2-KEEP (Ruling 4: 删3).
         self.assertEqual(by_id["G2-BEST"]["suggestedTier"], "特别好")
         self.assertEqual(by_id["G2-KEEP"]["suggestedTier"], "建议删")
         self.assertEqual(by_id["G2-KEEP"]["keepAssetId"], "G2-BEST")
         self.assertEqual(by_id["G2-KEEP"]["reasonLabel"], "动作一样，留了更好的一张")
+        self.assertEqual(by_id["G2-KEEP"]["rule"], "删3")
 
     def test_p08_resolve_similarity_group_all_cases(self) -> None:
         resolve = triage_mod.resolve_similarity_group
@@ -2371,6 +2386,7 @@ class PhotosTriageTests(unittest.TestCase):
         self.assertEqual(r1["b"]["decision"], "keep")
         self.assertEqual(r1["a"]["decision"], "cut")
         self.assertEqual(r1["a"]["keepAssetId"], "b")
+        self.assertEqual(r1["a"]["rule"], "删3")
         self.assertEqual(r1["a"]["reasonLabel"], "有人闭眼，留了都睁眼的")
 
         # 2. 三张动作各不同全留
@@ -2381,27 +2397,30 @@ class PhotosTriageTests(unittest.TestCase):
         ])
         self.assertTrue(all(v["decision"] == "keep" for v in r2.values()))
 
-        # 3. 两张动作一样留高分
+        # 3. 两张动作一样留高分，普通落选判删（删3，指向留下的那张）
         r3 = resolve([
             {"id": "low", "eyes": "都睁眼", "action": "A", "sure": True, "tier": "可能有用", "score": 65, "is_live": False, "sharpness": 95, "order": 0},
             {"id": "high", "eyes": "都睁眼", "action": "A", "sure": True, "tier": "可能有用", "score": 88, "is_live": False, "sharpness": 70, "order": 1},
         ])
         self.assertEqual(r3["high"]["decision"], "keep")
         self.assertEqual(r3["low"]["decision"], "cut")
+        self.assertEqual(r3["low"]["rule"], "删3")
         self.assertEqual(r3["low"]["keepAssetId"], "high")
         self.assertEqual(r3["low"]["reasonLabel"], "动作一样，留了更好的一张")
 
-        # 4. 整组都闭眼留一张，最高到可能有用
+        # 4. 整组都闭眼无合格替代（且拿得准）：全部判删（删4），不指向任何一张
         r4 = resolve([
             {"id": "c1", "eyes": "有人闭眼", "action": "A", "sure": True, "tier": "可能有用", "score": 60, "is_live": False, "sharpness": 90, "order": 0},
             {"id": "c2", "eyes": "有人闭眼", "action": "A", "sure": True, "tier": "特别好", "score": 82, "is_live": False, "sharpness": 70, "order": 1},
         ])
-        self.assertEqual(r4["c2"]["decision"], "keep")
-        self.assertEqual(r4["c2"]["capTier"], "可能有用")
+        self.assertEqual(r4["c2"]["decision"], "cut")
+        self.assertEqual(r4["c2"]["rule"], "删4")
+        self.assertIsNone(r4["c2"]["keepAssetId"])
         self.assertEqual(r4["c1"]["decision"], "cut")
-        self.assertEqual(r4["c1"]["reasonLabel"], "动作一样，留了更好的一张")
+        self.assertEqual(r4["c1"]["rule"], "删4")
+        self.assertIsNone(r4["c1"]["keepAssetId"])
 
-        # 5. 某个动作只有闭眼的那张也留，档位最高到可能有用
+        # 5. 某个动作只有一张不算「整组」，沿用 AI 自己给的档：AI 给特别好就留着，AI 判删就用它自己的规矩（绝不硬判删4）
         r5 = resolve([
             {"id": "openA", "eyes": "都睁眼", "action": "A", "sure": True, "tier": "特别好", "score": 90, "is_live": False, "sharpness": 80, "order": 0},
             {"id": "closedB", "eyes": "有人闭眼", "action": "B", "sure": True, "tier": "特别好", "score": 85, "is_live": False, "sharpness": 80, "order": 1},
@@ -2409,7 +2428,17 @@ class PhotosTriageTests(unittest.TestCase):
         self.assertEqual(r5["openA"]["decision"], "keep")
         self.assertIsNone(r5["openA"]["capTier"])
         self.assertEqual(r5["closedB"]["decision"], "keep")
-        self.assertEqual(r5["closedB"]["capTier"], "可能有用")
+        self.assertEqual(r5["closedB"]["rule"], "")
+        self.assertIsNone(r5["closedB"]["keepAssetId"])
+
+        r5b = resolve([
+            {"id": "openA", "eyes": "都睁眼", "action": "A", "sure": True, "tier": "不错", "rule": "好1", "score": 80, "is_live": False, "sharpness": 80, "order": 0},
+            {"id": "closedCutB", "eyes": "有人闭眼", "action": "B", "sure": True, "tier": "删除", "flaw": "闭眼", "rule": "删1", "score": 25, "is_live": False, "sharpness": 80, "order": 1},
+        ])
+        self.assertEqual(r5b["openA"]["decision"], "keep")
+        self.assertEqual(r5b["closedCutB"]["decision"], "cut")
+        self.assertEqual(r5b["closedCutB"]["rule"], "删1")
+        self.assertIsNone(r5b["closedCutB"]["keepAssetId"])
 
         # 6. 多人里一人闭眼 -> 留都睁眼
         r6 = resolve([
@@ -2418,6 +2447,7 @@ class PhotosTriageTests(unittest.TestCase):
         ])
         self.assertEqual(r6["grp_all_open"]["decision"], "keep")
         self.assertEqual(r6["grp_one_closed"]["decision"], "cut")
+        self.assertEqual(r6["grp_one_closed"]["rule"], "删3")
         self.assertEqual(r6["grp_one_closed"]["reasonLabel"], "有人闭眼，留了都睁眼的")
 
         # 7. 看不清、没有人不当闭眼
@@ -2427,6 +2457,7 @@ class PhotosTriageTests(unittest.TestCase):
         ])
         self.assertEqual(r7["unclear"]["decision"], "keep")
         self.assertEqual(r7["open"]["decision"], "cut")
+        self.assertEqual(r7["open"]["rule"], "删3")
         self.assertEqual(r7["open"]["reasonLabel"], "动作一样，留了更好的一张")
 
         r7b = resolve([
@@ -2435,14 +2466,16 @@ class PhotosTriageTests(unittest.TestCase):
         ])
         self.assertEqual(r7b["nobody"]["decision"], "keep")
         self.assertEqual(r7b["closed"]["decision"], "cut")
+        self.assertEqual(r7b["closed"]["rule"], "删3")
         self.assertEqual(r7b["closed"]["reasonLabel"], "有人闭眼，留了都睁眼的")
 
-        # 8. sure 为假时不让位，也不迫使别人让位
+        # 8. sure 为假时不参与比较（标 unsure），也不迫使别人让位
         r8 = resolve([
             {"id": "unsure_closed", "eyes": "有人闭眼", "action": "A", "sure": False, "tier": "可能有用", "score": 40, "is_live": False, "sharpness": 40, "order": 0},
             {"id": "sure_open", "eyes": "都睁眼", "action": "A", "sure": True, "tier": "可能有用", "score": 80, "is_live": False, "sharpness": 80, "order": 1},
         ])
         self.assertEqual(r8["unsure_closed"]["decision"], "keep")
+        self.assertTrue(r8["unsure_closed"]["unsure"])
         self.assertEqual(r8["sure_open"]["decision"], "keep")
 
         r8b = resolve([
@@ -2450,15 +2483,17 @@ class PhotosTriageTests(unittest.TestCase):
             {"id": "sure_low", "eyes": "都睁眼", "action": "A", "sure": True, "tier": "可能有用", "score": 60, "is_live": False, "sharpness": 60, "order": 1},
         ])
         self.assertEqual(r8b["unsure_high"]["decision"], "keep")
+        self.assertTrue(r8b["unsure_high"]["unsure"])
         self.assertEqual(r8b["sure_low"]["decision"], "keep")
 
-        # 9. 实况和照片混在一组：同档同分都睁眼时实况优先；闭眼实况让位于睁眼照片
+        # 9. 实况和照片混在一组：同档同分都睁眼时实况优先（照片按删3判删）；闭眼实况让位于睁眼照片（删3）
         r9 = resolve([
             {"id": "still_sharp", "eyes": "都睁眼", "action": "A", "sure": True, "tier": "可能有用", "score": 80, "is_live": False, "sharpness": 99, "order": 0},
             {"id": "live_tie", "eyes": "都睁眼", "action": "A", "sure": True, "tier": "可能有用", "score": 80, "is_live": True, "sharpness": 60, "order": 1},
         ])
         self.assertEqual(r9["live_tie"]["decision"], "keep")
         self.assertEqual(r9["still_sharp"]["decision"], "cut")
+        self.assertEqual(r9["still_sharp"]["rule"], "删3")
         self.assertEqual(r9["still_sharp"]["reasonLabel"], "动作一样，留了更好的一张")
 
         r9b = resolve([
@@ -2515,9 +2550,11 @@ class PhotosTriageTests(unittest.TestCase):
         triage_mod._ensure_group_keeps_one(items_closed_only, probes_1, model_opinions=ops_1)
         by_id_1 = {it["localIdentifier"]: it for it in items_closed_only}
         self.assertEqual(by_id_1["A-OPEN"]["suggestedTier"], "可能有用")
-        self.assertEqual(by_id_1["B-CLOSED-ONLY"]["suggestedTier"], "可能有用")
+        # Singleton action B: AI judged cut -> stays cut by its own judgment (NOT 删4), no keepAssetId.
+        self.assertEqual(by_id_1["B-CLOSED-ONLY"]["suggestedTier"], "建议删")
+        self.assertEqual(by_id_1["B-CLOSED-ONLY"].get("rule", ""), "")
+        self.assertIsNone(by_id_1["B-CLOSED-ONLY"]["keepAssetId"])
         self.assertEqual(by_id_1["B-CLOSED-ONLY"]["reasonCode"], "")
-        self.assertIn("只有闭眼", by_id_1["B-CLOSED-ONLY"]["detail"])
 
         # Case 2: Sole shot of action B is closed eyes BUT has blur/dark defect -> STILL cut!
         for defect_code, defect_reason in (
@@ -2616,14 +2653,14 @@ class PhotosTriageTests(unittest.TestCase):
             lib_best = sum(1 for r in lib_res if r["tier"] == footage_tiers.TIER_BEST)
             self.assertEqual(lib_best, expected_lib, f"asset-lib total={total}")
 
-            # 2) Phone line cap is max(3, floor(total / 10)) when model rates 特别好.
+            # 2) Phone line no longer truncates by 10% cap (Ruling 2: 去掉按比例截断).
             assets = [
                 {
                     "localIdentifier": f"PH-{total}-{i:03d}",
                     "creationDate": f"2026-12-28T{10 + i // 60:02d}:{i % 60:02d}:00Z",
                     "modificationDate": f"2026-12-28T{10 + i // 60:02d}:{i % 60:02d}:00Z",
                     "mediaType": "image",
-                    "preview_b64": _b64(_make_sharp_jpeg(100 + (i % 90))),
+                    "preview_b64": _b64(_make_sharp_jpeg(100 + i)),
                 }
                 for i in range(total)
             ]
@@ -2645,7 +2682,7 @@ class PhotosTriageTests(unittest.TestCase):
                 batch_id=f"batch-p10-cap-{total}",
             )
             self.assertTrue(res["ok"], res)
-            self.assertEqual(res["tier_counts"]["特别好"], expected_phone, f"phone total={total}")
+            self.assertEqual(res["tier_counts"]["特别好"], total, f"phone total={total}")
 
         # 3) Never promote non-特别好 items: if model rated only 1 of 4, result has 1.
         four_assets = [
@@ -2997,12 +3034,21 @@ class PhotosTriageTests(unittest.TestCase):
                           ("c", "建议删", "没拍到人"))]
             with patch.object(triage_mod, "find_similarity_groups", return_value=[("a", "b")]):
                 triage_mod._ensure_group_keeps_one(items, {})
-            self.assertEqual(items[0]["suggestedTier"], "建议删" if other == "可能有用" else "可能有用")
-            self.assertEqual(items[0]["unsure"], other == "建议删")
-            self.assertEqual(items[1]["suggestedTier"], "可能有用")
-            self.assertTrue(items[2]["unsure"])
-            self.assertEqual(items[2]["suggestedTier"], "可能有用")
-            self.assertTrue(all(it["detail"] == "原理由" for it in items))
+            if other == "可能有用":
+                self.assertEqual(items[0]["suggestedTier"], "建议删")
+                self.assertFalse(items[0]["unsure"])
+                self.assertEqual(items[1]["suggestedTier"], "可能有用")
+                self.assertTrue(all(it["detail"] == "原理由" for it in items))
+            else:
+                # Without AI similarity facts, local fallback rescues one in ("a", "b"); solo "c" stays cut.
+                self.assertEqual(items[0]["suggestedTier"], "可能有用")
+                self.assertFalse(items[0]["unsure"])
+                self.assertEqual(items[1]["suggestedTier"], "建议删")
+                self.assertEqual(items[1]["detail"], "原理由")
+            # Solo item "c" was rated cut by AI -> stays cut (Ruling 4: singleton keeps AI's own tier).
+            self.assertFalse(items[2]["unsure"])
+            self.assertEqual(items[2]["suggestedTier"], "建议删")
+            self.assertEqual(items[2]["detail"], "原理由")
 
     def test_old_batch_picture_default_is_read_only(self) -> None:
         batch_dir = self.media_root / "legacy"
@@ -3744,6 +3790,1005 @@ class PhotosTriageTests(unittest.TestCase):
         self.assertFalse(applied_changed["ok"])
         self.assertEqual(applied_changed["code"], "source_file_changed")
 
+    def test_a2_similarity_yield_six_categories(self) -> None:
+        """A2: cover ordinary yield, closed-with-alt, closed-no-alt, diff-action, live photo, hard defect."""
+        resolve = triage_mod.resolve_similarity_group
+
+        # 1) 普通落选: same action, open eyes -> losers cut with 删3 pointing to winner (Ruling 4).
+        r_ord = resolve([
+            {"id": "W", "eyes": "都睁眼", "action": "A", "sure": True, "tier": "特别好", "score": 92, "is_live": False, "sharpness": 80, "order": 0},
+            {"id": "L1", "eyes": "都睁眼", "action": "A", "sure": True, "tier": "特别好", "score": 86, "is_live": False, "sharpness": 95, "order": 1},
+            {"id": "L2", "eyes": "都睁眼", "action": "A", "sure": True, "tier": "可能有用", "score": 70, "is_live": False, "sharpness": 70, "order": 2},
+        ])
+        self.assertEqual(r_ord["W"]["decision"], "keep")
+        for lid in ("L1", "L2"):
+            self.assertEqual(r_ord[lid]["decision"], "cut")
+            self.assertEqual(r_ord[lid]["rule"], "删3")
+            self.assertEqual(r_ord[lid]["keepAssetId"], "W")
+            self.assertEqual(r_ord[lid]["reasonLabel"], triage_mod.REASON_SAME_ACTION_KEPT_BETTER)
+
+        # End-to-end scan_library with burst group covering all 6 categories.
+        dark_img = Image.new("RGB", (1080, 810), (2, 2, 2))
+        dark_buf = io.BytesIO()
+        dark_img.save(dark_buf, format="JPEG", quality=85)
+
+        assets = [
+            # Group A (same burst): winner + ordinary loser (特别好 -> 可能有用) + closed-with-alt (建议删)
+            # + no-person-with-alt (建议删) + different action (keep) + hard defects (local dark + model 挡住/糊)
+            {
+                "localIdentifier": "A2-WIN",
+                "creationDate": "2026-12-28T10:00:00Z",
+                "modificationDate": "2026-12-28T10:00:00Z",
+                "burstIdentifier": "B-A2-1",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(11, blur_radius=0.5)),
+            },
+            {
+                "localIdentifier": "A2-ORD-LOSE",
+                "creationDate": "2026-12-28T10:00:01Z",
+                "modificationDate": "2026-12-28T10:00:01Z",
+                "burstIdentifier": "B-A2-1",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(11, blur_radius=0.0)),
+            },
+            {
+                "localIdentifier": "A2-CLOSED-ALT",
+                "creationDate": "2026-12-28T10:00:02Z",
+                "modificationDate": "2026-12-28T10:00:02Z",
+                "burstIdentifier": "B-A2-1",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(11, blur_radius=0.2)),
+            },
+            {
+                "localIdentifier": "A2-NOPERSON-ALT",
+                "creationDate": "2026-12-28T10:00:03Z",
+                "modificationDate": "2026-12-28T10:00:03Z",
+                "burstIdentifier": "B-A2-1",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(11, blur_radius=0.4)),
+            },
+            {
+                "localIdentifier": "A2-DIFF-ACT",
+                "creationDate": "2026-12-28T10:00:04Z",
+                "modificationDate": "2026-12-28T10:00:04Z",
+                "burstIdentifier": "B-A2-1",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(11, blur_radius=0.6)),
+            },
+            {
+                "localIdentifier": "A2-DARK-HARD",
+                "creationDate": "2026-12-28T10:00:05Z",
+                "modificationDate": "2026-12-28T10:00:05Z",
+                "burstIdentifier": "B-A2-1",
+                "preview_b64": _b64(dark_buf.getvalue()),
+            },
+            {
+                "localIdentifier": "A2-BLOCKED-HARD",
+                "creationDate": "2026-12-28T10:00:06Z",
+                "modificationDate": "2026-12-28T10:00:06Z",
+                "burstIdentifier": "B-A2-1",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(11, blur_radius=0.8)),
+            },
+            # Group B: all closed eyes (闭眼无替代) -> both stay 可能有用, winner unsure=True when rated 建议删
+            {
+                "localIdentifier": "A2-ALLCLOSED-1",
+                "creationDate": "2026-12-28T10:05:00Z",
+                "modificationDate": "2026-12-28T10:05:00Z",
+                "burstIdentifier": "B-A2-2",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(22, blur_radius=0.0)),
+            },
+            {
+                "localIdentifier": "A2-ALLCLOSED-2",
+                "creationDate": "2026-12-28T10:05:01Z",
+                "modificationDate": "2026-12-28T10:05:01Z",
+                "burstIdentifier": "B-A2-2",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(22, blur_radius=0.4)),
+            },
+            # Group C: Live Photo vs still (实况照片)
+            {
+                "localIdentifier": "A2-LIVE-WIN",
+                "creationDate": "2026-12-28T10:10:00Z",
+                "modificationDate": "2026-12-28T10:10:00Z",
+                "burstIdentifier": "B-A2-3",
+                "isLivePhoto": True,
+                "preview_b64": _b64(_make_sharp_variant_jpeg(33, blur_radius=0.5)),
+            },
+            {
+                "localIdentifier": "A2-STILL-LOSE",
+                "creationDate": "2026-12-28T10:10:01Z",
+                "modificationDate": "2026-12-28T10:10:01Z",
+                "burstIdentifier": "B-A2-3",
+                "isLivePhoto": False,
+                "preview_b64": _b64(_make_sharp_variant_jpeg(33, blur_radius=0.0)),
+            },
+            {
+                "localIdentifier": "A2-LIVE-CLOSED",
+                "creationDate": "2026-12-28T10:10:02Z",
+                "modificationDate": "2026-12-28T10:10:02Z",
+                "burstIdentifier": "B-A2-3",
+                "isLivePhoto": True,
+                "preview_b64": _b64(_make_sharp_variant_jpeg(33, blur_radius=0.2)),
+            },
+            # Standalone closed eyes without alternative (闭眼无替代)
+            {
+                "localIdentifier": "A2-SOLO-CLOSED",
+                "creationDate": "2026-12-28T10:15:00Z",
+                "modificationDate": "2026-12-28T10:15:00Z",
+                "preview_b64": _b64(_make_sharp_jpeg(44)),
+            },
+        ]
+        opinions = {
+            "A2-WIN": {"tier": "特别好", "flaw": "无", "score": 92, "reason": "光线自然", "uncertain": False, "eyes": "都睁眼", "action": "A", "sure": True},
+            "A2-ORD-LOSE": {"tier": "特别好", "flaw": "无", "score": 84, "reason": "构图不错", "uncertain": False, "eyes": "都睁眼", "action": "A", "sure": True},
+            "A2-CLOSED-ALT": {"tier": "可能有用", "flaw": "无", "score": 78, "reason": "眨眼了", "uncertain": False, "eyes": "有人闭眼", "action": "A", "sure": True},
+            "A2-NOPERSON-ALT": {"tier": "建议删", "flaw": "没拍到人", "score": 25, "reason": "人走出画面了", "uncertain": False, "eyes": "没有人", "action": "A", "sure": True},
+            "A2-DIFF-ACT": {"tier": "可能有用", "flaw": "无", "score": 74, "reason": "换了动作", "uncertain": False, "eyes": "都睁眼", "action": "B", "sure": True},
+            "A2-DARK-HARD": {"tier": "建议删", "flaw": "误拍", "score": 5, "reason": "几乎全黑", "uncertain": False, "eyes": "看不清", "action": "A", "sure": True},
+            "A2-BLOCKED-HARD": {"tier": "建议删", "flaw": "挡住", "score": 18, "reason": "脸被路人挡住一大半", "uncertain": False, "eyes": "看不清", "action": "A", "sure": True},
+            "A2-ALLCLOSED-1": {"tier": "建议删", "flaw": "闭眼", "score": 45, "reason": "有人闭眼", "uncertain": False, "eyes": "有人闭眼", "action": "A", "sure": True},
+            "A2-ALLCLOSED-2": {"tier": "建议删", "flaw": "闭眼", "score": 60, "reason": "有人闭眼", "uncertain": False, "eyes": "有人闭眼", "action": "A", "sure": True},
+            "A2-LIVE-WIN": {"tier": "可能有用", "flaw": "无", "score": 80, "reason": "清楚自然", "uncertain": False, "eyes": "都睁眼", "action": "A", "sure": True},
+            "A2-STILL-LOSE": {"tier": "可能有用", "flaw": "无", "score": 80, "reason": "清楚自然", "uncertain": False, "eyes": "都睁眼", "action": "A", "sure": True},
+            "A2-LIVE-CLOSED": {"tier": "可能有用", "flaw": "无", "score": 85, "reason": "眨眼了", "uncertain": False, "eyes": "有人闭眼", "action": "A", "sure": True},
+            "A2-SOLO-CLOSED": {"tier": "建议删", "flaw": "闭眼", "score": 30, "reason": "人物闭眼", "uncertain": False},
+        }
+        launcher, _, _ = self._make_launcher({"authorization": "authorized", "assets": assets})
+        res = triage_mod.scan_library(
+            since="2026-12-28",
+            until="2026-12-29",
+            model_opinions=opinions,
+            model_name="gemini-helium-high",
+            media_root=self.media_root,
+            launcher=launcher,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: self.fixed_now,
+            batch_id="batch-a2-six-cats",
+        )
+        self.assertTrue(res["ok"], res)
+        batch = json.loads(Path(res["batch_file"]).read_text(encoding="utf-8"))
+        by_id = {it["localIdentifier"]: it for it in batch["items"]}
+
+        # 1) 普通落选: Ruling 4 cuts same-action duplicates with rule=删3 pointing to winner.
+        self.assertEqual(by_id["A2-WIN"]["suggestedTier"], "特别好")
+        self.assertEqual(by_id["A2-ORD-LOSE"]["suggestedTier"], "建议删")
+        self.assertEqual(by_id["A2-ORD-LOSE"]["keepAssetId"], "A2-WIN")
+        self.assertEqual(by_id["A2-ORD-LOSE"]["reasonCode"], "duplicate")
+        self.assertEqual(by_id["A2-ORD-LOSE"]["rule"], "删3")
+        self.assertEqual(by_id["A2-ORD-LOSE"]["reasonLabel"], triage_mod.REASON_SAME_ACTION_KEPT_BETTER)
+        self.assertTrue(by_id["A2-ORD-LOSE"]["duplicateAdvisory"])
+
+        # 2) 闭眼有替代 & 没拍到人有替代: still 建议删 (rule=删3).
+        self.assertEqual(by_id["A2-CLOSED-ALT"]["suggestedTier"], "建议删")
+        self.assertEqual(by_id["A2-CLOSED-ALT"]["keepAssetId"], "A2-WIN")
+        self.assertEqual(by_id["A2-CLOSED-ALT"]["rule"], "删3")
+        self.assertEqual(by_id["A2-CLOSED-ALT"]["reasonLabel"], triage_mod.REASON_CLOSED_EYES_KEPT_OPEN)
+        self.assertEqual(by_id["A2-NOPERSON-ALT"]["suggestedTier"], "建议删")
+
+        # 3) 整组闭眼且拿得准 -> Ruling 4 cuts whole group with rule=删4, no keepAssetId; solo closed cut by own defect.
+        self.assertEqual(by_id["A2-ALLCLOSED-2"]["suggestedTier"], "建议删")
+        self.assertEqual(by_id["A2-ALLCLOSED-2"]["rule"], "删4")
+        self.assertIsNone(by_id["A2-ALLCLOSED-2"]["keepAssetId"])
+        self.assertEqual(by_id["A2-ALLCLOSED-1"]["suggestedTier"], "建议删")
+        self.assertEqual(by_id["A2-ALLCLOSED-1"]["rule"], "删4")
+        self.assertIsNone(by_id["A2-ALLCLOSED-1"]["keepAssetId"])
+        self.assertEqual(by_id["A2-SOLO-CLOSED"]["suggestedTier"], "建议删")
+
+        # 4) 不同动作: kept without yielding.
+        self.assertEqual(by_id["A2-DIFF-ACT"]["suggestedTier"], "可能有用")
+        self.assertIsNone(by_id["A2-DIFF-ACT"]["keepAssetId"])
+        self.assertEqual(by_id["A2-DIFF-ACT"]["reasonCode"], "")
+
+        # 5) 实况照片: Live wins tie, still cut with 删3; closed Live with open alt -> 建议删.
+        self.assertEqual(by_id["A2-LIVE-WIN"]["suggestedTier"], "可能有用")
+        self.assertIsNone(by_id["A2-LIVE-WIN"]["keepAssetId"])
+        self.assertEqual(by_id["A2-STILL-LOSE"]["suggestedTier"], "建议删")
+        self.assertEqual(by_id["A2-STILL-LOSE"]["keepAssetId"], "A2-LIVE-WIN")
+        self.assertEqual(by_id["A2-STILL-LOSE"]["rule"], "删3")
+        self.assertEqual(by_id["A2-STILL-LOSE"]["reasonLabel"], triage_mod.REASON_SAME_ACTION_KEPT_BETTER)
+        self.assertEqual(by_id["A2-LIVE-CLOSED"]["suggestedTier"], "建议删")
+        self.assertEqual(by_id["A2-LIVE-CLOSED"]["keepAssetId"], "A2-LIVE-WIN")
+
+        # 6) 硬缺陷: stay 建议删 even inside similarity group.
+        self.assertEqual(by_id["A2-DARK-HARD"]["suggestedTier"], "建议删")
+        self.assertEqual(by_id["A2-BLOCKED-HARD"]["suggestedTier"], "建议删")
+
+    def test_rework_whole_group_no_qualified_alt_never_cuts_and_no_defective_keeper(self) -> None:
+        """Rework item 2: whole group with no qualified alternative -> all 可能有用 + unsure, no defective keepAssetId."""
+        cases = [
+            (
+                "all_no_person_dup_higher_score",
+                [
+                    ("NP-1", 0.0, {"tier": "建议删", "flaw": "没拍到人", "score": 30, "reason": "人不在画面里", "uncertain": False, "eyes": "没有人", "action": "A", "sure": True}),
+                    ("NP-2", 0.6, {"tier": "建议删", "flaw": "没拍到人", "score": 65, "reason": "只剩衣角", "uncertain": False, "eyes": "没有人", "action": "A", "sure": True}),
+                ],
+            ),
+            (
+                "all_no_person_swapped_sharpness",
+                [
+                    ("NP-1", 0.6, {"tier": "建议删", "flaw": "没拍到人", "score": 30, "reason": "人不在画面里", "uncertain": False, "eyes": "没有人", "action": "A", "sure": True}),
+                    ("NP-2", 0.0, {"tier": "建议删", "flaw": "没拍到人", "score": 65, "reason": "只剩衣角", "uncertain": False, "eyes": "没有人", "action": "A", "sure": True}),
+                ],
+            ),
+            (
+                "all_closed_eyes",
+                [
+                    ("CL-1", 0.0, {"tier": "建议删", "flaw": "闭眼", "score": 45, "reason": "闭眼了", "uncertain": False, "eyes": "有人闭眼", "action": "A", "sure": True}),
+                    ("CL-2", 0.5, {"tier": "建议删", "flaw": "闭眼", "score": 70, "reason": "闭眼了", "uncertain": False, "eyes": "有人闭眼", "action": "A", "sure": True}),
+                ],
+            ),
+            (
+                "closed_and_no_person_mixed",
+                [
+                    ("MX-1", 0.0, {"tier": "建议删", "flaw": "闭眼", "score": 50, "reason": "闭眼", "uncertain": False, "eyes": "有人闭眼", "action": "A", "sure": True}),
+                    ("MX-2", 0.5, {"tier": "建议删", "flaw": "没拍到人", "score": 40, "reason": "没拍到人", "uncertain": False, "eyes": "没有人", "action": "A", "sure": True}),
+                ],
+            ),
+        ]
+        for label, specs in cases:
+            with self.subTest(case=label):
+                assets = [
+                    {
+                        "localIdentifier": lid,
+                        "creationDate": f"2026-12-28T10:00:0{idx}Z",
+                        "modificationDate": f"2026-12-28T10:00:0{idx}Z",
+                        "burstIdentifier": f"B-NOALT-{label}",
+                        "preview_b64": _b64(_make_sharp_variant_jpeg(51, blur_radius=blur)),
+                    }
+                    for idx, (lid, blur, _) in enumerate(specs)
+                ]
+                opinions = {lid: op for lid, _, op in specs}
+                launcher, _, _ = self._make_launcher({"authorization": "authorized", "assets": assets})
+                res = triage_mod.scan_library(
+                    since="2026-12-28",
+                    until="2026-12-29",
+                    model_opinions=opinions,
+                    model_name="gemini-helium-high",
+                    media_root=self.media_root,
+                    launcher=launcher,
+                    free_bytes_fn=lambda _: 50 * 1024**3,
+                    now_fn=lambda: self.fixed_now,
+                    batch_id=f"batch-noalt-{label}",
+                )
+                self.assertTrue(res["ok"], res)
+                batch = json.loads(Path(res["batch_file"]).read_text(encoding="utf-8"))
+                for it in batch["items"]:
+                    # Ruling 4: whole action unqualified & AI sure -> all cut with 删4, no keepAssetId.
+                    self.assertEqual(it["suggestedTier"], "建议删", f"{label}: {it}")
+                    self.assertEqual(it["rule"], "删4", f"{label}: {it}")
+                    self.assertIsNone(it["keepAssetId"], f"{label}: {it}")
+                    self.assertFalse(it["duplicateAdvisory"], f"{label}: {it}")
+
+    def test_rework_hard_defect_sharpness_invariant_and_flaw_first(self) -> None:
+        """Rework item 3: swapping local sharpness must not change confirmed hard-defect outcome; flaw comes first."""
+        for flaw_tag, flaw_val, reason_text in (
+            ("blocked", "挡住", "脸被路人挡住一大半"),
+            ("accidental", "误拍", "镜头盖没摘拍到一片灰"),
+            ("blur", "糊", "主体对焦偏了"),
+        ):
+            results_by_order = []
+            for order_name, def_blur, ok_blur in (("defect_sharper", 0.0, 0.7), ("ok_sharper", 0.7, 0.0)):
+                assets = [
+                    {
+                        "localIdentifier": "HD-DEF",
+                        "creationDate": "2026-12-28T10:00:00Z",
+                        "modificationDate": "2026-12-28T10:00:00Z",
+                        "burstIdentifier": f"B-HD-{flaw_tag}-{order_name}",
+                        "preview_b64": _b64(_make_sharp_variant_jpeg(61, blur_radius=def_blur)),
+                    },
+                    {
+                        "localIdentifier": "HD-OK",
+                        "creationDate": "2026-12-28T10:00:01Z",
+                        "modificationDate": "2026-12-28T10:00:01Z",
+                        "burstIdentifier": f"B-HD-{flaw_tag}-{order_name}",
+                        "preview_b64": _b64(_make_sharp_variant_jpeg(61, blur_radius=ok_blur)),
+                    },
+                ]
+                opinions = {
+                    "HD-DEF": {
+                        "tier": "建议删",
+                        "flaw": flaw_val,
+                        "score": 18,
+                        "reason": reason_text,
+                        "uncertain": False,
+                        "recheckConsistent": True,
+                        "eyes": "看不清",
+                        "action": "A",
+                        "sure": True,
+                    },
+                    "HD-OK": {
+                        "tier": "可能有用",
+                        "flaw": "无",
+                        "score": 82,
+                        "reason": "主体清楚",
+                        "uncertain": False,
+                        "eyes": "都睁眼",
+                        "action": "A",
+                        "sure": True,
+                    },
+                }
+                launcher, _, _ = self._make_launcher({"authorization": "authorized", "assets": assets})
+                res = triage_mod.scan_library(
+                    since="2026-12-28",
+                    until="2026-12-29",
+                    model_opinions=opinions,
+                    model_name="gemini-helium-high",
+                    media_root=self.media_root,
+                    launcher=launcher,
+                    free_bytes_fn=lambda _: 50 * 1024**3,
+                    now_fn=lambda: self.fixed_now,
+                    batch_id=f"batch-hd-{flaw_tag}-{order_name}",
+                )
+                self.assertTrue(res["ok"], res)
+                batch = json.loads(Path(res["batch_file"]).read_text(encoding="utf-8"))
+                by_id = {it["localIdentifier"]: it for it in batch["items"]}
+                def_it = by_id["HD-DEF"]
+                ok_it = by_id["HD-OK"]
+                self.assertEqual(def_it["suggestedTier"], "建议删", f"{flaw_val}/{order_name}: {def_it}")
+                self.assertNotEqual(def_it["reasonCode"], "duplicate")
+                self.assertIsNone(def_it["keepAssetId"])
+                self.assertFalse(def_it["duplicateAdvisory"])
+                self.assertNotIn("重复", def_it["detail"])
+                self.assertIn(reason_text, def_it["detail"])
+                self.assertEqual(ok_it["suggestedTier"], "可能有用")
+                self.assertIsNone(ok_it["keepAssetId"])
+                results_by_order.append((
+                    def_it["suggestedTier"],
+                    def_it["reasonCode"],
+                    def_it["keepAssetId"],
+                    def_it["detail"],
+                    ok_it["suggestedTier"],
+                ))
+            self.assertEqual(results_by_order[0], results_by_order[1], f"{flaw_val} varied by sharpness")
+
+        # flaw == "无" is never treated as a model hard defect even if reason contains a keyword.
+        fake_item = {"localIdentifier": "F-NONE", "suggestedTier": "可能有用", "reasonCode": "", "flaw": "无", "isLivePhoto": False}
+        fake_op = {"tier": "建议删", "flaw": "无", "reason": "略模糊", "uncertain": False}
+        self.assertFalse(triage_mod._has_hard_defect(fake_item, fake_op))
+
+    def test_r4_similarity_groups_and_prior_labels_end_to_end(self) -> None:
+        """Rulings 4 & 5: four-tier 删3/删4/singleton/unsure, favorite & albums-based madeAlbum via helper."""
+        assets = [
+            # Group 1: same action A with qualified winner + duplicate loser (删3) + unsure member (冷处理+unsure)
+            {
+                "localIdentifier": "R4-G1-WIN",
+                "creationDate": "2026-12-31T10:00:00Z",
+                "modificationDate": "2026-12-31T10:00:00Z",
+                "burstIdentifier": "B-R4-1",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(71, blur_radius=0.0)),
+            },
+            {
+                "localIdentifier": "R4-G1-DUP",
+                "creationDate": "2026-12-31T10:00:01Z",
+                "modificationDate": "2026-12-31T10:00:01Z",
+                "burstIdentifier": "B-R4-1",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(71, blur_radius=0.2)),
+            },
+            {
+                "localIdentifier": "R4-G1-UNSURE",
+                "creationDate": "2026-12-31T10:00:02Z",
+                "modificationDate": "2026-12-31T10:00:02Z",
+                "burstIdentifier": "B-R4-1",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(71, blur_radius=0.3)),
+            },
+            # Group 2: 2+ same action all unqualified (closed eyes) and AI sure -> all 删除 with rule=删4, keepAssetId=None
+            {
+                "localIdentifier": "R4-G2-BAD1",
+                "creationDate": "2026-12-31T10:05:00Z",
+                "modificationDate": "2026-12-31T10:05:00Z",
+                "burstIdentifier": "B-R4-2",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(72, blur_radius=0.0)),
+            },
+            {
+                "localIdentifier": "R4-G2-BAD2",
+                "creationDate": "2026-12-31T10:05:01Z",
+                "modificationDate": "2026-12-31T10:05:01Z",
+                "burstIdentifier": "B-R4-2",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(72, blur_radius=0.2)),
+            },
+            # Group 3: two distinct singleton actions -> never treated as whole-group 删4
+            {
+                "localIdentifier": "R4-G3-SOLO-KEEP",
+                "creationDate": "2026-12-31T10:08:00Z",
+                "modificationDate": "2026-12-31T10:08:00Z",
+                "burstIdentifier": "B-R4-3",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(79, blur_radius=0.0)),
+            },
+            {
+                "localIdentifier": "R4-G3-SOLO-CUT",
+                "creationDate": "2026-12-31T10:08:01Z",
+                "modificationDate": "2026-12-31T10:08:01Z",
+                "burstIdentifier": "B-R4-3",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(79, blur_radius=0.2)),
+            },
+            # Prior labels via real helper output shape: favorite + albums (never hand-stuffed madeAlbum)
+            {
+                "localIdentifier": "R4-FAV",
+                "creationDate": "2026-12-31T10:10:00Z",
+                "modificationDate": "2026-12-31T10:10:00Z",
+                "favorite": True,
+                "albumsReadable": True,
+                "albums": ["日常"],
+                "preview_b64": _b64(_make_sharp_jpeg(73)),
+            },
+            {
+                "localIdentifier": "R4-ALBUM",
+                "creationDate": "2026-12-31T10:11:00Z",
+                "modificationDate": "2026-12-31T10:11:00Z",
+                "favorite": False,
+                "albumsReadable": True,
+                "albums": ["日常", "醒图"],
+                "preview_b64": _b64(_make_sharp_jpeg(74)),
+            },
+            {
+                "localIdentifier": "R4-ALBUM-BEST",
+                "creationDate": "2026-12-31T10:12:00Z",
+                "modificationDate": "2026-12-31T10:12:00Z",
+                "favorite": False,
+                "albumsReadable": True,
+                "albums": ["封面图"],
+                "preview_b64": _b64(_make_sharp_jpeg(75)),
+            },
+            {
+                "localIdentifier": "R4-ALBUM-PLAIN",
+                "creationDate": "2026-12-31T10:13:00Z",
+                "modificationDate": "2026-12-31T10:13:00Z",
+                "favorite": False,
+                "albumsReadable": True,
+                "albums": ["日常"],
+                "preview_b64": _b64(_make_sharp_jpeg(76)),
+            },
+            {
+                "localIdentifier": "R4-ALBUM-UNREADABLE",
+                "creationDate": "2026-12-31T10:14:00Z",
+                "modificationDate": "2026-12-31T10:14:00Z",
+                "favorite": False,
+                "albumsReadable": False,
+                "albums": None,
+                "preview_b64": _b64(_make_sharp_jpeg(77)),
+            },
+            {
+                "localIdentifier": "R4-ALBUM-UNREADABLE-SPOOF",
+                "creationDate": "2026-12-31T10:15:00Z",
+                "modificationDate": "2026-12-31T10:15:00Z",
+                "favorite": False,
+                "albumsReadable": False,
+                "albums": ["醒图"],
+                "preview_b64": _b64(_make_sharp_jpeg(78)),
+            },
+        ]
+        opinions = {
+            "R4-G1-WIN": {"tier": "完美", "flaw": "无", "rule": "完1", "fix": "无", "hit": "光影好看", "score": 92, "reason": "光线好", "uncertain": False, "eyes": "都睁眼", "action": "A", "sure": True},
+            "R4-G1-DUP": {"tier": "不错", "flaw": "无", "rule": "好1", "fix": "无", "hit": "无", "score": 78, "reason": "清楚", "uncertain": False, "eyes": "都睁眼", "action": "A", "sure": True},
+            "R4-G1-UNSURE": {"tier": "删除", "flaw": "闭眼", "rule": "删1", "fix": "无", "hit": "无", "score": 40, "reason": "看不清是否闭眼", "uncertain": False, "eyes": "有人闭眼", "action": "A", "sure": False},
+            "R4-G2-BAD1": {"tier": "删除", "flaw": "闭眼", "rule": "删1", "fix": "无", "hit": "无", "score": 30, "reason": "闭眼", "uncertain": False, "eyes": "有人闭眼", "action": "A", "sure": True},
+            "R4-G2-BAD2": {"tier": "删除", "flaw": "闭眼", "rule": "删1", "fix": "无", "hit": "无", "score": 35, "reason": "闭眼", "uncertain": False, "eyes": "有人闭眼", "action": "A", "sure": True},
+            "R4-G3-SOLO-KEEP": {"tier": "不错", "flaw": "无", "rule": "好2", "fix": "无", "hit": "无", "score": 76, "reason": "动作独特先留", "uncertain": False, "eyes": "有人闭眼", "action": "A", "sure": True},
+            "R4-G3-SOLO-CUT": {"tier": "删除", "flaw": "闭眼", "rule": "删1", "fix": "无", "hit": "无", "score": 25, "reason": "单张闭眼救不回", "uncertain": False, "eyes": "有人闭眼", "action": "B", "sure": True},
+            "R4-FAV": {"tier": "不错", "flaw": "无", "rule": "好1", "fix": "无", "hit": "无", "score": 72, "reason": "画面平稳", "uncertain": False},
+            "R4-ALBUM": {"tier": "冷处理", "flaw": "无", "rule": "冷1", "fix": "无", "hit": "无", "score": 55, "reason": "一般", "uncertain": False},
+            "R4-ALBUM-BEST": {"tier": "完美", "flaw": "无", "rule": "完1", "fix": "无", "hit": "故事感佳", "score": 95, "reason": "很有故事感", "uncertain": False},
+            "R4-ALBUM-PLAIN": {"tier": "冷处理", "flaw": "无", "rule": "冷1", "fix": "无", "hit": "无", "score": 50, "reason": "普通", "uncertain": False},
+            "R4-ALBUM-UNREADABLE": {"tier": "冷处理", "flaw": "无", "rule": "冷1", "fix": "无", "hit": "无", "score": 50, "reason": "相册不可读", "uncertain": False},
+            "R4-ALBUM-UNREADABLE-SPOOF": {"tier": "冷处理", "flaw": "无", "rule": "冷1", "fix": "无", "hit": "无", "score": 50, "reason": "相册不可读", "uncertain": False},
+        }
+        launcher, _, _ = self._make_launcher({"authorization": "authorized", "assets": assets})
+        res = triage_mod.scan_library(
+            since="2026-12-31",
+            until="2026-12-31",
+            model_opinions=opinions,
+            model_name="gemini-helium-high",
+            media_root=self.media_root,
+            launcher=launcher,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: self.fixed_now,
+            batch_id="batch-r4-sim-prior",
+        )
+        self.assertTrue(res["ok"], res)
+        batch = json.loads(Path(res["batch_file"]).read_text(encoding="utf-8"))
+        by_id = {it["localIdentifier"]: it for it in batch["items"]}
+
+        # Group 1
+        self.assertEqual(by_id["R4-G1-WIN"]["suggestedTier"], "完美")
+        self.assertEqual(by_id["R4-G1-DUP"]["suggestedTier"], "删除")
+        self.assertEqual(by_id["R4-G1-DUP"]["rule"], "删3")
+        self.assertEqual(by_id["R4-G1-DUP"]["keepAssetId"], "R4-G1-WIN")
+        self.assertEqual(by_id["R4-G1-UNSURE"]["suggestedTier"], "冷处理")
+        self.assertTrue(by_id["R4-G1-UNSURE"]["unsure"])
+        self.assertIsNone(by_id["R4-G1-UNSURE"]["keepAssetId"])
+
+        # Group 2: 2+ same action all unqualified -> 删除 with 删4, no keepAssetId
+        for bid in ("R4-G2-BAD1", "R4-G2-BAD2"):
+            self.assertEqual(by_id[bid]["suggestedTier"], "删除")
+            self.assertEqual(by_id[bid]["rule"], "删4")
+            self.assertIsNone(by_id[bid]["keepAssetId"])
+
+        # Group 3: singleton actions keep AI's own tier & rule (never forced to 删4)
+        self.assertEqual(by_id["R4-G3-SOLO-KEEP"]["suggestedTier"], "不错")
+        self.assertEqual(by_id["R4-G3-SOLO-KEEP"]["rule"], "好2")
+        self.assertEqual(by_id["R4-G3-SOLO-CUT"]["suggestedTier"], "删除")
+        self.assertEqual(by_id["R4-G3-SOLO-CUT"]["rule"], "删1")
+        self.assertIsNone(by_id["R4-G3-SOLO-CUT"]["keepAssetId"])
+
+        # Prior labels: favorite -> 完美 + 你收藏过 (完2); albums matching 好3 -> at least 不错 (好3)
+        self.assertTrue(by_id["R4-FAV"].get("favorite"))
+        self.assertEqual(by_id["R4-FAV"]["suggestedTier"], "完美")
+        self.assertEqual(by_id["R4-FAV"]["rule"], "完2")
+        self.assertEqual(by_id["R4-FAV"]["priorSource"], "你收藏过")
+        self.assertEqual(by_id["R4-FAV"]["detail"], "你收藏过")
+
+        self.assertTrue(by_id["R4-ALBUM"].get("madeAlbum"))
+        self.assertEqual(by_id["R4-ALBUM"]["suggestedTier"], "不错")
+        self.assertEqual(by_id["R4-ALBUM"]["rule"], "好3")
+        self.assertEqual(by_id["R4-ALBUM"]["priorSource"], "你修过或发过")
+
+        self.assertTrue(by_id["R4-ALBUM-BEST"].get("madeAlbum"))
+        self.assertEqual(by_id["R4-ALBUM-BEST"]["suggestedTier"], "完美")
+        self.assertEqual(by_id["R4-ALBUM-BEST"]["hit"], "故事感佳")
+
+        # Non-matching album & unreadable albums must NOT gain madeAlbum / priorSource (BE-11)
+        self.assertNotIn("madeAlbum", by_id["R4-ALBUM-PLAIN"])
+        self.assertNotIn("priorSource", by_id["R4-ALBUM-PLAIN"])
+        self.assertEqual(by_id["R4-ALBUM-PLAIN"]["suggestedTier"], "冷处理")
+        for unreadable_id in ("R4-ALBUM-UNREADABLE", "R4-ALBUM-UNREADABLE-SPOOF"):
+            self.assertNotIn("madeAlbum", by_id[unreadable_id])
+            self.assertNotIn("priorSource", by_id[unreadable_id])
+            self.assertEqual(by_id[unreadable_id]["suggestedTier"], "冷处理")
+
+        # apply_opinions path reads raw-items.json and produces identical favorite/madeAlbum outcomes
+        scan_only = triage_mod.scan_library(
+            since="2026-12-31",
+            until="2026-12-31",
+            media_root=self.media_root,
+            launcher=launcher,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: self.fixed_now,
+            batch_id="batch-r4-sim-prior-apply",
+        )
+        self.assertTrue(scan_only["ok"], scan_only)
+        vdir = Path(scan_only["batch_dir"]) / "viewing"
+        vdir.mkdir(parents=True, mode=0o700)
+        (vdir / "opinions.json").write_text(json.dumps(opinions, ensure_ascii=False), encoding="utf-8")
+        applied = triage_mod.apply_opinions(
+            "batch-r4-sim-prior-apply",
+            model_name="gemini-helium-high",
+            media_root=self.media_root,
+        )
+        self.assertTrue(applied["ok"], applied)
+        applied_batch = json.loads(Path(applied["batch_file"]).read_text(encoding="utf-8"))
+        applied_by_id = {it["localIdentifier"]: it for it in applied_batch["items"]}
+        self.assertEqual(applied_by_id["R4-FAV"]["suggestedTier"], "完美")
+        self.assertEqual(applied_by_id["R4-FAV"]["rule"], "完2")
+        self.assertEqual(applied_by_id["R4-ALBUM"]["suggestedTier"], "不错")
+        self.assertEqual(applied_by_id["R4-ALBUM"]["rule"], "好3")
+        self.assertNotIn("madeAlbum", applied_by_id["R4-ALBUM-UNREADABLE-SPOOF"])
+
+    def test_r4_dup_guard_orphan_del3_demotes_to_cold_and_prior_wins(self) -> None:
+        """Four-tier 删3 guard (case 1): orphan AI 删3 not in any similarity group -> 冷处理/冷3/unsure; priors still win."""
+        assets = [
+            {
+                "localIdentifier": "DG-ORPHAN-DEL3",
+                "creationDate": "2026-12-31T10:00:00Z",
+                "modificationDate": "2026-12-31T10:00:00Z",
+                "preview_b64": _b64(_make_sharp_jpeg(101)),
+            },
+            {
+                "localIdentifier": "DG-ORPHAN-DEL1",
+                "creationDate": "2026-12-31T10:30:00Z",
+                "modificationDate": "2026-12-31T10:30:00Z",
+                "preview_b64": _b64(_make_sharp_jpeg(102)),
+            },
+            {
+                "localIdentifier": "DG-ORPHAN-FAV",
+                "creationDate": "2026-12-31T11:00:00Z",
+                "modificationDate": "2026-12-31T11:00:00Z",
+                "favorite": True,
+                "albumsReadable": True,
+                "albums": ["日常"],
+                "preview_b64": _b64(_make_sharp_jpeg(103)),
+            },
+            {
+                "localIdentifier": "DG-ORPHAN-ALBUM",
+                "creationDate": "2026-12-31T11:30:00Z",
+                "modificationDate": "2026-12-31T11:30:00Z",
+                "favorite": False,
+                "albumsReadable": True,
+                "albums": ["醒图"],
+                "preview_b64": _b64(_make_sharp_jpeg(104)),
+            },
+        ]
+        opinions = {
+            "DG-ORPHAN-DEL3": {"tier": "删除", "flaw": "无", "rule": "删3", "fix": "无", "hit": "无", "score": 68, "reason": "和前面那张很像", "uncertain": False},
+            "DG-ORPHAN-DEL1": {"tier": "删除", "flaw": "闭眼", "rule": "删1", "fix": "无", "hit": "无", "score": 32, "reason": "主角闭眼", "uncertain": False},
+            "DG-ORPHAN-FAV": {"tier": "删除", "flaw": "无", "rule": "删3", "fix": "无", "hit": "无", "score": 60, "reason": "疑似重复", "uncertain": False},
+            "DG-ORPHAN-ALBUM": {"tier": "删除", "flaw": "无", "rule": "删3", "fix": "无", "hit": "无", "score": 60, "reason": "疑似重复", "uncertain": False},
+        }
+        launcher, _, _ = self._make_launcher({"authorization": "authorized", "assets": assets})
+        res = triage_mod.scan_library(
+            since="2026-12-31",
+            until="2026-12-31",
+            model_opinions=opinions,
+            model_name="gemini-helium-high",
+            media_root=self.media_root,
+            launcher=launcher,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: self.fixed_now,
+            batch_id="batch-r4-dg-orphan",
+        )
+        self.assertTrue(res["ok"], res)
+        batch = json.loads(Path(res["batch_file"]).read_text(encoding="utf-8"))
+        by_id = {it["localIdentifier"]: it for it in batch["items"]}
+
+        orphan = by_id["DG-ORPHAN-DEL3"]
+        self.assertEqual(orphan["suggestedTier"], "冷处理")
+        self.assertEqual(orphan["rule"], "冷3")
+        self.assertTrue(orphan["unsure"])
+        self.assertEqual(orphan["detail"], "AI 说重复，但没找到像的那张")
+        self.assertIsNone(orphan["keepAssetId"])
+        self.assertFalse(orphan["duplicateAdvisory"])
+
+        # Non-删3 orphan stays cut untouched.
+        self.assertEqual(by_id["DG-ORPHAN-DEL1"]["suggestedTier"], "删除")
+        self.assertEqual(by_id["DG-ORPHAN-DEL1"]["rule"], "删1")
+        self.assertFalse(by_id["DG-ORPHAN-DEL1"]["unsure"])
+
+        # Prior labels still take precedence over orphan 删3 demotion.
+        self.assertEqual(by_id["DG-ORPHAN-FAV"]["suggestedTier"], "完美")
+        self.assertEqual(by_id["DG-ORPHAN-FAV"]["rule"], "完2")
+        self.assertFalse(by_id["DG-ORPHAN-FAV"]["unsure"])
+        self.assertEqual(by_id["DG-ORPHAN-ALBUM"]["suggestedTier"], "不错")
+        self.assertEqual(by_id["DG-ORPHAN-ALBUM"]["rule"], "好3")
+        self.assertFalse(by_id["DG-ORPHAN-ALBUM"]["unsure"])
+
+    def test_r4_dup_guard_all_cut_group_rescues_best_flawless_to_good(self) -> None:
+        """Four-tier 删3 guard (case 2): all-cut group with >=1 删3 rescues highest-score flaw=无 to 不错+unsure; whole-group 删4 untouched."""
+        assets = [
+            # Group A: both 删3 and flaw=无; LOW has sharper preview & earlier order, HIGH has higher AI score -> rescue HIGH.
+            {
+                "localIdentifier": "DG-A-LOW",
+                "creationDate": "2026-12-31T10:00:00Z",
+                "modificationDate": "2026-12-31T10:00:00Z",
+                "burstIdentifier": "B-DG-A",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(111, blur_radius=0.0)),
+            },
+            {
+                "localIdentifier": "DG-A-HIGH",
+                "creationDate": "2026-12-31T10:00:01Z",
+                "modificationDate": "2026-12-31T10:00:01Z",
+                "burstIdentifier": "B-DG-A",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(111, blur_radius=0.4)),
+            },
+            # Group B: higher score member has flaw=闭眼, lower score member has flaw=无 -> only flaw=无 member rescued.
+            {
+                "localIdentifier": "DG-B-FLAWED",
+                "creationDate": "2026-12-31T10:10:00Z",
+                "modificationDate": "2026-12-31T10:10:00Z",
+                "burstIdentifier": "B-DG-B",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(112, blur_radius=0.0)),
+            },
+            {
+                "localIdentifier": "DG-B-CLEAN",
+                "creationDate": "2026-12-31T10:10:01Z",
+                "modificationDate": "2026-12-31T10:10:01Z",
+                "burstIdentifier": "B-DG-B",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(112, blur_radius=0.2)),
+            },
+            # Group C: whole-group 删4 -> must NOT be rescued even if flaw=无.
+            {
+                "localIdentifier": "DG-C-DEL4-1",
+                "creationDate": "2026-12-31T10:20:00Z",
+                "modificationDate": "2026-12-31T10:20:00Z",
+                "burstIdentifier": "B-DG-C",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(113, blur_radius=0.0)),
+            },
+            {
+                "localIdentifier": "DG-C-DEL4-2",
+                "creationDate": "2026-12-31T10:20:01Z",
+                "modificationDate": "2026-12-31T10:20:01Z",
+                "burstIdentifier": "B-DG-C",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(113, blur_radius=0.2)),
+            },
+        ]
+        opinions = {
+            "DG-A-LOW": {"tier": "删除", "flaw": "无", "rule": "删3", "fix": "无", "hit": "无", "score": 65, "reason": "重复", "uncertain": False},
+            "DG-A-HIGH": {"tier": "删除", "flaw": "无", "rule": "删3", "fix": "无", "hit": "无", "score": 88, "reason": "重复", "uncertain": False},
+            "DG-B-FLAWED": {"tier": "删除", "flaw": "闭眼", "rule": "删3", "fix": "无", "hit": "无", "score": 91, "reason": "闭眼且重复", "uncertain": False},
+            "DG-B-CLEAN": {"tier": "删除", "flaw": "无", "rule": "删3", "fix": "无", "hit": "无", "score": 72, "reason": "重复", "uncertain": False},
+            "DG-C-DEL4-1": {"tier": "删除", "flaw": "无", "rule": "删4", "fix": "无", "hit": "无", "score": 60, "reason": "整组不合格", "uncertain": False},
+            "DG-C-DEL4-2": {"tier": "删除", "flaw": "无", "rule": "删4", "fix": "无", "hit": "无", "score": 75, "reason": "整组不合格", "uncertain": False},
+        }
+        launcher, _, _ = self._make_launcher({"authorization": "authorized", "assets": assets})
+        res = triage_mod.scan_library(
+            since="2026-12-31",
+            until="2026-12-31",
+            model_opinions=opinions,
+            model_name="gemini-helium-high",
+            media_root=self.media_root,
+            launcher=launcher,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: self.fixed_now,
+            batch_id="batch-r4-dg-rescue",
+        )
+        self.assertTrue(res["ok"], res)
+        batch = json.loads(Path(res["batch_file"]).read_text(encoding="utf-8"))
+        by_id = {it["localIdentifier"]: it for it in batch["items"]}
+
+        # Group A: DG-A-HIGH rescued to 不错 + unsure; DG-A-LOW stays 删除/删3.
+        self.assertEqual(by_id["DG-A-HIGH"]["suggestedTier"], "不错")
+        self.assertTrue(by_id["DG-A-HIGH"]["unsure"])
+        self.assertNotEqual(by_id["DG-A-HIGH"].get("rule"), "删3")
+        self.assertEqual(by_id["DG-A-LOW"]["suggestedTier"], "删除")
+        self.assertEqual(by_id["DG-A-LOW"]["rule"], "删3")
+
+        # Group B: DG-B-CLEAN rescued to 不错 + unsure; DG-B-FLAWED stays 删除.
+        self.assertEqual(by_id["DG-B-CLEAN"]["suggestedTier"], "不错")
+        self.assertTrue(by_id["DG-B-CLEAN"]["unsure"])
+        self.assertEqual(by_id["DG-B-FLAWED"]["suggestedTier"], "删除")
+
+        # Group C: whole-group 删4 stays 删除.
+        for cid in ("DG-C-DEL4-1", "DG-C-DEL4-2"):
+            self.assertEqual(by_id[cid]["suggestedTier"], "删除")
+            self.assertEqual(by_id[cid]["rule"], "删4")
+
+        # apply_opinions path (and retry) yields identical counts and rescued items.
+        vdir = Path(res["batch_dir"]) / "viewing"
+        vdir.mkdir(parents=True, mode=0o700)
+        (vdir / "opinions.json").write_text(json.dumps(opinions, ensure_ascii=False), encoding="utf-8")
+        for _ in range(2):
+            reapplied = triage_mod.apply_opinions(
+                "batch-r4-dg-rescue",
+                model_name="gemini-helium-high",
+                media_root=self.media_root,
+            )
+            self.assertTrue(reapplied["ok"], reapplied)
+            re_batch = json.loads(Path(reapplied["batch_file"]).read_text(encoding="utf-8"))
+            re_by_id = {it["localIdentifier"]: it for it in re_batch["items"]}
+            self.assertEqual(re_by_id["DG-A-HIGH"]["suggestedTier"], "不错")
+            self.assertTrue(re_by_id["DG-A-HIGH"]["unsure"])
+            self.assertEqual(re_by_id["DG-B-CLEAN"]["suggestedTier"], "不错")
+            self.assertTrue(re_by_id["DG-B-CLEAN"]["unsure"])
+            self.assertEqual(re_by_id["DG-C-DEL4-1"]["suggestedTier"], "删除")
+
+    def test_r4_dup_guard_all_flawed_group_stays_cut(self) -> None:
+        """Four-tier 删3 guard (case 3): all-cut group with >=1 删3 where EVERY member has flaw != 无 stays 删除."""
+        assets = [
+            {
+                "localIdentifier": "DG-FLAW-1",
+                "creationDate": "2026-12-31T10:00:00Z",
+                "modificationDate": "2026-12-31T10:00:00Z",
+                "burstIdentifier": "B-DG-FLAW",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(121, blur_radius=0.0)),
+            },
+            {
+                "localIdentifier": "DG-FLAW-2",
+                "creationDate": "2026-12-31T10:00:01Z",
+                "modificationDate": "2026-12-31T10:00:01Z",
+                "burstIdentifier": "B-DG-FLAW",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(121, blur_radius=0.2)),
+            },
+        ]
+        opinions = {
+            "DG-FLAW-1": {"tier": "删除", "flaw": "闭眼", "rule": "删3", "fix": "无", "hit": "无", "score": 70, "reason": "闭眼且重复", "uncertain": False},
+            "DG-FLAW-2": {"tier": "删除", "flaw": "糊", "rule": "删3", "fix": "无", "hit": "无", "score": 55, "reason": "模糊且重复", "uncertain": False},
+        }
+        launcher, _, _ = self._make_launcher({"authorization": "authorized", "assets": assets})
+        res = triage_mod.scan_library(
+            since="2026-12-31",
+            until="2026-12-31",
+            model_opinions=opinions,
+            model_name="gemini-helium-high",
+            media_root=self.media_root,
+            launcher=launcher,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: self.fixed_now,
+            batch_id="batch-r4-dg-flawed",
+        )
+        self.assertTrue(res["ok"], res)
+        batch = json.loads(Path(res["batch_file"]).read_text(encoding="utf-8"))
+        by_id = {it["localIdentifier"]: it for it in batch["items"]}
+
+        for lid in ("DG-FLAW-1", "DG-FLAW-2"):
+            self.assertEqual(by_id[lid]["suggestedTier"], "删除")
+            self.assertEqual(by_id[lid]["rule"], "删3")
+            self.assertFalse(by_id[lid]["unsure"])
+
+    def test_r4_dup_guard_kept_group_and_resolved_group_untouched(self) -> None:
+        """Four-tier 删3 guard (case 4): group already keeping one OR judged by resolve_similarity_group is untouched."""
+        assets = [
+            # Group 1 (no similarity facts): already keeps one (不错) + one 删3 -> neither touched.
+            {
+                "localIdentifier": "DG-K-KEEP",
+                "creationDate": "2026-12-31T10:00:00Z",
+                "modificationDate": "2026-12-31T10:00:00Z",
+                "burstIdentifier": "B-DG-KEEP",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(131, blur_radius=0.0)),
+            },
+            {
+                "localIdentifier": "DG-K-DUP",
+                "creationDate": "2026-12-31T10:00:01Z",
+                "modificationDate": "2026-12-31T10:00:01Z",
+                "burstIdentifier": "B-DG-KEEP",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(131, blur_radius=0.2)),
+            },
+            # Group 2 (has similarity facts -> judged by resolve_similarity_group):
+            # distinct singleton actions both AI-cut with 删3/flaw=无 -> guard must NOT override resolve_similarity_group.
+            {
+                "localIdentifier": "DG-R-SOLO1",
+                "creationDate": "2026-12-31T10:10:00Z",
+                "modificationDate": "2026-12-31T10:10:00Z",
+                "burstIdentifier": "B-DG-RES",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(132, blur_radius=0.0)),
+            },
+            {
+                "localIdentifier": "DG-R-SOLO2",
+                "creationDate": "2026-12-31T10:10:01Z",
+                "modificationDate": "2026-12-31T10:10:01Z",
+                "burstIdentifier": "B-DG-RES",
+                "preview_b64": _b64(_make_sharp_variant_jpeg(132, blur_radius=0.4)),
+            },
+        ]
+        opinions = {
+            "DG-K-KEEP": {"tier": "不错", "flaw": "无", "rule": "好2", "fix": "无", "hit": "无", "score": 86, "reason": "动作清楚", "uncertain": False},
+            "DG-K-DUP": {"tier": "删除", "flaw": "无", "rule": "删3", "fix": "无", "hit": "无", "score": 70, "reason": "同动作重复", "uncertain": False},
+            "DG-R-SOLO1": {"tier": "删除", "flaw": "无", "rule": "删3", "fix": "无", "hit": "无", "score": 80, "reason": "重复", "uncertain": False, "eyes": "都睁眼", "action": "A", "sure": True},
+            "DG-R-SOLO2": {"tier": "删除", "flaw": "闭眼", "rule": "删1", "fix": "无", "hit": "无", "score": 30, "reason": "闭眼", "uncertain": False, "eyes": "有人闭眼", "action": "B", "sure": True},
+        }
+        launcher, _, _ = self._make_launcher({"authorization": "authorized", "assets": assets})
+        res = triage_mod.scan_library(
+            since="2026-12-31",
+            until="2026-12-31",
+            model_opinions=opinions,
+            model_name="gemini-helium-high",
+            media_root=self.media_root,
+            launcher=launcher,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: self.fixed_now,
+            batch_id="batch-r4-dg-untouched",
+        )
+        self.assertTrue(res["ok"], res)
+        batch = json.loads(Path(res["batch_file"]).read_text(encoding="utf-8"))
+        by_id = {it["localIdentifier"]: it for it in batch["items"]}
+
+        # Group 1: normal kept group untouched.
+        self.assertEqual(by_id["DG-K-KEEP"]["suggestedTier"], "不错")
+        self.assertEqual(by_id["DG-K-KEEP"]["rule"], "好2")
+        self.assertFalse(by_id["DG-K-KEEP"]["unsure"])
+        self.assertEqual(by_id["DG-K-DUP"]["suggestedTier"], "删除")
+        self.assertEqual(by_id["DG-K-DUP"]["rule"], "删3")
+        self.assertFalse(by_id["DG-K-DUP"]["unsure"])
+
+        # Group 2: already resolved by resolve_similarity_group -> not re-processed by 删3 guard.
+        self.assertEqual(by_id["DG-R-SOLO1"]["suggestedTier"], "删除")
+        self.assertEqual(by_id["DG-R-SOLO1"]["rule"], "删3")
+        self.assertFalse(by_id["DG-R-SOLO1"]["unsure"])
+        self.assertEqual(by_id["DG-R-SOLO2"]["suggestedTier"], "删除")
+        self.assertEqual(by_id["DG-R-SOLO2"]["rule"], "删1")
+        self.assertFalse(by_id["DG-R-SOLO2"]["unsure"])
+
+    def test_r5_info_stored_locally_and_archive_stem_for_item(self) -> None:
+        """r5 stores info locally in batch.json (0600); archive_stem_for_item formats & deduplicates via rename_media_file without PII."""
+        sample_info = {
+            "scene": "校园田径赛",
+            "place": "操场北看台",
+            "place_why": "横幅标牌",
+            "text": ["第18届运动会", "严禁翻越"],
+            "numbers": ["号码布 A1023", "车牌 京A88888"],
+            "address": "海淀区学院路99号",
+            "people": [
+                {
+                    "where": "前景中央",
+                    "look": "短发蓝衣",
+                    "doing": "系鞋带",
+                    "face": "专注",
+                    "name": "张三丰",
+                    "is_main": True,
+                }
+            ],
+            "count": "约 4 人",
+            "objects": ["钉鞋"],
+            "time_hint": "上午晴",
+            "event": "校园春季运动会",
+            "use": "封面",
+            "note": "光线好",
+        }
+        assets = [
+            {
+                "localIdentifier": "R5-ITEM-1",
+                "creationDate": "2026-12-30T17:30:00Z",  # 2026-12-31 01:30 UTC+8
+                "modificationDate": "2026-12-30T17:30:00Z",
+                "place": "北操场",
+                "preview_b64": _b64(_make_sharp_jpeg(141)),
+            },
+        ]
+        opinions = {
+            "R5-ITEM-1": {
+                "tier": "完美",
+                "flaw": "无",
+                "rule": "完1",
+                "fix": "无",
+                "hit": "光影好看",
+                "score": 93,
+                "reason": "光影动作俱佳",
+                "uncertain": False,
+                "picture": "起跑线前俯身系鞋带",
+                "info": sample_info,
+                "infoTruncated": True,
+            },
+        }
+        launcher, _, _ = self._make_launcher({"authorization": "authorized", "assets": assets})
+        res = triage_mod.scan_library(
+            since="2026-12-30",
+            until="2026-12-31",
+            model_opinions=opinions,
+            model_name="gemini-helium-high",
+            media_root=self.media_root,
+            launcher=launcher,
+            free_bytes_fn=lambda _: 50 * 1024**3,
+            now_fn=lambda: self.fixed_now,
+            batch_id="batch-r5-info-local",
+        )
+        self.assertTrue(res["ok"], res)
+        batch_path = Path(res["batch_file"])
+        self.assertEqual(stat.S_IMODE(batch_path.stat().st_mode), 0o600)
+        batch = json.loads(batch_path.read_text(encoding="utf-8"))
+        item = batch["items"][0]
+        self.assertEqual(item["info"]["event"], "校园春季运动会")
+        self.assertTrue(item.get("infoTruncated"))
+
+        # Read-only archive naming: UTC+8 date + info.event (or fallback place) + picture; no names/numbers/addresses.
+        item_before = json.loads(json.dumps(item, ensure_ascii=False))
+        existing = ["20261231_校园春季运动会_起跑线前俯身系鞋带_01.jpg"]
+        existing_before = list(existing)
+
+        base_stem = triage_mod.archive_stem_for_item(item)
+        self.assertEqual(base_stem, "20261231_校园春季运动会_起跑线前俯身系鞋带")
+        dedup_stem = triage_mod.archive_stem_for_item(item, existing=existing)
+        self.assertEqual(dedup_stem, "20261231_校园春季运动会_起跑线前俯身系鞋带_02")
+        burst_stem = triage_mod.archive_stem_for_item(item, existing=[], burst="BURST-1")
+        self.assertEqual(burst_stem, "20261231_校园春季运动会_起跑线前俯身系鞋带_G01-01")
+        self.assertEqual(item, item_before)
+        self.assertEqual(existing, existing_before)
+        for forbidden in ("张三丰", "A1023", "京A88888", "学院路99号", "严禁翻越"):
+            self.assertNotIn(forbidden, base_stem)
+            self.assertNotIn(forbidden, dedup_stem)
+
+        # Fallback to cleaned place when info.event is empty; coordinates & unsafe path chars stripped.
+        no_event_item = {
+            **item,
+            "info": dict(sample_info, event=""),
+            "place": "深圳/大鹏湾",
+            "picture": "海边/逆光:冲刺",
+        }
+        self.assertEqual(triage_mod.archive_stem_for_item(no_event_item), "20261231_深圳_大鹏湾_海边_逆光_冲刺")
+
+        coord_place_item = {
+            **item,
+            "info": dict(sample_info, event=""),
+            "place": "22.5431, 114.0579",
+            "picture": "操场跑步",
+        }
+        self.assertEqual(triage_mod.archive_stem_for_item(coord_place_item), "20261231_操场跑步")
+
+        # apply_opinions preserves info/infoTruncated across retries, and drops info when switching back to r4.
+        vdir = Path(res["batch_dir"]) / "viewing"
+        vdir.mkdir(parents=True, mode=0o700)
+        (vdir / "opinions.json").write_text(json.dumps(opinions, ensure_ascii=False), encoding="utf-8")
+        applied_r5 = triage_mod.apply_opinions("batch-r5-info-local", model_name="gemini-helium-high", media_root=self.media_root)
+        self.assertTrue(applied_r5["ok"], applied_r5)
+        r5_item = json.loads(Path(applied_r5["batch_file"]).read_text(encoding="utf-8"))["items"][0]
+        self.assertEqual(r5_item["info"]["event"], "校园春季运动会")
+        self.assertTrue(r5_item.get("infoTruncated"))
+
+        r4_opinions = {"R5-ITEM-1": {k: v for k, v in opinions["R5-ITEM-1"].items() if k not in ("info", "infoTruncated")}}
+        (vdir / "opinions.json").write_text(json.dumps(r4_opinions, ensure_ascii=False), encoding="utf-8")
+        applied_r4 = triage_mod.apply_opinions("batch-r5-info-local", model_name="gemini-helium-high", media_root=self.media_root)
+        self.assertTrue(applied_r4["ok"], applied_r4)
+        r4_item = json.loads(Path(applied_r4["batch_file"]).read_text(encoding="utf-8"))["items"][0]
+        self.assertNotIn("info", r4_item)
+        self.assertNotIn("infoTruncated", r4_item)
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_shown_keep_matches_human_despite_cut_suggestion():
+    bucket = triage_mod._empty_stats_bucket()
+    triage_mod._add_to_stats(bucket, {"suggestedTier": "建议删", "shownTier": "可能有用",
+                                      "humanTier": "可能有用", "toEdit": True})
+    assert bucket["overridden_count"] == bucket["rescued_from_delete_count"] == 0
+    assert bucket["unknown_shown_count"] == 0

@@ -30,7 +30,7 @@ SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-from intake import photos_triage, photos_viewing
+from intake import photo_viewers, photos_triage, photos_viewing
 
 MAIN_MD = SCRIPTS / "prompt-templates" / "photo-judge" / "v1.3.md"
 SECRET_ASSET_1 = "SECRET-ASSET-AAA111/L0/001"
@@ -538,9 +538,9 @@ class PhotosViewingTests(unittest.TestCase):
         self.assertEqual(res["recheck_consistent_count"], 2)
         self.assertEqual(res["recheck_inconsistent_count"], 0)
         self.assertIn("两次一致 2 张、不一致 0 张", res["message"])
-        # Main CSV only has 编号,第几趟,类型 and 2 real + 3 canary = 5 rows
+        # Main CSV has 编号,第几趟,类型,place and 2 real + 3 canary = 5 rows
         main_csv_rows = list(csv.reader(io.StringIO(calls[0]["fileTexts"]["清单.csv"])))
-        self.assertEqual(main_csv_rows[0], ["编号", "第几趟", "类型"])
+        self.assertEqual(main_csv_rows[0], ["编号", "第几趟", "类型", "place"])
         self.assertEqual(len(main_csv_rows) - 1, 5)
         # Similarity CSV only has 编号,组号,类型 and 2 real + 3 canary faces = 5 rows
         sim_csv_rows = list(csv.reader(io.StringIO(calls[1]["fileTexts"]["清单.csv"])))
@@ -676,8 +676,10 @@ class PhotosViewingTests(unittest.TestCase):
         self._assert_no_temp_leftover()
 
     def test_account_fixed_to_4_with_no_fallback_branch(self) -> None:
-        self.assertEqual(photos_viewing.FIXED_AGY_ACCOUNT, 4)
-        self.assertEqual(photos_viewing.VIEWING_MODEL, "gemini-helium-high")
+        self.assertEqual(photo_viewers.DEFAULT_VIEWER.account, 4)
+        self.assertEqual(photo_viewers.DEFAULT_VIEWER.model, "gemini-helium-high")
+        self.assertFalse(hasattr(photos_viewing, "FIXED_AGY_ACCOUNT"))
+        self.assertFalse(hasattr(photos_viewing, "VIEWING_MODEL"))
 
         # Missing .agy-account4 MUST fail not_logged_in even when .agy-account1 and .agy-account2 exist!
         (self.fake_real_home / ".agy-account2").mkdir()
@@ -728,7 +730,7 @@ class PhotosViewingTests(unittest.TestCase):
 
             with self.subTest(proxy_case="env_var"):
                 _reset_proxy_env(str(proxy_dir), str(env_proxy))
-                env_out, err = photos_viewing._prepare_account4_env(self.fake_real_home, use_agent_proxy=True)
+                env_out, err = photo_viewers.prepare_env(photo_viewers.DEFAULT_VIEWER, self.fake_real_home, use_agent_proxy=True)
                 self.assertIsNone(err)
                 assert env_out is not None
                 self.assertEqual(env_out.get("HTTPS_PROXY"), "http://127.0.0.1:17891")
@@ -736,7 +738,7 @@ class PhotosViewingTests(unittest.TestCase):
 
             with self.subTest(proxy_case="path_fallback"):
                 _reset_proxy_env(str(proxy_dir), None)
-                env_out, err = photos_viewing._prepare_account4_env(self.fake_real_home, use_agent_proxy=True)
+                env_out, err = photo_viewers.prepare_env(photo_viewers.DEFAULT_VIEWER, self.fake_real_home, use_agent_proxy=True)
                 self.assertIsNone(err)
                 assert env_out is not None
                 self.assertEqual(env_out.get("HTTPS_PROXY"), "http://127.0.0.1:27891")
@@ -744,7 +746,7 @@ class PhotosViewingTests(unittest.TestCase):
 
             with self.subTest(proxy_case="neither_present"):
                 _reset_proxy_env(str(empty_bin), None)
-                env_out, err = photos_viewing._prepare_account4_env(self.fake_real_home, use_agent_proxy=True)
+                env_out, err = photo_viewers.prepare_env(photo_viewers.DEFAULT_VIEWER, self.fake_real_home, use_agent_proxy=True)
                 self.assertIsNone(err)
                 assert env_out is not None
                 for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
@@ -752,7 +754,7 @@ class PhotosViewingTests(unittest.TestCase):
 
             with self.subTest(proxy_case="relative_env_var_ignored"):
                 _reset_proxy_env(str(proxy_dir), "agent-proxy")
-                env_out, err = photos_viewing._prepare_account4_env(self.fake_real_home, use_agent_proxy=True)
+                env_out, err = photo_viewers.prepare_env(photo_viewers.DEFAULT_VIEWER, self.fake_real_home, use_agent_proxy=True)
                 self.assertIsNone(err)
                 assert env_out is not None
                 for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
@@ -760,7 +762,7 @@ class PhotosViewingTests(unittest.TestCase):
 
             with self.subTest(proxy_case="agent_proxy_off"):
                 _reset_proxy_env(str(proxy_dir), str(env_proxy), AGENT_PROXY="off")
-                env_out, err = photos_viewing._prepare_account4_env(self.fake_real_home, use_agent_proxy=True)
+                env_out, err = photo_viewers.prepare_env(photo_viewers.DEFAULT_VIEWER, self.fake_real_home, use_agent_proxy=True)
                 self.assertIsNone(err)
                 assert env_out is not None
                 for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
@@ -768,7 +770,7 @@ class PhotosViewingTests(unittest.TestCase):
 
             with self.subTest(proxy_case="existing_https_proxy_kept"):
                 _reset_proxy_env(str(proxy_dir), str(env_proxy), HTTPS_PROXY="http://127.0.0.1:37891")
-                env_out, err = photos_viewing._prepare_account4_env(self.fake_real_home, use_agent_proxy=True)
+                env_out, err = photo_viewers.prepare_env(photo_viewers.DEFAULT_VIEWER, self.fake_real_home, use_agent_proxy=True)
                 self.assertIsNone(err)
                 assert env_out is not None
                 self.assertEqual(env_out.get("HTTPS_PROXY"), "http://127.0.0.1:37891")
@@ -789,22 +791,15 @@ class PhotosViewingTests(unittest.TestCase):
         self.assertEqual(res_xt["code"], "account_crosstalk")
         self.assertFalse(self.log_path.exists())
 
-        # Source inspection: no alternate account number or pick fallback
+        # Source inspection: no alternate account number or pick fallback; only ags-4 is enabled in registry
         src = (ROOT / "scripts" / "intake" / "photos_viewing.py").read_text(encoding="utf-8")
-        tree = ast.parse(src)
-        assigned = {
-            node.targets[0].id: ast.literal_eval(node.value)
-            for node in tree.body
-            if isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id in {"FIXED_AGY_ACCOUNT", "VIEWING_MODEL"}
-        }
-        self.assertEqual(assigned, {"FIXED_AGY_ACCOUNT": 4, "VIEWING_MODEL": "gemini-helium-high"})
-        self.assertNotIn("ags pick", src)
-        self.assertNotIn(".agy-account1", src)
-        self.assertNotIn(".agy-account2", src)
-        self.assertNotIn(".agy-account3", src)
+        reg_src = (ROOT / "scripts" / "intake" / "photo_viewers.py").read_text(encoding="utf-8")
+        self.assertEqual([vid for vid, v in photo_viewers.VIEWERS.items() if v.enabled], ["ags-4"])
+        for text in (src, reg_src):
+            self.assertNotIn("ags pick", text)
+            self.assertNotIn(".agy-account1", text)
+            self.assertNotIn(".agy-account2", text)
+            self.assertNotIn(".agy-account3", text)
 
     def test_encode_srgb_1024_strips_exif_and_resizes(self) -> None:
         src_path = self.tmp / "big_exif.jpg"
@@ -1336,7 +1331,7 @@ class PhotosViewingTests(unittest.TestCase):
             for f in call["files"]:
                 self.assertNotIn(forbidden, f)
         rows = list(csv.reader(io.StringIO(call["csvText"])))
-        self.assertEqual(rows[0], ["编号", "组号", "类型"] if is_sim else ["编号", "第几趟", "类型"])
+        self.assertEqual(rows[0], ["编号", "组号", "类型"] if is_sim else ["编号", "第几趟", "类型", "place"])
         for f in call["files"]:
             if f.startswith("图/"):
                 self.assertRegex(f, r"^图/[0-9]{3,}\.jpg$")
@@ -1568,6 +1563,239 @@ class PhotosViewingTests(unittest.TestCase):
         self.assertEqual(ops["G3-EYEFLIP"]["reason"], "G3第一遍疑似闭眼")
         self.assertEqual(ops["G3-EYEFLIP"]["firstPass"]["eyes"], "有人闭眼")
         self.assertEqual(ops["G3-EYEFLIP"]["secondPass"]["eyes"], "看不清")
+
+    def test_a2_recheck_closed_cut_consistent_and_yield_to_cut_inconsistent(self) -> None:
+        batch_id = "batch-a2-sim-recheck"
+        c1a, c1b = (210, 40, 40), (210, 120, 40)
+        c2a, c2b = (40, 210, 40), (40, 210, 120)
+        self._write_p12_batch(batch_id, [
+            {"id": "G1-OPEN", "burstIdentifier": "BA1", "jpeg": self._make_tagged_jpeg(c1a)},
+            {"id": "G1-CLOSED", "burstIdentifier": "BA1", "jpeg": self._make_tagged_jpeg(c1b)},
+            {"id": "G2-OPEN", "burstIdentifier": "BA2", "jpeg": self._make_tagged_jpeg(c2a)},
+            {"id": "G2-FLIP", "burstIdentifier": "BA2", "jpeg": self._make_tagged_jpeg(c2b)},
+        ])
+        plan_path = self.tmp / "a2_sim_plan.json"
+        log_path = self.tmp / "a2_sim_log.json"
+        script = self._write_planned_fake_agy(plan_path, log_path)
+        plan = {
+            "mainTags": [[
+                {"rgb": list(c1a), "tier": "可能有用", "score": 85, "reason": "睁眼清楚"},
+                {"rgb": list(c1b), "tier": "可能有用", "score": 78, "reason": "闭眼"},
+                {"rgb": list(c2a), "tier": "可能有用", "score": 88, "reason": "清楚"},
+                {"rgb": list(c2b), "tier": "可能有用", "score": 70, "reason": "普通落选"},
+            ]],
+            "simTags": [
+                # Pass 2: G1-CLOSED is cut, G2-FLIP is yield
+                [
+                    {"rgb": list(c1a), "eyes": "都睁眼", "action": "A", "sure": True},
+                    {"rgb": list(c1b), "eyes": "有人闭眼", "action": "A", "sure": True},
+                    {"rgb": list(c2a), "eyes": "都睁眼", "action": "A", "sure": True},
+                    {"rgb": list(c2b), "eyes": "都睁眼", "action": "A", "sure": True},
+                ],
+                # Pass 3b: G1-CLOSED stays cut (consistent), G2-FLIP flips yield -> cut (inconsistent)
+                [
+                    {"rgb": list(c1a), "eyes": "都睁眼", "action": "A", "sure": True},
+                    {"rgb": list(c1b), "eyes": "有人闭眼", "action": "A", "sure": True},
+                    {"rgb": list(c2a), "eyes": "都睁眼", "action": "A", "sure": True},
+                    {"rgb": list(c2b), "eyes": "有人闭眼", "action": "A", "sure": True},
+                ],
+            ],
+        }
+        res = self._run_planned_view(batch_id, plan, plan_path=plan_path, log_path=log_path, script=script)
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(res["recheck_ran"])
+        self.assertEqual(res["recheck_consistent_count"], 1)
+        self.assertEqual(res["recheck_inconsistent_count"], 1)
+        ops = json.loads(Path(res["opinions_file"]).read_text(encoding="utf-8"))
+        self.assertIs(ops["G1-CLOSED"]["recheckConsistent"], True)
+        self.assertIs(ops["G1-CLOSED"]["sure"], True)
+        self.assertIs(ops["G2-FLIP"]["recheckConsistent"], False)
+        self.assertIs(ops["G2-FLIP"]["sure"], False)
+        self.assertIs(ops["G2-FLIP"]["uncertain"], True)
+
+    def test_rework_per_chunk_deterministic_rng_across_retry_and_resume_all_stages(self) -> None:
+        """Rework item 6: per-chunk SHA-256 derived RNG isolates retries & resume across main, sim, and recheck."""
+        # 1) Unseeded (None) still uses SystemRandom.
+        self.assertIsNone(photos_viewing._extract_base_seed(None))
+        self.assertIsInstance(
+            photos_viewing._derive_chunk_rng(None, stage="main", chunk_index=1, attempt=1),
+            random.SystemRandom,
+        )
+
+        # Helper CLI that records exact CSV text + SHA-256 of each image in order (to capture canaries & distractors).
+        rec_script = self.tmp / "rework_rng_fake_agy.py"
+        rec_script.write_text(
+            textwrap.dedent(
+                '''\
+                #!/usr/bin/env python3
+                from __future__ import annotations
+                import csv, hashlib, json, os, sys
+                from pathlib import Path
+                from PIL import Image
+
+                def _color(rgb):
+                    pal = {"红":(220,38,38),"蓝":(30,90,230),"绿":(28,165,65),"黄":(240,205,20),"紫":(148,52,202)}
+                    return min(pal.items(), key=lambda kv: sum((kv[1][i]-rgb[i])**2 for i in range(3)))[0]
+
+                def _shape(img):
+                    w, h = img.size; px = img.load()
+                    fg = [(x,y) for y in range(0,h,4) for x in range(0,w,4) if abs(px[x,y][0]-245)+abs(px[x,y][1]-245)+abs(px[x,y][2]-245)>45]
+                    if not fg: return "圆"
+                    xs, ys = [p[0] for p in fg], [p[1] for p in fg]
+                    bw, bh = max(1, max(xs)-min(xs)), max(1, max(ys)-min(ys))
+                    r = (len(fg)*16.0)/float(bw*bh)
+                    tw = len({x for x,y in fg if y < min(ys)+bh*0.2})
+                    bw2 = len({x for x,y in fg if y > max(ys)-bh*0.2})
+                    return "方" if r>0.90 else ("圆" if r>0.65 else ("三角" if bw2>tw*2.5 and r>0.42 else "星"))
+
+                def _is_plain(img):
+                    px = img.load()
+                    return abs(px[5,5][0]-245)<12 and abs(px[5,5][1]-245)<12 and abs(px[5,5][2]-245)<12
+
+                def _face(img):
+                    px = img.load()
+                    wp = sum(1 for y in range(160,260,4) for x in range(490,590,4) if abs(px[x,y][0]-245)+abs(px[x,y][1]-245)+abs(px[x,y][2]-245)>45)
+                    we = sum(1 for y in range(248,282,2) for x in range(248,288,2) if px[x,y][0]>240 and px[x,y][1]>240 and px[x,y][2]>240)
+                    return ("都睁眼" if we>25 else "有人闭眼"), ("B" if wp>40 else "A")
+
+                def main():
+                    cwd = Path.cwd()
+                    log_p = Path(os.environ["RNG_LOG"])
+                    beh = json.loads(Path(os.environ["RNG_BEH"]).read_text(encoding="utf-8"))
+                    calls = json.loads(log_p.read_text(encoding="utf-8")) if log_p.exists() else []
+                    idx = len(calls)
+                    csv_text = (cwd / "清单.csv").read_text(encoding="utf-8")
+                    rows = list(csv.DictReader(csv_text.splitlines()))
+                    is_sim = "组号" in (rows[0].keys() if rows else ())
+                    hashes = [hashlib.sha256((cwd / "图" / f"{r['编号']}.jpg").read_bytes()).hexdigest()[:16] for r in rows]
+                    calls.append({"idx": idx, "kind": "sim" if is_sim else "main", "csv": csv_text, "hashes": hashes})
+                    log_p.write_text(json.dumps(calls, ensure_ascii=False), encoding="utf-8")
+                    fail_mode = (beh.get("failByCall") or {}).get(str(idx))
+                    if fail_mode == "cli_fail":
+                        return 1
+                    cut_tags = {tuple(c) for c in (beh.get("cutTagRgbs") or [])}
+                    out = []
+                    for r in rows:
+                        code = r["编号"]
+                        with Image.open(cwd / "图" / f"{code}.jpg") as img:
+                            img.load()
+                            if not is_sim:
+                                if _is_plain(img):
+                                    cn = _color(img.getpixel((img.width//2, img.height//2)))
+                                    sn = _shape(img)
+                                    if fail_mode == "canary_wrong":
+                                        cn = "黑"
+                                    out.append({"n": code, "flaw": "无", "picture": "假图图形", "seen": f"{cn}色{sn}形", "tier": "可能有用", "score": 50, "reason": "假图", "uncertain": False})
+                                else:
+                                    t_rgb = img.getpixel((60, 60))
+                                    is_cut = any(sum(abs(t_rgb[i]-c[i]) for i in range(3)) < 30 for c in cut_tags)
+                                    out.append({"n": code, "flaw": "糊" if is_cut else "无", "picture": "户外草地", "seen": "风景", "tier": "建议删" if is_cut else "可能有用", "score": 20 if is_cut else 72, "reason": "手抖模糊" if is_cut else "清楚", "uncertain": False})
+                            else:
+                                g = int(r["组号"])
+                                if _is_plain(img) and img.size == (640, 640):
+                                    eyes, act = _face(img)
+                                    if fail_mode == "canary_wrong":
+                                        eyes = "都睁眼"
+                                    out.append({"n": code, "g": g, "eyes": eyes, "action": act, "act": "姿势", "sure": True})
+                                else:
+                                    out.append({"n": code, "g": g, "eyes": "都睁眼", "action": "A", "act": "站立", "sure": True})
+                    (cwd / "结果.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+                    return 0
+
+                if __name__ == "__main__":
+                    raise SystemExit(main())
+                '''
+            ),
+            encoding="utf-8",
+        )
+        rec_script.chmod(0o755)
+
+        def _run_rec(batch_id: str, beh: dict[str, Any], log_p: Path, seed: int) -> dict[str, Any]:
+            beh_p = self.tmp / f"{batch_id}_beh.json"
+            beh_p.write_text(json.dumps(beh), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"RNG_LOG": str(log_p), "RNG_BEH": str(beh_p)}):
+                return photos_viewing.view_batch(
+                    batch_id,
+                    media_root=self.media_root,
+                    timeout_sec=15.0,
+                    cli_command=[sys.executable, str(rec_script)],
+                    real_home=self.fake_real_home,
+                    temp_root=self.temp_root,
+                    rng=random.Random(seed),
+                )
+
+        # Stage A: main + recheck_main (80 items -> 40 cut + 40 maybe => main [60, 20], recheck_main [60, 20]).
+        cut_tags = [
+            [20 + (i % 6) * 36, 20 + ((i // 6) % 6) * 36, 20 + ((i // 36) % 6) * 36]
+            for i in range(40)
+        ]
+        # Clean run
+        self._make_p15_batch("b-rng-main-clean", 80, size=(640, 480))
+        log_clean = self.tmp / "rng_main_clean.json"
+        self.assertTrue(_run_rec("b-rng-main-clean", {"cutTagRgbs": cut_tags}, log_clean, 42)["ok"])
+        calls_clean = json.loads(log_clean.read_text(encoding="utf-8"))
+        self.assertEqual(len(calls_clean), 4)  # main c1, main c2, rc_main c1, rc_main c2
+
+        # Retry run: main c1 retries once (call 0 fails canary, call 1 succeeds), rc_main c1 retries once (call 3 fails canary, call 4 succeeds)
+        self._make_p15_batch("b-rng-main-retry", 80, size=(640, 480))
+        log_retry = self.tmp / "rng_main_retry.json"
+        self.assertTrue(
+            _run_rec(
+                "b-rng-main-retry",
+                {"cutTagRgbs": cut_tags, "failByCall": {"0": "canary_wrong", "3": "canary_wrong"}},
+                log_retry,
+                42,
+            )["ok"]
+        )
+        calls_retry = json.loads(log_retry.read_text(encoding="utf-8"))
+        self.assertEqual(len(calls_retry), 6)
+        # Main c1 attempt 1 != attempt 2, while main c2 and rc_main c2 match clean run identically!
+        self.assertNotEqual(calls_retry[0]["hashes"], calls_retry[1]["hashes"])
+        self.assertEqual(calls_retry[2]["csv"], calls_clean[1]["csv"])
+        self.assertEqual(calls_retry[2]["hashes"], calls_clean[1]["hashes"])
+        self.assertNotEqual(calls_retry[3]["hashes"], calls_retry[4]["hashes"])
+        self.assertEqual(calls_retry[5]["csv"], calls_clean[3]["csv"])
+        self.assertEqual(calls_retry[5]["hashes"], calls_clean[3]["hashes"])
+
+        # Resume run: fail on call 1 (main c2) then resume, then fail on call 4 (rc_main c2) then resume!
+        self._make_p15_batch("b-rng-main-resume", 80, size=(640, 480))
+        log_res = self.tmp / "rng_main_resume.json"
+        r1 = _run_rec("b-rng-main-resume", {"cutTagRgbs": cut_tags, "failByCall": {"1": "cli_fail"}}, log_res, 42)
+        self.assertFalse(r1["ok"])
+        r2 = _run_rec("b-rng-main-resume", {"cutTagRgbs": cut_tags, "failByCall": {"4": "cli_fail"}}, log_res, 42)
+        self.assertFalse(r2["ok"])
+        r3 = _run_rec("b-rng-main-resume", {"cutTagRgbs": cut_tags}, log_res, 42)
+        self.assertTrue(r3["ok"], r3)
+        calls_res = json.loads(log_res.read_text(encoding="utf-8"))
+        # Call 2 is resumed main c2; call 5 is resumed rc_main c2 -> identical to clean!
+        self.assertEqual(calls_res[2]["hashes"], calls_clean[1]["hashes"])
+        self.assertEqual(calls_res[5]["hashes"], calls_clean[3]["hashes"])
+
+        # Stage B: similarity + recheck_similarity (26 burst groups of 3 => sim [60, 18], rc_sim [60, 60, 36]).
+        bursts = [(i * 3, i * 3 + 3, f"BURST-RNG-{i:02d}") for i in range(26)]
+        self._make_p15_batch("b-rng-sim-clean", 78, burst_ranges=bursts, size=(640, 480))
+        log_sc = self.tmp / "rng_sim_clean.json"
+        self.assertTrue(_run_rec("b-rng-sim-clean", {}, log_sc, 99)["ok"])
+        calls_sc = json.loads(log_sc.read_text(encoding="utf-8"))
+        # Calls: [0:main1, 1:main2, 2:sim1, 3:sim2, 4:rc_sim1, 5:rc_sim2, 6:rc_sim3]
+        self.assertEqual(len(calls_sc), 7)
+
+        # Retry sim1 (call 2 fails canary -> call 3 succeeds) and interrupt before rc_sim2 (call 6 cli_fail -> resume).
+        self._make_p15_batch("b-rng-sim-retry", 78, burst_ranges=bursts, size=(640, 480))
+        log_sr = self.tmp / "rng_sim_retry.json"
+        sr1 = _run_rec("b-rng-sim-retry", {"failByCall": {"2": "canary_wrong", "6": "cli_fail"}}, log_sr, 99)
+        self.assertFalse(sr1["ok"])
+        sr2 = _run_rec("b-rng-sim-retry", {}, log_sr, 99)
+        self.assertTrue(sr2["ok"], sr2)
+        calls_sr = json.loads(log_sr.read_text(encoding="utf-8"))
+        # calls_sr: 0:main1, 1:main2, 2:sim1(a1), 3:sim1(a2), 4:sim2, 5:rc_sim1, 6:rc_sim2(fail), 7:rc_sim2(resumed), 8:rc_sim3
+        self.assertNotEqual(calls_sr[2]["hashes"], calls_sr[3]["hashes"])
+        self.assertEqual(calls_sr[4]["csv"], calls_sc[3]["csv"])
+        self.assertEqual(calls_sr[4]["hashes"], calls_sc[3]["hashes"])
+        self.assertEqual(calls_sr[7]["csv"], calls_sc[5]["csv"])
+        self.assertEqual(calls_sr[7]["hashes"], calls_sc[5]["hashes"])
+        self.assertEqual(calls_sr[8]["csv"], calls_sc[6]["csv"])
+        self.assertEqual(calls_sr[8]["hashes"], calls_sc[6]["hashes"])
 
     def test_p12_no_candidates_skips_pass3_and_local_cut_skipped(self) -> None:
         plan_path = self.tmp / "p12_skip_plan.json"
@@ -2088,8 +2316,10 @@ class PhotosViewingTests(unittest.TestCase):
         self.assertEqual(run["promptSha256"], hashlib.sha256(MAIN_MD.read_bytes()).hexdigest())
         self.assertEqual(run["rules"], rules)
         self.assertEqual(run["rulesSha256"], photos_viewing.stable_json_hash(run["rules"]))
+        self.assertEqual(run["viewerId"], "ags-4")
+        self.assertEqual(run["tool"], "ags")
         self.assertEqual(run["account"], 4)
-        self.assertEqual(run["modelName"], photos_viewing.VIEWING_MODEL)
+        self.assertEqual(run["modelName"], photo_viewers.DEFAULT_VIEWER.model)
         self.assertTrue(run["startedAt"])
         self.assertEqual(prog_doc["runSha256"], photos_viewing.stable_json_hash(run))
         damaged = json.loads(prog_path.read_text())
@@ -2196,10 +2426,9 @@ class PhotosViewingTests(unittest.TestCase):
         self.assertEqual([c["realCount"] for c in sim_calls], [60, 18, 60, 60, 36])
         self.assertEqual([c["canaryCount"] for c in sim_calls], [3, 3, 3, 3, 3])
 
-    def test_p15_best_tier_cap_applies_to_whole_batch_not_per_chunk(self) -> None:
+    def test_p15_best_tier_no_ratio_cap_across_chunks(self) -> None:
         # 165 items across 3 chunks [60, 60, 45]; mark 20 items ALL inside chunk 1 as 特别好.
-        # If capped per chunk (60 // 10 = 6), only 6 would remain 特别好.
-        # Whole-batch cap is 165 // 10 = 16 -> all 16 survive!
+        # Ruling 2 removed the 10% ratio cap on the phone triage line -> all 20 survive!
         batch_id = "batch-p15-bestcap"
         self._make_p15_batch(batch_id, 165, include_raw_items=True)
         best_tags = [
@@ -2220,7 +2449,7 @@ class PhotosViewingTests(unittest.TestCase):
 
         apply_res = photos_triage.apply_opinions(batch_id, media_root=self.media_root)
         self.assertTrue(apply_res["ok"], apply_res)
-        self.assertEqual(apply_res["tier_counts"]["特别好"], 16)
+        self.assertEqual(apply_res["tier_counts"]["特别好"], 20)
 
     def test_p15_recheck_pass_over_60_chunks_and_sim_last_failure_clean(self) -> None:
         # 80 items: 40 marked 建议删 + 40 marked 可能有用 -> Pass 3a has 80 items -> [60, 20].
@@ -2603,6 +2832,502 @@ class PhotosViewingEvalVersionTests(unittest.TestCase):
         self.assertTrue(resumed["ok"], resumed)
         resumed_run = json.loads((b_res / "viewing" / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(resumed_run["promptVersion"], "v1.3")
+
+
+class TestJudgeRulebookSingleSource(unittest.TestCase):
+    """Ruling 1 & 8: single rulebook generates HTML + photo/video r4 prompts; defaults stay v1.3 / v1."""
+
+    def test_webpage_and_prompts_match_every_rule_id_and_text_exactly(self) -> None:
+        from intake import video_triage
+
+        mod = photos_viewing._load_rulebook_module()
+        book = mod.load_rulebook()
+        self.assertEqual(mod.rulebook_version(book), "r5")
+        self.assertEqual(photos_viewing.JUDGE_PROMPT_VERSION, "v1.3")
+        self.assertEqual(video_triage.DEFAULT_PROMPT_VERSION, "v1")
+
+        html_doc, _ = mod.render_html(token_css="/* tokens */")
+        photo_prompt = mod.build_prompt("photo")
+        video_prompt = mod.build_prompt("video")
+
+        # Exact four-tier definitions and destinations in both webpage and prompts.
+        for tier in book["tiers"]:
+            for doc in (html_doc, photo_prompt, video_prompt):
+                self.assertIn(tier["name"], doc)
+                self.assertIn(tier["how"], doc)
+                self.assertIn(tier["to"], doc)
+
+        human_only_ids = ("总1", "总2", "总4", "总6", "总7", "完2", "好3", "片5", "选1", "选2")
+
+        # Every rule ID, title, and body is shown on the webpage; prompts include ONLY forAI rules.
+        for kind, prompt in (("photo", photo_prompt), ("video", video_prompt)):
+            allowed = set(mod.PROMPT_GROUPS_BY_KIND[kind])
+            for group in book["groups"]:
+                for r in group["rules"]:
+                    self.assertIn(f'id="{r["id"]}"', html_doc)
+                    self.assertIn(r["title"], html_doc)
+                    self.assertIn(r["body"], html_doc)
+                    if r["id"] in human_only_ids:
+                        self.assertIs(r.get("forAI"), False, f"{r['id']} must set forAI=false")
+                        self.assertNotIn(f"[{r['id']}]", prompt)
+                    elif group["id"] in allowed:
+                        self.assertIn(f"[{r['id']}] {r['title']}：{r['body']}", prompt)
+            for safety in ("不联网", "不改图", "完整身份证号和卡号不抄", "结果.json"):
+                self.assertIn(safety, prompt)
+            self.assertNotIn("一般不超过一成", prompt)
+
+        # valid_rule_ids for AI excludes human-only IDs; full set keeps 完2/好3 for program-written labels.
+        ai_all = mod.valid_rule_ids()
+        ai_photo = mod.valid_rule_ids("photo")
+        ai_video = mod.valid_rule_ids("video")
+        full_all = mod.valid_rule_ids(for_ai_only=False)
+        for hid in human_only_ids:
+            self.assertNotIn(hid, ai_all)
+            self.assertNotIn(hid, ai_photo)
+            self.assertNotIn(hid, ai_video)
+            self.assertIn(hid, full_all)
+        self.assertIn("完2", full_all)
+        self.assertIn("好3", full_all)
+
+        # photos_viewing and video_triage load current rulebook (r5) directly from render.build_prompt.
+        self.assertEqual(photos_viewing._read_judge_prompt("r5"), photo_prompt)
+        v_prompt, v_sha, v_err = video_triage._read_prompt_template("r5")
+        self.assertIsNone(v_err)
+        self.assertEqual(v_prompt, video_prompt)
+        self.assertEqual(v_sha, hashlib.sha256(video_prompt.encode("utf-8")).hexdigest())
+
+    def test_rulebook_change_changes_prompt_digest_and_be11_symlink_rejected(self) -> None:
+        from intake import video_triage
+
+        mod = photos_viewing._load_rulebook_module()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            rules_copy = tmp / "rules.json"
+            book = mod.load_rulebook()
+            rules_copy.write_text(json.dumps(book, ensure_ascii=False), encoding="utf-8")
+
+            p1 = mod.build_prompt("photo", rules_path=rules_copy)
+            v1 = mod.build_prompt("video", rules_path=rules_copy)
+            h_p1 = hashlib.sha256(p1.encode("utf-8")).hexdigest()
+            h_v1 = hashlib.sha256(v1.encode("utf-8")).hexdigest()
+
+            # Mutate one human-only rule body -> prompts stay unchanged while webpage changes.
+            h_html1, _ = mod.render_html(rules_path=rules_copy, token_css="/* tokens */")
+            book["groups"][0]["rules"][0]["body"] = "改的时候说明原因，便于复盘。"
+            rules_copy.write_text(json.dumps(book, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(mod.build_prompt("photo", rules_path=rules_copy), p1)
+            self.assertEqual(mod.build_prompt("video", rules_path=rules_copy), v1)
+            h_html2, _ = mod.render_html(rules_path=rules_copy, token_css="/* tokens */")
+            self.assertNotEqual(h_html2, h_html1)
+
+            # Mutate one AI-facing rule body (总3) -> both prompt digests change immediately.
+            book["groups"][0]["rules"][2]["body"] = "完美、不错、冷处理、删除，每张只选一档。"
+            rules_copy.write_text(json.dumps(book, ensure_ascii=False), encoding="utf-8")
+            p2 = mod.build_prompt("photo", rules_path=rules_copy)
+            v2 = mod.build_prompt("video", rules_path=rules_copy)
+            self.assertNotEqual(hashlib.sha256(p2.encode("utf-8")).hexdigest(), h_p1)
+            self.assertNotEqual(hashlib.sha256(v2.encode("utf-8")).hexdigest(), h_v1)
+
+            # BE-11: symlink rules.json fails closed for both photo and video loaders.
+            sym = tmp / "sym-rules.json"
+            sym.symlink_to(rules_copy)
+            with mock.patch.object(mod, "RULES_PATH", sym):
+                with self.assertRaises(FileNotFoundError):
+                    photos_viewing._read_judge_prompt("r5")
+                vt, vs, verr = video_triage._read_prompt_template("r5")
+                self.assertIsNone(vt)
+                self.assertIsNone(vs)
+                self.assertEqual(verr, "prompt_unreadable")
+
+    def test_repo_rulebook_has_no_private_quotes_and_optional_notes_render(self) -> None:
+        mod = photos_viewing._load_rulebook_module()
+        raw_text = mod.RULES_PATH.read_text(encoding="utf-8")
+        book = mod.load_rulebook()
+        rules = [r for g in book["groups"] for r in g["rules"]]
+        for r in rules:
+            self.assertNotIn("quote", r, f"{r['id']} must not contain quote in repo rules.json")
+            self.assertNotIn("from", r, f"{r['id']} must not contain from in repo rules.json")
+        for forbidden in ("备忘录", "Notion"):
+            self.assertNotIn(forbidden, raw_text)
+        by_id = {r["id"]: r for r in rules}
+        self.assertFalse(any(ch.isdigit() for ch in by_id["完2"]["body"]), by_id["完2"]["body"])
+        self.assertNotIn("问的", by_id["总6"]["body"])
+        self.assertNotIn("网盘", by_id["总6"]["body"])
+        self.assertEqual(by_id["好5"]["body"], "你写过的主题：运动、高智感、校园记忆。主题换了就改这条。")
+
+        # Without notes: webpage renders cleanly with no <dl>, no <details>, no empty shell.
+        photo_before = mod.build_prompt("photo")
+        video_before = mod.build_prompt("video")
+        html_plain, _ = mod.render_html(token_css="/* tokens */")
+        self.assertNotIn("<dl", html_plain)
+        self.assertNotIn('<details class="rule"', html_plain)
+        self.assertNotIn("<dt>你的原话</dt>", html_plain)
+        self.assertNotIn("<dt>以前的文档里</dt>", html_plain)
+        self.assertNotIn("点开能看来历", html_plain)
+        for r in rules:
+            self.assertIn(f'id="{r["id"]}"', html_plain)
+            self.assertIn(r["title"], html_plain)
+
+        # With synthetic notes: quotes and sources appear on webpage, rules missing from notes leave no empty shell,
+        # and build_prompt stays completely identical and never reads notes.
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            notes_file = tmp / "synthetic-notes.json"
+            synthetic_notes = {
+                "总1": {"quote": "合成测试用户原句甲"},
+                "总4": {"quote": "合成测试文档原句乙", "from": "合成测试笔记"},
+            }
+            notes_file.write_text(json.dumps(synthetic_notes, ensure_ascii=False), encoding="utf-8")
+
+            html_with_notes, _ = mod.render_html(token_css="/* tokens */", notes_path=notes_file)
+            self.assertIn('<details class="rule" id="总1"', html_with_notes)
+            self.assertIn("合成测试用户原句甲", html_with_notes)
+            self.assertIn('<details class="rule" id="总4"', html_with_notes)
+            self.assertIn("合成测试文档原句乙", html_with_notes)
+            self.assertIn("合成测试笔记", html_with_notes)
+            self.assertIn("点开能看来历", html_with_notes)
+            # Rule absent from synthetic notes renders as non-collapsible plain row (no empty <dl>).
+            self.assertIn('<div class="rule" id="总2"', html_with_notes)
+            self.assertNotIn("<dl class=\"ty-body\"></dl>", html_with_notes)
+
+            # CLI --notes option works end-to-end.
+            tokens_src = tmp / "tokens.html"
+            tokens_src.write_text("<style>/* GENERATED BY compile_typography */:root{}</style>", encoding="utf-8")
+            out_with = tmp / "with-notes.html"
+            out_plain = tmp / "plain.html"
+            self.assertEqual(mod.main([str(out_with), str(tokens_src), "--notes", str(notes_file)]), 0)
+            self.assertEqual(mod.main([str(out_plain), str(tokens_src)]), 0)
+            self.assertIn("合成测试用户原句甲", out_with.read_text(encoding="utf-8"))
+            self.assertNotIn("<dl", out_plain.read_text(encoding="utf-8"))
+
+            # build_prompt never reads notes and produces identical prompts.
+            photo_after = mod.build_prompt("photo")
+            video_after = mod.build_prompt("video")
+            self.assertEqual(photo_after, photo_before)
+            self.assertEqual(video_after, video_before)
+            self.assertNotIn("合成测试用户原句甲", photo_after)
+            self.assertNotIn("合成测试文档原句乙", video_after)
+
+            # BE-11: missing or symlinked --notes fails closed instead of silently dropping notes.
+            missing = tmp / "does-not-exist.json"
+            with self.assertRaises(FileNotFoundError):
+                mod.render_html(token_css="/* tokens */", notes_path=missing)
+            sym_notes = tmp / "sym-notes.json"
+            sym_notes.symlink_to(notes_file)
+            with self.assertRaises(FileNotFoundError):
+                mod.render_html(token_css="/* tokens */", notes_path=sym_notes)
+            with self.assertRaises(SystemExit):
+                mod.main([str(out_with), str(tokens_src), "--notes", str(missing)])
+
+    def test_r4_main_output_validation_rules_flaw_fix_hit_and_place(self) -> None:
+        base_row = {
+            "n": "001",
+            "seen": "球场跑道",
+            "tier": "完美",
+            "score": 92,
+            "reason": "逆光轮廓清晰",
+            "uncertain": False,
+            "flaw": "无",
+            "rule": "完1",
+            "fix": "无",
+            "hit": "光影好看",
+            "picture": "跑道上冲刺剪影",
+        }
+        parsed, err = photos_viewing._parse_main_results("r4", [base_row], ["001"], {})
+        self.assertIsNone(err)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["001"]["rule"], "完1")
+        self.assertEqual(parsed["001"]["hit"], "光影好看")
+        self.assertEqual(parsed["001"]["fix"], "无")
+
+        # 完美 without valid hit fails.
+        for bad_hit in ("无", "", "不存在的亮点"):
+            _, e = photos_viewing._parse_main_results("r4", [dict(base_row, hit=bad_hit)], ["001"], {})
+            self.assertEqual(e, "output_schema_invalid", bad_hit)
+
+        # Non-完美 with a non-无 hit fails.
+        _, e = photos_viewing._parse_main_results(
+            "r4", [dict(base_row, tier="不错", rule="好1", hit="光影好看")], ["001"], {}
+        )
+        self.assertEqual(e, "output_schema_invalid")
+
+        # Non-删除 with non-无 flaw fails.
+        for non_cut in ("完美", "不错", "冷处理"):
+            row = dict(base_row, tier=non_cut, flaw="表情差", rule="好1", hit="光影好看" if non_cut == "完美" else "无")
+            _, e = photos_viewing._parse_main_results("r4", [row], ["001"], {})
+            self.assertEqual(e, "output_schema_invalid", non_cut)
+
+        # Fixable shot writes fix on 不错/完美 (ok), but 删除 with fix != 无 fails.
+        _, e = photos_viewing._parse_main_results(
+            "r4", [dict(base_row, tier="不错", rule="好4", fix="调亮一点", hit="无")], ["001"], {}
+        )
+        self.assertIsNone(e)
+        _, e = photos_viewing._parse_main_results(
+            "r4", [dict(base_row, tier="删除", flaw="表情差", rule="删1", fix="P图救回", hit="无")], ["001"], {}
+        )
+        self.assertEqual(e, "output_schema_invalid")
+
+        # New flaws accepted on 删除; duplicate 删3 with flaw=无 also accepted on 删除.
+        for new_flaw in ("表情差", "构图差", "跑焦", "什么都体现不了"):
+            row = dict(base_row, tier="删除", flaw=new_flaw, rule="删1", fix="无", hit="无")
+            _, e = photos_viewing._parse_main_results("r4", [row], ["001"], {})
+            self.assertIsNone(e, new_flaw)
+        _, e = photos_viewing._parse_main_results(
+            "r4", [dict(base_row, tier="删除", flaw="无", rule="删3", fix="无", hit="无")], ["001"], {}
+        )
+        self.assertIsNone(e)
+
+        # Unknown rule ID and human-only (forAI=false) rule IDs are rejected in AI output.
+        for bad_rule in ("不存在99", "总1", "完2", "好3", "片5", "选1", "片3"):
+            _, e = photos_viewing._parse_main_results(
+                "r4", [dict(base_row, rule=bad_rule)], ["001"], {}
+            )
+            self.assertEqual(e, "output_schema_invalid", bad_rule)
+
+        # Place sanitizer keeps human-readable names and strips coordinates / paths.
+        self.assertEqual(photos_viewing._clean_place_name("兰州大学操场"), "兰州大学操场")
+        self.assertEqual(photos_viewing._clean_place_name("36.0611, 103.8343"), "")
+        self.assertEqual(photos_viewing._clean_place_name("36.06°N 103.83°E"), "")
+        self.assertEqual(photos_viewing._clean_place_name("/Users/secret/path"), "")
+        self.assertEqual(photos_viewing._clean_place_name(None), "")
+
+    def test_r4_manifest_includes_place_name_never_lat_lon(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            media_root = tmp / "media"
+            batch_dir = media_root / ".desk-state" / "photos-triage" / "b-place"
+            batch_dir.mkdir(parents=True, mode=0o700)
+            img1 = batch_dir / "preview_0001.jpg"
+            img2 = batch_dir / "preview_0002.jpg"
+            Image.new("RGB", (900, 600), (60, 120, 180)).save(img1, format="JPEG", quality=85)
+            Image.new("RGB", (900, 600), (180, 120, 60)).save(img2, format="JPEG", quality=85)
+            batch_doc = {
+                "schema_version": 1,
+                "batch_id": "b-place",
+                "created_at": "2026-12-31T08:00:00Z",
+                "since": "2026-12-30T00:00:00Z",
+                "until": "2026-12-31T00:00:00Z",
+                "limit": 10,
+                "exclude_albums": [],
+                "excluded_count": 0,
+                "model_name": "local",
+                "trips": [{"trip_id": "trip-1", "kind": "trip", "asset_ids": ["P1", "P2"]}],
+                "items": [
+                    {
+                        "localIdentifier": "P1",
+                        "creationDate": "2026-12-30T10:00:00Z",
+                        "modificationDate": "2026-12-30T10:00:00Z",
+                        "mediaType": "image",
+                        "isLivePhoto": False,
+                        "isScreenshot": False,
+                        "albumsReadable": True,
+                        "albums": [],
+                        "inExcludedAlbum": False,
+                        "modelAllowed": True,
+                        "hasLocation": True,
+                        "latitude": 36.0611,
+                        "longitude": 103.8343,
+                        "place": "兰州黄河边",
+                        "previewOk": True,
+                        "previewFilename": "preview_0001.jpg",
+                        "tripId": "trip-1",
+                        "suggestedTier": "可能有用",
+                    },
+                    {
+                        "localIdentifier": "P2",
+                        "creationDate": "2026-12-30T10:05:00Z",
+                        "modificationDate": "2026-12-30T10:05:00Z",
+                        "mediaType": "image",
+                        "isLivePhoto": False,
+                        "isScreenshot": False,
+                        "albumsReadable": True,
+                        "albums": [],
+                        "inExcludedAlbum": False,
+                        "modelAllowed": True,
+                        "hasLocation": True,
+                        "latitude": 31.2304,
+                        "longitude": 121.4737,
+                        "place": "",
+                        "previewOk": True,
+                        "previewFilename": "preview_0002.jpg",
+                        "tripId": "trip-1",
+                        "suggestedTier": "可能有用",
+                    },
+                ],
+            }
+            (batch_dir / "batch.json").write_text(json.dumps(batch_doc, ensure_ascii=False), encoding="utf-8")
+            fake_home = tmp / "home"
+            (fake_home / ".agy-account4" / ".gemini").mkdir(parents=True)
+            log_file = tmp / "calls.json"
+            fake_cli = tmp / "fake_r4.py"
+            fake_cli.write_text(
+                "import csv, json, os, pathlib, sys\n"
+                "from PIL import Image\n"
+                "cwd = pathlib.Path.cwd()\n"
+                "csv_text = (cwd / '清单.csv').read_text(encoding='utf-8')\n"
+                "log_p = pathlib.Path(os.environ['R4_LOG'])\n"
+                "calls = json.loads(log_p.read_text(encoding='utf-8')) if log_p.exists() else []\n"
+                "calls.append({'csv': csv_text, 'task': (cwd / '任务.md').read_text(encoding='utf-8')})\n"
+                "log_p.write_text(json.dumps(calls, ensure_ascii=False), encoding='utf-8')\n"
+                "out = []\n"
+                "for r in csv.DictReader(csv_text.splitlines()):\n"
+                "    im = Image.open(cwd / '图' / f\"{r['编号']}.jpg\").convert('RGB')\n"
+                "    w, h = im.size\n"
+                "    c = im.getpixel((w // 2, h // 2))\n"
+                "    bg = im.getpixel((2, 2))\n"
+                "    if bg[0] > 235 and bg[1] > 235 and bg[2] > 235:\n"
+                "        col = '红' if c[0] > 180 and c[1] < 90 else ('蓝' if c[2] > 180 and c[0] < 90 else ('绿' if c[1] > 140 and c[0] < 90 else ('黄' if c[0] > 200 and c[1] > 180 else '紫')))\n"
+                "        seen = f'{col}圆方形三角星'\n"
+                "        tier, rule, hit = '冷处理', '冷1', '无'\n"
+                "    else:\n"
+                "        seen = '河边风景'\n"
+                "        tier, rule, hit = '不错', '好1', '无'\n"
+                "    out.append({'n': r['编号'], 'seen': seen, 'tier': tier, 'score': 75, 'reason': '画面清楚', 'uncertain': False, 'flaw': '无', 'rule': rule, 'fix': '无', 'hit': hit, 'picture': '河边晴天风景', 'info': {'scene': '河边散步', 'place': '', 'place_why': '', 'text': [], 'numbers': [], 'address': '', 'people': [], 'count': '0', 'objects': [], 'time_hint': '白天', 'event': '', 'use': '空镜', 'note': ''}})\n"
+                "(cwd / '结果.json').write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"R4_LOG": str(log_file)}):
+                res = photos_viewing.view_batch(
+                    "b-place",
+                    media_root=media_root,
+                    prompt_version="r5",
+                    rules=[],
+                    cli_command=[sys.executable, str(fake_cli)],
+                    real_home=fake_home,
+                    temp_root=tmp / "tmp",
+                    rng=random.Random(11),
+                )
+            self.assertTrue(res["ok"], res)
+            calls = json.loads(log_file.read_text(encoding="utf-8"))
+            csv_text = calls[0]["csv"]
+            rows = list(csv.reader(io.StringIO(csv_text)))
+            self.assertEqual(rows[0], ["编号", "第几趟", "类型", "place"])
+            places = [r[3] for r in rows[1:]]
+            self.assertIn("兰州黄河边", places)
+            self.assertIn("", places)
+            # Coordinates must NEVER leak into manifest or prompt.
+            for forbidden in ("36.0611", "103.8343", "31.2304", "121.4737"):
+                self.assertNotIn(forbidden, csv_text)
+                self.assertNotIn(forbidden, calls[0]["task"])
+            run_doc = json.loads((batch_dir / "viewing" / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(run_doc["promptVersion"], "r5")
+            self.assertEqual(
+                run_doc["promptSha256"],
+                hashlib.sha256(photos_viewing._read_judge_prompt("r5").encode("utf-8")).hexdigest(),
+            )
+
+    def test_r5_rulebook_prompt_and_info_validation_with_truncation(self) -> None:
+        from intake import video_triage
+
+        mod = photos_viewing._load_rulebook_module()
+        book = mod.load_rulebook()
+        self.assertEqual(book["edition"], 5)
+        self.assertEqual(mod.rulebook_version(book), "r5")
+        self.assertEqual(photos_viewing.JUDGE_PROMPT_VERSION, "v1.3")
+        self.assertEqual(video_triage.DEFAULT_PROMPT_VERSION, "v1")
+
+        rules_by_id = {r["id"]: r for g in book["groups"] for r in g["rules"]}
+        self.assertEqual(rules_by_id["总5"]["title"], "信息尽量多提取")
+        self.assertEqual(
+            rules_by_id["总5"]["body"],
+            "人、字、号码、地址、店名、路牌、物件，看得到的都写进去；看不清写看不清，不编。",
+        )
+        self.assertEqual(rules_by_id["总5"]["by"], "user")
+        self.assertEqual(rules_by_id["总5"]["date"], "2026-12-31")
+        self.assertIn("第 5 版", book["log"][0]["text"])
+
+        photo_prompt = photos_viewing._read_judge_prompt("r5")
+        video_prompt, v_sha, v_err = video_triage._read_prompt_template("r5")
+        self.assertIsNone(v_err)
+        self.assertIsNotNone(video_prompt)
+        assert video_prompt is not None
+        self.assertEqual(v_sha, hashlib.sha256(video_prompt.encode("utf-8")).hexdigest())
+        for prompt in (photo_prompt, video_prompt):
+            self.assertNotIn("不写人的身份", prompt)
+            for token in (
+                '"info"', '"scene"', '"place_why"', '"numbers"', '"people"', '"is_main"',
+                '"time_hint"', '"event"', "看脸猜是谁不算数", "完整身份证号和卡号不抄",
+            ):
+                self.assertIn(token, prompt)
+
+        sample_info = {
+            "scene": "校园田径赛",
+            "place": "操场北看台",
+            "place_why": "横幅和跑道线",
+            "text": ["春季运动会", "男子百米"],
+            "numbers": ["号码布 A1023"],
+            "address": "",
+            "people": [
+                {
+                    "where": "画面中央",
+                    "look": "青年短发蓝色运动服",
+                    "doing": "起跑线前系鞋带",
+                    "face": "专注",
+                    "name": "",
+                    "is_main": True,
+                }
+            ],
+            "count": "约 5 人",
+            "objects": ["钉鞋", "起跑器"],
+            "time_hint": "上午晴天",
+            "event": "校园春季田径赛",
+            "use": "封面",
+            "note": "前景光线清晰",
+        }
+        base_r5 = {
+            "n": "001",
+            "seen": "跑道起跑",
+            "tier": "完美",
+            "score": 91,
+            "reason": "光影和动作好",
+            "uncertain": False,
+            "flaw": "无",
+            "rule": "完1",
+            "fix": "无",
+            "hit": "光影好看",
+            "picture": "起跑线前系鞋带",
+            "info": sample_info,
+        }
+        parsed, err = photos_viewing._parse_main_results("r5", [base_r5], ["001"], {})
+        self.assertIsNone(err)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["001"]["info"]["event"], "校园春季田径赛")
+        self.assertNotIn("infoTruncated", parsed["001"])
+
+        # r4 without info continues to parse cleanly.
+        r4_row = {k: v for k, v in base_r5.items() if k != "info"}
+        parsed_r4, err_r4 = photos_viewing._parse_main_results("r4", [r4_row], ["001"], {})
+        self.assertIsNone(err_r4)
+        self.assertIsNotNone(parsed_r4)
+
+        # r5 missing info or malformed info fields -> rejected.
+        _, err_missing = photos_viewing._parse_main_results("r5", [r4_row], ["001"], {})
+        self.assertEqual(err_missing, "output_schema_invalid")
+        for bad_info in (
+            {k: v for k, v in sample_info.items() if k != "event"},
+            {**sample_info, "extra": "x"},
+            {**sample_info, "text": "不是列表"},
+            {**sample_info, "count": 5},
+            {**sample_info, "people": [{**sample_info["people"][0], "is_main": "true"}]},
+            {**sample_info, "people": [{k: v for k, v in sample_info["people"][0].items() if k != "name"}]},
+        ):
+            _, e_bad = photos_viewing._parse_main_results("r5", [dict(base_r5, info=bad_info)], ["001"], {})
+            self.assertEqual(e_bad, "output_schema_invalid")
+
+        # Over 6000 UTF-8 bytes -> truncates text and marks infoTruncated=True.
+        big_info = dict(sample_info, text=[f"标牌文字行{i:03d}" + ("测" * 20) for i in range(120)])
+        self.assertGreater(len(json.dumps(big_info, ensure_ascii=False, separators=(",", ":")).encode("utf-8")), 6000)
+        parsed_big, err_big = photos_viewing._parse_main_results("r5", [dict(base_r5, info=big_info)], ["001"], {})
+        self.assertIsNone(err_big)
+        assert parsed_big is not None
+        self.assertTrue(parsed_big["001"].get("infoTruncated"))
+        serialized_len = len(
+            json.dumps(parsed_big["001"]["info"], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        )
+        self.assertLessEqual(serialized_len, 6000)
+        self.assertLess(len(parsed_big["001"]["info"]["text"]), len(big_info["text"]))
 
 
 if __name__ == "__main__":

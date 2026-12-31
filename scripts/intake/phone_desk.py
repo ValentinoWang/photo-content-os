@@ -304,6 +304,8 @@ def _describe_desk_exception(exc: DeskPortError, *, stage: str) -> tuple[str, st
     if isinstance(exc, DeskUnsupported):
         if exc.code == phone_port.DESKTOP_OUTDATED_CODE:
             return exc.code, phone_port.DESKTOP_OUTDATED_MESSAGE
+        if exc.code == phone_port.SERVER_FOUR_TIER_UNSUPPORTED_CODE:
+            return exc.code, phone_port.SERVER_FOUR_TIER_UNSUPPORTED_MESSAGE
         return exc.code or "unsupported", phone_port.SERVER_PHOTOS_UNSUPPORTED_MESSAGE
     if isinstance(exc, DeskUnreadable):
         if exc.code == phone_port.VERSION_UNREADABLE_CODE:

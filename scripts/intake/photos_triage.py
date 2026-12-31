@@ -45,6 +45,19 @@ TRIP_MERGE_MIN_TAIL_ITEMS = 20
 PHONE_MIN_BEST_CAP = 3
 ALLOWED_WRITE_ALBUMS = (footage_tiers.TIER_BEST, footage_tiers.TIER_CUT)
 VALID_TIERS = frozenset(footage_tiers.VALID_TIERS)
+TIER4_BEST = "完美"
+TIER4_GOOD = "不错"
+TIER4_COLD = "冷处理"
+TIER4_CUT = "删除"
+FOUR_TIERS = (TIER4_BEST, TIER4_GOOD, TIER4_COLD, TIER4_CUT)
+VALID_FOUR_TIERS = frozenset(FOUR_TIERS)
+ALL_VALID_TIERS = VALID_TIERS | VALID_FOUR_TIERS
+TIER4_TO_DESK_TIER: Mapping[str, str] = {
+    TIER4_BEST: footage_tiers.TIER_BEST,
+    TIER4_GOOD: footage_tiers.TIER_MAYBE,
+    TIER4_COLD: footage_tiers.TIER_MAYBE,
+    TIER4_CUT: footage_tiers.TIER_CUT,
+}
 VALID_REVIEW_MODES = frozenset({"viewed", "batch"})
 DEFAULT_MODEL_NAME = "local"
 _CUT_APP_LOCK = ".cut-album.app.lock"
@@ -53,15 +66,24 @@ LIVE_PHOTO_COVER_UNCLEAR_DETAIL = "封面不清楚，动态可能有用"
 VIDEO_COVER_ONLY_DETAIL = "只看了封面"
 REASON_CLOSED_EYES_KEPT_OPEN = "有人闭眼，留了都睁眼的"
 REASON_SAME_ACTION_KEPT_BETTER = "动作一样，留了更好的一张"
+REASON_WHOLE_GROUP_UNQUALIFIED = "整组都不合格，整组都删"
+PRIOR_SOURCE_FAVORITE = "你收藏过"
+PRIOR_SOURCE_MADE_ALBUM = "你修过或发过"
 VALID_SIMILARITY_EYES = frozenset({"都睁眼", "有人闭眼", "看不清", "没有人"})
 _TIER_RANK_FOR_SIMILARITY = {
     footage_tiers.TIER_BEST: 0,
-    footage_tiers.TIER_MAYBE: 1,
-    footage_tiers.TIER_CUT: 2,
+    TIER4_BEST: 0,
+    TIER4_GOOD: 1,
+    footage_tiers.TIER_MAYBE: 2,
+    TIER4_COLD: 2,
+    footage_tiers.TIER_CUT: 3,
+    TIER4_CUT: 3,
 }
-_LIVE_PHOTO_SOFT_KEYWORDS = ("闭眼", "眨眼", "微糊", "糊了", "模糊", "虚焦", "失焦", "糊", "误触")
-_BLUR_KEYWORDS = ("模糊", "微糊", "虚焦", "失焦", "糊了", "糊")
+_LIVE_PHOTO_SOFT_KEYWORDS = ("闭眼", "眨眼", "微糊", "糊了", "模糊", "虚焦", "失焦", "糊", "误触", "跑焦")
+_BLUR_KEYWORDS = ("模糊", "微糊", "虚焦", "失焦", "糊了", "糊", "跑焦")
 _HARD_DEFECT_REASON_CODES = frozenset({"blur", "dark", "short", "corrupt", "accidental"})
+_HARD_MODEL_FLAWS = frozenset({"误拍", "糊", "挡住", "表情差", "构图差", "跑焦", "什么都体现不了"})
+_ALTERNATIVE_DEPENDENT_FLAWS = frozenset({"闭眼", "没拍到人"})
 _MODEL_DEFECT_KEYWORDS = (
     "模糊", "微糊", "虚焦", "失焦", "糊了", "糊",
     "全黑", "黑屏", "太暗", "纯黑",
@@ -169,6 +191,46 @@ def _parse_datetime(raw: Any) -> datetime | None:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+_UTC8 = timezone(timedelta(hours=8))
+
+
+def archive_stem_for_item(
+    item: Mapping[str, Any],
+    *,
+    existing: Sequence[str] | None = None,
+    burst: str | None = None,
+) -> str:
+    """Read-only archive stem builder: 「日期_地点或活动_画面」 reusing rename_media_file cleaning & dedup.
+
+    Date uses 8-digit UTC+8 from `creationDate`; activity prefers `info.event` and falls back to cleaned
+    `place`; picture uses `picture`. Names, numbers, addresses, and OCR text never enter the filename.
+    """
+    from intake import photos_viewing
+    from media_ops import rename_media_file
+
+    dt = _parse_datetime(item.get("creationDate"))
+    day = dt.astimezone(_UTC8).strftime("%Y%m%d") if dt is not None else ""
+
+    raw_event = ""
+    info = item.get("info")
+    if isinstance(info, Mapping) and isinstance(info.get("event"), str):
+        raw_event = info["event"].strip()
+    place_or_event = rename_media_file._part(raw_event) if raw_event else ""
+    if not place_or_event:
+        clean_place = photos_viewing._clean_place_name(item.get("place"))
+        place_or_event = rename_media_file._part(clean_place) if clean_place else ""
+
+    raw_picture = item.get("picture") if isinstance(item.get("picture"), str) else ""
+    picture_part = rename_media_file._part(raw_picture) if raw_picture.strip() else ""
+
+    base = "_".join(filter(None, (day, place_or_event, picture_part)))
+    if existing is None:
+        return base
+    counts = rename_media_file._numbering(existing)
+    group_numbers: dict[Any, list[int]] = {}
+    return rename_media_file._allocate(counts, base, burst=burst, group_numbers=group_numbers)
+
+
 def _safe_preview_path(batch_dir: Path, filename: Any, *, allow_part: bool = False) -> Path | None:
     pattern = _CLEANABLE_PREVIEW_RE if allow_part else _PREVIEW_FILENAME_RE
     if not isinstance(filename, str) or not pattern.fullmatch(filename):
@@ -227,6 +289,7 @@ def _load_batch_file(batch_dir: Path) -> tuple[dict[str, Any] | None, str | None
         item.setdefault("picture", "")
         item.setdefault("flaw", "")
     data.setdefault("judgePromptVersion", "")
+    data.setdefault("judgePromptSha256", "")
     data.setdefault("judgeRulesSha256", "")
     return data, None
 
@@ -235,7 +298,12 @@ def _decision_fingerprint(row: Mapping[str, Any]) -> str:
     return stable_json_hash({k: row[k] for k in (
         "submissionId", "localIdentifier", "modificationDate", "modelName", "suggestedTier",
         "suggestedReason", "humanTier", "overrideReason", "reviewMode",
-    )})
+    )} | {k: row[k] for k in ("shownTier", "toEdit") if k in row})
+
+
+def _valid_phone_fields(row):
+    return (("shownTier" not in row or row["shownTier"] in tuple(ALL_VALID_TIERS))
+            and ("toEdit" not in row or isinstance(row["toEdit"], bool)))
 
 
 @dataclass
@@ -276,11 +344,11 @@ def _read_history(batch_dir: Path, batch: Mapping[str, Any]) -> _History | None:
             for row in rows:
                 lid = row["localIdentifier"]
                 item = items[lid]
-                if (lid in seen or row["batchId"] != batch_dir.name or row["submissionId"] != sid
+                if (not _valid_phone_fields(row) or lid in seen or row["batchId"] != batch_dir.name or row["submissionId"] != sid
                         or row["schema_version"] != DECISION_SCHEMA_VERSION
                         or row["modificationDate"] != item.get("modificationDate")
-                        or row["suggestedTier"] != item["suggestedTier"] or row["suggestedTier"] not in VALID_TIERS
-                        or row["humanTier"] not in VALID_TIERS or row["reviewMode"] not in VALID_REVIEW_MODES
+                        or row["suggestedTier"] != item["suggestedTier"] or row["suggestedTier"] not in ALL_VALID_TIERS
+                        or row["humanTier"] not in ALL_VALID_TIERS or row["reviewMode"] not in VALID_REVIEW_MODES
                         or not all(isinstance(row[k], str) for k in (
                             "decidedAt", "modelName", "suggestedReason", "suggestedReasonCode", "overrideReason"))
                         or not row["modelName"] or not row["decidedAt"]
@@ -573,71 +641,218 @@ def _has_similarity_facts(opinion: Any) -> bool:
     )
 
 
+def _is_model_hard_defect(item: Mapping[str, Any], opinion: Mapping[str, Any] | None) -> bool:
+    """True when model opinion confirms a hard defect (flaw field first, reason keywords as supplement)."""
+    if not isinstance(opinion, Mapping):
+        return False
+    if not _tier_is_cut(opinion.get("tier")) or opinion.get("uncertain") is True:
+        return False
+    if opinion.get("recheckConsistent") is False:
+        return False
+    if item.get("isLivePhoto"):
+        return False
+    flaw = str(opinion.get("flaw") or item.get("flaw") or "").strip()
+    op_reason = str(opinion.get("reason") or "")
+    is_blur_only = (flaw in ("糊", "跑焦")) or (not flaw and any(tok in op_reason for tok in _BLUR_KEYWORDS))
+    jlong = item.get("judgedImageLongEdge")
+    if is_blur_only and isinstance(jlong, int) and jlong < MIN_BLUR_CHECK_LONG_EDGE:
+        return False
+    media_type = str(item.get("mediaType") or "image").lower()
+    if media_type == "video" and (
+        flaw in ("糊", "跑焦")
+        or any(tok in op_reason for tok in ("模糊", "微糊", "虚焦", "失焦", "糊了", "糊", "跑焦", "全黑", "黑屏", "太暗", "纯黑"))
+    ):
+        return False
+    if flaw in _HARD_MODEL_FLAWS:
+        return True
+    if flaw == "无":
+        return False
+    return any(tok in op_reason for tok in _MODEL_DEFECT_KEYWORDS)
+
+
+def _has_hard_defect(item: Mapping[str, Any], opinion: Mapping[str, Any] | None) -> bool:
+    """True for local machine hard defects or confirmed model hard defects (flaw first)."""
+    if item.get("reasonCode") in _HARD_DEFECT_REASON_CODES and _tier_is_cut(item.get("suggestedTier")):
+        return True
+    if _is_model_hard_defect(item, opinion):
+        return True
+    if opinion is None and _tier_is_cut(item.get("suggestedTier")) and item.get("flaw") in _HARD_MODEL_FLAWS:
+        return True
+    return False
+
+
+def _has_alternative_dependent_defect(item: Mapping[str, Any], opinion: Mapping[str, Any] | None) -> bool:
+    """True when item has 闭眼 or 没拍到人."""
+    if item.get("flaw") in _ALTERNATIVE_DEPENDENT_FLAWS:
+        return True
+    if isinstance(opinion, Mapping):
+        if str(opinion.get("flaw") or "") in _ALTERNATIVE_DEPENDENT_FLAWS:
+            return True
+        if opinion.get("eyes") == "有人闭眼":
+            return True
+    return False
+
+
+def _is_qualified_alternative(item: Mapping[str, Any], opinion: Mapping[str, Any] | None) -> bool:
+    """True when item is healthy enough to serve as a qualified alternative for a sibling."""
+    if item.get("previewOk") is False:
+        return False
+    if _has_hard_defect(item, opinion):
+        return False
+    if _has_alternative_dependent_defect(item, opinion):
+        return False
+    if _tier_is_cut(item.get("suggestedTier")) and item.get("reasonCode") != "duplicate":
+        return False
+    return True
+
+
 def resolve_similarity_group(members: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     """Pure decision function for one similarity group using model-reported facts and scores.
 
-    Rules:
-    - Uncertain members (sure is not True or missing valid facts) never yield and never force others to yield.
-    - Confident members are partitioned by action; different actions are all kept.
-    - Within the same action, rank by: not-closed-eyes (看不清/没有人 treated as not closed) ->
-      tier (特别好 > 可能有用 > 建议删) -> score -> Live Photo -> sharpness -> order.
-    - If a kept winner has 有人闭眼 (e.g. sole shot of its action or all closed), capTier is 可能有用.
+    Ruling 4:
+    - Uncertain members (sure is not True, uncertain is True, or missing valid facts) never participate
+      and never force others to cut; explicit unsure members are marked unsure=True.
+    - Confident members are partitioned by action; different actions are judged independently.
+    - Within the same action, qualified (non-closed, non-no-person, non-hard-defect, non-cut) members
+      outrank defective ones; then rank by open eyes -> tier -> score -> Live Photo -> sharpness -> order.
+    - When at least one qualified member exists: keep the best one, cut all losers (hard defects keep
+      their own cut with keepAssetId=None; closed/no-person/ordinary duplicate losers are cut with
+      rule='删3' and keepAssetId=winner).
+    - When NO member in an action bucket is qualified (all closed, no-person, or hard-defect, and sure):
+      cut ALL members with rule='删4' and keepAssetId=None.
     """
     results: dict[str, dict[str, Any]] = {}
     by_action: dict[str, list[Mapping[str, Any]]] = {}
 
     for m in members:
         mid = str(m["id"])
-        if not _has_similarity_facts(m) or m.get("sure") is not True:
+        explicit_unsure = m.get("sure") is False or m.get("uncertain") is True
+        if not _has_similarity_facts(m) or m.get("sure") is not True or m.get("uncertain") is True:
             results[mid] = {
                 "decision": "keep",
                 "keepAssetId": None,
                 "reasonLabel": "",
                 "reasonCode": "",
+                "rule": "",
                 "capTier": None,
+                "unsure": explicit_unsure,
             }
             continue
         action_key = str(m["action"]).strip().upper()
         by_action.setdefault(action_key, []).append(m)
 
-    def _rank_key(m: Mapping[str, Any]) -> tuple[int, int, float, int, float, int]:
-        is_closed = 1 if m.get("eyes") == "有人闭眼" else 0
-        tier_rank = _TIER_RANK_FOR_SIMILARITY.get(str(m.get("tier") or ""), 1)
+    def _m_closed(m: Mapping[str, Any]) -> bool:
+        return m.get("eyes") == "有人闭眼" or str(m.get("flaw") or "") == "闭眼"
+
+    def _m_no_person(m: Mapping[str, Any]) -> bool:
+        return str(m.get("flaw") or "") == "没拍到人"
+
+    def _m_hard_defect(m: Mapping[str, Any]) -> bool:
+        return bool(m.get("hard_defect", False)) or str(m.get("flaw") or "") in _HARD_MODEL_FLAWS
+
+    def _m_qualified(m: Mapping[str, Any]) -> bool:
+        return (
+            not _m_closed(m)
+            and not _m_no_person(m)
+            and not _m_hard_defect(m)
+            and not _tier_is_cut(m.get("tier"))
+        )
+
+    def _rank_key(m: Mapping[str, Any]) -> tuple[int, int, int, float, int, float, int]:
+        is_defective = 0 if _m_qualified(m) else 1
+        is_closed = 1 if _m_closed(m) else 0
+        tier_rank = _TIER_RANK_FOR_SIMILARITY.get(str(m.get("tier") or ""), 2)
         raw_score = m.get("score")
         score_val = float(raw_score) if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) else 0.0
         live_rank = 0 if bool(m.get("is_live", False)) else 1
         raw_sharp = m.get("sharpness")
         sharp_val = float(raw_sharp) if isinstance(raw_sharp, (int, float)) and not isinstance(raw_sharp, bool) else 0.0
         order_val = int(m.get("order") or 0)
-        return (is_closed, tier_rank, -score_val, live_rank, -sharp_val, order_val)
+        return (is_defective, is_closed, tier_rank, -score_val, live_rank, -sharp_val, order_val)
 
     for bucket in by_action.values():
+        if len(bucket) == 1:
+            solo = bucket[0]
+            solo_id = str(solo["id"])
+            if _tier_is_cut(solo.get("tier")) or _m_hard_defect(solo):
+                results[solo_id] = {
+                    "decision": "cut",
+                    "keepAssetId": None,
+                    "reasonLabel": "",
+                    "reasonCode": "",
+                    "rule": str(solo.get("rule") or ""),
+                    "capTier": None,
+                    "unsure": False,
+                }
+            else:
+                results[solo_id] = {
+                    "decision": "keep",
+                    "keepAssetId": None,
+                    "reasonLabel": "",
+                    "reasonCode": "",
+                    "rule": "",
+                    "capTier": None,
+                    "unsure": False,
+                }
+            continue
         ordered = sorted(bucket, key=_rank_key)
         winner = ordered[0]
         winner_id = str(winner["id"])
-        winner_closed = winner.get("eyes") == "有人闭眼"
+        winner_qualified = _m_qualified(winner)
+        if not winner_qualified:
+            for member in ordered:
+                results[str(member["id"])] = {
+                    "decision": "cut",
+                    "keepAssetId": None,
+                    "reasonLabel": REASON_WHOLE_GROUP_UNQUALIFIED,
+                    "reasonCode": "",
+                    "rule": "删4",
+                    "capTier": None,
+                    "unsure": False,
+                }
+            continue
+
         results[winner_id] = {
             "decision": "keep",
             "keepAssetId": None,
             "reasonLabel": "",
             "reasonCode": "",
-            "capTier": footage_tiers.TIER_MAYBE if winner_closed else None,
+            "rule": "",
+            "capTier": None,
+            "unsure": False,
         }
         for loser in ordered[1:]:
             loser_id = str(loser["id"])
-            loser_closed = loser.get("eyes") == "有人闭眼"
-            reason_label = (
-                REASON_CLOSED_EYES_KEPT_OPEN
-                if (loser_closed and not winner_closed)
-                else REASON_SAME_ACTION_KEPT_BETTER
-            )
-            results[loser_id] = {
-                "decision": "cut",
-                "keepAssetId": winner_id,
-                "reasonLabel": reason_label,
-                "reasonCode": "duplicate",
-                "capTier": None,
-            }
+            if _m_hard_defect(loser):
+                results[loser_id] = {
+                    "decision": "cut",
+                    "keepAssetId": None,
+                    "reasonLabel": "",
+                    "reasonCode": "",
+                    "rule": str(loser.get("rule") or "删1"),
+                    "capTier": None,
+                    "unsure": False,
+                }
+            elif _m_closed(loser):
+                results[loser_id] = {
+                    "decision": "cut",
+                    "keepAssetId": winner_id,
+                    "reasonLabel": REASON_CLOSED_EYES_KEPT_OPEN,
+                    "reasonCode": "duplicate",
+                    "rule": "删3",
+                    "capTier": None,
+                    "unsure": False,
+                }
+            else:
+                results[loser_id] = {
+                    "decision": "cut",
+                    "keepAssetId": winner_id,
+                    "reasonLabel": REASON_SAME_ACTION_KEPT_BETTER,
+                    "reasonCode": "duplicate",
+                    "rule": "删3",
+                    "capTier": None,
+                    "unsure": False,
+                }
     return results
 
 
@@ -749,44 +964,54 @@ def _compute_similarity_group_decisions(
         val = p.get("rawSharpness") if p.get("rawSharpness") is not None else p.get("sharpness")
         return float(val or 0.0)
 
+    four_tier = any(
+        isinstance(model_opinions.get(lid), Mapping) and model_opinions[lid].get("tier") in VALID_FOUR_TIERS
+        for lid in group
+    ) or any(by_id[lid].get("suggestedTier") in VALID_FOUR_TIERS for lid in group)
+    tier_keep = TIER4_COLD if four_tier else footage_tiers.TIER_MAYBE
+    tier_cut = TIER4_CUT if four_tier else footage_tiers.TIER_CUT
+
     sim_members: list[dict[str, Any]] = []
     base_tier_by_id: dict[str, str] = {}
     for lid in group:
         it = by_id[lid]
         probe = probes_by_id.get(lid, {})
-        # Unreadable previews always remain 可能有用 and never participate in yielding.
+        # Unreadable previews always remain 可能有用/冷处理 and never participate in similarity cuts.
         if not it.get("previewOk", True) or (probe and probe.get("probeStatus") != "ok"):
             continue
         op = model_opinions.get(lid) if it.get("modelAllowed", True) is True else None
-        if it.get("reasonCode") == "duplicate":
+        op_flaw = str(op.get("flaw") or "") if isinstance(op, Mapping) else str(it.get("flaw") or "")
+        hard_def = _has_hard_defect(it, op)
+        is_alt_defect_cut = (
+            isinstance(op, Mapping)
+            and _tier_is_cut(op.get("tier"))
+            and op.get("uncertain") is not True
+            and op.get("recheckConsistent") is not False
+            and op_flaw in _ALTERNATIVE_DEPENDENT_FLAWS
+        )
+        if hard_def or is_alt_defect_cut:
+            base_tier = tier_cut
+        elif it.get("reasonCode") == "duplicate":
             if (
                 isinstance(op, Mapping)
-                and op.get("tier") in VALID_TIERS
+                and op.get("tier") in ALL_VALID_TIERS
                 and op.get("uncertain") is not True
-                and op.get("tier") != footage_tiers.TIER_CUT
+                and not _tier_is_cut(op.get("tier"))
             ):
                 base_tier = str(op["tier"])
             else:
-                base_tier = footage_tiers.TIER_MAYBE
+                base_tier = tier_keep
         elif (
             opinions_are_pre_merge
             and it.get("reasonCode") not in _HARD_DEFECT_REASON_CODES
             and isinstance(op, Mapping)
-            and op.get("tier") in VALID_TIERS
+            and op.get("tier") in ALL_VALID_TIERS
             and op.get("uncertain") is not True
         ):
             op_tier = str(op["tier"])
-            if op_tier == footage_tiers.TIER_CUT:
-                op_reason = str(op.get("reason") or "")
-                base_tier = (
-                    footage_tiers.TIER_CUT
-                    if any(tok in op_reason for tok in _MODEL_DEFECT_KEYWORDS)
-                    else footage_tiers.TIER_MAYBE
-                )
-            else:
-                base_tier = op_tier
+            base_tier = tier_keep if _tier_is_cut(op_tier) else op_tier
         else:
-            base_tier = str(it.get("suggestedTier") or footage_tiers.TIER_MAYBE)
+            base_tier = str(it.get("suggestedTier") or tier_keep)
         base_tier_by_id[lid] = base_tier
         raw_score = op.get("score") if isinstance(op, Mapping) else 0
         score_val = float(raw_score) if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) else 0.0
@@ -794,9 +1019,13 @@ def _compute_similarity_group_decisions(
             "id": lid,
             "tier": base_tier,
             "score": score_val,
+            "flaw": op_flaw,
+            "hard_defect": hard_def,
             "is_live": bool(it.get("isLivePhoto", False)),
             "sharpness": _sharpness(lid),
             "order": order_idx[lid],
+            "uncertain": bool(isinstance(op, Mapping) and op.get("uncertain") is True),
+            "rule": str(op.get("rule") or "") if isinstance(op, Mapping) else str(it.get("rule") or ""),
         }
         if _has_similarity_facts(op):
             member["eyes"] = op["eyes"]
@@ -813,9 +1042,14 @@ def _normalize_recheck_opinion(opinion: Mapping[str, Any]) -> dict[str, Any]:
     first = op.get("firstPass")
     second = op.get("secondPass")
     inconsistent = op.get("recheckConsistent") is False
+    four_tier = (
+        op.get("tier") in VALID_FOUR_TIERS
+        or (isinstance(first, Mapping) and first.get("tier") in VALID_FOUR_TIERS)
+        or (isinstance(second, Mapping) and second.get("tier") in VALID_FOUR_TIERS)
+    )
     if isinstance(first, Mapping) and isinstance(second, Mapping):
-        if first.get("tier") == footage_tiers.TIER_CUT and second.get("tier") in VALID_TIERS:
-            if second.get("tier") != footage_tiers.TIER_CUT:
+        if _tier_is_cut(first.get("tier")) and second.get("tier") in ALL_VALID_TIERS:
+            if not _tier_is_cut(second.get("tier")):
                 inconsistent = True
         if (
             "recheckConsistent" in op
@@ -828,9 +1062,13 @@ def _normalize_recheck_opinion(opinion: Mapping[str, Any]) -> dict[str, Any]:
                 inconsistent = True
                 op["sure"] = False
     if inconsistent:
-        op["tier"] = footage_tiers.TIER_MAYBE
+        op["tier"] = TIER4_COLD if four_tier else footage_tiers.TIER_MAYBE
         op["uncertain"] = True
         op["confidence"] = "low"
+        if four_tier:
+            op["flaw"] = "无"
+            op["hit"] = "无"
+            op["rule"] = "冷3"
         first_reason = first.get("reason") if isinstance(first, Mapping) else None
         if isinstance(first_reason, str) and first_reason.strip():
             op["reason"] = first_reason.strip()
@@ -839,15 +1077,73 @@ def _normalize_recheck_opinion(opinion: Mapping[str, Any]) -> dict[str, Any]:
     return op
 
 
+def _load_made_album_names() -> frozenset[str]:
+    from intake import photos_viewing
+
+    book = photos_viewing._load_rulebook_module().load_rulebook()
+    for group in book.get("groups", ()):
+        for rule in group.get("rules", ()):
+            if rule.get("id") == "好3":
+                albums = rule.get("albums")
+                if isinstance(albums, list):
+                    return frozenset(str(a) for a in albums if isinstance(a, str) and a)
+    return frozenset()
+
+
+def _apply_prior_labels(items: list[dict[str, Any]], *, is_four_tier: bool) -> None:
+    """Ruling 5: favorite -> at least 完美/特别好 ('你收藏过'); madeAlbum -> at least 不错/可能有用."""
+    tier_best = TIER4_BEST if is_four_tier else footage_tiers.TIER_BEST
+    for item in items:
+        if item.get("favorite") is True:
+            if item.get("suggestedTier") != tier_best:
+                item["suggestedTier"] = tier_best
+                item["priorSource"] = PRIOR_SOURCE_FAVORITE
+                item["detail"] = PRIOR_SOURCE_FAVORITE
+                item["reasonCode"] = ""
+                item["reasonLabel"] = ""
+                item["keepAssetId"] = None
+                item["duplicateAdvisory"] = False
+                item["unsure"] = False
+                if is_four_tier:
+                    item["rule"] = "完2"
+                    item["flaw"] = "无"
+        elif item.get("madeAlbum") is True:
+            if is_four_tier:
+                if item.get("suggestedTier") in (TIER4_COLD, TIER4_CUT):
+                    item["suggestedTier"] = TIER4_GOOD
+                    item["priorSource"] = PRIOR_SOURCE_MADE_ALBUM
+                    item["detail"] = PRIOR_SOURCE_MADE_ALBUM
+                    item["reasonCode"] = ""
+                    item["reasonLabel"] = ""
+                    item["keepAssetId"] = None
+                    item["duplicateAdvisory"] = False
+                    item["unsure"] = False
+                    item["rule"] = "好3"
+                    item["flaw"] = "无"
+            else:
+                if item.get("suggestedTier") == footage_tiers.TIER_CUT:
+                    item["suggestedTier"] = footage_tiers.TIER_MAYBE
+                    item["priorSource"] = PRIOR_SOURCE_MADE_ALBUM
+                    item["detail"] = PRIOR_SOURCE_MADE_ALBUM
+                    item["reasonCode"] = ""
+                    item["reasonLabel"] = ""
+                    item["keepAssetId"] = None
+                    item["duplicateAdvisory"] = False
+                    item["unsure"] = False
+
+
 def _ensure_group_keeps_one(
     items: list[dict[str, Any]],
     probes_by_id: Mapping[str, dict[str, Any]],
     *,
     model_opinions: Mapping[str, Mapping[str, Any]] | None = None,
+    is_four_tier: bool = False,
 ) -> None:
-    """Resolve similarity/duplicate groups using model facts when present; otherwise keep local fallback."""
+    """Resolve similarity/duplicate groups using Ruling 4 when model facts are present; keep local fallback."""
     by_id = {it["localIdentifier"]: it for it in items}
     order_idx = {it["localIdentifier"]: idx for idx, it in enumerate(items)}
+    tier_keep = TIER4_COLD if is_four_tier else footage_tiers.TIER_MAYBE
+    tier_cut = TIER4_CUT if is_four_tier else footage_tiers.TIER_CUT
 
     def _sharpness(lid: str) -> float:
         p = probes_by_id.get(lid, {})
@@ -879,52 +1175,66 @@ def _ensure_group_keeps_one(
             for lid, dec in decisions.items():
                 it = by_id[lid]
                 op = model_opinions.get(lid) if it.get("modelAllowed", True) is True else None
+                if dec.get("unsure") is True:
+                    it["suggestedTier"] = tier_keep
+                    it["unsure"] = True
+                    it["reasonCode"] = ""
+                    it["reasonLabel"] = ""
+                    it["keepAssetId"] = None
+                    it["duplicateAdvisory"] = False
+                    if is_four_tier:
+                        it["rule"] = "冷3"
+                        it["flaw"] = "无"
+                        it["hit"] = "无"
+                    if isinstance(op, Mapping) and isinstance(op.get("reason"), str) and op.get("reason").strip():
+                        it["detail"] = op["reason"].strip()
+                    continue
+
                 if dec["decision"] == "keep":
                     target_tier = base_tier_by_id[lid]
-                    capped = dec["capTier"] == footage_tiers.TIER_MAYBE and target_tier == footage_tiers.TIER_BEST
-                    op_reason = str(op.get("reason") or "") if isinstance(op, Mapping) else ""
-                    closed_only_cut = (
-                        dec["capTier"] == footage_tiers.TIER_MAYBE
-                        and target_tier == footage_tiers.TIER_CUT
-                        and it.get("reasonCode") not in _HARD_DEFECT_REASON_CODES
-                        and it.get("reasonCode") != "duplicate"
-                        and isinstance(op, Mapping)
-                        and op.get("tier") == footage_tiers.TIER_CUT
-                        and op.get("eyes") == "有人闭眼"
-                        and not any(tok in op_reason for tok in _MODEL_DEFECT_KEYWORDS)
-                    )
-                    if capped or closed_only_cut:
-                        target_tier = footage_tiers.TIER_MAYBE
                     if it.get("reasonCode") == "duplicate":
                         it["suggestedTier"] = target_tier
                         it["reasonCode"] = ""
                         it["reasonLabel"] = ""
                         it["keepAssetId"] = None
                         it["duplicateAdvisory"] = False
-                        if capped:
-                            it["detail"] = "这个动作只有闭眼的一张，最高留到可能有用。"
-                        elif isinstance(op, Mapping) and isinstance(op.get("reason"), str) and op.get("reason").strip():
+                        if isinstance(op, Mapping) and isinstance(op.get("reason"), str) and op.get("reason").strip():
                             it["detail"] = op["reason"].strip()
                         else:
                             it["detail"] = "相似组按睁眼和动作保留。"
-                    elif closed_only_cut:
-                        it["suggestedTier"] = footage_tiers.TIER_MAYBE
-                        it["reasonCode"] = ""
-                        it["reasonLabel"] = ""
+                elif dec["decision"] == "cut":
+                    it["suggestedTier"] = tier_cut
+                    it["unsure"] = False
+                    if dec.get("rule") == "删4":
+                        if it.get("reasonCode") not in _HARD_DEFECT_REASON_CODES:
+                            it["reasonCode"] = ""
+                        it["reasonLabel"] = dec["reasonLabel"]
                         it["keepAssetId"] = None
                         it["duplicateAdvisory"] = False
-                        it["detail"] = "这个动作只有闭眼的一张，最高留到可能有用。"
-                    elif capped:
-                        it["suggestedTier"] = footage_tiers.TIER_MAYBE
-                        it["detail"] = "这个动作只有闭眼的一张，最高留到可能有用。"
-                elif dec["decision"] == "cut":
-                    if it.get("suggestedTier") != footage_tiers.TIER_CUT or it.get("reasonCode") == "duplicate":
-                        it["suggestedTier"] = footage_tiers.TIER_CUT
+                        it["rule"] = "删4"
+                        if isinstance(op, Mapping) and isinstance(op.get("reason"), str) and op.get("reason").strip():
+                            it["detail"] = op["reason"].strip()
+                        else:
+                            it["detail"] = REASON_WHOLE_GROUP_UNQUALIFIED
+                    elif dec.get("keepAssetId"):
                         it["reasonCode"] = "duplicate"
                         it["reasonLabel"] = dec["reasonLabel"]
                         it["keepAssetId"] = dec["keepAssetId"]
                         it["duplicateAdvisory"] = True
+                        it["rule"] = "删3"
                         it["detail"] = f"基于小图判出的疑似重复（仅供参考），建议保留 {dec['keepAssetId']}。"
+                    else:
+                        if it.get("reasonCode") not in _HARD_DEFECT_REASON_CODES:
+                            it["reasonCode"] = ""
+                            it["reasonLabel"] = ""
+                            if isinstance(op, Mapping) and isinstance(op.get("reason"), str) and op.get("reason").strip():
+                                it["detail"] = op["reason"].strip()
+                            else:
+                                it["detail"] = str((op.get("flaw") if isinstance(op, Mapping) else "") or it.get("flaw") or "存在明显缺陷")
+                        it["keepAssetId"] = None
+                        it["duplicateAdvisory"] = False
+                        if dec.get("rule") and not it.get("rule"):
+                            it["rule"] = dec["rule"]
 
     # Local-only fallback for groups without similarity facts (exact previous behavior).
     for old_keep_id, members in dup_clusters.items():
@@ -936,7 +1246,7 @@ def _ensure_group_keeps_one(
         old_keeper = by_id[old_keep_id]
         if (
             not old_keeper.get("isLivePhoto")
-            and old_keeper["suggestedTier"] == footage_tiers.TIER_MAYBE
+            and old_keeper["suggestedTier"] == tier_keep
         ):
             live_dups = [
                 lid
@@ -948,14 +1258,14 @@ def _ensure_group_keeps_one(
             if live_dups:
                 new_keep_id = sorted(live_dups, key=_rank_prefer_live)[0]
                 new_keeper = by_id[new_keep_id]
-                new_keeper["suggestedTier"] = footage_tiers.TIER_MAYBE
+                new_keeper["suggestedTier"] = tier_keep
                 new_keeper["reasonCode"] = ""
                 new_keeper["reasonLabel"] = ""
                 new_keeper["detail"] = "重复组优先保留实况照片。"
                 new_keeper["keepAssetId"] = None
                 new_keeper["duplicateAdvisory"] = False
 
-                old_keeper["suggestedTier"] = footage_tiers.TIER_CUT
+                old_keeper["suggestedTier"] = tier_cut
                 old_keeper["reasonCode"] = "duplicate"
                 old_keeper["reasonLabel"] = footage_tiers.REASON_LABELS_CN["duplicate"]
                 old_keeper["keepAssetId"] = new_keep_id
@@ -971,27 +1281,36 @@ def _ensure_group_keeps_one(
                         sib["duplicateAdvisory"] = True
                         sib["detail"] = f"基于小图判出的疑似重复（仅供参考），建议保留 {new_keep_id}。"
 
-    # Decide against the same snapshot, before any rescue changes a sibling's tier.
-    has_alternative = set()
-    for group in all_groups:
-        if any(by_id[lid]["suggestedTier"] != footage_tiers.TIER_CUT for lid in group):
-            has_alternative.update(group)
+    # Never allow keepAssetId to point at a cut or unqualified defective photo.
     for item in items:
-        if (item.get("flaw") in ("闭眼", "没拍到人")
-                and item["suggestedTier"] == footage_tiers.TIER_CUT
-                and item["localIdentifier"] not in has_alternative):
-            item["suggestedTier"] = footage_tiers.TIER_MAYBE
-            item["unsure"] = True
-            item["keepAssetId"] = None
-            item["duplicateAdvisory"] = False
+        keep_id = item.get("keepAssetId")
+        if isinstance(keep_id, str) and keep_id in by_id:
+            keeper_it = by_id[keep_id]
+            keeper_op = (model_opinions or {}).get(keep_id) if keeper_it.get("modelAllowed", True) is True else None
+            if _tier_is_cut(keeper_it.get("suggestedTier")) or not _is_qualified_alternative(keeper_it, keeper_op):
+                item["keepAssetId"] = None
+                item["duplicateAdvisory"] = False
+                if item.get("reasonCode") == "duplicate":
+                    item["reasonCode"] = ""
+                    item["reasonLabel"] = ""
 
+    # Local-only fallback: when no AI similarity facts judged the group, keep at least one.
+    # In four-tier batches with AI opinions on the group, leave all-cut groups to
+    # _guard_four_tier_duplicate_cuts so flawless highest-score rescue / all-flawed / 删4 rules apply.
     for group in all_groups:
-        if any(by_id[lid]["suggestedTier"] != footage_tiers.TIER_CUT for lid in group):
+        if tuple(group) in groups_with_sim_facts:
             continue
-        # All members were marked 建议删 -> rescue preferring Live Photo, then sharpest, then earliest.
+        if is_four_tier and model_opinions and any(
+            isinstance(model_opinions.get(lid), Mapping)
+            and by_id[lid].get("modelAllowed", True) is True
+            for lid in group
+        ):
+            continue
+        if any(not _tier_is_cut(by_id[lid]["suggestedTier"]) for lid in group):
+            continue
         keeper_id = sorted(group, key=_rank_prefer_live)[0]
         keeper = by_id[keeper_id]
-        keeper["suggestedTier"] = footage_tiers.TIER_MAYBE
+        keeper["suggestedTier"] = tier_keep
         keeper["reasonCode"] = ""
         keeper["reasonLabel"] = ""
         keeper["detail"] = "连拍或重复组至少保留一张，先留着。"
@@ -1005,6 +1324,120 @@ def _ensure_group_keeps_one(
                 sib["keepAssetId"] = keeper_id
                 sib["duplicateAdvisory"] = True
                 sib["detail"] = f"基于小图判出的疑似重复（仅供参考），建议保留 {keeper_id}。"
+
+
+def _guard_four_tier_duplicate_cuts(
+    items: list[dict[str, Any]],
+    probes_by_id: Mapping[str, dict[str, Any]],
+    *,
+    model_opinions: Mapping[str, Mapping[str, Any]] | None = None,
+    similarity_groups: Sequence[Sequence[str]] | None = None,
+) -> None:
+    """Four-tier safety net for AI '删3' (duplicate) cuts before the final prior-label pass.
+
+    1. AI-judged '删3' outside any similarity group -> demote to 冷处理 ('冷3', unsure=True).
+    2. Similarity group with all members in 删除, at least one '删3', not whole-group '删4',
+       and NOT already judged by resolve_similarity_group -> rescue highest-score flaw=='无'
+       member back to 不错 (unsure=True); leave untouched if every member has a flaw.
+    """
+    by_id = {it["localIdentifier"]: it for it in items}
+    order_idx = {it["localIdentifier"]: idx for idx, it in enumerate(items)}
+    all_groups = (
+        [list(g) for g in similarity_groups]
+        if similarity_groups is not None
+        else find_similarity_groups(items, probes_by_id)
+    )
+    in_any_group = {lid for group in all_groups for lid in group}
+    resolved_groups: set[tuple[str, ...]] = set()
+    if model_opinions:
+        for group in all_groups:
+            if any(
+                by_id[lid].get("modelAllowed", True) is True
+                and _has_similarity_facts(model_opinions.get(lid))
+                for lid in group
+                if lid in by_id
+            ):
+                resolved_groups.add(tuple(group))
+
+    def _opinion_for(lid: str) -> Mapping[str, Any] | None:
+        it = by_id[lid]
+        if not model_opinions or it.get("modelAllowed", True) is not True:
+            return None
+        op = model_opinions.get(lid)
+        return op if isinstance(op, Mapping) else None
+
+    def _sharpness(lid: str) -> float:
+        p = probes_by_id.get(lid, {})
+        val = p.get("rawSharpness") if p.get("rawSharpness") is not None else p.get("sharpness")
+        return float(val or 0.0)
+
+    def _member_flaw(lid: str) -> str:
+        it = by_id[lid]
+        op = _opinion_for(lid)
+        return str(it.get("flaw") or (op.get("flaw") if op is not None else "") or "").strip()
+
+    def _member_score(lid: str) -> float:
+        it = by_id[lid]
+        op = _opinion_for(lid)
+        raw_score = op.get("score") if op is not None and op.get("score") is not None else it.get("score")
+        return float(raw_score) if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) else 0.0
+
+    def _rescue_rank(lid: str) -> tuple[float, int, float, int]:
+        is_live = bool(by_id[lid].get("isLivePhoto", False))
+        return (-_member_score(lid), 0 if is_live else 1, -_sharpness(lid), order_idx[lid])
+
+    # 1. Orphan AI '删3' outside any similarity group -> 冷处理 / 冷3 / unsure.
+    for it in items:
+        lid = it["localIdentifier"]
+        if lid in in_any_group:
+            continue
+        if it.get("suggestedTier") != TIER4_CUT or it.get("rule") != "删3":
+            continue
+        if it.get("reasonCode") in _HARD_DEFECT_REASON_CODES:
+            continue
+        if model_opinions is not None:
+            op = _opinion_for(lid)
+            if op is None or not _tier_is_cut(op.get("tier")) or str(op.get("rule") or "") != "删3":
+                continue
+        it["suggestedTier"] = TIER4_COLD
+        it["rule"] = "冷3"
+        it["unsure"] = True
+        it["flaw"] = "无"
+        it["hit"] = "无"
+        it["reasonCode"] = ""
+        it["reasonLabel"] = ""
+        it["keepAssetId"] = None
+        it["duplicateAdvisory"] = False
+        it["detail"] = "AI 说重复，但没找到像的那张"
+
+    # 2. All-cut similarity group with >=1 '删3' (not whole-group '删4', not resolved by resolve_similarity_group).
+    for group in all_groups:
+        if tuple(group) in resolved_groups:
+            continue
+        if not all(lid in by_id and by_id[lid].get("suggestedTier") == TIER4_CUT for lid in group):
+            continue
+        rules = [str(by_id[lid].get("rule") or "") for lid in group]
+        if not any(r == "删3" for r in rules) or all(r == "删4" for r in rules):
+            continue
+        flawless = [
+            lid
+            for lid in group
+            if by_id[lid].get("reasonCode") not in _HARD_DEFECT_REASON_CODES
+            and _member_flaw(lid) == "无"
+        ]
+        if not flawless:
+            continue
+        keeper_id = sorted(flawless, key=_rescue_rank)[0]
+        keeper = by_id[keeper_id]
+        keeper["suggestedTier"] = TIER4_GOOD
+        keeper["unsure"] = True
+        keeper["flaw"] = "无"
+        keeper["reasonCode"] = ""
+        keeper["reasonLabel"] = ""
+        keeper["keepAssetId"] = None
+        keeper["duplicateAdvisory"] = False
+        keeper.pop("rule", None)
+        keeper["detail"] = "相似组全被判删除，先保留无毛病里分最高的一张。"
 
 
 def _load_model_opinions_file(path: Path) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
@@ -1132,7 +1565,7 @@ def _clean_picture(value: Any, forbidden_ids: set[str], excluded_albums: set[str
     ) or ""
 
 
-def _judge_metadata(batch_dir: Path, opinions: Mapping[str, Any]) -> tuple[str, str]:
+def _judge_metadata(batch_dir: Path, opinions: Mapping[str, Any]) -> tuple[str, str, str]:
     viewing = batch_dir / "viewing"
     run_path = viewing / "run.json"
     map_path = viewing / "id-map.json"
@@ -1141,18 +1574,62 @@ def _judge_metadata(batch_dir: Path, opinions: Mapping[str, Any]) -> tuple[str, 
             raise ValueError
         mapping = json.loads(map_path.read_text(encoding="utf-8")) if map_path.exists() else {}
         if not run_path.exists() and isinstance(mapping, dict) and "runSha256" not in mapping:
-            return "", ""
+            return "", "", ""
         run = json.loads(run_path.read_text(encoding="utf-8"))
+        prompt_sha = run.get("promptSha256", "")
         if (not isinstance(run, dict) or not isinstance(mapping, dict)
                 or run.get("batchId") != batch_dir.name
                 or mapping.get("runSha256") != stable_json_hash(run)
                 or mapping.get("opinionsSha256") != stable_json_hash(opinions)
                 or run["rulesSha256"] != stable_json_hash(run["rules"])
-                or not isinstance(run["promptVersion"], str)):
+                or not isinstance(run["promptVersion"], str)
+                or not isinstance(prompt_sha, str)):
             raise ValueError
-        return run["promptVersion"], run["rulesSha256"]
+        return run["promptVersion"], prompt_sha, run["rulesSha256"]
     except (OSError, KeyError, ValueError) as exc:
         raise ValueError("无法核对判图记录") from exc
+
+
+def is_four_tier_batch(batch: Mapping[str, Any] | None) -> bool:
+    if not isinstance(batch, Mapping):
+        return False
+    pv = batch.get("judgePromptVersion")
+    if isinstance(pv, str) and pv.startswith("r") and pv[1:].isdigit():
+        return True
+    for it in batch.get("items") or ():
+        if isinstance(it, Mapping) and it.get("suggestedTier") in VALID_FOUR_TIERS:
+            return True
+    return False
+
+
+def _opinions_are_four_tier(
+    opinions: Mapping[str, Mapping[str, Any]] | None,
+    prompt_version: str = "",
+) -> bool:
+    if isinstance(prompt_version, str) and prompt_version.startswith("r") and prompt_version[1:].isdigit():
+        return True
+    if not opinions:
+        return False
+    return any(
+        isinstance(op, Mapping) and op.get("tier") in VALID_FOUR_TIERS
+        for op in opinions.values()
+    )
+
+
+def _tier_is_cut(tier: Any) -> bool:
+    return tier in (footage_tiers.TIER_CUT, TIER4_CUT)
+
+
+def _tier_is_best(tier: Any) -> bool:
+    return tier in (footage_tiers.TIER_BEST, TIER4_BEST)
+
+
+def _map_opinion_to_three_tier(opinion: Mapping[str, Any]) -> dict[str, Any]:
+    mapped = dict(opinion)
+    tier = mapped.get("tier")
+    if tier in TIER4_TO_DESK_TIER:
+        mapped["tier"] = TIER4_TO_DESK_TIER[tier]
+    return mapped
 
 
 def _build_batch_payload(
@@ -1168,6 +1645,7 @@ def _build_batch_payload(
     batch_dir: Path,
     model_opinions: Mapping[str, Mapping[str, Any]] | None = None,
     model_name: str | None = None,
+    prompt_version: str = "",
     previews_cleaned_at: str | None = None,
     truncated: bool = False,
     last_creation_date: str | None = None,
@@ -1196,6 +1674,7 @@ def _build_batch_payload(
 
     # Prepare items and preview-safe probe function for footage_tiers.suggest_tiers.
     excluded_set = set(cleaned_excludes)
+    made_album_set = _load_made_album_names()
     probes_by_id: dict[str, dict[str, Any]] = {}
     meta_by_path: dict[Path, dict[str, Any]] = {}
     tier_inputs: list[dict[str, Any]] = []
@@ -1309,13 +1788,25 @@ def _build_batch_payload(
             if model_allowed_by_id.get(aid) is True
         }
 
+    is_four_tier = _opinions_are_four_tier(filtered_opinions, prompt_version)
+    tier_best = TIER4_BEST if is_four_tier else footage_tiers.TIER_BEST
+    tier_keep = TIER4_COLD if is_four_tier else footage_tiers.TIER_MAYBE
+    tier_cut = TIER4_CUT if is_four_tier else footage_tiers.TIER_CUT
+
+    suggest_opinions = (
+        {aid: _map_opinion_to_three_tier(op) for aid, op in filtered_opinions.items()}
+        if filtered_opinions
+        else None
+    )
     suggestions = footage_tiers.suggest_tiers(
         tier_inputs,
-        model_opinions=filtered_opinions if filtered_opinions else None,
+        model_opinions=suggest_opinions,
         probe_fn=_preview_probe_fn,
-        min_best_cap=PHONE_MIN_BEST_CAP,
+        min_best_cap=max(PHONE_MIN_BEST_CAP, len(tier_inputs)),
     ) if tier_inputs else []
     sug_by_id = {s["assetId"]: s for s in suggestions}
+
+    from intake import photos_viewing
 
     batch_items: list[dict[str, Any]] = []
     forbidden_ids = {it["localIdentifier"] for it in valid_raw_items}
@@ -1343,11 +1834,14 @@ def _build_batch_payload(
 
         raw_op = (filtered_opinions or {}).get(lid) if model_allowed and not is_screenshot else None
         item_unsure = False
+        item_rule = str(raw_op.get("rule") or "") if isinstance(raw_op, Mapping) else ""
+        item_fix = str(raw_op.get("fix") or "") if isinstance(raw_op, Mapping) else ""
+        item_hit = str(raw_op.get("hit") or "") if isinstance(raw_op, Mapping) else ""
         if is_screenshot:
-            tier = footage_tiers.TIER_MAYBE
+            tier = tier_keep
             reason_code = ""
             reason_label = ""
-            detail = "截屏单独归组，默认可能有用。"
+            detail = "截屏单独归组，默认冷处理。" if is_four_tier else "截屏单独归组，默认可能有用。"
             keep_asset_id = None
             dup_advisory = False
         else:
@@ -1359,24 +1853,60 @@ def _build_batch_payload(
             keep_asset_id = sug.get("keepAssetId")
             dup_advisory = False
 
-            # Enforce local-only rule: without model opinions, never produce 特别好.
-            if not has_model_opinions and tier == footage_tiers.TIER_BEST:
-                tier = footage_tiers.TIER_MAYBE
-                reason_code = ""
-                reason_label = ""
-                detail = "未启用模型评估，先留着。"
+            if is_four_tier:
+                if reason_code in _HARD_DEFECT_REASON_CODES and tier == footage_tiers.TIER_CUT:
+                    tier = TIER4_CUT
+                elif isinstance(raw_op, Mapping) and raw_op.get("tier") in VALID_FOUR_TIERS:
+                    if raw_op.get("uncertain") is True:
+                        tier = TIER4_COLD
+                        item_unsure = True
+                    else:
+                        tier = str(raw_op["tier"])
+                    if reason_code == "duplicate" and tier != TIER4_CUT:
+                        reason_code = ""
+                        reason_label = ""
+                        keep_asset_id = None
+                    if isinstance(raw_op.get("reason"), str) and raw_op.get("reason").strip():
+                        detail = raw_op["reason"].strip()
+                else:
+                    tier = (
+                        TIER4_CUT
+                        if tier == footage_tiers.TIER_CUT
+                        else (TIER4_BEST if tier == footage_tiers.TIER_BEST else TIER4_COLD)
+                    )
+            else:
+                # Enforce local-only rule: without model opinions, never produce 特别好.
+                if not has_model_opinions and tier == footage_tiers.TIER_BEST:
+                    tier = footage_tiers.TIER_MAYBE
+                    reason_code = ""
+                    reason_label = ""
+                    detail = "未启用模型评估，先留着。"
+                elif (
+                    isinstance(raw_op, Mapping)
+                    and raw_op.get("tier") == footage_tiers.TIER_CUT
+                    and raw_op.get("uncertain") is not True
+                    and raw_op.get("recheckConsistent") is not False
+                    and str(raw_op.get("flaw") or "") in (_HARD_MODEL_FLAWS | _ALTERNATIVE_DEPENDENT_FLAWS)
+                ):
+                    tier = footage_tiers.TIER_CUT
+                    if isinstance(raw_op.get("reason"), str) and raw_op.get("reason").strip():
+                        detail = raw_op["reason"].strip()
 
             item_unsure = bool(
-                isinstance(raw_op, Mapping)
-                and (raw_op.get("uncertain") is True or raw_op.get("sure") is False)
+                item_unsure
+                or (
+                    isinstance(raw_op, Mapping)
+                    and (raw_op.get("uncertain") is True or raw_op.get("sure") is False)
+                )
             )
             op_tier = raw_op.get("tier") if isinstance(raw_op, Mapping) else ""
             op_reason = str(raw_op.get("reason") or raw_op.get("detail") or "") if isinstance(raw_op, Mapping) else ""
+            op_flaw = str(raw_op.get("flaw") or "") if isinstance(raw_op, Mapping) else ""
 
             # Item A: Videos only have a cover frame to inspect — cover dark/blur cannot alone cut a video.
             media_type_str = str(raw.get("mediaType") or "image").lower()
-            if media_type_str == "video" and tier == footage_tiers.TIER_CUT and reason_code in {"dark", "blur"}:
-                tier = footage_tiers.TIER_MAYBE
+            if media_type_str == "video" and tier == tier_cut and reason_code in {"dark", "blur"}:
+                tier = tier_keep
                 reason_code = ""
                 reason_label = ""
                 keep_asset_id = None
@@ -1384,11 +1914,11 @@ def _build_batch_payload(
                 detail = VIDEO_COVER_ONLY_DETAIL
 
             # Item 13 (size): Final-stage guard on BOTH local and model opinions: <800px never cut for blur.
-            if jlong is not None and jlong < MIN_BLUR_CHECK_LONG_EDGE and tier == footage_tiers.TIER_CUT:
+            if jlong is not None and jlong < MIN_BLUR_CHECK_LONG_EDGE and tier == tier_cut:
                 if reason_code == "blur" or (
-                    op_tier == footage_tiers.TIER_CUT and any(tok in op_reason for tok in _BLUR_KEYWORDS)
+                    _tier_is_cut(op_tier) and (op_flaw in ("糊", "跑焦") or any(tok in op_reason for tok in _BLUR_KEYWORDS))
                 ):
-                    tier = footage_tiers.TIER_MAYBE
+                    tier = tier_keep
                     reason_code = ""
                     reason_label = ""
                     keep_asset_id = None
@@ -1396,19 +1926,19 @@ def _build_batch_payload(
                     detail = "预览图不足 800 像素，不按模糊判删。"
 
             # Item 13 (Live Photo): Final-stage guard on BOTH local and model opinions.
-            # Only LOCAL pixel evidence of emptyDark OR duplicate group may keep a Live Photo in 建议删.
+            # Only LOCAL pixel evidence of emptyDark OR duplicate group may keep a Live Photo in 建议删/删除.
             if is_live_photo:
                 local_pixel_dark = bool(
                     probe_info.get("probeStatus") == "ok" and probe_info.get("emptyDark") is True
                 )
                 allowed_live_cut = (reason_code == "dark" and local_pixel_dark) or (reason_code == "duplicate")
-                model_soft_cut = op_tier == footage_tiers.TIER_CUT and any(
+                model_soft_cut = _tier_is_cut(op_tier) and any(
                     tok in op_reason for tok in _LIVE_PHOTO_SOFT_KEYWORDS
                 )
-                if (tier == footage_tiers.TIER_CUT and not allowed_live_cut) or (
+                if (tier == tier_cut and not allowed_live_cut) or (
                     model_soft_cut and not allowed_live_cut
                 ):
-                    tier = footage_tiers.TIER_MAYBE
+                    tier = tier_keep
                     reason_code = ""
                     reason_label = ""
                     keep_asset_id = None
@@ -1420,15 +1950,15 @@ def _build_batch_payload(
                 dup_advisory = True
                 detail = f"基于小图判出的疑似重复（仅供参考），建议保留 {keep_asset_id}。"
 
-            # Preview unreadable / probe failed must always be 可能有用.
+            # Preview unreadable / probe failed must always be 可能有用 / 冷处理.
             if not preview_ok or probe_info.get("probeStatus") != "ok":
-                tier = footage_tiers.TIER_MAYBE
+                tier = tier_keep
                 reason_code = ""
                 reason_label = ""
                 keep_asset_id = None
                 dup_advisory = False
                 item_unsure = False
-                detail = "小图未获取或无法读取，按可能有用保留。"
+                detail = "小图未获取或无法读取，先冷处理保留。" if is_four_tier else "小图未获取或无法读取，按可能有用保留。"
 
         batch_item: dict[str, Any] = {
             "localIdentifier": lid,
@@ -1453,6 +1983,7 @@ def _build_batch_payload(
             "hasLocation": bool(raw.get("hasLocation", False)),
             "latitude": raw.get("latitude"),
             "longitude": raw.get("longitude"),
+            "place": photos_viewing._clean_place_name(raw.get("place")),
             "pixelWidth": raw.get("pixelWidth"),
             "pixelHeight": raw.get("pixelHeight"),
             "previewWidth": raw.get("previewWidth"),
@@ -1475,15 +2006,44 @@ def _build_batch_payload(
             "duplicateAdvisory": dup_advisory,
             "unsure": item_unsure,
         }
+        if item_rule:
+            batch_item["rule"] = item_rule
+        if item_fix:
+            batch_item["fix"] = item_fix
+        if item_hit:
+            batch_item["hit"] = item_hit
+        if isinstance(raw_op, Mapping) and isinstance(raw_op.get("info"), Mapping):
+            clean_info, info_truncated = photos_viewing.validate_and_normalize_info(raw_op["info"])
+            if clean_info is not None:
+                batch_item["info"] = clean_info
+                if info_truncated or raw_op.get("infoTruncated") is True:
+                    batch_item["infoTruncated"] = True
+        if raw.get("favorite") is True:
+            batch_item["favorite"] = True
+        if albums_readable_by_id[lid] is True:
+            item_albums = albums_by_id[lid] or []
+            if (made_album_set and bool(set(item_albums) & made_album_set)) or raw.get("madeAlbum") is True:
+                batch_item["madeAlbum"] = True
         if isinstance(raw.get("sourcePaths"), list):
             batch_item["sourcePaths"] = [str(p) for p in raw["sourcePaths"] if isinstance(p, str)]
         if isinstance(raw.get("creationDateSource"), str) and raw["creationDateSource"]:
             batch_item["creationDateSource"] = raw["creationDateSource"]
         batch_items.append(batch_item)
 
-    _ensure_group_keeps_one(batch_items, probes_by_id, model_opinions=filtered_opinions)
+    _apply_prior_labels(batch_items, is_four_tier=is_four_tier)
+    pre_sim_groups = find_similarity_groups(batch_items, probes_by_id) if is_four_tier else None
+    _ensure_group_keeps_one(batch_items, probes_by_id, model_opinions=filtered_opinions, is_four_tier=is_four_tier)
+    if is_four_tier:
+        _guard_four_tier_duplicate_cuts(
+            batch_items,
+            probes_by_id,
+            model_opinions=filtered_opinions,
+            similarity_groups=pre_sim_groups,
+        )
+    _apply_prior_labels(batch_items, is_four_tier=is_four_tier)
 
-    tier_counts = {t: 0 for t in footage_tiers.VALID_TIERS}
+    count_keys = FOUR_TIERS if is_four_tier else footage_tiers.VALID_TIERS
+    tier_counts = {t: 0 for t in count_keys}
     for it in batch_items:
         tier_counts[it["suggestedTier"]] = tier_counts.get(it["suggestedTier"], 0) + 1
 
@@ -1499,6 +2059,7 @@ def _build_batch_payload(
         "excluded_count": excluded_count,
         "model_name": effective_model_name,
         "judgePromptVersion": "",
+        "judgePromptSha256": "",
         "judgeRulesSha256": "",
         "previews_cleaned_at": previews_cleaned_at,
         "truncated": bool(truncated),
@@ -1984,10 +2545,10 @@ def apply_opinions(
                 }
             resolved_model_name = map_model
 
-        prompt_version, rules_hash = "", ""
+        prompt_version, prompt_hash, rules_hash = "", "", ""
         if target_opinions_path == batch_dir / "viewing" / "opinions.json":
             try:
-                prompt_version, rules_hash = _judge_metadata(batch_dir, opinions)
+                prompt_version, prompt_hash, rules_hash = _judge_metadata(batch_dir, opinions)
             except ValueError:
                 return {
                     "ok": False, "code": "model_opinions_unreadable", "batch_id": batch_id,
@@ -2041,6 +2602,7 @@ def apply_opinions(
             batch_dir=batch_dir,
             model_opinions=opinions,
             model_name=resolved_model_name,
+            prompt_version=prompt_version,
             previews_cleaned_at=previews_cleaned_at if isinstance(previews_cleaned_at, str) else None,
             truncated=bool(batch.get("truncated", False)),
             last_creation_date=batch.get("last_creation_date") if isinstance(batch.get("last_creation_date"), str) else None,
@@ -2051,6 +2613,7 @@ def apply_opinions(
             unreadable_count=int(batch.get("unreadable_count") or 0) if type(batch.get("unreadable_count")) is int else 0,
         )
         batch_payload["judgePromptVersion"] = prompt_version
+        batch_payload["judgePromptSha256"] = prompt_hash
         batch_payload["judgeRulesSha256"] = rules_hash
 
         try:
@@ -2238,13 +2801,13 @@ def record_decisions(
                 }
 
             human_tier = row.get("humanTier") if "humanTier" in row else row.get("human_tier")
-            if not isinstance(human_tier, str) or human_tier not in VALID_TIERS:
+            if not isinstance(human_tier, str) or human_tier not in ALL_VALID_TIERS:
                 return {
                     "ok": False,
                     "code": "invalid_tier",
                     "batch_id": batch_id,
                     "localIdentifier": lid,
-                    "message": "人定档位只能是「特别好」「可能有用」或「建议删」。",
+                    "message": "人定档位只能是四档（完美、不错、冷处理、删除）或旧三档（特别好、可能有用、建议删）。",
                 }
 
             review_mode = (
@@ -2325,6 +2888,9 @@ def record_decisions(
                 "reviewMode": str(review_mode),
                 "decidedAt": decided_at,
             }
+            if not _valid_phone_fields(row):
+                return {"ok": False, "code": "invalid_decisions", "message": "实发档或剪辑选择无效。"}
+            rec.update({k: row[k] for k in ("shownTier", "toEdit") if k in row})
             rec["decisionFingerprint"] = _decision_fingerprint(rec)
             if lid in seen_in_submission:
                 if seen_in_submission[lid] != rec:
@@ -2374,6 +2940,7 @@ def record_decisions(
 
 def _empty_stats_bucket() -> dict[str, Any]:
     return {
+        "unknown_shown_count": 0,
         "decided_count": 0,
         "agreed_count": 0,
         "overridden_count": 0,
@@ -2384,13 +2951,15 @@ def _empty_stats_bucket() -> dict[str, Any]:
 
 def _add_to_stats(bucket: dict[str, Any], rec: Mapping[str, Any]) -> None:
     bucket["decided_count"] += 1
-    suggested = rec["suggestedTier"]
+    if "shownTier" not in rec:
+        bucket["unknown_shown_count"] += 1
+    suggested = rec.get("shownTier", rec["suggestedTier"])
     human = rec["humanTier"]
     if human == suggested:
         bucket["agreed_count"] += 1
     else:
         bucket["overridden_count"] += 1
-    if suggested == footage_tiers.TIER_CUT and human != footage_tiers.TIER_CUT:
+    if _tier_is_cut(suggested) and not _tier_is_cut(human):
         bucket["rescued_from_delete_count"] += 1
     bucket["tier_counts"][human] = bucket["tier_counts"].get(human, 0) + 1
 
@@ -2455,6 +3024,7 @@ def report_batch(
         "message": (
             f"批次 {batch_id}：已决 {decided_assets}/{total_assets}，"
             f"同意 {overall['agreed_count']}，改档 {overall['overridden_count']}，"
+            f"不知道实发档 {overall['unknown_shown_count']} 张，"
             f"从建议删救回 {overall['rescued_from_delete_count']}。"
         ),
     }
@@ -2703,8 +3273,9 @@ def apply_batch(
             lid = it["localIdentifier"]
             dec = latest_by_id[lid]
             target_tier = dec["humanTier"]
-            if target_tier in by_album:
-                by_album[target_tier].append(
+            album_tier = TIER4_TO_DESK_TIER.get(target_tier, target_tier)
+            if album_tier in by_album:
+                by_album[album_tier].append(
                     {
                         "localIdentifier": lid,
                         "modificationDate": dec.get("modificationDate"),

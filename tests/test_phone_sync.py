@@ -151,7 +151,7 @@ FAKE_PHOTOS_CLI_SOURCE = textwrap.dedent(
         digest_items = []
         for r in items:
             tb, lb = r["thumbJpeg"], r["largeJpeg"]
-            digest_items.append({
+            entry = {
                 "itemId": r["itemId"],
                 "ordinal": r["ordinal"],
                 "kind": r["kind"],
@@ -163,8 +163,14 @@ FAKE_PHOTOS_CLI_SOURCE = textwrap.dedent(
                 "judge": r["judge"],
                 "thumbSha256": None if tb is None else hashlib.sha256(base64.b64decode(tb, validate=True)).hexdigest(),
                 "largeSha256": None if lb is None else hashlib.sha256(base64.b64decode(lb, validate=True)).hexdigest(),
-            })
+                **({"unsure": r["unsure"]} if "unsure" in r else {}),
+            }
+            for opt_key in ("picture", "ruleId", "ruleEdition", "ruleText", "event"):
+                if opt_key in r:
+                    entry[opt_key] = r[opt_key]
+            digest_items.append(entry)
         return hashlib.sha256(_canonical({
+            **({"sourceKind": payload["sourceKind"]} if "sourceKind" in payload else {}),
             "title": payload["title"],
             "shotFrom": payload["shotFrom"],
             "shotTo": payload["shotTo"],
@@ -220,7 +226,7 @@ FAKE_PHOTOS_CLI_SOURCE = textwrap.dedent(
             sys.stdout.write(json.dumps({
                 "name": "mediapilot",
                 "version": "0.6.0",
-                "capabilities": ["footage_text_v1", "desk_photos_v1"],
+                "capabilities": ["footage_text_v1", "desk_photos_v1", "desk_photo_four_tiers_v1"],
             }, ensure_ascii=False, separators=(",", ":")) + "\\n")
             sys.stdout.flush()
             return 0
@@ -1030,6 +1036,11 @@ def test_happy_path_single_trip_records_albums_originals_and_reports_done(
     dec_files = sorted(dec_dir.glob("*.json"))
     assert len(dec_files) == 1
     assert dec_files[0].name == f"000001-{decision_id}.json"
+
+    records = {r["localIdentifier"]: r for r in json.loads(dec_files[0].read_text())["decisions"]}
+    assert records[lid1]["toEdit"] is True
+    assert records[lid2]["toEdit"] is False
+    assert records[lid3]["shownTier"] == phone_sync._WIRE_TIER_TO_CN[mapping["itemsByItemId"][iid3]["packTier"]]
 
     # Verify stage receipt permissions (0700 dir / 0600 file) and zero sensitive leaks.
     sync_root = h.media_root / ".desk-state" / "phone-sync"
@@ -1984,8 +1995,22 @@ def test_sync_loop_bounded_runs_duration_idle_and_fatal_stop(tmp_path: Path) -> 
 def test_emitted_result_payloads_conform_to_desk_phone_contract(tmp_path: Path) -> None:
     contract = json.loads(CONTRACT_FIXTURE_PATH.read_text(encoding="utf-8"))
     enums = contract["enums"]
+    limits = contract["limits"]
     report_sample = contract["agentOperations"]["reportPhotoResult"]["request"]["input"]
     expected_keys = set(report_sample.keys())
+
+    # Verify four-tier enums, field sets, and length ceilings match the synced contract mirror.
+    assert set(enums["tier"]) == set(phone_port.PHOTO_TIERS) == {"cut", "keep", "good", "fine", "cold"}
+    assert set(phone_sync._WIRE_TIER_TO_CN) | set(phone_sync._WIRE_TIER4_TO_CN) == set(enums["tier"])
+    assert limits["maxRuleIdLength"] == phone_pack.MAX_ITEM_RULE_ID_LENGTH
+    assert limits["maxItemRuleTextLength"] == phone_pack.MAX_ITEM_RULE_TEXT_LENGTH
+    assert limits["maxEventLength"] == phone_pack.MAX_EVENT_LENGTH
+    assert limits["maxPictureLength"] == phone_pack.MAX_PICTURE_LENGTH
+    assert limits["maxReasonTextLength"] == phone_pack.MAX_REASON_TEXT_LENGTH
+    web_get_resp = contract["webApi"]["getBatch"]["response"]
+    expected_pack_item_fields = set(web_get_resp["items"][0].keys()) | {"thumbJpeg", "largeJpeg"}
+    assert expected_pack_item_fields == phone_port._ITEM_KEYS | phone_port._ITEM_OPTIONAL_KEYS
+    assert set(web_get_resp["counts"].keys()) == set(enums["tier"]) | {"total"}
 
     h = _SyncHarness(tmp_path)
     lid1, lid2 = _make_local_id(981), _make_local_id(982)
@@ -2199,3 +2224,267 @@ def test_unit_b_folder_sync_records_decisions_skips_albums_and_originals_idempot
     stale_out = next(b for b in res_stale["batches"] if b["decisionId"] == stale_dec_id)
     assert stale_out["status"] == "rejected"
     assert stale_out["code"] == "stale_revision"
+
+
+def test_old_submission_retry(tmp_path):
+    path = tmp_path / "old.json"
+    row = {"localIdentifier": "old", "humanTier": "可能有用"}
+    path.write_text(json.dumps({"decisions": [row]}))
+    assert phone_sync._verify_existing_submission_matches(path, [dict(row, shownTier="特别好", toEdit=True)])
+
+
+def test_r4_four_tier_phone_sync_roundtrip_and_rejects_keep(tmp_path):
+    """Ruling 3: four-tier sync maps good/fine/cold/cut -> 完美/不错/冷处理/删除 and rejects keep on four-tier batches."""
+    contract = json.loads(CONTRACT_FIXTURE_PATH.read_text(encoding="utf-8"))
+    limits = contract["limits"]
+    enums = contract["enums"]
+    allowed_pack_item_keys = set(contract["webApi"]["getBatch"]["response"]["items"][0].keys()) | {"thumbJpeg", "largeJpeg"}
+    expected_decision_item_keys = set(
+        contract["agentOperations"]["listPhotoDecisions"]["response"]["batches"][0]["items"][0].keys()
+    )
+
+    h = _SyncHarness(tmp_path)
+    src_folder = tmp_path / "r4_shots"
+    src_folder.mkdir()
+    names = ["a.jpg", "b.jpg", "c.jpg", "d.jpg"]
+    for idx, name in enumerate(names):
+        (src_folder / name).write_bytes(_make_jpeg_bytes((50 + idx * 35, 110 + idx * 20, 170)))
+
+    from intake import photos_folder
+    scan = photos_folder.scan_photo_folder(
+        src_folder,
+        title="四档测试",
+        media_root=h.media_root,
+        free_bytes_fn=lambda _: 50 * GIB,
+        batch_id="triage-r4-sync",
+    )
+    assert scan["ok"], scan
+    bpath = h.media_root / ".desk-state" / "photos-triage" / "triage-r4-sync" / "batch.json"
+    bdoc = json.loads(bpath.read_text(encoding="utf-8"))
+    bdoc["judgePromptVersion"] = "r5"
+    bdoc["model_name"] = "gemini-helium-high"
+    for idx, (item, tier4, rule_id) in enumerate(
+        zip(bdoc["items"], ("完美", "不错", "冷处理", "删除"), ("完1", "好1", "冷1", "删1"))
+    ):
+        item["suggestedTier"] = tier4
+        item["rule"] = rule_id
+        item["place"] = "大鹏"
+        item["creationDate"] = f"2026-12-28T09:0{idx}:00+08:00"
+        item["modelAllowed"] = True
+    bpath.write_text(json.dumps(bdoc, ensure_ascii=False), encoding="utf-8")
+
+    pack_res, send_res = h.scan_pack_and_send(triage_batch_id="triage-r4-sync")
+    for p_item in pack_res["pack"]["items"]:
+        assert set(p_item.keys()) <= allowed_pack_item_keys
+        assert p_item["tier"] in enums["tier"]
+        assert 1 <= len(p_item["ruleId"]) <= limits["maxRuleIdLength"]
+        assert p_item["ruleEdition"] == 5
+        assert 1 <= len(p_item["ruleText"]) <= limits["maxItemRuleTextLength"]
+        assert 1 <= len(p_item["event"]) <= limits["maxEventLength"]
+        assert len(p_item["reasonText"]) <= limits["maxReasonTextLength"]
+
+    mapping = json.loads(Path(pack_res["mappingFile"]).read_text(encoding="utf-8"))
+    iids = [it["itemId"] for it in sorted(mapping["itemsByItemId"].values(), key=lambda x: x["ordinal"])]
+    assert [mapping["itemsByItemId"][iid]["packTier"] for iid in iids] == ["good", "fine", "cold", "cut"]
+
+    # Sending 'keep' for a four-tier batch MUST be rejected (Ruling 3: keep 只用于旧批次).
+    bad_dec_id = _make_hex32("dec-r4-keep-bad")
+    h.enqueue_confirmed_decision(
+        batch_id=send_res["batchId"],
+        decision_id=bad_dec_id,
+        revision=1,
+        items=[
+            {"itemId": iids[0], "tier": "good", "reason": None, "reviewed": "viewed", "toEdit": False},
+            {"itemId": iids[1], "tier": "keep", "reason": None, "reviewed": "viewed", "toEdit": False},
+            {"itemId": iids[2], "tier": "cold", "reason": None, "reviewed": "viewed", "toEdit": False},
+            {"itemId": iids[3], "tier": "cut", "reason": None, "reviewed": "viewed", "toEdit": False},
+        ],
+    )
+    bad_res = h.sync_once()
+    assert bad_res["batches"][0]["status"] == "rejected"
+    assert bad_res["batches"][0]["code"] == "invalid_decisions"
+
+    # Sending good/fine/cold/cut succeeds and records 完美/不错/冷处理/删除 into triage decisions.
+    good_dec_id = _make_hex32("dec-r4-ok")
+    good_dec_items = [
+        {"itemId": iids[0], "tier": "fine", "reason": "略平淡", "reviewed": "viewed", "toEdit": False},
+        {"itemId": iids[1], "tier": "good", "reason": "表情自然", "reviewed": "viewed", "toEdit": True},
+        {"itemId": iids[2], "tier": "cold", "reason": None, "reviewed": "batch", "toEdit": False},
+        {"itemId": iids[3], "tier": "cut", "reason": None, "reviewed": "viewed", "toEdit": False},
+    ]
+    for d_row in good_dec_items:
+        assert set(d_row.keys()) == expected_decision_item_keys
+        assert d_row["tier"] in enums["tier"]
+    h.enqueue_confirmed_decision(
+        batch_id=send_res["batchId"],
+        decision_id=good_dec_id,
+        revision=2,
+        items=good_dec_items,
+    )
+    ok_res = h.sync_once()
+    ok_entry = next(b for b in ok_res["batches"] if b["decisionId"] == good_dec_id)
+    assert ok_entry["status"] == "done", ok_entry
+    bdir = h.media_root / ".desk-state" / "photos-triage" / "triage-r4-sync"
+    history = photos_triage._read_history(bdir, bdoc)
+    assert history is not None
+    by_lid = history.latest
+    lids = [mapping["itemsByItemId"][iid]["localIdentifier"] for iid in iids]
+    assert [by_lid[lid]["humanTier"] for lid in lids] == ["不错", "完美", "冷处理", "删除"]
+    assert [by_lid[lid]["shownTier"] for lid in lids] == ["完美", "不错", "冷处理", "删除"]
+
+
+def test_r4_capability_negotiation_and_refusal_passthrough(tmp_path):
+    """PHOTO_FOUR_TIERS_CAPABILITY gates send before invoking CLI and preserves real refusal errors."""
+    from studio.script_sheet.constants import (
+        PHOTO_FOUR_TIERS_CAPABILITY,
+        PHOTO_SOURCE_CAPABILITY,
+        PHOTOS_CAPABILITY,
+    )
+    from studio.script_sheet.desk_port import DeskRefused, DeskUnsupported
+
+    cli_source = textwrap.dedent(
+        """\
+        #!/usr/bin/env python3
+        import json, os, sys
+        from pathlib import Path
+        state_path = Path(os.environ["CAP_TEST_STATE"])
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        args = [a for a in sys.argv[1:] if a != "--json"]
+        if args == ["--version"]:
+            print(json.dumps({"name": "mediapilot", "version": "0.6.0", "capabilities": state["capabilities"]}))
+            raise SystemExit(0)
+        if args[:2] == ["photos", "send"]:
+            payload = json.loads(sys.stdin.read())
+            state["sentPayloads"].append(payload)
+            state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+            refuse = state.get("refuse")
+            if refuse:
+                print(json.dumps({
+                    "ok": False,
+                    "error": {"code": refuse["code"], "say": refuse["say"]},
+                    "data": None, "next": [], "waiting": None, "cost": None,
+                }, ensure_ascii=False))
+                raise SystemExit(2)
+            print(json.dumps({
+                "ok": True,
+                "data": {"batchId": payload["batchId"], "revision": 1, "state": "ready"},
+                "next": [], "waiting": None, "cost": None,
+            }, ensure_ascii=False))
+            raise SystemExit(0)
+        raise SystemExit(3)
+        """
+    )
+
+    def _make_cli(name: str, state: dict[str, Any]) -> tuple[phone_port.PhonePort, Path]:
+        script = tmp_path / f"{name}.py"
+        script.write_text(cli_source, encoding="utf-8")
+        os.chmod(script, 0o700)
+        st_path = tmp_path / f"{name}.state.json"
+        st_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        os.environ["CAP_TEST_STATE"] = str(st_path)
+        return phone_port.PhonePort([sys.executable, str(script)], timeout=15.0), st_path
+
+    # Build two four-tier packs: (A) with fine/cold + rule/event; (B) only good/cut + rule/event.
+    media_root = tmp_path / "media"
+    media_root.mkdir()
+    src_folder = tmp_path / "shots"
+    src_folder.mkdir()
+    for idx in range(2):
+        (src_folder / f"p{idx}.jpg").write_bytes(_make_jpeg_bytes((60 + idx * 40, 120, 180)))
+    from intake import photos_folder
+
+    def _build_r4_pack(batch_id: str, tiers: tuple[str, str], rules: tuple[str, str]) -> dict[str, Any]:
+        scan = photos_folder.scan_photo_folder(
+            src_folder, title="能力测试", media_root=media_root,
+            free_bytes_fn=lambda _: 50 * GIB, batch_id=batch_id,
+        )
+        assert scan["ok"], scan
+        bpath = media_root / ".desk-state" / "photos-triage" / batch_id / "batch.json"
+        bdoc = json.loads(bpath.read_text(encoding="utf-8"))
+        bdoc["judgePromptVersion"] = "r5"
+        bdoc["model_name"] = "gemini-helium-high"
+        for i, (t, r) in enumerate(zip(tiers, rules)):
+            bdoc["items"][i].update(
+                suggestedTier=t, rule=r, place="大鹏", modelAllowed=True,
+                creationDate=f"2026-10-03T08:0{i}:00+08:00",
+            )
+        bpath.write_text(json.dumps(bdoc, ensure_ascii=False), encoding="utf-8")
+        res = phone_pack.build_pack(batch_id, media_root=media_root, now_fn=_fixed_now)
+        assert res["ok"], res
+        return res
+
+    pack_four = _build_r4_pack("triage-cap-four", ("不错", "冷处理"), ("好1", "冷1"))
+    pack_old_tiers = _build_r4_pack("triage-cap-old-tiers", ("完美", "删除"), ("完1", "删1"))
+    assert [it["tier"] for it in pack_four["pack"]["items"]] == ["fine", "cold"]
+    assert [it["tier"] for it in pack_old_tiers["pack"]["items"]] == ["good", "cut"]
+    assert "ruleId" in pack_four["pack"]["items"][0] and "event" in pack_four["pack"]["items"][0]
+    assert "ruleId" in pack_old_tiers["pack"]["items"][0] and "event" in pack_old_tiers["pack"]["items"][0]
+
+    old_env = os.environ.get("CAP_TEST_STATE")
+    try:
+        # Case 1: Has PHOTO_FOUR_TIERS_CAPABILITY -> sends full payload as-is in 1 call.
+        port1, st1_path = _make_cli("cli_has_cap", {
+            "capabilities": [PHOTOS_CAPABILITY, PHOTO_SOURCE_CAPABILITY, PHOTO_FOUR_TIERS_CAPABILITY],
+            "sentPayloads": [],
+        })
+        receipt1 = port1.send_photo_batch(pack_four["pack"], expected_digest=pack_four["digest"])
+        assert receipt1["state"] == "ready"
+        st1 = json.loads(st1_path.read_text(encoding="utf-8"))
+        assert len(st1["sentPayloads"]) == 1
+        sent1_item = st1["sentPayloads"][0]["items"][0]
+        assert sent1_item["tier"] == "fine"
+        assert sent1_item["ruleId"] == "好1"
+        assert sent1_item["ruleEdition"] == 5
+        assert "ruleText" in sent1_item
+        assert sent1_item["event"] == "10 月 3 日 大鹏"
+
+        # Case 2: No PHOTO_FOUR_TIERS_CAPABILITY + has fine/cold -> never invokes send, raises SERVER_FOUR_TIER_UNSUPPORTED_CODE.
+        port2, st2_path = _make_cli("cli_no_cap_four", {
+            "capabilities": [PHOTOS_CAPABILITY, PHOTO_SOURCE_CAPABILITY],
+            "sentPayloads": [],
+        })
+        with pytest.raises(DeskUnsupported) as exc2:
+            port2.send_photo_batch(pack_four["pack"], expected_digest=pack_four["digest"])
+        assert exc2.value.code == phone_port.SERVER_FOUR_TIER_UNSUPPORTED_CODE
+        assert exc2.value.say == "电脑端的命令行工具还没更新，暂时发不了四档。"
+        st2 = json.loads(st2_path.read_text(encoding="utf-8"))
+        assert st2["sentPayloads"] == []
+        from intake import phone_desk
+        desk_code, desk_msg = phone_desk._describe_desk_exception(exc2.value, stage="发送")
+        assert desk_code == phone_port.SERVER_FOUR_TIER_UNSUPPORTED_CODE
+        assert desk_msg == "电脑端的命令行工具还没更新，暂时发不了四档。"
+
+        # Case 3: No PHOTO_FOUR_TIERS_CAPABILITY + only old three tiers (good/cut) -> strips the 4 new fields and sends once.
+        port3, st3_path = _make_cli("cli_no_cap_old_tiers", {
+            "capabilities": [PHOTOS_CAPABILITY, PHOTO_SOURCE_CAPABILITY],
+            "sentPayloads": [],
+        })
+        receipt3 = port3.send_photo_batch(pack_old_tiers["pack"], expected_digest=pack_old_tiers["digest"])
+        assert receipt3["state"] == "ready"
+        st3 = json.loads(st3_path.read_text(encoding="utf-8"))
+        assert len(st3["sentPayloads"]) == 1
+        sent3 = st3["sentPayloads"][0]
+        assert sent3["sourceKind"] == photos_triage.SOURCE_KIND_FOLDER
+        assert [it["tier"] for it in sent3["items"]] == ["good", "cut"]
+        for it in sent3["items"]:
+            for k in ("ruleId", "ruleEdition", "ruleText", "event"):
+                assert k not in it
+
+        # Case 4: Has PHOTO_FOUR_TIERS_CAPABILITY + server refuses with real invalid_arguments ->
+        # original error code & say pass through verbatim, NO retry (called exactly once).
+        port4, st4_path = _make_cli("cli_has_cap_refused", {
+            "capabilities": [PHOTOS_CAPABILITY, PHOTO_SOURCE_CAPABILITY, PHOTO_FOUR_TIERS_CAPABILITY],
+            "sentPayloads": [],
+            "refuse": {"code": "invalid_arguments", "say": "第 1 张原因说明包含不支持的字符"},
+        })
+        with pytest.raises(DeskRefused) as exc4:
+            port4.send_photo_batch(pack_four["pack"], expected_digest=pack_four["digest"])
+        assert exc4.value.code == "invalid_arguments"
+        assert exc4.value.say == "第 1 张原因说明包含不支持的字符"
+        st4 = json.loads(st4_path.read_text(encoding="utf-8"))
+        assert len(st4["sentPayloads"]) == 1
+    finally:
+        if old_env is None:
+            os.environ.pop("CAP_TEST_STATE", None)
+        else:
+            os.environ["CAP_TEST_STATE"] = old_env

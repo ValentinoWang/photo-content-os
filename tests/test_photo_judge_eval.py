@@ -332,7 +332,7 @@ def _create_triage_batch(
         "limit": len(batch_items),
         "exclude_albums": [],
         "excluded_count": 0,
-        "model_name": photos_viewing.VIEWING_MODEL,
+        "model_name": photos_viewing.photo_viewers.DEFAULT_VIEWER.model,
         "judgePromptVersion": prompt_version,
         "judgeRulesSha256": stable_json_hash([]),
         "previews_cleaned_at": None,
@@ -433,7 +433,7 @@ class PhotoJudgeEvalTests(unittest.TestCase):
         os.environ["FAKE_EVAL_SPEC"] = str(self.spec_path)
         return [sys.executable, str(self.fake_agy)]
 
-    def test_collect_viewed_only_latest_wins_excludes_ineligible_and_permissions(self) -> None:
+    def test_collect_submitted_latest_wins_excludes_ineligible_and_permissions(self) -> None:
         folder_id = f"folder:sha256:{'a' * 64}"
         _create_triage_batch(
             self.media_root,
@@ -521,11 +521,14 @@ class PhotoJudgeEvalTests(unittest.TestCase):
             prompt_version="v1.3",
         )
 
+        _create_triage_batch(self.media_root, "draft", [
+            {"localIdentifier": "DRAFT", "tag": 7, "suggestedTier": "可能有用"}
+        ])
         res = photo_judge_eval.collect_cases(media_root=self.media_root)
         self.assertTrue(res["ok"], res)
-        self.assertEqual(res["total_count"], 3)
-        self.assertEqual(res["added_count"], 3)
-        self.assertEqual(res["skipped_batch_mode_count"], 1)
+        self.assertEqual(res["total_count"], 4)
+        self.assertEqual(res["added_count"], 4)
+        self.assertEqual(res["skipped_batch_mode_count"], 0)
         self.assertEqual(res["skipped_ineligible_count"], 2)
         self.assertEqual(res["unreadable_batch_count"], 0)
 
@@ -537,7 +540,10 @@ class PhotoJudgeEvalTests(unittest.TestCase):
 
         cases_doc = json.loads(cases_path.read_text(encoding="utf-8"))
         by_lid = {c["localIdentifier"]: c for c in cases_doc["cases"]}
-        self.assertEqual(set(by_lid.keys()), {"ASSET-AGREE/L0/001", "ASSET-MULTI/L0/001", folder_id})
+        self.assertEqual(set(by_lid.keys()), {"ASSET-AGREE/L0/001", "ASSET-MULTI/L0/001", folder_id, "ASSET-BATCHMODE/L0/001"})
+        default = by_lid["ASSET-BATCHMODE/L0/001"]
+        self.assertEqual(default["reviewMode"], "batch")
+        self.assertIsNone(photo_judge_eval._validate_case_record(dict(default, reviewMode="invalid")))
         # Same photo across multiple trips keeps latest decision
         self.assertEqual(by_lid["ASSET-MULTI/L0/001"]["humanTier"], "特别好")
         self.assertEqual(by_lid["ASSET-MULTI/L0/001"]["overrideReason"], "第二次改特别好")
@@ -558,10 +564,10 @@ class PhotoJudgeEvalTests(unittest.TestCase):
         # Repeat collect produces no duplicates and identical hash
         res2 = photo_judge_eval.collect_cases(media_root=self.media_root)
         self.assertTrue(res2["ok"])
-        self.assertEqual(res2["total_count"], 3)
+        self.assertEqual(res2["total_count"], 4)
         self.assertEqual(res2["added_count"], 0)
         self.assertEqual(res2["updated_count"], 0)
-        self.assertEqual(res2["preserved_count"], 3)
+        self.assertEqual(res2["preserved_count"], 4)
         self.assertEqual(res2["cases_sha256"], res["cases_sha256"])
 
     def test_collect_preserves_cleaned_batch_and_runs_eval_plus_honest_unreadable_count(self) -> None:
@@ -574,7 +580,7 @@ class PhotoJudgeEvalTests(unittest.TestCase):
                     "tag": i,
                     "suggestedTier": "可能有用",
                     "humanTier": "特别好" if i == 1 else "可能有用",
-                    "reviewMode": "viewed",
+                    "reviewMode": "batch" if i == 4 else "viewed",
                     "decidedAt": f"2026-12-20T10:0{i}:00+00:00",
                 }
                 for i in range(1, 5)
@@ -621,6 +627,10 @@ class PhotoJudgeEvalTests(unittest.TestCase):
             rng=random.Random(7),
         )
         self.assertTrue(run_res["ok"], run_res)
+        metrics = run_res["metrics"]
+        self.assertEqual((metrics["viewedCount"], metrics["batchCount"]), (3, 1))
+        self.assertEqual(metrics["viewedMetrics"]["matchedCount"], 3)
+        self.assertIn("读不到", photo_judge_eval._format_run_message("v1", metrics["viewedMetrics"], reused=True))
         self.assertEqual(run_res["metrics"]["effectiveCount"], 4)
         self.assertEqual(run_res["metrics"]["matchedCount"], 4)
         self.assertEqual(run_res["metrics"]["cutFalsePositiveRateLabel"], "没有样本")
@@ -840,20 +850,33 @@ class PhotoJudgeEvalTests(unittest.TestCase):
                 "tag": 30,
                 "suggestedTier": "可能有用",
                 "humanTier": "可能有用",
-                "reviewMode": "viewed",
+                "reviewMode": "batch",
                 "decidedAt": "2026-12-25T11:00:00+00:00",
             }],
         )
         c30 = photo_judge_eval.collect_cases(media_root=self.media_root)
         self.assertTrue(c30["ok"], c30)
 
+        r29_1_bytes = Path(r29_1["results_file"]).read_bytes()
+        r29_3_bytes = Path(r29_3["results_file"]).read_bytes()
+
         # Run v1.1 (baseline): tags 1,2=特别好, tags 3,4,5=建议删, tag 6=建议删 (1 FP out of 4 cuts = 25% > 2%), rest=可能有用 -> 29/30 matched, 1 cut FP.
         base_map = {"1": "特别好", "2": "特别好", "3": "建议删", "4": "建议删", "5": "建议删", "6": "建议删"}
         cli_base = self._configure_fake_agy(tier_by_tag=base_map, default_tier="可能有用")
         r_base = photo_judge_eval.run_version("v1.1", media_root=self.media_root, cli_command=cli_base, real_home=self.real_home, temp_root=self.temp_root, rng=random.Random(2))
         self.assertTrue(r_base["ok"], r_base)
+        self.assertNotEqual(Path(r_base["results_file"]), Path(r29_1["results_file"]))
+        self.assertEqual(Path(r29_1["results_file"]).read_bytes(), r29_1_bytes)
         self.assertEqual(r_base["metrics"]["matchedCount"], 29)
         self.assertEqual(r_base["metrics"]["cutFalsePositiveCount"], 1)
+
+        # v1.1 is on 30 cases while v1.3's latest completed run is still on 29 cases -> mismatched rosters refused.
+        cmp_diff_roster = photo_judge_eval.compare_versions("v1.1", "v1.3", media_root=self.media_root)
+        self.assertFalse(cmp_diff_roster["ok"])
+        self.assertEqual(cmp_diff_roster["code"], "cases_mismatch")
+        act_diff_roster = photo_judge_eval.activate_version("v1.3", media_root=self.media_root)
+        self.assertFalse(act_diff_roster["ok"])
+        self.assertEqual(act_diff_roster["code"], "cases_mismatch")
 
         # Case A: v1.3 has lower match rate (28/30) -> refused!
         worse_map = {"1": "特别好", "2": "可能有用", "3": "建议删", "4": "建议删", "5": "建议删", "6": "建议删"}
@@ -878,10 +901,68 @@ class PhotoJudgeEvalTests(unittest.TestCase):
         cli_ok_warn = self._configure_fake_agy(tier_by_tag=base_map, default_tier="可能有用")
         r_ok = photo_judge_eval.run_version("v1.3", media_root=self.media_root, cli_command=cli_ok_warn, real_home=self.real_home, temp_root=self.temp_root, rng=random.Random(2), rerun=True)
         self.assertTrue(r_ok["ok"], r_ok)
+        self.assertNotEqual(Path(r_ok["results_file"]), Path(r29_3["results_file"]))
+        self.assertEqual(Path(r29_3["results_file"]).read_bytes(), r29_3_bytes)
         self.assertTrue(r_ok["metrics"]["cutFalsePositiveOver2Pct"])
 
+        # Compare and activate read the latest COMPLETED run of each version and refuse mismatched rules.
+        other_rules = [{"ruleId": "f" * 32, "text": "高光过曝也保留", "createdAt": "2026-12-20T00:00:00Z"}]
+        cli_fail = self._configure_fake_agy(tier_by_tag=base_map, default_tier="可能有用", fail_on_calls=[0])
+        r_incomplete = photo_judge_eval.run_version(
+            "v1.3", media_root=self.media_root, rules=other_rules, cli_command=cli_fail,
+            real_home=self.real_home, temp_root=self.temp_root, rng=random.Random(2),
+        )
+        self.assertFalse(r_incomplete["ok"])
+        cmp_after_fail = photo_judge_eval.compare_versions("v1.1", "v1.3", media_root=self.media_root)
+        self.assertTrue(cmp_after_fail["ok"], cmp_after_fail)
+        self.assertEqual(cmp_after_fail["rules_sha256"], r_ok["rules_sha256"])
+
+        cli_other_ok = self._configure_fake_agy(tier_by_tag=base_map, default_tier="可能有用")
+        r_other = photo_judge_eval.run_version(
+            "v1.3", media_root=self.media_root, rules=other_rules, cli_command=cli_other_ok,
+            real_home=self.real_home, temp_root=self.temp_root, rng=random.Random(2),
+        )
+        self.assertTrue(r_other["ok"], r_other)
+        self.assertNotEqual(Path(r_other["results_file"]), Path(r_ok["results_file"]))
+        cmp_diff_rules = photo_judge_eval.compare_versions("v1.1", "v1.3", media_root=self.media_root)
+        self.assertFalse(cmp_diff_rules["ok"])
+        self.assertEqual(cmp_diff_rules["code"], "rules_mismatch")
+        act_diff_rules = photo_judge_eval.activate_version("v1.3", media_root=self.media_root)
+        self.assertFalse(act_diff_rules["ok"])
+        self.assertEqual(act_diff_rules["code"], "rules_mismatch")
+
+        # Switching v1.3 back to matching rules reuses r_ok and restores latest completed pointer.
+        r_back = photo_judge_eval.run_version(
+            "v1.3", media_root=self.media_root, rules=[], cli_command=cli_other_ok,
+            real_home=self.real_home, temp_root=self.temp_root, rng=random.Random(2),
+        )
+        self.assertTrue(r_back["ok"], r_back)
+        self.assertTrue(r_back["reused"])
+        self.assertEqual(r_back["results_file"], r_ok["results_file"])
+
+        # Gain two correct cuts, lose one true best. Overall improves, recall drops.
+        baseline_path = Path(r_base["results_file"])
+        baseline_bytes = baseline_path.read_bytes()
+        weaker = json.loads(baseline_bytes)
+        for row in weaker["items"]:
+            if row["humanTier"] == "建议删":
+                row["predictedTier"] = "可能有用"
+        baseline_path.write_text(json.dumps(weaker))
+        candidate_path = Path(r_ok["results_file"])
+        candidate_bytes = candidate_path.read_bytes()
+        candidate = json.loads(candidate_bytes)
+        next(r for r in candidate["items"] if r["humanTier"] == "特别好")["predictedTier"] = "可能有用"
+        candidate_path.write_text(json.dumps(candidate))
+        comparison = photo_judge_eval.compare_versions("v1.1", "v1.3", media_root=self.media_root)
+        self.assertGreater(comparison["match_rate_delta"], 0)
+        self.assertFalse(comparison["can_activate"])
+        self.assertIn("找回率", comparison["message"])
+        self.assertEqual(photo_judge_eval.activate_version("v1.3", media_root=self.media_root)["code"], "regression_detected")
+        baseline_path.write_bytes(baseline_bytes)
+        candidate_path.write_bytes(candidate_bytes)
+
         # Sub-case: simulate 1 missing model result in results.json -> MUST block activate!
-        v13_res_path = eval_root / "runs" / "v1.3" / "results.json"
+        v13_res_path = Path(r_ok["results_file"])
         orig_doc = json.loads(v13_res_path.read_text(encoding="utf-8"))
         tampered = json.loads(json.dumps(orig_doc))
         tampered["items"][-1]["modelResultMissing"] = True
@@ -890,12 +971,24 @@ class PhotoJudgeEvalTests(unittest.TestCase):
         act_missing = photo_judge_eval.activate_version("v1.3", media_root=self.media_root)
         self.assertFalse(act_missing["ok"])
         self.assertEqual(act_missing["code"], "missing_model_results")
+        precision_drop = json.loads(json.dumps(orig_doc))
+        next(r for r in precision_drop["items"] if r["predictedTier"] == "建议删" and r["humanTier"] != "建议删")["predictedTier"] = "特别好"
+        v13_res_path.write_text(json.dumps(precision_drop))
+        rejected = photo_judge_eval.activate_version("v1.3", media_root=self.media_root)
+        self.assertFalse(rejected["ok"])
+        self.assertEqual(rejected["code"], "regression_detected")
+        self.assertIn("选准率", rejected["message"])
         # Restore intact results.json
         v13_res_path.write_text(json.dumps(orig_doc, ensure_ascii=False, indent=2), encoding="utf-8")
 
         # Now activate succeeds even with >2% warning (warn only, never block!)
+        with photo_judge_eval.photos_album_pull.acquire_file_lock(eval_root / ".eval.lock") as acquired:
+            self.assertTrue(acquired)
+            busy = photo_judge_eval.activate_version("v1.3", media_root=self.media_root)
+            self.assertEqual(busy["code"], "busy")
         act_ok = photo_judge_eval.activate_version("v1.3", media_root=self.media_root)
         self.assertTrue(act_ok["ok"], act_ok)
+        self.assertIn("与主分结论相反", act_ok["message"])
         self.assertTrue(act_ok["warnings"])
         self.assertIn("超过 2%", act_ok["message"])
 
@@ -925,6 +1018,174 @@ class PhotoJudgeEvalTests(unittest.TestCase):
         self.assertEqual(m["missedCutCount"], 1)
         self.assertEqual(m["bestMatchedCount"], 1)
         self.assertEqual(m["bestOverPredictedCount"], 1)
+
+    def test_numbered_resume(self):
+        entries = []
+        for tag in range(1, 77):
+            path = self.tmp / f"item-{tag}.jpg"
+            path.write_bytes(_make_tagged_jpeg(tag))
+            entries.append({"path": str(path), "group": "trip", "source": "local_folder"})
+        roster = self.tmp / "roster.json"
+        roster.write_text(json.dumps(entries))
+        opts = dict(media_root=self.media_root, real_home=self.real_home, temp_root=self.temp_root,
+                    attempt=4, roster=roster, rules=[])
+        cli = self._configure_fake_agy(fail_on_calls=[1])
+        first = photo_judge_eval.run_version("v1.3", cli_command=cli, **opts)
+        self.assertEqual(first["chunks_completed"], 1)
+        cli = self._configure_fake_agy(reset_log=False)
+        second = photo_judge_eval.run_version("v1.3", cli_command=cli, **opts)
+        self.assertTrue(second["resumed"], second)
+
+    def test_overlap_three_sets(self):
+        def run(version, *, attempt, **kwargs):
+            path = self.tmp / f"run-{attempt}.json"
+            best = [{1,2}, {2,3}, {1,2,3}][attempt-1]
+            rows = [{"caseId": str(i), "predictedTier": "特别好" if i in best else "可能有用"} for i in range(1,5)]
+            path.write_text(json.dumps(dict(items=rows, seed=42, casesSha256="c", rulesSha256="r", promptSha256="p")))
+            return {"ok": True, "results_file": str(path)}
+        with mock.patch.object(photo_judge_eval, "run_version", side_effect=run):
+            res = photo_judge_eval.run_stability("v1.3", rules=[])
+        self.assertEqual(res["bestOverlapMin"], 1/3)
+        self.assertEqual(res["bestOverlapMedian"], 2/3)
+        self.assertEqual(res["agreement"], 0.5)
+
+    def test_reason_overlap(self):
+        self.assertTrue(photo_judge_eval._reason_overlap("景色真好", "景色真好，应该留"))
+        self.assertTrue(photo_judge_eval._reason_overlap("景色真好，应该留", "景色真好"))
+        self.assertFalse(photo_judge_eval._reason_overlap("糊", "整张很糊"))
+        self.assertTrue(photo_judge_eval._reason_overlap("糊！", "糊"))
+
+    def test_exam_split_and_frozen_rules(self):
+        specs = [{"localIdentifier": f"TEST-{i}", "tag": i, "creationDate": "2026-10-01T08:00:00Z",
+                  "tripId": f"trip-{i}", "suggestedTier": "建议删", "humanTier": "可能有用",
+                  "reviewMode": "viewed", "decidedAt": "2026-12-25T10:00:00+00:00"} for i in (1, 2)]
+        _create_triage_batch(self.media_root, "batch-split", specs)
+        self.assertTrue(photo_judge_eval.collect_cases(media_root=self.media_root, exam_trips=["trip-2"])["ok"])
+        root = photo_judge_eval._eval_root(self.media_root)
+        cases = json.loads((root / "cases.json").read_text())["cases"]
+        self.assertEqual([r["set"] for r in cases], ["practice", "exam"])
+        self.assertTrue(photo_judge_eval.collect_cases(media_root=self.media_root)["ok"])
+        opts = dict(media_root=self.media_root, cli_command=self._configure_fake_agy(),
+                    real_home=self.real_home, temp_root=self.temp_root)
+        with mock.patch.object(photos_viewing, "_fetch_viewing_rules", side_effect=AssertionError):
+            self.assertEqual(photo_judge_eval.run_version("v1.3", **opts)["code"], "exam_rules_required")
+            rule = {"ruleId": "a"*32, "text": "理由", "createdAt": "2026-12-20T00:00:00Z",
+                    "caseId": cases[1]["caseId"]}
+            rejected = photo_judge_eval.run_version("v1.3", rules=[rule], **opts)
+            self.assertEqual(rejected["leakCount"], 1)
+            self.assertEqual(rejected["ruleNumbers"], [1])
+            result = photo_judge_eval.run_version("v1.3", rules=[], **opts)
+            self.assertTrue(result["ok"], result)
+        self.assertEqual(result["metrics"]["totalCases"], 1)
+        desk = Path(result["results_file"]).parent / "desk" / ".desk-state" / "photos-triage"
+        payload = json.loads(next(desk.glob("*/batch.json")).read_text())
+        self.assertEqual(payload["items"][0]["tripId"], "trip-2")
+        self.assertEqual(payload["items"][0]["sourceKind"], cases[1]["sourceKind"])
+        self.assertEqual(photo_judge_eval._compute_metrics([])["bestPrecisionLabel"], "样本不足")
+        duplicate = dict(cases[1], previewSha256=cases[0]["previewSha256"])
+        with self.assertRaisesRegex(ValueError, "trip-1.*trip-2"):
+            photo_judge_eval._check_splits([cases[0], duplicate])
+
+    def test_stability_fixed_attempts_without_answers(self):
+        path = self.tmp / "source.jpg"
+        path.write_bytes(_make_tagged_jpeg(1))
+        roster = self.tmp / "list.json"
+        roster.write_text(json.dumps([{"path": str(path), "group": "trip-a", "source": "local_folder"}]))
+        cli = self._configure_fake_agy(tier_by_tag={}, reset_log=True)
+        opts = dict(media_root=self.media_root, cli_command=cli, real_home=self.real_home,
+                    temp_root=self.temp_root, rules=[], roster=roster)
+        result = photo_judge_eval.run_stability("v1.3", times=3, **opts)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["agreement"], 1)
+        self.assertEqual(result["bestOverlapMin"], "样本不足")
+        paths = [Path(f) for f in result["files"]]
+        self.assertEqual(len(set(paths)), 3)
+        before = [f.read_bytes() for f in paths]
+        self.assertTrue(photo_judge_eval.run_version("v1.3", attempt=2, rerun=True, **opts)["ok"])
+        self.assertEqual([paths[i].read_bytes() for i in (0, 2)], [before[0], before[2]])
+        self.assertEqual(json.loads(before[0])["seed"], result["seed"])
+        self.assertFalse((photo_judge_eval._eval_root(self.media_root) / "cases.json").exists())
+        old = paths[0].read_bytes()
+        changed = photo_judge_eval.run_version("v1.3", attempt=1, seed=777, **opts)
+        self.assertNotEqual(Path(changed["results_file"]), paths[0])
+        self.assertEqual(paths[0].read_bytes(), old)
+        self.assertTrue(photo_judge_eval.run_version("v1.3", attempt=1, **opts)["reused"])
+
+
+    def test_direct_retries_and_late_revision(self):
+        import hashlib
+        batch = "a" * 32
+        ids = [str(i) * 32 for i in range(1, 6)]
+        image = self.tmp / "sample.jpg"
+        image.write_bytes(_make_tagged_jpeg(2))
+        paths = [str(image), str(self.tmp / "missing.jpg"), str(self.tmp / "missing2.jpg"), str(image)]
+        sent = self.tmp / "sent.json"
+        judged = self.tmp / "judged.json"
+        decisions = self.tmp / "answers.json"
+        sent.write_text(json.dumps({batch: {"map": dict(zip(ids, paths))}}))
+        judged.write_text(json.dumps({str(image): {"tier": "cut", "ruleVersion": "v1",
+                                                    "sha256": hashlib.sha256(image.read_bytes()).hexdigest()}}))
+        items = [{"itemId": iid, "tier": "keep", "reviewed": "batch" if i == 2 else "viewed",
+                  "reason": None, "toEdit": True} for i, iid in enumerate(ids) if i != 3]
+        def collect(revision, tier):
+            items[0]["tier"] = tier
+            decisions.write_text(json.dumps({"batches": [{"batchId": batch, "decisionId": str(revision)*32,
+                                                         "revision": revision, "items": items}]}))
+            return photo_judge_eval.collect_direct_cases(sent, judged, decisions, media_root=self.media_root)
+        result = collect(2, "keep")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([result[k] for k in ("missingImage", "unmatched", "unviewed")], [2, 2, 0])
+        self.assertTrue(collect(2, "keep")["ok"])
+        self.assertTrue(collect(1, "cut")["ok"])
+        rows, _, err = photo_judge_eval._load_cases_file(self.media_root)
+        self.assertIsNone(err)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["humanTier"], "可能有用")
+        self.assertTrue(rows[0]["toEdit"])
+        self.assertNotIn("shownTier", rows[0])
+        shown = self.tmp / "shown.json"
+        shown.write_text(json.dumps({batch: {ids[0]: "good"}}))
+        def replay():
+            return photo_judge_eval.collect_direct_cases(sent, judged, decisions, shown=shown, media_root=self.media_root)
+        collect(2, "cut")
+        patched = replay()
+        self.assertEqual(patched["patched"], 1)
+        with mock.patch("builtins.print") as report:
+            self.assertEqual(photo_judge_eval.main(["collect-direct", "--sent", str(sent), "--judged", str(judged),
+                                                     "--decisions", str(decisions), "--shown", str(shown),
+                                                     "--media-root", str(self.media_root)]), 0)
+            self.assertIn("补上 0", report.call_args.args[0])
+        self.assertEqual(replay()["stale"], 1)
+        shown.write_text(json.dumps({batch: {ids[0]: "cut"}}))
+        self.assertEqual(replay()["patched"], 0)
+        self.assertIn("跳过", patched["message"])
+        saved = photo_judge_eval._load_cases_file(self.media_root)[0][0]
+        self.assertEqual(saved["shownTier"], "特别好")
+        self.assertEqual(saved["humanTier"], rows[0]["humanTier"])
+        items[0]["reviewed"] = "batch"
+        self.assertEqual(collect(3, "cut")["unviewed"], 1)
+        latest = json.loads(decisions.read_text())
+        items[0]["reviewed"] = "viewed"
+        fresh = self.tmp / "fresh"
+        fresh.mkdir()
+        collect(2, "keep")
+        latest["batches"].extend(json.loads(decisions.read_text())["batches"])
+        decisions.write_text(json.dumps(latest))
+        self.assertEqual(photo_judge_eval.collect_direct_cases(sent, judged, decisions, media_root=fresh)["imported"], 1)
+        latest_row = photo_judge_eval._load_cases_file(fresh)[0][0]
+        self.assertEqual((latest_row["reviewMode"], latest_row["humanTier"]), ("batch", "建议删"))
+        collect(4, "keep")
+        original = image.read_bytes()
+        image.write_bytes(b"changed")
+        self.assertEqual(replay()["hashMismatch"], 1)
+        image.write_bytes(original)
+        self.assertTrue(replay()["ok"])
+        with mock.patch.object(photo_judge_eval.photos_album_pull, "capture_volume_identity", return_value=(None, "missing")):
+            self.assertIn("盘不在", replay()["message"])
+        with mock.patch("intake.photos_folder._render_preview_jpeg", return_value=None) as render:
+            self.assertEqual(replay()["unreadableImage"], 1)
+            render.assert_called_once()
+
 
     def test_cli_help_collect_json_and_one_sentence_output(self) -> None:
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
@@ -984,6 +1245,147 @@ class PhotoJudgeEvalTests(unittest.TestCase):
         payload = json.loads(as_json.stdout)
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["total_count"], 1)
+
+    def test_r4_four_tier_metrics_three_tier_conversion_and_compare_activate(self) -> None:
+        """Ruling 7 & 8: four-tier eval, 3-tier human conversion with count, compare v1.3 vs r4, activate r4."""
+        # 1) Pure metric conversion check: 3-tier human vs 4-tier predicted + native 4-tier exact match.
+        rows = [
+            # Old 3-tier human answers evaluated by r4 (4-tier):
+            {"humanTier": "特别好", "predictedTier": "完美", "modelResultMissing": False, "reviewMode": "viewed"},
+            {"humanTier": "建议删", "predictedTier": "删除", "modelResultMissing": False, "reviewMode": "viewed"},
+            {"humanTier": "可能有用", "predictedTier": "不错", "modelResultMissing": False, "reviewMode": "viewed"},
+            {"humanTier": "可能有用", "predictedTier": "冷处理", "modelResultMissing": False, "reviewMode": "viewed"},
+            {"humanTier": "可能有用", "predictedTier": "删除", "modelResultMissing": False, "reviewMode": "viewed"},
+            # Native 4-tier human answers: 不错 vs 冷处理 MUST NOT match!
+            {"humanTier": "不错", "predictedTier": "不错", "modelResultMissing": False, "reviewMode": "viewed"},
+            {"humanTier": "不错", "predictedTier": "冷处理", "modelResultMissing": False, "reviewMode": "viewed"},
+        ]
+        m = photo_judge_eval._compute_metrics(rows)
+        self.assertEqual(m["effectiveCount"], 7)
+        self.assertEqual(m["convertedThreeTierCount"], 5)
+        # Matches: 完美==特别好, 删除==建议删, 不错==可能有用, 冷处理==可能有用, 不错==不错 -> 5/7
+        self.assertEqual(m["matchedCount"], 5)
+        self.assertEqual(m["predictedCutCount"], 2)
+        self.assertEqual(m["cutFalsePositiveCount"], 1)
+        self.assertEqual(m["humanBestCount"], 1)
+        self.assertEqual(m["bestMatchedCount"], 1)
+        msg = photo_judge_eval._format_run_message("r4", photo_judge_eval._review_metrics(rows), reused=False)
+        self.assertIn("其中三档旧答案换算 5 张", msg)
+
+        # 2) End-to-end: collect 30 old 3-tier cases, run v1.3 and r4, compare and activate r4.
+        items = []
+        for idx in range(30):
+            if idx < 6:
+                ht = "特别好"
+            elif idx < 12:
+                ht = "建议删"
+            else:
+                ht = "可能有用"
+            items.append({
+                "localIdentifier": f"ASSET-R4-{idx:02d}/L0/001",
+                "tag": idx + 1,
+                "suggestedTier": ht,
+                "humanTier": ht,
+                "reviewMode": "viewed",
+                "decidedAt": f"2026-12-30T10:{idx:02d}:00+00:00",
+            })
+        _create_triage_batch(self.media_root, "batch-r4-eval-30", items)
+        col = photo_judge_eval.collect_cases(media_root=self.media_root)
+        self.assertTrue(col["ok"], col)
+        self.assertEqual(col["total_count"], 30)
+
+        # Fake viewer supporting both v1.3 (3-tier) and r4 (4-tier) based on 任务.md.
+        dual_cli = self.tmp / "fake_dual_cli.py"
+        dual_cli.write_text(
+            "import csv, json, pathlib\n"
+            "from PIL import Image\n"
+            "cwd = pathlib.Path.cwd()\n"
+            "task = (cwd / '任务.md').read_text(encoding='utf-8')\n"
+            "is_r5 = '规范版本：r5' in task\n"
+            "empty_info = {'scene': '合成场景', 'place': '', 'place_why': '', 'text': [], 'numbers': [], 'address': '', 'people': [], 'count': '0', 'objects': [], 'time_hint': '', 'event': '', 'use': '空镜', 'note': ''}\n"
+            "rows = list(csv.DictReader((cwd / '清单.csv').open(encoding='utf-8')))\n"
+            "palette = {'红': (220, 38, 38), '蓝': (30, 90, 230), '绿': (28, 165, 65), '黄': (240, 205, 20), '紫': (148, 52, 202)}\n"
+            "out = []\n"
+            "for r in rows:\n"
+            "    im = Image.open(cwd / '图' / f\"{r['编号']}.jpg\").convert('RGB')\n"
+            "    w, h = im.size\n"
+            "    px = im.load()\n"
+            "    corners = (px[5, 5], px[w - 6, 5], px[5, h - 6])\n"
+            "    is_can = all(abs(c[0] - 245) < 12 and abs(c[1] - 245) < 12 and abs(c[2] - 245) < 12 for c in corners)\n"
+            "    if is_can:\n"
+            "        fg = [(x, y) for y in range(0, h, 4) for x in range(0, w, 4) if abs(px[x, y][0] - 245) + abs(px[x, y][1] - 245) + abs(px[x, y][2] - 245) > 45]\n"
+            "        c = px[w // 2, h // 2]\n"
+            "        if fg:\n"
+            "            c = tuple(sum(px[x, y][i] for x, y in fg) // len(fg) for i in range(3))\n"
+            "        col = min(palette.items(), key=lambda kv: sum((kv[1][i] - c[i]) ** 2 for i in range(3)))[0]\n"
+            "        seen = f'{col}圆方形三角星'\n"
+            "        if is_r5:\n"
+            "            out.append({'n': r['编号'], 'seen': seen, 'tier': '冷处理', 'score': 50, 'reason': '核验', 'uncertain': False, 'flaw': '无', 'rule': '冷1', 'fix': '无', 'hit': '无', 'picture': '彩色图形', 'info': empty_info})\n"
+            "        else:\n"
+            "            out.append({'n': r['编号'], 'seen': seen, 'tier': '可能有用', 'score': 50, 'reason': '核验', 'uncertain': False, 'flaw': '无', 'picture': '彩色图形'})\n"
+            "        continue\n"
+            "    tag = 0\n"
+            "    for bit in range(8):\n"
+            "        rr, gg, bb = px[50 + bit * 20, 10]\n"
+            "        if rr + gg + bb > 380:\n"
+            "            tag |= (1 << bit)\n"
+            "    if 1 <= tag <= 6:\n"
+            "        if is_r5:\n"
+            "            out.append({'n': r['编号'], 'seen': '好图', 'tier': '完美', 'score': 92, 'reason': '光线很好', 'uncertain': False, 'flaw': '无', 'rule': '完1', 'fix': '无', 'hit': '光影好看', 'picture': '晴天风景图', 'info': empty_info})\n"
+            "        else:\n"
+            "            out.append({'n': r['编号'], 'seen': '好图', 'tier': '特别好', 'score': 92, 'reason': '光线很好', 'uncertain': False, 'flaw': '无', 'picture': '晴天风景图'})\n"
+            "    elif 7 <= tag <= 12:\n"
+            "        if is_r5:\n"
+            "            out.append({'n': r['编号'], 'seen': '糊图', 'tier': '删除', 'score': 15, 'reason': '画面跑焦', 'uncertain': False, 'flaw': '跑焦', 'rule': '删1', 'fix': '无', 'hit': '无', 'picture': '模糊晃动图', 'info': empty_info})\n"
+            "        else:\n"
+            "            out.append({'n': r['编号'], 'seen': '糊图', 'tier': '建议删', 'score': 15, 'reason': '画面模糊', 'uncertain': False, 'flaw': '糊', 'picture': '模糊晃动图'})\n"
+            "    else:\n"
+            "        if is_r5:\n"
+            "            t = '不错' if (tag % 2 == 0) else '冷处理'\n"
+            "            out.append({'n': r['编号'], 'seen': '普通图', 'tier': t, 'score': 70, 'reason': '画面正常', 'uncertain': False, 'flaw': '无', 'rule': '好1' if t == '不错' else '冷1', 'fix': '无', 'hit': '无', 'picture': '普通街景图', 'info': empty_info})\n"
+            "        else:\n"
+            "            out.append({'n': r['编号'], 'seen': '普通图', 'tier': '可能有用', 'score': 70, 'reason': '画面正常', 'uncertain': False, 'flaw': '无', 'picture': '普通街景图'})\n"
+            "(cwd / '结果.json').write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        run_old = photo_judge_eval.run_version(
+            "v1.3",
+            media_root=self.media_root,
+            rules=[],
+            cli_command=[sys.executable, str(dual_cli)],
+            real_home=self.real_home,
+            temp_root=self.temp_root,
+            rng=random.Random(31),
+        )
+        self.assertTrue(run_old["ok"], run_old)
+        run_new = photo_judge_eval.run_version(
+            "r5",
+            media_root=self.media_root,
+            rules=[],
+            cli_command=[sys.executable, str(dual_cli)],
+            real_home=self.real_home,
+            temp_root=self.temp_root,
+            rng=random.Random(31),
+        )
+        self.assertTrue(run_new["ok"], run_new)
+        self.assertEqual(run_new["metrics"]["convertedThreeTierCount"], 30)
+        self.assertEqual(run_new["metrics"]["effectiveCount"], 30)
+
+        cmp_res = photo_judge_eval.compare_versions("v1.3", "r5", media_root=self.media_root)
+        self.assertTrue(cmp_res["ok"], cmp_res)
+        self.assertTrue(cmp_res["can_activate"], cmp_res)
+        self.assertEqual(cmp_res["new_metrics"]["convertedThreeTierCount"], 30)
+
+        # Default version before activate is still v1.3 (Ruling 8).
+        ver_before, err_before = photos_viewing.resolve_active_prompt_version(self.media_root)
+        self.assertIsNone(err_before)
+        self.assertEqual(ver_before, "v1.3")
+
+        act = photo_judge_eval.activate_version("r5", media_root=self.media_root)
+        self.assertTrue(act["ok"], act)
+        ver_after, err_after = photos_viewing.resolve_active_prompt_version(self.media_root)
+        self.assertIsNone(err_after)
+        self.assertEqual(ver_after, "r5")
 
 
 if __name__ == "__main__":

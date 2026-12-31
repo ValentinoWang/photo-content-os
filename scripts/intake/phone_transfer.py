@@ -654,6 +654,7 @@ def send_pack(
             # A failed preflight, auth, or capacity check cannot resolve a prior uncertain send.
             _preserve_prior_pending = resumed_from_pending and isinstance(exc, (DeskAway, DeskPortError)) and exc.code in {
                 phone_port.DESKTOP_OUTDATED_CODE,
+                phone_port.SERVER_FOUR_TIER_UNSUPPORTED_CODE,
                 phone_port.VERSION_UNREADABLE_CODE,
                 "unauthenticated",
                 "unauthorized",

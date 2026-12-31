@@ -1165,3 +1165,79 @@ def test_burst_without_judgment_unifies_picture_across_different_leaders_sync_an
     bg_by_id = {n["assetId"]: n for n in bg_names}
     assert bg_by_id["1"]["picture"] == "山顶远眺"
     assert bg_by_id["2"]["picture"] == "山顶远眺"
+
+
+def test_load_judgments_four_tier_desk_conversion_and_human_survives_rerun(tmp_path: Path) -> None:
+    """Ruling 3 & 5 + business-info check: 4-tier converts to desk 3-tier with tier4 saved; human survives AI rerun."""
+    sha_best = "a" * 64
+    sha_fine = "b" * 64
+    sha_cold = "c" * 64
+    sha_cut = "d" * 64
+
+    bdir1 = _write_batch(
+        tmp_path,
+        "batch-r4-1",
+        [
+            {"localIdentifier": f"folder:sha256:{sha_best}", "modificationDate": None, "suggestedTier": "完美", "detail": "光影好看", "picture": "逆光跑道", "flaw": "无"},
+            {"localIdentifier": f"folder:sha256:{sha_fine}", "modificationDate": None, "suggestedTier": "不错", "detail": "可用过场", "picture": "校园小路", "flaw": "无"},
+            {"localIdentifier": f"folder:sha256:{sha_cold}", "modificationDate": None, "suggestedTier": "冷处理", "detail": "暂存网盘", "picture": "操场空镜", "flaw": "无"},
+            {"localIdentifier": f"folder:sha256:{sha_cut}", "modificationDate": None, "suggestedTier": "删除", "detail": "表情差", "picture": "路人背影", "flaw": "表情差"},
+        ],
+        created_at="2026-12-31T08:00:00+00:00",
+        prompt_version="r4",
+    )
+    # Human overrides sha_best (which was 完美) -> 冷处理, and overrides sha_fine (不错) -> 删除.
+    _write_decision(
+        bdir1,
+        "batch-r4-1",
+        seq=1,
+        submission_id="1" * 32,
+        local_identifier=f"folder:sha256:{sha_best}",
+        modification_date=None,
+        suggested_tier="完美",
+        human_tier="冷处理",
+        override_reason="暂时用不到",
+        decided_at="2026-12-31T08:30:00+00:00",
+    )
+
+    # Newer AI re-run batch tries to judge sha_best back to 完美 (e.g. even with favorite=True).
+    _write_batch(
+        tmp_path,
+        "batch-r4-2-rerun",
+        [
+            {"localIdentifier": f"folder:sha256:{sha_best}", "modificationDate": None, "suggestedTier": "完美", "detail": "你收藏过", "favorite": True, "picture": "逆光跑道", "flaw": "无"},
+        ],
+        created_at="2026-12-31T09:00:00+00:00",
+        prompt_version="r4",
+    )
+
+    res = photo_judgment.load_judgments(tmp_path)
+    assert res["status"] == "ok"
+    by_sha = res["bySha256"]
+
+    # Human decision on sha_best survives newer AI rerun!
+    assert by_sha[sha_best]["decidedBy"] == "human"
+    assert by_sha[sha_best]["tier"] == "可能有用"
+    assert by_sha[sha_best]["tier4"] == "冷处理"
+    assert by_sha[sha_best]["tierReason"] == "暂时用不到"
+
+    # AI four-tier conversions to desk three-tier + preserved tier4:
+    assert by_sha[sha_fine]["tier"] == "可能有用"
+    assert by_sha[sha_fine]["tier4"] == "不错"
+    assert by_sha[sha_cold]["tier"] == "可能有用"
+    assert by_sha[sha_cold]["tier4"] == "冷处理"
+    assert by_sha[sha_cut]["tier"] == "建议删"
+    assert by_sha[sha_cut]["tier4"] == "删除"
+
+    # Old three-tier batch still reads with tier4="".
+    sha_old = "e" * 64
+    _write_batch(
+        tmp_path,
+        "batch-old-v13",
+        [{"localIdentifier": f"folder:sha256:{sha_old}", "modificationDate": None, "suggestedTier": "特别好", "detail": "旧三档"}],
+        created_at="2026-12-29T08:00:00+00:00",
+        prompt_version="v1.3",
+    )
+    res2 = photo_judgment.load_judgments(tmp_path)
+    assert res2["bySha256"][sha_old]["tier"] == "特别好"
+    assert res2["bySha256"][sha_old]["tier4"] == ""

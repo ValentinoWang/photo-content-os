@@ -28,7 +28,11 @@ from pathlib import Path
 from typing import Any
 
 from intake import phone_pack, photos_triage
-from studio.script_sheet.constants import PHOTO_SOURCE_CAPABILITY, PHOTOS_CAPABILITY
+from studio.script_sheet.constants import (
+    PHOTO_FOUR_TIERS_CAPABILITY,
+    PHOTO_SOURCE_CAPABILITY,
+    PHOTOS_CAPABILITY,
+)
 from studio.script_sheet.desk_port import (
     DeskAway,
     DeskChanged,
@@ -61,6 +65,8 @@ PHOTO_LOGIN_TIMEOUT_SECONDS = 30.0
 DESKTOP_OUTDATED_CODE = "desktop_outdated"
 DESKTOP_OUTDATED_MESSAGE = "电脑端版本旧了，升级后再发照片"
 SERVER_PHOTOS_UNSUPPORTED_MESSAGE = "策划台还没更新到能收照片的版本"
+SERVER_FOUR_TIER_UNSUPPORTED_CODE = "server_four_tier_unsupported"
+SERVER_FOUR_TIER_UNSUPPORTED_MESSAGE = "电脑端的命令行工具还没更新，暂时发不了四档。"
 VERSION_UNREADABLE_CODE = "version_unreadable"
 VERSION_UNREADABLE_MESSAGE = "读不到电脑端版本信息，先停下来排查。"
 PHOTO_SEND_TIMEOUT_SECONDS = 120.0
@@ -72,7 +78,7 @@ MAX_RULE_TEXT_LENGTH = 60
 MAX_RULES_PER_ACCOUNT = 50
 
 PHOTO_KINDS = frozenset({"photo", "live", "video"})
-PHOTO_TIERS = frozenset({"cut", "keep", "good"})
+PHOTO_TIERS = frozenset({"cut", "keep", "good", "fine", "cold"})
 PHOTO_GROUPS = frozenset({"dup", "blur", "dark", "accidental", "screenshot", "none"})
 PHOTO_REVIEWED_MODES = frozenset({"viewed", "batch"})
 PHOTO_BATCH_STATES = frozenset({"ready", "confirmed", "running", "done", "partial", "failed"})
@@ -101,7 +107,9 @@ _ITEM_KEYS = frozenset({
     "largeJpeg",
     "unsure",
 })
-_ITEM_OPTIONAL_KEYS = frozenset({"picture"})
+_ITEM_RULE_EVENT_KEYS = ("ruleId", "ruleEdition", "ruleText", "event")
+_FOUR_TIER_ONLY_VALUES = frozenset({"fine", "cold"})
+_ITEM_OPTIONAL_KEYS = frozenset({"picture", *_ITEM_RULE_EVENT_KEYS})
 _RULE_ITEM_KEYS = frozenset({"ruleId", "text", "createdAt"})
 _SEND_RECEIPT_KEYS = frozenset({"batchId", "revision", "state"})
 _DECISION_BATCH_KEYS = frozenset({"batchId", "decisionId", "revision", "items"})
@@ -474,6 +482,50 @@ def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, 
             label=f"{loc}画面短语",
         )
         picture_field = {"picture": picture} if picture is not None else {}
+
+        raw_rule_id = item.get("ruleId")
+        rule_id = _check_clean_text(
+            raw_rule_id.strip() if isinstance(raw_rule_id, str) else raw_rule_id,
+            max_length=phone_pack.MAX_ITEM_RULE_ID_LENGTH,
+            allow_none=True,
+            error_cls=DeskRefused,
+            code="invalid_arguments",
+            label=f"{loc}规矩编号",
+        )
+        rule_fields: dict[str, Any] = {}
+        if rule_id is not None:
+            rule_fields["ruleId"] = rule_id
+        raw_rule_edition = item.get("ruleEdition")
+        if raw_rule_edition is not None:
+            if rule_id is None:
+                raise DeskRefused(f"{loc}没有规矩编号时不能带规矩版号。", code="invalid_arguments")
+            if type(raw_rule_edition) is not int or raw_rule_edition < 1:
+                raise DeskRefused(f"{loc}规矩版号必须是正整数。", code="invalid_arguments")
+            rule_fields["ruleEdition"] = raw_rule_edition
+        raw_rule_text = item.get("ruleText")
+        if raw_rule_text is not None:
+            if rule_id is None:
+                raise DeskRefused(f"{loc}没有规矩编号时不能带规矩说明。", code="invalid_arguments")
+            rule_text = _check_clean_text(
+                raw_rule_text.strip() if isinstance(raw_rule_text, str) else raw_rule_text,
+                max_length=phone_pack.MAX_ITEM_RULE_TEXT_LENGTH,
+                allow_none=False,
+                error_cls=DeskRefused,
+                code="invalid_arguments",
+                label=f"{loc}规矩说明",
+            )
+            assert rule_text is not None
+            rule_fields["ruleText"] = rule_text
+        raw_event = item.get("event")
+        event_text = _check_clean_text(
+            raw_event.strip() if isinstance(raw_event, str) else raw_event,
+            max_length=phone_pack.MAX_EVENT_LENGTH,
+            allow_none=True,
+            error_cls=DeskRefused,
+            code="invalid_arguments",
+            label=f"{loc}活动信息",
+        )
+        event_field = {"event": event_text} if event_text is not None else {}
         reason_text = _check_clean_text(
             item["reasonText"],
             max_length=phone_pack.MAX_REASON_TEXT_LENGTH,
@@ -497,8 +549,8 @@ def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, 
         if raw_thumb is None or raw_large is None:
             if raw_thumb is not None or raw_large is not None:
                 raise DeskRefused(f"{loc}看不了的图必须同时把缩略图和大图设为 null。", code="invalid_arguments")
-            if tier != "keep":
-                raise DeskRefused(f"{loc}看不了的图分档必须为 keep。", code="invalid_arguments")
+            if tier not in ("keep", "cold"):
+                raise DeskRefused(f"{loc}看不了的图分档必须为 keep 或 cold。", code="invalid_arguments")
             thumb_val: str | None = None
             large_val: str | None = None
             thumb_sha: str | None = None
@@ -536,6 +588,8 @@ def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, 
             "keepItemId": keep_item_id,
             "reasonText": reason_text,
             **picture_field,
+            **rule_fields,
+            **event_field,
             "judge": judge,
             "thumbJpeg": thumb_val,
             "largeJpeg": large_val,
@@ -551,6 +605,8 @@ def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, 
             "keepItemId": keep_item_id,
             "reasonText": reason_text,
             **picture_field,
+            **rule_fields,
+            **event_field,
             "judge": judge,
             "thumbSha256": thumb_sha,
             "largeSha256": large_sha,
@@ -580,13 +636,46 @@ def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, 
     return normalized_batch, batch_digest
 
 
-def _legacy_photo_batch(batch: Mapping[str, Any], *, fold_picture: bool = False) -> dict[str, Any]:
+def _has_rule_event_fields(batch: Mapping[str, Any]) -> bool:
+    return any(
+        any(key in row for key in _ITEM_RULE_EVENT_KEYS)
+        for row in batch.get("items") or ()
+    )
+
+
+def _has_four_tier_only_values(batch: Mapping[str, Any]) -> bool:
+    return any(
+        row.get("tier") in _FOUR_TIER_ONLY_VALUES
+        for row in batch.get("items") or ()
+    )
+
+
+def _strip_rule_event_fields(batch: Mapping[str, Any]) -> dict[str, Any]:
+    stripped = dict(batch)
+    stripped["items"] = []
+    for row in batch["items"]:
+        item = dict(row)
+        for key in _ITEM_RULE_EVENT_KEYS:
+            item.pop(key, None)
+        stripped["items"].append(item)
+    return stripped
+
+
+def _legacy_photo_batch(
+    batch: Mapping[str, Any],
+    *,
+    fold_picture: bool = False,
+    strip_rule_event: bool = True,
+) -> dict[str, Any]:
     legacy = dict(batch)
     legacy.pop("sourceKind", None)
     legacy["items"] = []
     for row in batch["items"]:
         item = dict(row)
         picture = item.pop("picture", None)
+        if strip_rule_event:
+            for key in _ITEM_RULE_EVENT_KEYS:
+                item.pop(key, None)
         if fold_picture and picture:
             combined = f'{picture}。{item["reasonText"]}'
             if len(combined) <= phone_pack.MAX_REASON_TEXT_LENGTH:
@@ -1060,8 +1149,18 @@ class PhonePort(DeskPort):
             raise DeskUnsupported("照片通道禁止调用非照片命令。", code="unsupported_operation")
         if args[0] == "photos":
             capabilities = self.ensure_photos_supported(timeout=timeout)
-            if tuple(args[1:2]) == ("send",) and payload is not None and PHOTO_SOURCE_CAPABILITY not in capabilities:
-                payload = _legacy_photo_batch(payload, fold_picture=True)
+            if tuple(args[1:2]) == ("send",) and payload is not None:
+                has_four_tier = _has_four_tier_only_values(payload)
+                has_rule_event = _has_rule_event_fields(payload)
+                if (has_four_tier or has_rule_event) and PHOTO_FOUR_TIERS_CAPABILITY not in capabilities:
+                    if has_four_tier:
+                        raise DeskUnsupported(
+                            SERVER_FOUR_TIER_UNSUPPORTED_MESSAGE,
+                            code=SERVER_FOUR_TIER_UNSUPPORTED_CODE,
+                        )
+                    payload = _strip_rule_event_fields(payload)
+                if PHOTO_SOURCE_CAPABILITY not in capabilities:
+                    payload = _legacy_photo_batch(payload, fold_picture=True, strip_rule_event=False)
         # Reuse DeskPort._run subprocess execution, stdin piping, timeout process-group kill,
         # and strict JSON envelope checks. footage=True activates optional-subcommand unsupported
         # detection and routes error envelopes to this class's _raise_footage_error override.

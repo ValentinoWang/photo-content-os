@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Antigravity account-4 preview viewer: sanitized temp workspace, canary checks, and strict opinion parsing."""
+"""Photo preview viewer: registered viewer adapters, sanitized temp workspace, canary checks, and strict parsing."""
 from __future__ import annotations
 
 import sys as _sys
@@ -16,6 +16,7 @@ import csv
 import hashlib
 from datetime import datetime, timezone
 import fcntl
+import importlib.util
 import io
 import json
 import logging
@@ -25,10 +26,8 @@ import pwd
 import random
 import re
 import shutil
-import signal
 import stat
 import struct
-import subprocess
 import tempfile
 import time
 import uuid
@@ -39,7 +38,7 @@ from typing import Any
 from PIL import Image, ImageCms, ImageDraw, ImageFile, ImageOps, UnidentifiedImageError
 
 from atomic_write import write_bytes_atomic, write_json_atomic, write_text_atomic
-from intake import footage_probe, phone_pack, phone_port, phone_transfer, photos_album_pull, photos_triage
+from intake import footage_probe, phone_pack, phone_port, phone_transfer, photo_viewers, photos_album_pull, photos_triage
 from media import stable_json_hash
 from runtime_paths import local_media_root
 from studio.script_sheet.desk_port import (
@@ -49,10 +48,6 @@ from studio.script_sheet.desk_port import (
     DeskUnreadable,
     DeskUnsupported,
 )
-
-# Fixed account and model — never switch accounts, models, or providers.
-FIXED_AGY_ACCOUNT = 4
-VIEWING_MODEL = "gemini-helium-high"
 
 _LOG = logging.getLogger(__name__)
 # Pillow 图片解码可能抛出的窄异常：
@@ -99,21 +94,242 @@ def compute_timeout_seconds(item_count: int) -> float:
     return min(MAX_TIMEOUT_SECONDS, max(MIN_TIMEOUT_SECONDS, raw))
 
 VALID_MAIN_TIERS = ("特别好", "可能有用", "建议删")
+VALID_FOUR_TIERS = ("完美", "不错", "冷处理", "删除")
 VALID_SIMILARITY_EYES = ("都睁眼", "有人闭眼", "看不清", "没有人")
 _BASE_KEYS = frozenset({"n", "seen", "tier", "score", "reason", "uncertain", "picture"})
+_R4_KEYS = _BASE_KEYS | {"flaw", "rule", "fix", "hit"}
+_R5_KEYS = _R4_KEYS | {"info"}
 _SIM_REQUIRED_KEYS = frozenset({"n", "g", "eyes", "action", "act", "sure"})
 _ACTION_RE = re.compile(r"^[A-Z]$")
-_ACCOUNT_DIR_RE = re.compile(r"^\.agy-account(\d+)$")
 _RUN_DIR_RE = re.compile(r"^run-[0-9a-f]{12}$")
 
-_DEFAULT_AGY_BIN = "agy"
-
 JUDGE_PROMPT_VERSION = "v1.3"
-_MAIN_REQUIRED_KEYS = {"v1.1": _BASE_KEYS, "v1.3": _BASE_KEYS | {"flaw"}}
+_MAIN_REQUIRED_KEYS = {
+    "v1.1": _BASE_KEYS,
+    "v1.3": _BASE_KEYS | {"flaw"},
+    "r4": _R4_KEYS,
+    "r5": _R5_KEYS,
+}
+
+MAX_INFO_BYTES = 6000
+INFO_STRING_FIELDS = frozenset({
+    "scene",
+    "place",
+    "place_why",
+    "address",
+    "count",
+    "time_hint",
+    "event",
+    "use",
+    "note",
+})
+INFO_LIST_FIELDS = frozenset({"text", "numbers", "objects"})
+INFO_REQUIRED_KEYS = INFO_STRING_FIELDS | INFO_LIST_FIELDS | {"people"}
+INFO_PEOPLE_STRING_FIELDS = frozenset({"where", "look", "doing", "face", "name"})
+INFO_PEOPLE_REQUIRED_KEYS = INFO_PEOPLE_STRING_FIELDS | {"is_main"}
+
+_RULEBOOK_DIR = Path(__file__).resolve().parents[1] / "prompt-templates" / "judge-rulebook"
+_RULEBOOK_RENDER_PATH = _RULEBOOK_DIR / "render.py"
+_RULEBOOK_MODULE: Any | None = None
+
+
+def _load_rulebook_module() -> Any:
+    global _RULEBOOK_MODULE
+    if _RULEBOOK_MODULE is None:
+        if _RULEBOOK_RENDER_PATH.is_symlink() or not _RULEBOOK_RENDER_PATH.is_file():
+            raise FileNotFoundError(_RULEBOOK_RENDER_PATH)
+        spec = importlib.util.spec_from_file_location("_judge_rulebook_render", _RULEBOOK_RENDER_PATH)
+        if spec is None or spec.loader is None:
+            raise ImportError("cannot load judge-rulebook/render.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _RULEBOOK_MODULE = mod
+    return _RULEBOOK_MODULE
+
+
+def _rulebook_version() -> str:
+    return str(_load_rulebook_module().rulebook_version())
+
+
+def _rulebook_edition_number(version: Any) -> int | None:
+    if isinstance(version, str) and version.startswith("r") and version[1:].isdigit():
+        return int(version[1:])
+    return None
+
+
+def requires_info_version(version: Any) -> bool:
+    ed = _rulebook_edition_number(version)
+    return ed is not None and ed >= 5
+
+
+def is_four_tier_version(version: Any) -> bool:
+    if not isinstance(version, str):
+        return False
+    if version in ("r4", "r5"):
+        return True
+    try:
+        return version == _rulebook_version()
+    except (OSError, ValueError, ImportError):
+        return False
+
+
+def _required_keys_for_version(version: Any) -> frozenset[str] | None:
+    if not isinstance(version, str):
+        return None
+    if version in _MAIN_REQUIRED_KEYS:
+        return _MAIN_REQUIRED_KEYS[version]
+    if is_four_tier_version(version):
+        return _R5_KEYS if requires_info_version(version) else _R4_KEYS
+    return None
+
+
+def _info_byte_size(info: Mapping[str, Any]) -> int:
+    return len(json.dumps(info, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def validate_and_normalize_info(raw_info: Any) -> tuple[dict[str, Any] | None, bool]:
+    """Validate r5 info schema/types and truncate `text` when UTF-8 JSON exceeds MAX_INFO_BYTES."""
+    if not isinstance(raw_info, Mapping) or set(raw_info.keys()) != INFO_REQUIRED_KEYS:
+        return None, False
+
+    clean: dict[str, Any] = {}
+    for field in INFO_STRING_FIELDS:
+        val = raw_info[field]
+        if not isinstance(val, str) or "\x00" in val:
+            return None, False
+        clean[field] = val.strip()
+
+    for field in INFO_LIST_FIELDS:
+        val = raw_info[field]
+        if not isinstance(val, list):
+            return None, False
+        cleaned_list: list[str] = []
+        for elem in val:
+            if not isinstance(elem, str) or "\x00" in elem:
+                return None, False
+            cleaned_list.append(elem.strip())
+        clean[field] = cleaned_list
+
+    raw_people = raw_info["people"]
+    if not isinstance(raw_people, list):
+        return None, False
+    cleaned_people: list[dict[str, Any]] = []
+    for person in raw_people:
+        if not isinstance(person, Mapping) or set(person.keys()) != INFO_PEOPLE_REQUIRED_KEYS:
+            return None, False
+        if not isinstance(person["is_main"], bool):
+            return None, False
+        entry: dict[str, Any] = {"is_main": person["is_main"]}
+        for pfield in INFO_PEOPLE_STRING_FIELDS:
+            pval = person[pfield]
+            if not isinstance(pval, str) or "\x00" in pval:
+                return None, False
+            entry[pfield] = pval.strip()
+        cleaned_people.append(entry)
+    clean["people"] = cleaned_people
+
+    truncated = False
+    if _info_byte_size(clean) > MAX_INFO_BYTES:
+        text_items: list[str] = clean["text"]
+        popped: str | None = None
+        while text_items and _info_byte_size(clean) > MAX_INFO_BYTES:
+            popped = text_items.pop()
+            truncated = True
+        if popped and _info_byte_size(clean) <= MAX_INFO_BYTES:
+            lo, hi = 0, len(popped)
+            best = 0
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                text_items.append(popped[:mid])
+                fits = _info_byte_size(clean) <= MAX_INFO_BYTES
+                text_items.pop()
+                if fits:
+                    best = mid
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            if best > 0:
+                text_items.append(popped[:best])
+    return clean, truncated
+
+
+_COORDINATE_PLACE_RE = re.compile(
+    r"(?:^\s*[+-]?\d{1,3}\.\d+\s*[,，;/\s]+\s*[+-]?\d{1,3}\.\d+\s*$|\d+\.\d+\s*°|[NSEW]\s*\d+\.\d+|\d+\.\d+\s*[NSEW])",
+    re.IGNORECASE,
+)
+
+
+def _clean_place_name(value: Any) -> str:
+    """Sanitize human-readable place name for AI manifest; never emit coordinates or paths."""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not text or len(text) > 60 or text.splitlines() != [text] or "\t" in text or "\x00" in text:
+        return ""
+    if _COORDINATE_PLACE_RE.search(text):
+        return ""
+    if phone_pack._ANY_PATH_RE.search(text) or phone_pack._PHOTOS_ASSET_ID_RE.search(text):
+        return ""
+    return text
 
 
 def _valid_flaw(tier: str, flaw: Any) -> bool:
     return flaw in ("误拍", "糊", "闭眼", "没拍到人", "挡住", "无") and (tier == "建议删") == (flaw != "无")
+
+
+def _valid_r4_photo_flaw(tier: str, flaw: Any) -> bool:
+    mod = _load_rulebook_module()
+    return flaw in mod.R4_PHOTO_FLAWS and (flaw == "无" or tier == "删除")
+
+
+def _valid_r4_fix(tier: str, fix: Any) -> bool:
+    if not isinstance(fix, str):
+        return False
+    cleaned = fix.strip()
+    if not cleaned or len(cleaned) > 30 or fix.splitlines() != [fix]:
+        return False
+    if tier == "删除" and cleaned != "无":
+        return False
+    return True
+
+
+def _valid_r4_hit(tier: str, hit: Any) -> bool:
+    if not isinstance(hit, str):
+        return False
+    cleaned = hit.strip()
+    if tier == "完美":
+        return cleaned in _load_rulebook_module().PERFECT_HITS
+    return cleaned in ("无", "")
+
+
+def _valid_r4_rule(rule: Any, *, kind: str | None = None) -> bool:
+    if not isinstance(rule, str):
+        return False
+    return rule.strip() in _load_rulebook_module().valid_rule_ids(kind)
+
+
+def _valid_opinion_for_version(version: str, opinion: Mapping[str, Any]) -> bool:
+    tier = opinion.get("tier")
+    if is_four_tier_version(version):
+        ok = (
+            tier in VALID_FOUR_TIERS
+            and _valid_r4_photo_flaw(tier, opinion.get("flaw"))
+            and _valid_r4_rule(opinion.get("rule"), kind="photo")
+            and _valid_r4_fix(tier, opinion.get("fix"))
+            and _valid_r4_hit(tier, opinion.get("hit"))
+        )
+        if not ok:
+            return False
+        if requires_info_version(version):
+            clean_info, _ = validate_and_normalize_info(opinion.get("info"))
+            return clean_info is not None
+        return True
+    if tier not in VALID_MAIN_TIERS:
+        return False
+    req_keys = _required_keys_for_version(version) or set()
+    if "flaw" in req_keys:
+        return _valid_flaw(tier, opinion.get("flaw"))
+    return True
 
 
 
@@ -168,39 +384,9 @@ _RETRYABLE_CHUNK_ERRORS = frozenset({
     "timeout",
 })
 
-_NOT_LOGGED_IN_MARKERS = (
-    "authentication required",
-    "not logged in",
-    "not logged into antigravity",
-    "invalid_grant",
-    "token has been expired or revoked",
-    "登录已失效",
-    "没登录",
-    "未登录",
-)
-
-_QUOTA_MARKERS = (
-    "quota",
-    "resource_exhausted",
-    "rate limit",
-    "too many requests",
-    "429",
-    "额度已用满",
-    "额度用满",
-    "usage limit",
-    "limit reached",
-    "exhausted",
-)
-
-_TIMEOUT_MARKERS = (
-    "print-timeout",
-    "timed out",
-    "deadline exceeded",
-    "超时",
-)
-
 _ERROR_MESSAGES = {
     "invalid_argument": "参数无效，停在本机初判。",
+    "viewer_not_authorized": "这家还没开放看照片，停在本机初判，未换用其他账号或模型。",
     "disk_disconnected": "素材盘未挂载或已断开，停在本机初判。",
     "batch_not_found": "找不到这个分档批次，停在本机初判。",
     "batch_unreadable": "分档批次文件损坏或读不到，停在本机初判。",
@@ -209,6 +395,7 @@ _ERROR_MESSAGES = {
     "judge_prompt_unreadable": "判图说明读不到或内容为空，停在本机初判。",
     "viewing_progress_unreadable": "看图进度文件损坏或读不到，停在本机初判。",
     "no_eligible_items": "批次里没有允许给模型看的小图，停在本机初判。",
+    "account_status_unreadable": "停用账号名单无法读取或内容损坏，停在本机初判，未换用其他账号或模型。",
     "account_disabled": "Antigravity 4 号已停用，停在本机初判，未换用其他账号或模型。",
     "account_crosstalk": "Antigravity 4 号存在串号风险，停在本机初判，未换用其他账号或模型。",
     "not_logged_in": "Antigravity 4 号没登录或登录已失效，停在本机初判，未换用其他账号或模型。",
@@ -237,33 +424,75 @@ _ERROR_MESSAGES = {
 def _fail(
     code: str,
     *,
+    viewer: photo_viewers.PhotoViewer | None = None,
     temp_cleaned: bool = True,
     detail: str = "",
     chunks_completed: int = 0,
     chunks_total: int | None = None,
 ) -> dict[str, Any]:
+    active_viewer = viewer or photo_viewers.DEFAULT_VIEWER
+    raw_msg = _ERROR_MESSAGES.get(code, "看图失败，停在本机初判。")
+    if active_viewer.viewer_id != photo_viewers.DEFAULT_VIEWER_ID and "Antigravity 4 号" in raw_msg:
+        raw_msg = raw_msg.replace("Antigravity 4 号", photo_viewers.display_name(active_viewer))
     if chunks_completed > 0:
         if code == "canary_failed":
             msg = f"看图没通过核对，已看完 {chunks_completed} 份，下次接着看。"
         else:
-            base = _ERROR_MESSAGES.get(code, "看图失败，停在本机初判。").rstrip("。")
+            base = raw_msg.rstrip("。")
             msg = f"{base}，已看完 {chunks_completed} 份，下次接着看。"
     else:
-        msg = _ERROR_MESSAGES.get(code, "看图失败，停在本机初判。")
+        msg = raw_msg
     if detail:
         msg = f"{msg}（{detail}）"
     out: dict[str, Any] = {
         "ok": False,
         "code": code,
         "message": msg,
-        "account": FIXED_AGY_ACCOUNT,
-        "model_name": VIEWING_MODEL,
+        "viewer_id": active_viewer.viewer_id,
+        "tool": active_viewer.tool,
+        "account": active_viewer.account,
+        "model_name": active_viewer.model,
         "temp_cleaned": temp_cleaned,
         "chunks_completed": chunks_completed,
     }
     if chunks_total is not None:
         out["chunks_total"] = chunks_total
     return out
+
+
+def _matches_viewer_record(doc: Mapping[str, Any], viewer: photo_viewers.PhotoViewer) -> bool:
+    """Verify persisted run/progress metadata matches viewer; legacy files without viewerId map to ags-4."""
+    if type(doc.get("account")) is not int or doc.get("account") != viewer.account:
+        return False
+    if doc.get("modelName") != viewer.model:
+        return False
+    if "viewerId" not in doc:
+        if "tool" in doc:
+            return False
+        return viewer.viewer_id == photo_viewers.DEFAULT_VIEWER_ID
+    return doc.get("viewerId") == viewer.viewer_id and doc.get("tool") == viewer.tool
+
+
+def _extract_base_seed(rng: random.Random | None) -> bytes | None:
+    """Capture a stable 256-bit root seed from a caller-provided Random instance; None for SystemRandom/None."""
+    if rng is None or isinstance(rng, random.SystemRandom):
+        return None
+    return rng.randbytes(32)
+
+
+def _derive_chunk_rng(
+    base_seed: bytes | None,
+    *,
+    stage: str,
+    chunk_index: int,
+    attempt: int,
+) -> random.Random:
+    """Derive an independent per-(stage, chunk, attempt) RNG via SHA-256 (never Python hash())."""
+    if base_seed is None:
+        return random.SystemRandom()
+    material = f"{stage}|{int(chunk_index)}|{int(attempt)}".encode("utf-8")
+    digest = hashlib.sha256(base_seed + b"|" + material).digest()
+    return random.Random(int.from_bytes(digest, "big"))
 
 
 def _default_real_home() -> Path:
@@ -285,138 +514,6 @@ def _ensure_private_dir(path: Path) -> None:
         raise OSError("refusing symlink directory")
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(path, 0o700)
-
-
-def _read_disabled_accounts(real_home: Path) -> set[int]:
-    env_path = os.environ.get("AGY_DISABLED_FILE")
-    disabled_path = Path(env_path) if env_path else real_home / ".config" / "claude-accounts" / "agy-disabled.txt"
-    try:
-        text = disabled_path.read_text(encoding="utf-8")
-    except OSError:
-        return set()
-    return {
-        int(word)
-        for line in text.splitlines()
-        for word in line.split("#", 1)[0].split()
-        if word.isdigit()
-    }
-
-
-def _read_login_email(home: Path) -> str | None:
-    log_dir = home / ".gemini" / "antigravity-cli" / "log"
-    try:
-        if not log_dir.is_dir():
-            return None
-        logs = sorted(log_dir.glob("cli-*.log"), key=lambda f: f.stat().st_mtime, reverse=True)
-    except OSError:
-        return None
-    for log in logs[:3]:
-        try:
-            found = re.findall(r"applyAuthResult: email=([^,\s]+)", log.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            continue
-        if found:
-            return found[-1]
-    return None
-
-
-def _check_account4_crosstalk(real_home: Path, account4_home: Path) -> str | None:
-    if (account4_home / "Library" / "Keychains").is_symlink():
-        return "account_crosstalk"
-    email4 = _read_login_email(account4_home)
-    if email4 is None:
-        return None
-    candidates: list[Path] = [real_home]
-    try:
-        for entry in real_home.iterdir():
-            match = _ACCOUNT_DIR_RE.match(entry.name)
-            if match and entry.is_dir() and int(match.group(1)) != FIXED_AGY_ACCOUNT:
-                candidates.append(entry)
-    except OSError:
-        return None
-    for other_home in candidates:
-        if _read_login_email(other_home) == email4:
-            return "account_crosstalk"
-    return None
-
-
-def _no_browser_dir() -> Path:
-    shim_dir = Path(tempfile.gettempdir()) / f"agy-no-browser-{os.getuid()}"
-    shim = shim_dir / "open"
-    body = "#!/bin/sh\n# viewing must not open a browser for sign-in\nexit 0\n"
-    try:
-        _ensure_private_dir(shim_dir)
-        if not shim.is_file() or shim.read_text(encoding="utf-8") != body:
-            tmp = shim_dir / f".open.{os.getpid()}.tmp"
-            tmp.write_text(body, encoding="utf-8")
-            os.chmod(tmp, 0o755)
-            os.replace(tmp, shim)
-    except OSError:
-        pass
-    return shim_dir
-
-
-def _load_proxy_env(base_env: dict[str, str], *, use_agent_proxy: bool) -> None:
-    if not use_agent_proxy:
-        return
-    if base_env.get("AGENT_PROXY") == "off":
-        return
-    if base_env.get("https_proxy") or base_env.get("HTTPS_PROXY"):
-        return
-    configured = base_env.get("DESK_AGENT_PROXY", "").strip()
-    if configured:
-        proxy_path = Path(configured)
-        if not proxy_path.is_absolute() or not proxy_path.is_file():
-            return
-    else:
-        found = shutil.which("agent-proxy", path=base_env.get("PATH", ""))
-        if not found:
-            return
-        proxy_path = Path(found)
-    try:
-        done = subprocess.run(
-            [str(proxy_path), "--print"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return
-    if done.returncode != 0:
-        return
-    for line in done.stdout.splitlines():
-        if "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        if k in {"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "NO_PROXY", "no_proxy"} and v:
-            base_env[k] = v
-
-
-def _prepare_account4_env(
-    real_home: Path,
-    *,
-    use_agent_proxy: bool = True,
-) -> tuple[dict[str, str] | None, str | None]:
-    if FIXED_AGY_ACCOUNT in _read_disabled_accounts(real_home):
-        return None, "account_disabled"
-    account_home = real_home / f".agy-account{FIXED_AGY_ACCOUNT}"
-    if not account_home.is_dir():
-        return None, "not_logged_in"
-    crosstalk_err = _check_account4_crosstalk(real_home, account_home)
-    if crosstalk_err is not None:
-        return None, crosstalk_err
-
-    env = dict(os.environ)
-    env.pop("LOCAL_MEDIA_ROOT", None)
-    env["HOME"] = str(account_home)
-    env["HARNESS_AGENT_TOOL"] = "ags"
-    env["HARNESS_AGENT_ACCOUNT"] = str(FIXED_AGY_ACCOUNT)
-    env["BROWSER"] = "true"
-    env["FREEFALL_OFF"] = "1"
-    env["PATH"] = os.pathsep.join([str(_no_browser_dir()), env.get("PATH", "")])
-    _load_proxy_env(env, use_agent_proxy=use_agent_proxy)
-    return env, None
 
 
 def _resize_down(img: Image.Image, max_long_edge: int) -> Image.Image:
@@ -1015,113 +1112,6 @@ def _remove_run_dir(run_dir: Path, lock_path: Path, fh: Any) -> bool:
     return cleaned
 
 
-def _classify_cli_output(rc: int, stdout: str, stderr: str) -> str | None:
-    if rc < 0 or rc in (130, 137, 143):
-        return "interrupted"
-    combined = f"{stdout}\n{stderr}".lower()
-    if any(m in combined for m in _NOT_LOGGED_IN_MARKERS):
-        return "not_logged_in"
-    if any(m in combined for m in _QUOTA_MARKERS):
-        return "quota_exhausted"
-    if any(m in combined for m in _TIMEOUT_MARKERS) and rc != 0:
-        return "timeout"
-    if rc != 0:
-        return "cli_failed"
-    return None
-
-
-def _kill_process_group(proc: subprocess.Popen[str]) -> None:
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except OSError:
-        try:
-            proc.kill()
-        except OSError:
-            pass
-
-
-def _run_cli_in_dir(
-    cli_prefix: Sequence[str],
-    *,
-    run_dir: Path,
-    env: dict[str, str],
-    timeout_sec: float,
-) -> str | None:
-    timeout_int = max(1, int(math.ceil(timeout_sec)))
-    cmd = [
-        *cli_prefix,
-        "-p",
-        CLI_PROMPT,
-        "--model",
-        VIEWING_MODEL,
-        "--output-format",
-        "text",
-        "--disable-slash-commands",
-        "--dangerously-skip-permissions",
-        "--print-timeout",
-        f"{timeout_int}s",
-    ]
-    proc: subprocess.Popen[str] | None = None
-    prev_sigterm = None
-    interrupted_flag = False
-
-    def _on_sigterm(_signum: int, _frame: Any) -> None:
-        nonlocal interrupted_flag
-        interrupted_flag = True
-        if proc is not None:
-            _kill_process_group(proc)
-        raise KeyboardInterrupt()
-
-    try:
-        prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
-    except (ValueError, OSError):
-        prev_sigterm = None
-
-    try:
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(run_dir),
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-        except OSError:
-            return "cli_unavailable"
-
-        try:
-            stdout, stderr = proc.communicate(timeout=timeout_sec)
-        except subprocess.TimeoutExpired:
-            _kill_process_group(proc)
-            try:
-                proc.communicate(timeout=5)
-            except (subprocess.TimeoutExpired, OSError):
-                pass
-            return "timeout"
-        except KeyboardInterrupt:
-            _kill_process_group(proc)
-            try:
-                proc.communicate(timeout=5)
-            except (subprocess.TimeoutExpired, OSError):
-                pass
-            return "interrupted"
-
-        if interrupted_flag:
-            return "interrupted"
-        return _classify_cli_output(proc.returncode, stdout or "", stderr or "")
-    finally:
-        if prev_sigterm is not None:
-            try:
-                signal.signal(signal.SIGTERM, prev_sigterm)
-            except (ValueError, OSError):
-                pass
-
-
 def _load_result_json(run_dir: Path) -> tuple[list[Any] | None, str | None]:
     result_path = run_dir / "结果.json"
     try:
@@ -1160,6 +1150,11 @@ def _parse_main_results(
     expected_codes: Sequence[str],
     canary_specs_by_n: Mapping[str, Mapping[str, Any]],
 ) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
+    req_keys = _required_keys_for_version(version)
+    if req_keys is None:
+        return None, "output_schema_invalid"
+    four_tier = is_four_tier_version(version)
+    valid_tiers = VALID_FOUR_TIERS if four_tier else VALID_MAIN_TIERS
     if len(rows) != len(expected_codes):
         return None, "output_count_mismatch"
     expected_set = set(expected_codes)
@@ -1167,7 +1162,7 @@ def _parse_main_results(
     for row in rows:
         if not isinstance(row, dict):
             return None, "output_schema_invalid"
-        if set(row.keys()) != _MAIN_REQUIRED_KEYS[version]:
+        if set(row.keys()) != req_keys:
             return None, "output_schema_invalid"
         code = row.get("n")
         if not isinstance(code, str) or code not in expected_set or code in parsed:
@@ -1179,7 +1174,7 @@ def _parse_main_results(
         uncertain = row.get("uncertain")
         if not isinstance(seen, str) or not seen.strip() or len(seen.strip()) > 12:
             return None, "output_schema_invalid"
-        if tier not in VALID_MAIN_TIERS:
+        if tier not in valid_tiers:
             return None, "output_schema_invalid"
         if isinstance(score, bool) or not isinstance(score, int) or not (0 <= score <= 100):
             return None, "output_schema_invalid"
@@ -1191,17 +1186,46 @@ def _parse_main_results(
             return None, "output_schema_invalid"
         if not isinstance(uncertain, bool):
             return None, "output_schema_invalid"
-        if "flaw" in row and not _valid_flaw(tier, row["flaw"]):
-            return None, "output_schema_invalid"
-        parsed[code] = {
-            "flaw": row.get("flaw", ""),
-            "seen": seen.strip(),
-            "picture": picture,
-            "tier": tier,
-            "score": score,
-            "reason": reason.strip(),
-            "uncertain": uncertain,
-        }
+        if four_tier:
+            if (
+                not _valid_r4_photo_flaw(tier, row["flaw"])
+                or not _valid_r4_rule(row["rule"], kind="photo")
+                or not _valid_r4_fix(tier, row["fix"])
+                or not _valid_r4_hit(tier, row["hit"])
+            ):
+                return None, "output_schema_invalid"
+            item_row: dict[str, Any] = {
+                "flaw": row["flaw"],
+                "rule": row["rule"].strip(),
+                "fix": row["fix"].strip(),
+                "hit": row["hit"].strip() or "无",
+                "seen": seen.strip(),
+                "picture": picture,
+                "tier": tier,
+                "score": score,
+                "reason": reason.strip(),
+                "uncertain": uncertain,
+            }
+            if requires_info_version(version):
+                clean_info, info_truncated = validate_and_normalize_info(row["info"])
+                if clean_info is None:
+                    return None, "output_schema_invalid"
+                item_row["info"] = clean_info
+                if info_truncated:
+                    item_row["infoTruncated"] = True
+            parsed[code] = item_row
+        else:
+            if "flaw" in row and not _valid_flaw(tier, row["flaw"]):
+                return None, "output_schema_invalid"
+            parsed[code] = {
+                "flaw": row.get("flaw", ""),
+                "seen": seen.strip(),
+                "picture": picture,
+                "tier": tier,
+                "score": score,
+                "reason": reason.strip(),
+                "uncertain": uncertain,
+            }
     if set(parsed.keys()) != expected_set:
         return None, "output_id_mismatch"
     for code, spec in canary_specs_by_n.items():
@@ -1321,8 +1345,16 @@ class _RunChanged(Exception):
 
 
 def _read_judge_prompt(version: str) -> str:
-    if not isinstance(version, str) or version not in _MAIN_REQUIRED_KEYS:
+    if not isinstance(version, str) or _required_keys_for_version(version) is None:
         raise ValueError("invalid prompt version")
+    if is_four_tier_version(version):
+        mod = _load_rulebook_module()
+        if version != mod.rulebook_version():
+            raise ValueError("invalid prompt version")
+        prompt = mod.build_prompt("photo")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("empty prompt")
+        return prompt
     path = _JUDGE_DIR / f"{version}.md"
     if path.is_symlink() or not path.is_file():
         raise FileNotFoundError(path)
@@ -1417,7 +1449,8 @@ def _run_main_pass(
     chunk_index: int = 1,
     chunk_total: int = 1,
     attempt: int = 1,
-    cli_prefix: Sequence[str],
+    viewer: photo_viewers.PhotoViewer,
+    cli_command: Sequence[str] | None,
     env: dict[str, str],
     temp_root: Path,
     timeout_sec: float,
@@ -1432,6 +1465,7 @@ def _run_main_pass(
             "localIdentifier": lid,
             "tripNo": trip_index_map.get(str(it.get("tripId") or "trip-undated"), 1),
             "typeLabel": _item_type_label(it),
+            "place": _clean_place_name(it.get("place")),
             "jpeg": encoded_by_id[lid],
         })
     max_trip_no = max(trip_index_map.values(), default=1)
@@ -1440,6 +1474,7 @@ def _run_main_pass(
             "kind": "synthetic",
             "tripNo": int(syn.get("tripNo") or rng.randint(1, max_trip_no)),
             "typeLabel": str(syn.get("typeLabel") or "照片"),
+            "place": "",
             "jpeg": syn["jpeg"],
         })
     for can in canaries:
@@ -1448,6 +1483,7 @@ def _run_main_pass(
             "spec": can,
             "tripNo": rng.randint(1, max_trip_no),
             "typeLabel": "照片",
+            "place": "",
             "jpeg": can["jpeg"],
         })
     rng.shuffle(entries)
@@ -1461,12 +1497,12 @@ def _run_main_pass(
     temp_cleaned = False
     try:
         images: list[tuple[str, bytes]] = []
-        csv_rows: list[tuple[str, int, str]] = []
+        csv_rows: list[tuple[str, int, str, str]] = []
         for idx, entry in enumerate(entries, start=1):
             code = _format_code(idx, total)
             expected_codes.append(code)
             images.append((code, entry["jpeg"]))
-            csv_rows.append((code, int(entry["tripNo"]), str(entry["typeLabel"])))
+            csv_rows.append((code, int(entry["tripNo"]), str(entry["typeLabel"]), str(entry["place"])))
             if entry["kind"] == "real":
                 id_map[code] = str(entry["localIdentifier"])
             elif entry["kind"] == "canary":
@@ -1475,12 +1511,19 @@ def _run_main_pass(
         _write_run_workspace(
             run_dir,
             images=images,
-            csv_header=("编号", "第几趟", "类型"),
+            csv_header=("编号", "第几趟", "类型", "place"),
             csv_rows=csv_rows,
             task_prompt=task_prompt,
         )
 
-        cli_err = _run_cli_in_dir(cli_prefix, run_dir=run_dir, env=env, timeout_sec=timeout_sec)
+        cli_err = photo_viewers.run_in_dir(
+            viewer,
+            run_dir,
+            prompt=CLI_PROMPT,
+            env=env,
+            timeout_sec=timeout_sec,
+            cli_command=cli_command,
+        )
         raw_rows, load_err = _load_result_json(run_dir)
         # Prefer specific auth/quota/timeout/interrupted errors before output_missing.
         if cli_err is not None:
@@ -1504,7 +1547,7 @@ def _run_main_pass(
         opinions: dict[str, dict[str, Any]] = {}
         for code, lid in id_map.items():
             row = parsed[code]
-            opinions[lid] = {
+            op_entry: dict[str, Any] = {
                 "flaw": row["flaw"],
                 "picture": photos_triage._clean_picture(row["picture"], forbidden_ids, excluded_albums),
                 "tier": row["tier"],
@@ -1514,6 +1557,10 @@ def _run_main_pass(
                 "seen": row["seen"],
                 "confidence": "low" if row["uncertain"] else "high",
             }
+            for extra_key in ("rule", "fix", "hit"):
+                if extra_key in row:
+                    op_entry[extra_key] = row[extra_key]
+            opinions[lid] = op_entry
         return opinions, id_map, None, False, None
     finally:
         temp_cleaned = _remove_run_dir(run_dir, lock_path, lock_fh)
@@ -1527,17 +1574,32 @@ def _run_main_pass_with_retry(
     pass_name: str,
     chunk_index: int,
     chunk_total: int,
+    base_seed: bytes | None = None,
+    synthetic_count: int = 0,
     **kwargs: Any,
 ) -> tuple[dict[str, dict[str, Any]] | None, dict[str, str] | None, str | None]:
-    """Run one main chunk; retry once with fresh numbering/canaries on retryable chunk errors."""
+    """Run one main chunk; retry once with fresh per-attempt RNG on retryable chunk errors."""
     last_err = "cli_failed"
+    explicit_rng = kwargs.pop("rng", None)
     for attempt in range(1, MAX_CHUNK_ATTEMPTS + 1):
+        attempt_rng = (
+            _derive_chunk_rng(base_seed, stage=pass_name, chunk_index=chunk_index, attempt=attempt)
+            if base_seed is not None or explicit_rng is None
+            else explicit_rng
+        )
+        call_kwargs = dict(kwargs)
+        if synthetic_count > 0:
+            call_kwargs["extra_synthetic"] = [
+                {"typeLabel": "照片", "jpeg": _draw_synthetic_distractor(attempt_rng)}
+                for _ in range(int(synthetic_count))
+            ]
         ops, id_map, err, _, failure_doc = _run_main_pass(
             pass_name=pass_name,
             chunk_index=chunk_index,
             chunk_total=chunk_total,
             attempt=attempt,
-            **kwargs,
+            rng=attempt_rng,
+            **call_kwargs,
         )
         if err is None and ops is not None and id_map is not None:
             return ops, id_map, None
@@ -1562,7 +1624,8 @@ def _run_similarity_pass(
     chunk_index: int = 1,
     chunk_total: int = 1,
     attempt: int = 1,
-    cli_prefix: Sequence[str],
+    viewer: photo_viewers.PhotoViewer,
+    cli_command: Sequence[str] | None,
     env: dict[str, str],
     temp_root: Path,
     timeout_sec: float,
@@ -1646,7 +1709,14 @@ def _run_similarity_pass(
             task_prompt=SIMILARITY_TASK_PROMPT,
         )
 
-        cli_err = _run_cli_in_dir(cli_prefix, run_dir=run_dir, env=env, timeout_sec=timeout_sec)
+        cli_err = photo_viewers.run_in_dir(
+            viewer,
+            run_dir,
+            prompt=CLI_PROMPT,
+            env=env,
+            timeout_sec=timeout_sec,
+            cli_command=cli_command,
+        )
         raw_rows, load_err = _load_result_json(run_dir)
         if cli_err is not None:
             return None, None, cli_err, False, None
@@ -1689,17 +1759,34 @@ def _run_similarity_pass_with_retry(
     pass_name: str,
     chunk_index: int,
     chunk_total: int,
+    base_seed: bytes | None = None,
+    distractor_real_ids: Sequence[str] | None = None,
+    distractor_group_sizes: Sequence[int] | None = None,
     **kwargs: Any,
 ) -> tuple[dict[str, dict[str, Any]] | None, dict[str, str] | None, str | None]:
-    """Run one similarity chunk; retry once with fresh numbering/canaries on retryable chunk errors."""
+    """Run one similarity chunk; retry once with fresh per-attempt RNG on retryable chunk errors."""
     last_err = "cli_failed"
+    explicit_rng = kwargs.pop("rng", None)
     for attempt in range(1, MAX_CHUNK_ATTEMPTS + 1):
+        attempt_rng = (
+            _derive_chunk_rng(base_seed, stage=pass_name, chunk_index=chunk_index, attempt=attempt)
+            if base_seed is not None or explicit_rng is None
+            else explicit_rng
+        )
+        call_kwargs = dict(kwargs)
+        if distractor_group_sizes is not None:
+            call_kwargs["extra_groups"] = _pack_sim_distractor_groups(
+                real_ids=distractor_real_ids or (),
+                group_sizes=distractor_group_sizes,
+                rng=attempt_rng,
+            )
         facts, id_map, err, _, failure_doc = _run_similarity_pass(
             pass_name=pass_name,
             chunk_index=chunk_index,
             chunk_total=chunk_total,
             attempt=attempt,
-            **kwargs,
+            rng=attempt_rng,
+            **call_kwargs,
         )
         if err is None and facts is not None and id_map is not None:
             return facts, id_map, None
@@ -1719,6 +1806,7 @@ def _load_viewing_progress(
     *,
     batch_id: str,
     eligible_ids: Sequence[str],
+    viewer: photo_viewers.PhotoViewer,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Load and strictly validate viewing/progress.json; older schema versions are treated as absent."""
     progress_path = batch_dir / "viewing" / "progress.json"
@@ -1744,7 +1832,7 @@ def _load_viewing_progress(
         return None, "viewing_progress_unreadable"
     if raw.get("batchId") != batch_id:
         return None, "viewing_progress_unreadable"
-    if raw.get("account") != FIXED_AGY_ACCOUNT or raw.get("modelName") != VIEWING_MODEL:
+    if not _matches_viewer_record(raw, viewer):
         return None, "viewing_progress_unreadable"
     saved_ids = raw.get("eligibleIds")
     if not isinstance(saved_ids, list) or sorted(saved_ids) != sorted(eligible_ids):
@@ -1829,13 +1917,17 @@ def _compute_recheck_plan(
     sim_groups: Sequence[Sequence[str]],
     sim_facts: Mapping[str, Mapping[str, Any]],
     rng: random.Random,
+    version: str = JUDGE_PROMPT_VERSION,
 ) -> dict[str, Any]:
     """Select Pass 3 main extremes and similarity-yield candidates plus 1:1 distractors."""
+    four_tier = is_four_tier_version(version)
+    extreme_tiers = ("删除", "完美") if four_tier else ("建议删", "特别好")
+    distractor_tiers = ("不错", "冷处理") if four_tier else ("可能有用",)
     order_idx = {str(it["localIdentifier"]): idx for idx, it in enumerate(eligible)}
     local_cut_ids = {
         str(it["localIdentifier"])
         for it in eligible
-        if it.get("suggestedTier") == "建议删"
+        if it.get("suggestedTier") in ("建议删", "删除")
         and it.get("reasonCode") in photos_triage._HARD_DEFECT_REASON_CODES
     }
 
@@ -1843,7 +1935,7 @@ def _compute_recheck_plan(
         str(it["localIdentifier"])
         for it in eligible
         if str(it["localIdentifier"]) not in local_cut_ids
-        and main_opinions[str(it["localIdentifier"])]["tier"] in ("建议删", "特别好")
+        and main_opinions[str(it["localIdentifier"])]["tier"] in extreme_tiers
     ]
 
     combined_p1: dict[str, dict[str, Any]] = {}
@@ -1869,7 +1961,12 @@ def _compute_recheck_plan(
         )
         yielders = [
             lid for lid in group
-            if decisions.get(lid, {}).get("decision") == "cut" and lid not in local_cut_ids
+            if decisions.get(lid, {}).get("decision") in ("cut", "yield")
+            and (
+                decisions.get(lid, {}).get("reasonCode") == "duplicate"
+                or decisions.get(lid, {}).get("rule") == "删4"
+            )
+            and lid not in local_cut_ids
         ]
         if yielders:
             sim_yield_groups.append(list(group))
@@ -1880,7 +1977,7 @@ def _compute_recheck_plan(
         str(it["localIdentifier"])
         for it in eligible
         if str(it["localIdentifier"]) not in local_cut_ids
-        and main_opinions[str(it["localIdentifier"])]["tier"] == "可能有用"
+        and main_opinions[str(it["localIdentifier"])]["tier"] in distractor_tiers
     ]
 
     main_distractors: list[str] = []
@@ -1950,8 +2047,11 @@ def _reconcile_with_recheck(
     recheck_sim_yield_ids: Sequence[str],
     recheck_sim_distractor_ids: Sequence[str],
     recheck_sim_facts: Mapping[str, Mapping[str, Any]],
+    version: str = JUDGE_PROMPT_VERSION,
 ) -> tuple[dict[str, dict[str, Any]], int, int]:
-    """Merge Pass 1+2 and Pass 3 opinions; keep both passes, flip inconsistent cuts to 可能有用+unsure."""
+    """Merge Pass 1+2 and Pass 3 opinions; keep both passes, flip inconsistent cuts to 冷处理/可能有用+unsure."""
+    four_tier = is_four_tier_version(version)
+    fallback_tier = "冷处理" if four_tier else "可能有用"
     order_idx = {str(it["localIdentifier"]): idx for idx, it in enumerate(eligible)}
     main_cand_set = set(recheck_main_candidates)
     sim_yield_set = set(recheck_sim_yield_ids)
@@ -1977,6 +2077,14 @@ def _reconcile_with_recheck(
             combined_p2[lid] = row
 
         for group in recheck_sim_groups:
+            dec1, _ = photos_triage._compute_similarity_group_decisions(
+                group,
+                items_by_id,
+                probes_by_id,
+                order_idx,
+                combined_p1,
+                opinions_are_pre_merge=True,
+            )
             dec2, _ = photos_triage._compute_similarity_group_decisions(
                 group,
                 items_by_id,
@@ -1995,8 +2103,11 @@ def _reconcile_with_recheck(
                     continue
                 p1_closed = p1_fact.get("eyes") == "有人闭眼"
                 p2_closed = p2_fact.get("eyes") == "有人闭眼"
+                d1 = dec1.get(lid, {}).get("decision")
+                d2 = dec2.get(lid, {}).get("decision")
                 sim_ok_by_id[lid] = (
-                    dec2.get(lid, {}).get("decision") == "cut"
+                    d1 in ("cut", "yield")
+                    and d2 == d1
                     and p1_closed == p2_closed
                 )
 
@@ -2026,6 +2137,9 @@ def _reconcile_with_recheck(
                 "flaw": op.get("flaw", ""),
                 "picture": op["picture"],
             }
+            for extra_key in ("rule", "fix", "hit", "info", "infoTruncated"):
+                if extra_key in op:
+                    first_snap[extra_key] = op[extra_key]
             if lid in sim_facts:
                 first_snap.update(sim_facts[lid])
             second_snap: dict[str, Any] = {}
@@ -2040,6 +2154,9 @@ def _reconcile_with_recheck(
                     "flaw": r2.get("flaw", ""),
                     "picture": r2["picture"],
                 })
+                for extra_key in ("rule", "fix", "hit", "info", "infoTruncated"):
+                    if extra_key in r2:
+                        second_snap[extra_key] = r2[extra_key]
             if lid in recheck_sim_facts:
                 second_snap.update(recheck_sim_facts[lid])
             row["firstPass"] = first_snap
@@ -2059,10 +2176,16 @@ def _reconcile_with_recheck(
                 consistent_count += 1
             else:
                 inconsistent_count += 1
-                row["tier"] = "可能有用"
+                row["tier"] = fallback_tier
                 row["uncertain"] = True
                 row["confidence"] = "low"
                 row["reason"] = op["reason"]
+                if four_tier:
+                    row["flaw"] = "无"
+                    row["hit"] = "无"
+                    row["rule"] = "冷3"
+                    if "fix" not in row:
+                        row["fix"] = "无"
                 if lid in sim_yield_set and not sim_ok:
                     row["sure"] = False
 
@@ -2112,7 +2235,7 @@ def resolve_active_prompt_version(
     version = data.get("version")
     if not isinstance(version, str) or not version.strip():
         return None, "active_version_unreadable"
-    if version not in _MAIN_REQUIRED_KEYS:
+    if _required_keys_for_version(version) is None:
         return None, "active_version_invalid"
     return version, None
 
@@ -2120,6 +2243,7 @@ def resolve_active_prompt_version(
 def view_batch(
     batch_id: str,
     *,
+    viewer_id: str | None = None,
     media_root: str | Path | None = None,
     timeout_sec: float | None = None,
     cli_command: Sequence[str] | None = None,
@@ -2131,7 +2255,7 @@ def view_batch(
     prompt_version: str | None = None,
     rules: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Run Antigravity account 4 on sanitized modelAllowed previews plus synthetic canary checks."""
+    """Run an authorized registered viewer on sanitized modelAllowed previews plus synthetic canary checks."""
     if not photos_triage._validate_batch_id(batch_id):
         return _fail("invalid_argument")
     if timeout_sec is not None and (
@@ -2141,25 +2265,30 @@ def view_batch(
     if prompt_version is not None and (not isinstance(prompt_version, str) or not prompt_version.strip()):
         return _fail("invalid_argument")
 
+    viewer, viewer_err = photo_viewers.resolve_viewer(viewer_id)
+    if viewer_err is not None or viewer is None:
+        meta_viewer = photo_viewers.VIEWERS.get(viewer_id) if isinstance(viewer_id, str) else None
+        return _fail(viewer_err or "viewer_not_authorized", viewer=meta_viewer)
+
     validated_rules: list[dict[str, str]] | None = None
     if rules is not None:
         if isinstance(rules, (str, bytes)) or not isinstance(rules, Sequence):
-            return _fail("rules_invalid", temp_cleaned=True)
+            return _fail("rules_invalid", viewer=viewer, temp_cleaned=True)
         try:
             validated_rules = phone_port.validate_rules_payload({"rules": list(rules)})
         except DeskUnreadable:
-            return _fail("rules_invalid", temp_cleaned=True)
+            return _fail("rules_invalid", viewer=viewer, temp_cleaned=True)
 
     root = local_media_root(media_root)
     vol_identity, vol_err = photos_album_pull.capture_volume_identity(root)
     if vol_err or vol_identity is None:
-        return _fail("disk_disconnected")
+        return _fail("disk_disconnected", viewer=viewer)
 
     batch_dir = photos_triage._resolve_batch_dir(batch_id, root)
     if batch_dir is None:
-        return _fail("invalid_argument")
+        return _fail("invalid_argument", viewer=viewer)
     if not batch_dir.is_dir():
-        return _fail("batch_not_found")
+        return _fail("batch_not_found", viewer=viewer)
 
     resolved_temp_root = Path(temp_root) if temp_root is not None else _default_temp_root()
     # Always clean up stale dirs left behind by previous interrupted runs.
@@ -2170,7 +2299,7 @@ def view_batch(
 
     batch, batch_err = photos_triage._load_batch_file(batch_dir)
     if batch_err or batch is None:
-        return _fail("batch_unreadable")
+        return _fail("batch_unreadable", viewer=viewer)
 
     eligible: list[dict[str, Any]] = []
     encoded_by_id: dict[str, bytes] = {}
@@ -2202,7 +2331,7 @@ def view_batch(
             trip_index_map[trip_key] = len(trip_index_map) + 1
 
     if not eligible:
-        return _fail("no_eligible_items")
+        return _fail("no_eligible_items", viewer=viewer)
 
     eligible_sorted = [
         item
@@ -2221,54 +2350,55 @@ def view_batch(
         batch_dir,
         batch_id=batch_id,
         eligible_ids=eligible_ids,
+        viewer=viewer,
     )
     if prog_err is not None:
-        return _fail(prog_err, temp_cleaned=True)
+        return _fail(prog_err, viewer=viewer, temp_cleaned=True)
 
     viewing_dir = batch_dir / "viewing"
     run_path = viewing_dir / "run.json"
     if saved_progress is not None:
         try:
             if run_path.is_symlink() or not run_path.is_file():
-                return _fail("viewing_progress_unreadable")
+                return _fail("viewing_progress_unreadable", viewer=viewer)
             run = json.loads(run_path.read_text(encoding="utf-8"))
             if (not isinstance(run, dict) or stable_json_hash(run) != saved_progress.get("runSha256")
                     or run.get("schemaVersion") != 1 or run.get("batchId") != batch_id
-                    or run.get("account") != FIXED_AGY_ACCOUNT or run.get("modelName") != VIEWING_MODEL
+                    or not _matches_viewer_record(run, viewer)
                     or run.get("rulesSha256") != stable_json_hash(run["rules"])):
-                return _fail("viewing_progress_unreadable")
+                return _fail("viewing_progress_unreadable", viewer=viewer)
             user_rules = phone_port.validate_rules_payload({"rules": run["rules"]})
             version = run["promptVersion"]
             if prompt_version is not None and prompt_version != version:
-                return _fail("viewing_progress_unreadable")
+                return _fail("viewing_progress_unreadable", viewer=viewer)
             if validated_rules is not None and stable_json_hash(validated_rules) != run["rulesSha256"]:
-                return _fail("viewing_progress_unreadable")
+                return _fail("viewing_progress_unreadable", viewer=viewer)
         except (OSError, ValueError, KeyError, DeskUnreadable):
-            return _fail("viewing_progress_unreadable")
+            return _fail("viewing_progress_unreadable", viewer=viewer)
     else:
         if prompt_version is not None:
             version = prompt_version
         else:
             resolved_version, active_err = resolve_active_prompt_version(root)
             if active_err is not None or resolved_version is None:
-                return _fail(active_err or "active_version_unreadable")
+                return _fail(active_err or "active_version_unreadable", viewer=viewer)
             version = resolved_version
 
     try:
         prompt = _read_judge_prompt(version)
     except (OSError, ValueError):
-        return _fail("judge_prompt_unreadable")
+        return _fail("judge_prompt_unreadable", viewer=viewer)
     prompt_hash = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
     if saved_progress is not None:
+        req_keys = _required_keys_for_version(version) or set()
         for key in ("mainOpinions", "recheckMainOpinions"):
             for opinion in saved_progress[key].values():
-                if "flaw" in _MAIN_REQUIRED_KEYS[version]:
-                    if not _valid_flaw(opinion.get("tier"), opinion.get("flaw")):
-                        return _fail("viewing_progress_unreadable")
-                else:
+                if not _valid_opinion_for_version(version, opinion):
+                    return _fail("viewing_progress_unreadable", viewer=viewer)
+                if "flaw" not in req_keys:
                     opinion["flaw"] = ""
         if run.get("promptSha256") != prompt_hash:
-            return _fail("viewing_progress_unreadable")
+            return _fail("viewing_progress_unreadable", viewer=viewer)
     else:
         if validated_rules is not None:
             user_rules = validated_rules
@@ -2277,7 +2407,7 @@ def view_batch(
                 root, rules_port=rules_port, desk_command=desk_command,
             )
             if rules_err is not None or user_rules is None:
-                return _fail(rules_err or "rules_unavailable", temp_cleaned=True)
+                return _fail(rules_err or "rules_unavailable", viewer=viewer, temp_cleaned=True)
         run = {
             "schemaVersion": 1,
             "batchId": batch_id,
@@ -2285,8 +2415,10 @@ def view_batch(
             "promptSha256": prompt_hash,
             "rules": user_rules,
             "rulesSha256": stable_json_hash(user_rules),
-            "account": FIXED_AGY_ACCOUNT,
-            "modelName": VIEWING_MODEL,
+            "viewerId": viewer.viewer_id,
+            "tool": viewer.tool,
+            "account": viewer.account,
+            "modelName": viewer.model,
             "startedAt": datetime.now(timezone.utc).isoformat(),
         }
     run_hash = stable_json_hash(run)
@@ -2294,15 +2426,16 @@ def view_batch(
     excluded_albums = set(batch.get("exclude_albums") or [])
 
     resolved_real_home = Path(real_home) if real_home is not None else _default_real_home()
-    env, env_err = _prepare_account4_env(
+    env, env_err = photo_viewers.prepare_env(
+        viewer,
         resolved_real_home,
         use_agent_proxy=(cli_command is None),
     )
     if env_err is not None or env is None:
-        return _fail(env_err or "not_logged_in")
+        return _fail(env_err or "not_logged_in", viewer=viewer)
 
-    cli_prefix = list(cli_command) if cli_command is not None else [_DEFAULT_AGY_BIN]
-    active_rng = rng if rng is not None else random.SystemRandom()
+    cli_override = list(cli_command) if cli_command is not None else None
+    base_seed = _extract_base_seed(rng)
     main_task_prompt = _build_main_task_prompt(prompt, user_rules)
     progress_path = viewing_dir / "progress.json"
 
@@ -2389,8 +2522,10 @@ def view_batch(
             "schemaVersion": PROGRESS_SCHEMA_VERSION,
             "runSha256": run_hash,
             "batchId": batch_id,
-            "account": FIXED_AGY_ACCOUNT,
-            "modelName": VIEWING_MODEL,
+            "viewerId": viewer.viewer_id,
+            "tool": viewer.tool,
+            "account": viewer.account,
+            "modelName": viewer.model,
             "eligibleIds": sorted(eligible_ids),
             "mainChunks": main_chunks,
             "mainChunksDone": main_chunks_done,
@@ -2426,9 +2561,9 @@ def view_batch(
             write_json_atomic(run_path, run, mode=0o600)
             _persist_progress()
         except _RunChanged:
-            return _fail("viewing_progress_unreadable")
+            return _fail("viewing_progress_unreadable", viewer=viewer)
         except OSError:
-            return _fail("disk_disconnected", temp_cleaned=True)
+            return _fail("disk_disconnected", viewer=viewer, temp_cleaned=True)
 
     # Pass 1: main tiering in chunks (each chunk <= MAX_CHUNK_SIZE, groups intact).
     main_timeout = (
@@ -2454,15 +2589,17 @@ def view_batch(
             task_prompt=main_task_prompt,
             forbidden_ids=forbidden_ids,
             excluded_albums=excluded_albums,
-            cli_prefix=cli_prefix,
+            viewer=viewer,
+            cli_command=cli_override,
             env=env,
             temp_root=resolved_temp_root,
             timeout_sec=chunk_timeout,
-            rng=active_rng,
+            base_seed=base_seed,
         )
         if chunk_err is not None or chunk_ops is None or chunk_map is None:
             return _fail(
                 chunk_err or "cli_failed",
+                viewer=viewer,
                 temp_cleaned=True,
                 chunks_completed=_completed_chunks(),
                 chunks_total=_total_chunks(),
@@ -2473,10 +2610,11 @@ def view_batch(
         try:
             _persist_progress()
         except _RunChanged:
-            return _fail("viewing_progress_unreadable")
+            return _fail("viewing_progress_unreadable", viewer=viewer)
         except OSError:
             return _fail(
                 "disk_disconnected",
+                viewer=viewer,
                 temp_cleaned=True,
                 chunks_completed=_completed_chunks(),
                 chunks_total=_total_chunks(),
@@ -2503,15 +2641,17 @@ def view_batch(
             groups=chunk_groups,
             items_by_id=items_by_id,
             encoded_by_id=encoded_by_id,
-            cli_prefix=cli_prefix,
+            viewer=viewer,
+            cli_command=cli_override,
             env=env,
             temp_root=resolved_temp_root,
             timeout_sec=sim_timeout,
-            rng=active_rng,
+            base_seed=base_seed,
         )
         if sim_err is not None or parsed_facts is None or parsed_sim_map is None:
             return _fail(
                 sim_err or "cli_failed",
+                viewer=viewer,
                 temp_cleaned=True,
                 chunks_completed=_completed_chunks(),
                 chunks_total=_total_chunks(),
@@ -2522,10 +2662,11 @@ def view_batch(
         try:
             _persist_progress()
         except _RunChanged:
-            return _fail("viewing_progress_unreadable")
+            return _fail("viewing_progress_unreadable", viewer=viewer)
         except OSError:
             return _fail(
                 "disk_disconnected",
+                viewer=viewer,
                 temp_cleaned=True,
                 chunks_completed=_completed_chunks(),
                 chunks_total=_total_chunks(),
@@ -2540,7 +2681,8 @@ def view_batch(
             main_opinions=main_opinions,
             sim_groups=sim_groups,
             sim_facts=sim_facts,
-            rng=active_rng,
+            rng=_derive_chunk_rng(base_seed, stage="recheck_plan", chunk_index=0, attempt=1),
+            version=version,
         )
         recheck_main_candidates = plan["main_candidates"]
         recheck_main_distractors = plan["main_distractors"]
@@ -2565,10 +2707,11 @@ def view_batch(
             try:
                 _persist_progress()
             except _RunChanged:
-                return _fail("viewing_progress_unreadable")
+                return _fail("viewing_progress_unreadable", viewer=viewer)
             except OSError:
                 return _fail(
                     "disk_disconnected",
+                    viewer=viewer,
                     temp_cleaned=True,
                     chunks_completed=_completed_chunks(),
                     chunks_total=_total_chunks(),
@@ -2580,14 +2723,11 @@ def view_batch(
     for c_idx in range(recheck_main_chunks_done, len(recheck_main_chunks)):
         ch = recheck_main_chunks[c_idx]
         rc_eligible = [items_by_id[lid] for lid in ch["ids"]]
-        rc_synthetics = [
-            {"typeLabel": "照片", "jpeg": _draw_synthetic_distractor(active_rng)}
-            for _ in range(int(ch["syntheticCount"]))
-        ]
+        rc_syn_count = int(ch["syntheticCount"])
         rc_timeout = (
             float(timeout_sec)
             if timeout_sec is not None
-            else compute_timeout_seconds(len(rc_eligible) + len(rc_synthetics))
+            else compute_timeout_seconds(len(rc_eligible) + rc_syn_count)
         )
         rc_ops, rc_map, rc_err = _run_main_pass_with_retry(
             root=root,
@@ -2603,16 +2743,18 @@ def view_batch(
             task_prompt=main_task_prompt,
             forbidden_ids=forbidden_ids,
             excluded_albums=excluded_albums,
-            extra_synthetic=rc_synthetics,
-            cli_prefix=cli_prefix,
+            synthetic_count=rc_syn_count,
+            viewer=viewer,
+            cli_command=cli_override,
             env=env,
             temp_root=resolved_temp_root,
             timeout_sec=rc_timeout,
-            rng=active_rng,
+            base_seed=base_seed,
         )
         if rc_err is not None or rc_ops is None or rc_map is None:
             return _fail(
                 rc_err or "cli_failed",
+                viewer=viewer,
                 temp_cleaned=True,
                 chunks_completed=_completed_chunks(),
                 chunks_total=_total_chunks(),
@@ -2628,10 +2770,11 @@ def view_batch(
         try:
             _persist_progress()
         except _RunChanged:
-            return _fail("viewing_progress_unreadable")
+            return _fail("viewing_progress_unreadable", viewer=viewer)
         except OSError:
             return _fail(
                 "disk_disconnected",
+                viewer=viewer,
                 temp_cleaned=True,
                 chunks_completed=_completed_chunks(),
                 chunks_total=_total_chunks(),
@@ -2640,12 +2783,7 @@ def view_batch(
     # Pass 3b: independent similarity recheck chunks for groups with non-local yielders + 1:1 distractor groups.
     for c_idx in range(recheck_sim_chunks_done, len(recheck_sim_chunks)):
         ch = recheck_sim_chunks[c_idx]
-        dist_groups = _pack_sim_distractor_groups(
-            real_ids=ch["distractorIds"],
-            group_sizes=ch["distractorGroupSizes"],
-            rng=active_rng,
-        )
-        rc_sim_count = sum(len(g) for g in ch["groups"]) + sum(len(g) for g in dist_groups)
+        rc_sim_count = sum(len(g) for g in ch["groups"]) + sum(int(sz) for sz in ch["distractorGroupSizes"])
         rc_sim_timeout = float(timeout_sec) if timeout_sec is not None else compute_timeout_seconds(rc_sim_count)
         rc_facts, rc_sim_map, rc_sim_err = _run_similarity_pass_with_retry(
             root=root,
@@ -2657,16 +2795,19 @@ def view_batch(
             groups=ch["groups"],
             items_by_id=items_by_id,
             encoded_by_id=encoded_by_id,
-            extra_groups=dist_groups,
-            cli_prefix=cli_prefix,
+            distractor_real_ids=ch["distractorIds"],
+            distractor_group_sizes=ch["distractorGroupSizes"],
+            viewer=viewer,
+            cli_command=cli_override,
             env=env,
             temp_root=resolved_temp_root,
             timeout_sec=rc_sim_timeout,
-            rng=active_rng,
+            base_seed=base_seed,
         )
         if rc_sim_err is not None or rc_facts is None or rc_sim_map is None:
             return _fail(
                 rc_sim_err or "cli_failed",
+                viewer=viewer,
                 temp_cleaned=True,
                 chunks_completed=_completed_chunks(),
                 chunks_total=_total_chunks(),
@@ -2682,10 +2823,11 @@ def view_batch(
         try:
             _persist_progress()
         except _RunChanged:
-            return _fail("viewing_progress_unreadable")
+            return _fail("viewing_progress_unreadable", viewer=viewer)
         except OSError:
             return _fail(
                 "disk_disconnected",
+                viewer=viewer,
                 temp_cleaned=True,
                 chunks_completed=_completed_chunks(),
                 chunks_total=_total_chunks(),
@@ -2704,12 +2846,15 @@ def view_batch(
         recheck_sim_yield_ids=recheck_sim_yield_ids,
         recheck_sim_distractor_ids=recheck_sim_distractor_ids,
         recheck_sim_facts=recheck_sim_facts,
+        version=version,
     )
 
     # Persist ID mapping and validated opinions ONLY in the local batch directory (0700 / 0600).
     id_map_payload: dict[str, Any] = {
-        "account": FIXED_AGY_ACCOUNT,
-        "modelName": VIEWING_MODEL,
+        "viewerId": viewer.viewer_id,
+        "tool": viewer.tool,
+        "account": viewer.account,
+        "modelName": viewer.model,
         "runSha256": run_hash,
         "opinionsSha256": stable_json_hash(merged),
         "main": main_id_map,
@@ -2733,19 +2878,24 @@ def view_batch(
         if progress_path.exists() or progress_path.is_symlink():
             progress_path.unlink(missing_ok=True)
     except _RunChanged:
-        return _fail("viewing_progress_unreadable")
+        return _fail("viewing_progress_unreadable", viewer=viewer)
     except OSError:
-        return _fail("disk_disconnected", temp_cleaned=True)
+        return _fail("disk_disconnected", viewer=viewer, temp_cleaned=True)
 
-    tier_counts = {t: 0 for t in VALID_MAIN_TIERS}
+    four_tier = is_four_tier_version(version)
+    active_tiers = VALID_FOUR_TIERS if four_tier else VALID_MAIN_TIERS
+    tier_counts = {t: 0 for t in active_tiers}
     for op in merged.values():
         tier_counts[op["tier"]] = tier_counts.get(op["tier"], 0) + 1
 
+    tier_summary = "、".join(f"{t} {tier_counts[t]}" for t in active_tiers)
     return {
         "ok": True,
         "code": "ok",
-        "account": FIXED_AGY_ACCOUNT,
-        "model_name": VIEWING_MODEL,
+        "viewer_id": viewer.viewer_id,
+        "tool": viewer.tool,
+        "account": viewer.account,
+        "model_name": viewer.model,
         "batch_id": batch_id,
         "opinions_file": str(opinions_path),
         "id_map_file": str(map_path),
@@ -2761,8 +2911,8 @@ def view_batch(
         "recheck_inconsistent_count": inconsistent_count,
         "temp_cleaned": True,
         "message": (
-            f"已用 Antigravity 4 号看完 {len(eligible)} 张小图"
-            f"（特别好 {tier_counts['特别好']}、可能有用 {tier_counts['可能有用']}、建议删 {tier_counts['建议删']}），"
+            f"已用 {photo_viewers.display_name(viewer)}看完 {len(eligible)} 张小图"
+            f"（{tier_summary}），"
             f"相似组 {len(sim_groups)} 组，两次一致 {consistent_count} 张、不一致 {inconsistent_count} 张，临时目录已清理。"
         ),
     }
@@ -2770,13 +2920,14 @@ def view_batch(
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="用 Antigravity 4 号看小图（去拍摄信息、只带编号、混入核验假图）。"
+        description="用已开放登记的看图入口看小图（去拍摄信息、只带编号、混入核验假图）。"
     )
     parser.add_argument("--json", dest="top_json", action="store_true", help="输出结构化 JSON")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_view = sub.add_parser("view", help="查看批次里允许给模型看的小图")
     p_view.add_argument("--batch", required=True, help="批次编号")
+    p_view.add_argument("--viewer", default=None, help="登记表中的看图入口编号（默认 ags-4）")
     p_view.add_argument(
         "--timeout",
         type=float,
@@ -2795,6 +2946,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "view":
         result = view_batch(
             args.batch,
+            viewer_id=args.viewer,
             media_root=args.media_root,
             timeout_sec=args.timeout,
         )

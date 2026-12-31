@@ -184,6 +184,10 @@ FAKE_PHOTOS_CLI_SOURCE = textwrap.dedent(
                 "keepItemId": row["keepItemId"],
                 "reasonText": row["reasonText"],
                 **({"picture": row["picture"]} if "picture" in row else {}),
+                **({"ruleId": row["ruleId"]} if "ruleId" in row else {}),
+                **({"ruleEdition": row["ruleEdition"]} if "ruleEdition" in row else {}),
+                **({"ruleText": row["ruleText"]} if "ruleText" in row else {}),
+                **({"event": row["event"]} if "event" in row else {}),
                 "judge": row["judge"],
                 "unsure": row["unsure"],
                 "thumbSha256": None if tb is None else hashlib.sha256(base64.b64decode(tb, validate=True)).hexdigest(),
@@ -367,9 +371,15 @@ FAKE_PHOTOS_CLI_SOURCE = textwrap.dedent(
                 fault = _consume_fault(state, "send")
                 account = state.get("activeAccount")
                 supports_source = "desk_photo_source_v1" in state.get("capabilities", [])
+                supports_four_tiers = "desk_photo_four_tiers_v1" in state.get("capabilities", [])
                 _write_state(state_path, state)
             if not supports_source and ("sourceKind" in payload or any("picture" in row for row in payload["items"])):
                 return _emit_err("invalid_arguments", "当前电脑端不支持照片来源或画面短语")
+            if not supports_four_tiers and any(
+                row.get("tier") in ("fine", "cold") or any(k in row for k in ("ruleId", "ruleEdition", "ruleText", "event"))
+                for row in payload["items"]
+            ):
+                return _emit_err("invalid_arguments", "当前电脑端不支持四档或规矩活动字段")
             if not isinstance(account, dict):
                 return _emit_err("unauthenticated", "请先连接简序衍化")
             acct_key = f"{account['tenant_id']}:{account['user_id']}"
@@ -806,6 +816,36 @@ def test_contract_mirror_matches_fixed_sha256():
     assert ops["listPhotoDecisions"]["command"] == "photos decisions"
     assert ops["reportPhotoResult"]["command"] == "photos result"
     assert ops["withdrawPhotoBatch"]["command"] == "photos withdraw"
+
+    enums = contract["enums"]
+    assert set(enums["tier"]) == set(phone_port.PHOTO_TIERS) == {"cut", "keep", "good", "fine", "cold"}
+    assert set(enums["kind"]) == set(phone_port.PHOTO_KINDS)
+    assert set(enums["group"]) == set(phone_port.PHOTO_GROUPS)
+    assert set(enums["reviewed"]) == set(phone_port.PHOTO_REVIEWED_MODES)
+    assert set(enums["batchState"]) == set(phone_port.PHOTO_BATCH_STATES)
+    assert set(enums["resultStatus"]) == set(phone_port.PHOTO_RESULT_STATUSES)
+    assert set(enums["skippedReason"]) == set(phone_port.PHOTO_SKIPPED_REASONS)
+    assert set(enums["originalState"]) == set(phone_port.PHOTO_ORIGINAL_STATES)
+
+    limits = contract["limits"]
+    assert limits["maxItemsPerBatch"] == phone_pack.MAX_ITEMS_PER_BATCH
+    assert limits["maxBatchImageBytes"] == phone_pack.MAX_BATCH_IMAGE_BYTES
+    assert limits["maxThumbBytes"] == phone_pack.MAX_THUMB_BYTES
+    assert limits["maxLargeBytes"] == phone_pack.MAX_LARGE_BYTES
+    assert limits["maxLargeLongEdge"] == phone_pack.MAX_LARGE_LONG_EDGE
+    assert limits["maxReasonTextLength"] == phone_pack.MAX_REASON_TEXT_LENGTH
+    assert limits["maxPictureLength"] == phone_pack.MAX_PICTURE_LENGTH
+    assert limits["maxRuleTextLength"] == phone_port.MAX_RULE_TEXT_LENGTH
+    assert limits["maxRulesPerAccount"] == phone_port.MAX_RULES_PER_ACCOUNT
+    assert limits["maxRuleIdLength"] == phone_pack.MAX_ITEM_RULE_ID_LENGTH
+    assert limits["maxItemRuleTextLength"] == phone_pack.MAX_ITEM_RULE_TEXT_LENGTH
+    assert limits["maxEventLength"] == phone_pack.MAX_EVENT_LENGTH
+
+    web_get_resp = contract["webApi"]["getBatch"]["response"]
+    expected_item_fields = (phone_port._ITEM_KEYS - {"thumbJpeg", "largeJpeg"}) | phone_port._ITEM_OPTIONAL_KEYS
+    for row in web_get_resp["items"]:
+        assert set(row.keys()) == expected_item_fields
+    assert set(web_get_resp["counts"].keys()) == set(enums["tier"]) | {"total"}
 
 
 def test_contract_mirror_matches_source_file_when_configured():
@@ -1519,21 +1559,83 @@ def test_strict_validation_rejects_drifted_requests_and_malformed_receipts(tmp_p
         with pytest.raises(DeskRefused):
             port.send_photo_batch({**std_pack, "sourceKind": source})
 
-    for picture in ("", "长" * 31, "/Users/synthetic/photo.jpg"):
+    for picture in ("", "长" * (contract["limits"]["maxPictureLength"] + 1), "/Users/synthetic/photo.jpg"):
         bad_picture = copy.deepcopy(std_pack)
         bad_picture["items"][0]["picture"] = picture
         with pytest.raises(DeskRefused):
             port.send_photo_batch(bad_picture)
+
+    # New four-tier fields & contract length limits: exact-boundary values succeed; over-limit/invalid fail locally.
+    limits = contract["limits"]
+    valid_four_tier = copy.deepcopy(std_pack)
+    valid_four_tier["items"][0].update(
+        tier="fine",
+        ruleId="规" * limits["maxRuleIdLength"],
+        ruleEdition=4,
+        ruleText="明" * limits["maxItemRuleTextLength"],
+        event="活" * limits["maxEventLength"],
+    )
+    valid_four_tier["items"][4]["tier"] = "cold"  # null-preview item allows cold as well as keep
+    norm_four, _ = phone_port.validate_photo_batch_payload(valid_four_tier)
+    assert norm_four["items"][0]["tier"] == "fine"
+    assert norm_four["items"][0]["ruleId"] == "规" * limits["maxRuleIdLength"]
+    assert norm_four["items"][0]["ruleEdition"] == 4
+    assert norm_four["items"][0]["ruleText"] == "明" * limits["maxItemRuleTextLength"]
+    assert norm_four["items"][0]["event"] == "活" * limits["maxEventLength"]
+    assert norm_four["items"][4]["tier"] == "cold"
+
+    for bad_rule_id in ("", "长" * (limits["maxRuleIdLength"] + 1), 123, "/Users/a"):
+        mut = copy.deepcopy(std_pack)
+        mut["items"][0]["ruleId"] = bad_rule_id
+        with pytest.raises(DeskRefused):
+            port.send_photo_batch(mut)
+
+    for bad_edition in (0, -1, True, "4"):
+        mut = copy.deepcopy(std_pack)
+        mut["items"][0].update(ruleId="完1", ruleEdition=bad_edition)
+        with pytest.raises(DeskRefused):
+            port.send_photo_batch(mut)
+
+    for orphan_field in ({"ruleEdition": 4}, {"ruleText": "说明"}):
+        mut = copy.deepcopy(std_pack)
+        mut["items"][0].update(orphan_field)
+        with pytest.raises(DeskRefused):
+            port.send_photo_batch(mut)
+
+    for bad_rule_text in (
+        "",
+        "长" * (limits["maxItemRuleTextLength"] + 1),
+        "/Users/secret/rule.md",
+        f"规矩 {SECRET_ASSET_ID}",
+    ):
+        mut = copy.deepcopy(std_pack)
+        mut["items"][0].update(ruleId="完1", ruleText=bad_rule_text)
+        with pytest.raises(DeskRefused) as rt_exc:
+            port.send_photo_batch(mut)
+        _assert_no_privacy_leak(str(rt_exc.value))
+
+    for bad_event in (
+        "",
+        "长" * (limits["maxEventLength"] + 1),
+        "/Users/secret/place",
+        f"活动 {SECRET_ASSET_ID}",
+    ):
+        mut = copy.deepcopy(std_pack)
+        mut["items"][0]["event"] = bad_event
+        with pytest.raises(DeskRefused) as ev_exc:
+            port.send_photo_batch(mut)
+        _assert_no_privacy_leak(str(ev_exc.value))
 
     bad_null_pair = copy.deepcopy(std_pack)
     bad_null_pair["items"][0]["thumbJpeg"] = None
     with pytest.raises(DeskRefused):
         port.send_photo_batch(bad_null_pair)
 
-    bad_null_tier = copy.deepcopy(std_pack)
-    bad_null_tier["items"][4]["tier"] = "cut"
-    with pytest.raises(DeskRefused):
-        port.send_photo_batch(bad_null_tier)
+    for disallowed_null_tier in ("cut", "good", "fine"):
+        bad_null_tier = copy.deepcopy(std_pack)
+        bad_null_tier["items"][4]["tier"] = disallowed_null_tier
+        with pytest.raises(DeskRefused):
+            port.send_photo_batch(bad_null_tier)
 
     bad_not_jpeg = copy.deepcopy(std_pack)
     bad_not_jpeg["items"][0]["thumbJpeg"] = base64.b64encode(b"not-a-jpeg-image").decode("ascii")
@@ -1572,8 +1674,19 @@ def test_strict_validation_rejects_drifted_requests_and_malformed_receipts(tmp_p
         with pytest.raises(DeskUnreadable):
             port.send_photo_batch(std_pack)
 
-    # Decisions receipt with extra field / invalid tier / non-bool toEdit
+    # Decisions receipt with extra field / invalid tier / non-bool toEdit; fine/cold are valid tiers.
     valid_dec = copy.deepcopy(contract["agentOperations"]["listPhotoDecisions"]["response"])
+    valid_four_dec = copy.deepcopy(valid_dec)
+    valid_four_dec["batches"][0]["items"][0]["tier"] = "fine"
+    valid_four_dec["batches"][0]["items"][4]["tier"] = "cold"
+    _update_fake_state(
+        state_path,
+        lambda s, vd=valid_four_dec: s["faults"].setdefault("decisions", []).append({"kind": "ok_override", "data": vd}),
+    )
+    parsed_four_dec = port.list_photo_decisions()
+    assert parsed_four_dec[0]["items"][0]["tier"] == "fine"
+    assert parsed_four_dec[0]["items"][4]["tier"] == "cold"
+
     bad_dec_extra = copy.deepcopy(valid_dec)
     bad_dec_extra["batches"][0]["items"][0]["extra"] = True
     bad_dec_enum = copy.deepcopy(valid_dec)
@@ -1986,4 +2099,68 @@ def test_unit_b_collect_sent_local_ids_isolated_by_source_kind(tmp_path: Path):
     assert err_i is None and icloud_ids == expected_icloud_lids
     assert err_f is None and folder_ids == {folder_lid}
     assert err_a is None and all_ids == expected_icloud_lids | {folder_lid}
+
+
+def test_four_tier_fields_digest_retry_and_pending_mismatch(tmp_path: Path):
+    """Four-tier fields affect digest, reconcile cleanly after uncertain send, and reject mutated retry."""
+    command, state_path = _make_fake_cli(tmp_path)
+    _update_fake_state(
+        state_path,
+        lambda s: s.update({
+            "capabilities": ["desk_photos_v1", "desk_photo_source_v1", "desk_photo_four_tiers_v1"],
+        }),
+    )
+    contract = _load_verified_contract()
+    pack = copy.deepcopy(contract["agentOperations"]["sendPhotoBatch"]["cliStdin"]["standard"])
+    pack["sourceKind"] = "icloud_photos"
+    pack["items"][0].update(
+        tier="fine",
+        ruleId="好1",
+        ruleEdition=4,
+        ruleText="说得出用在哪，才算不错",
+        event="12 月 28 日 大鹏",
+    )
+    pack["items"][4]["tier"] = "cold"
+
+    _, base_digest = phone_port.validate_photo_batch_payload(pack)
+    for field, val in (
+        ("ruleId", "好2"),
+        ("ruleEdition", 5),
+        ("ruleText", "改了规矩文字"),
+        ("event", "12 月 28 日 西涌"),
+    ):
+        changed = copy.deepcopy(pack)
+        changed["items"][0][field] = val
+        _, changed_digest = phone_port.validate_photo_batch_payload(changed)
+        assert changed_digest != base_digest
+
+    _update_fake_state(
+        state_path,
+        lambda s: s["faults"].update({
+            "send": [{"kind": "error", "code": "result_unknown", "afterCommit": True}],
+        }),
+    )
+    with pytest.raises(phone_transfer.PhoneTransferError) as pending_exc:
+        phone_transfer.send_pack(pack, command=command, media_root=tmp_path)
+    assert pending_exc.value.code == "send_unsure"
+
+    # Retrying with a mutated event while send is pending must fail with pending_digest_mismatch.
+    mutated_retry = copy.deepcopy(pack)
+    mutated_retry["items"][0]["event"] = "12 月 28 日 别处"
+    with pytest.raises(phone_transfer.PhoneTransferError) as mismatch_exc:
+        phone_transfer.send_pack(mutated_retry, command=command, media_root=tmp_path)
+    assert mismatch_exc.value.code == "pending_digest_mismatch"
+
+    # Retrying with the exact same four-tier pack reconciles to revision 1.
+    sent = phone_transfer.send_pack(pack, command=command, media_root=tmp_path)
+    assert sent["ok"] is True
+    assert sent["resumedFromPending"] is True
+    assert sent["revision"] == 1
+    assert sent["digest"] == base_digest
+    remote_item = _read_fake_state(state_path)["batches"][pack["batchId"]]["payload"]["items"][0]
+    assert remote_item["tier"] == "fine"
+    assert remote_item["ruleId"] == "好1"
+    assert remote_item["ruleEdition"] == 4
+    assert remote_item["ruleText"] == "说得出用在哪，才算不错"
+    assert remote_item["event"] == "12 月 28 日 大鹏"
 

@@ -139,6 +139,10 @@ def _dir_looks_like_broken_batch(entry: Path) -> bool:
 def _validate_case_record(row: Any) -> dict[str, Any] | None:
     if not isinstance(row, Mapping):
         return None
+    if row.get("set", "practice") not in ("practice", "exam"):
+        return None
+    if not photos_triage._valid_phone_fields(row):
+        return None
     source_kind = row.get("sourceKind")
     lid = row.get("localIdentifier")
     suggested_tier = row.get("suggestedTier")
@@ -150,8 +154,8 @@ def _validate_case_record(row: Any) -> dict[str, Any] | None:
     if (
         source_kind not in photos_triage.VALID_SOURCE_KINDS
         or not isinstance(lid, str) or not lid
-        or suggested_tier not in photos_triage.VALID_TIERS
-        or human_tier not in photos_triage.VALID_TIERS
+        or suggested_tier not in photos_triage.ALL_VALID_TIERS
+        or human_tier not in photos_triage.ALL_VALID_TIERS
         or not isinstance(preview_sha, str) or not _HEX64_RE.fullmatch(preview_sha)
         or not isinstance(preview_name, str) or not preview_name
         or not isinstance(decided_at, str) or not decided_at
@@ -173,7 +177,7 @@ def _validate_case_record(row: Any) -> dict[str, Any] | None:
     prompt_version = row.get("promptVersion")
     if not isinstance(prompt_version, str):
         return None
-    if row.get("reviewMode") != "viewed":
+    if not isinstance(row.get("reviewMode"), str) or row["reviewMode"] not in photos_triage.VALID_REVIEW_MODES:
         return None
 
     case_id = row.get("caseId")
@@ -188,10 +192,12 @@ def _validate_case_record(row: Any) -> dict[str, Any] | None:
 
     return {
         "caseId": case_id,
+        **{k: row[k] for k in ("directRevision", "originalSha256", "set") if k in row},
         "sourceKind": source_kind,
         "localIdentifier": lid,
         "modificationDate": mod_date,
         "suggestedTier": suggested_tier,
+        **{k: row[k] for k in ("shownTier", "toEdit") if k in row},
         "humanTier": human_tier,
         "overrideReason": override_reason,
         "promptVersion": prompt_version,
@@ -201,7 +207,7 @@ def _validate_case_record(row: Any) -> dict[str, Any] | None:
         "previewSha256": preview_sha,
         "batchId": batch_id,
         "decidedAt": decided_at,
-        "reviewMode": "viewed",
+        "reviewMode": row["reviewMode"],
         "suggestedReason": str(row.get("suggestedReason") or ""),
         "mediaType": str(row.get("mediaType") or "image"),
         "isLivePhoto": bool(row.get("isLivePhoto", False)),
@@ -211,6 +217,9 @@ def _validate_case_record(row: Any) -> dict[str, Any] | None:
         "pixelHeight": _opt_int(row.get("pixelHeight")),
         "durationSec": _opt_float(row.get("durationSec")),
         "burstIdentifier": row.get("burstIdentifier") if isinstance(row.get("burstIdentifier"), str) and row.get("burstIdentifier") else None,
+        **({"favorite": True} if row.get("favorite") is True else {}),
+        **({"madeAlbum": True} if row.get("madeAlbum") is True else {}),
+        **({"place": row["place"].strip()} if isinstance(row.get("place"), str) and row["place"].strip() else {}),
     }
 
 
@@ -292,11 +301,39 @@ def _verify_saved_preview(eval_root: Path, preview_sha: str) -> tuple[bytes | No
     return data, None
 
 
+def _check_splits(rows):
+    assigned = {}
+    conflicts = set()
+    for row in rows:
+        split = row.get("set", "practice")
+        if split not in ("practice", "exam"):
+            raise ValueError("未知分集")
+        for field in ("tripId", "previewSha256", "originalSha256"):
+            value = row.get(field)
+            if value:
+                prior = assigned.setdefault((field, value), row)
+                if prior.get("set", "practice") != split:
+                    conflicts.update([prior.get("tripId") or "无趟号", row.get("tripId") or "无趟号"])
+    if conflicts:
+        raise ValueError("练习与考试冲突的趟号：" + "、".join(sorted(conflicts)))
+
+
+def _assign_splits(rows, exam_trips):
+    if exam_trips is not None:
+        unknown = set(exam_trips) - {r["tripId"] for r in rows}
+        if unknown:
+            raise ValueError("指定的考试趟不存在")
+        for row in rows:
+            row["set"] = "exam" if row["tripId"] in exam_trips else "practice"
+    _check_splits(rows)
+
+
 def collect_cases(
     *,
+    exam_trips=None,
     media_root: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Collect latest human-viewed decisions from triage batches into .desk-state/photo-judge-eval/."""
+    """Collect latest submitted decisions from triage batches into .desk-state/photo-judge-eval/."""
     root = local_media_root(media_root)
     vol_identity, vol_err = photos_album_pull.capture_volume_identity(root)
     if vol_err or vol_identity is None:
@@ -348,10 +385,10 @@ def collect_cases(
         merged_by_key: dict[tuple[str, str], dict[str, Any]] = {
             k: dict(v) for k, v in existing_by_key.items()
         }
+        exam_ids = {r["tripId"] for r in existing_by_key.values() if r.get("set") == "exam"}
         pending_previews: dict[str, bytes] = {}
         unreadable_batches: list[dict[str, str]] = []
         scanned_batches = 0
-        skipped_batch_mode = 0
         skipped_ineligible = 0
         missing_preview_count = 0
 
@@ -396,9 +433,6 @@ def collect_cases(
             batch_id = str(batch["batch_id"])
 
             for lid, row in history.latest.items():
-                if row.get("reviewMode") != "viewed":
-                    skipped_batch_mode += 1
-                    continue
                 item = items_by_id.get(lid)
                 if item is None:
                     skipped_ineligible += 1
@@ -452,10 +486,12 @@ def collect_cases(
 
                 raw_case = {
                     "caseId": _case_id_for(source_kind, lid),
+                    "set": (prev_case or {}).get("set", "exam" if item.get("tripId") in exam_ids else "practice"),
                     "sourceKind": source_kind,
                     "localIdentifier": lid,
                     "modificationDate": item.get("modificationDate"),
                     "suggestedTier": row["suggestedTier"],
+                    **{k: row[k] for k in ("shownTier", "toEdit") if k in row},
                     "humanTier": row["humanTier"],
                     "overrideReason": str(row.get("overrideReason") or ""),
                     "promptVersion": prompt_version,
@@ -465,7 +501,7 @@ def collect_cases(
                     "previewSha256": preview_sha,
                     "batchId": batch_id,
                     "decidedAt": str(row["decidedAt"]),
-                    "reviewMode": "viewed",
+                    "reviewMode": row["reviewMode"],
                     "suggestedReason": str(row.get("suggestedReason") or ""),
                     "mediaType": str(item.get("mediaType") or "image"),
                     "isLivePhoto": bool(item.get("isLivePhoto", False)),
@@ -475,6 +511,9 @@ def collect_cases(
                     "pixelHeight": item.get("pixelHeight"),
                     "durationSec": item.get("durationSec"),
                     "burstIdentifier": item.get("burstIdentifier"),
+                    **({"favorite": True} if item.get("favorite") is True else {}),
+                    **({"madeAlbum": True} if item.get("madeAlbum") is True else {}),
+                    **({"place": item["place"]} if isinstance(item.get("place"), str) and item["place"].strip() else {}),
                 }
                 validated = _validate_case_record(raw_case)
                 if validated is None:
@@ -498,6 +537,10 @@ def collect_cases(
             merged_by_key.values(),
             key=lambda c: (c["sourceKind"], c["localIdentifier"]),
         )
+        try:
+            _assign_splits(final_cases, exam_trips)
+        except ValueError as exc:
+            return {"ok": False, "code": "split_conflict", "message": str(exc)}
         cases_sha = stable_json_hash(final_cases)
         cases_doc = {
             "schemaVersion": SCHEMA_VERSION,
@@ -546,7 +589,7 @@ def collect_cases(
             "added_count": added_count,
             "updated_count": updated_count,
             "preserved_count": preserved_count,
-            "skipped_batch_mode_count": skipped_batch_mode,
+            "skipped_batch_mode_count": 0,
             "skipped_ineligible_count": skipped_ineligible,
             "missing_preview_count": missing_preview_count,
             "scanned_batches": scanned_batches,
@@ -556,12 +599,182 @@ def collect_cases(
         }
 
 
+_PHONE_TIERS = {"cut": footage_tiers.TIER_CUT, "keep": footage_tiers.TIER_MAYBE,
+                "good": footage_tiers.TIER_BEST}
+_PHONE_TIERS_4 = {
+    "cut": photos_triage.TIER4_CUT,
+    "cold": photos_triage.TIER4_COLD,
+    "fine": photos_triage.TIER4_GOOD,
+    "good": photos_triage.TIER4_BEST,
+}
+
+
+def _direct_preview(path, expected):
+    from tempfile import TemporaryDirectory
+    from intake import photos_folder
+
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if expected is not None and digest != expected:
+        raise ValueError("原图指纹不符")
+    with TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "preview.jpg"
+        dimensions = photos_folder._render_preview_jpeg(path, dest)
+        if not dimensions:
+            raise OSError("无法解码")
+        return digest, dest.read_bytes(), dimensions[2:]
+
+
+def collect_direct_cases(sent, judged, decisions, *, media_root=None, shown=None, exam_trips=None):
+    root = local_media_root(media_root)
+    counts = dict(patched=0, unreadableImage=0, hashMismatch=0, missingImage=0, unmatched=0, unviewed=0, imported=0, stale=0)
+    try:
+        manifest, results, answers = [json.loads(Path(f).read_text(encoding="utf-8"))
+                                      for f in (sent, judged, decisions)]
+        display = json.loads(Path(shown).read_text(encoding="utf-8")) if shown else {}
+        batches = phone_port.validate_decisions_payload(answers)
+        identity, error = photos_album_pull.capture_volume_identity(root)
+        if error or identity is None:
+            raise OSError("盘不在")
+        dest = _ensure_private_dir_chain(root, ".desk-state", "photo-judge-eval")
+        _ensure_private_dir_chain(dest, "previews")
+        with photos_album_pull.acquire_file_lock(dest / ".eval.lock") as acquired:
+            if not acquired:
+                return {"ok": False, "code": "busy", "message": "对照集正在使用。"}
+            existing, _, err = _load_cases_file(root)
+            if err and err != "missing":
+                raise ValueError("对照集不可读")
+            cases = {_case_key(c["sourceKind"], c["localIdentifier"]): c for c in existing or []}
+            exam_ids = {r["tripId"] for r in cases.values() if r.get("set") == "exam"}
+            latest = {}
+            for batch in batches:
+                bid = batch["batchId"]
+                if bid not in latest or batch["revision"] > latest[bid]["revision"]:
+                    latest[bid] = batch
+            for batch in sorted(latest.values(), key=lambda b: b["revision"], reverse=True):
+                bid = batch["batchId"]
+                mapping = manifest.get(bid, {}).get("map", {})
+                items = {it["itemId"]: it for it in batch["items"]}
+                batch_is_four = any(it["tier"] in ("fine", "cold") for it in batch["items"])
+                counts["unmatched"] += len(set(mapping) ^ set(items))
+                for iid in items.keys() & mapping.keys():
+                    item = items[iid]
+                    name = mapping[iid]
+                    path = Path(name)
+                    if path.is_absolute() and path.parts[1:2] == ("Volumes",) and not Path(*path.parts[:3]).is_mount():
+                        raise OSError("盘不在")
+                    if not path.exists():
+                        photos_album_pull.verify_volume_identity(root, identity)
+                        counts["missingImage"] += 1
+                        continue
+                    result = results.get(name)
+                    if result is None:
+                        counts["unmatched"] += 1
+                        continue
+                    try:
+                        digest, data, (width, height) = _direct_preview(path, result.get("sha256") or "")
+                    except ValueError:
+                        counts["hashMismatch"] += 1
+                        continue
+                    except OSError:
+                        photos_album_pull.verify_volume_identity(root, identity)
+                        counts["unreadableImage"] += 1
+                        continue
+                    lid = photos_triage.FOLDER_ID_PREFIX + digest
+                    key = _case_key(photos_triage.SOURCE_KIND_FOLDER, lid)
+                    old = cases.get(key)
+                    revision = batch["revision"]
+                    item_is_four = (
+                        batch_is_four
+                        or photos_viewing.is_four_tier_version(result.get("ruleVersion"))
+                        or result.get("tier") in photos_triage.VALID_FOUR_TIERS
+                    )
+                    phone_map = _PHONE_TIERS_4 if item_is_four else _PHONE_TIERS
+                    shown_tier = display.get(bid, {}).get(iid)
+                    if shown_tier:
+                        shown_map = _PHONE_TIERS_4 if (shown_tier in ("fine", "cold") or item_is_four) else _PHONE_TIERS
+                        shown_tier = shown_map.get(shown_tier, shown_tier)
+                        if shown_tier not in photos_triage.ALL_VALID_TIERS:
+                            raise ValueError("实发档无效")
+                    if (old and bid == old["batchId"] and revision == old.get("directRevision")
+                            and shown_tier and "shownTier" not in old):
+                        old["shownTier"] = shown_tier
+                        counts["patched"] += 1
+                        continue
+                    if old and (bid != old["batchId"] or revision <= old.get("directRevision", revision)):
+                        counts["stale"] += 1
+                        continue
+                    if item["tier"] not in phone_map:
+                        raise ValueError("人工档无效")
+                    sha = hashlib.sha256(data).hexdigest()
+                    tier = result["tier"]
+                    row = _validate_case_record({
+                        "sourceKind": key[0], "localIdentifier": lid, "originalSha256": digest,
+                        "humanTier": phone_map[item["tier"]], "overrideReason": item["reason"] or "",
+                        "suggestedTier": phone_map.get(tier, tier), "promptVersion": result["ruleVersion"],
+                        "set": (old or {}).get("set", "exam" if bid in exam_ids else "practice"),
+                        "batchId": bid, "tripId": bid, "directRevision": revision, "toEdit": item["toEdit"],
+                        **({"shownTier": shown_tier} if shown_tier else {}),
+                        "previewSha256": sha, "previewFilename": sha + ".jpg", "reviewMode": item["reviewed"],
+                        "previewWidth": width, "previewHeight": height, "decidedAt": _now_utc_iso(),
+                    })
+                    if row is None:
+                        raise ValueError("判断结果字段无效")
+                    _write_private_bytes(_eval_preview_path(dest, sha), data)
+                    cases[key] = row
+                    counts["imported"] += 1
+                    if item["reviewed"] == "batch":
+                        counts["unviewed"] += 1
+            rows = [cases[k] for k in sorted(cases)]
+            _assign_splits(rows, exam_trips)
+            photos_album_pull.verify_volume_identity(root, identity)
+            if counts["imported"] or counts["patched"] or exam_trips is not None:
+                _write_private_json(dest / "cases.json", {
+                    "schemaVersion": SCHEMA_VERSION, "updatedAt": _now_utc_iso(),
+                    "casesSha256": stable_json_hash(rows), "cases": rows})
+            skipped = sum(counts[k] for k in ("missingImage", "unmatched", "stale", "hashMismatch", "unreadableImage"))
+            return {"ok": True, **counts, "skipped": skipped, "message": (
+                f"收进 {counts['imported']} 张（其中默认认可 {counts['unviewed']} 张），跳过 {skipped} 张，补上 {counts['patched']} 张实发档，"
+                "缺图 {missingImage} 张，编号或结果不符 {unmatched} 条，"
+                "打不开 {unreadableImage} 张，指纹不符 {hashMismatch} 张，旧版或重复 {stale} 张。".format(**counts))}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, DeskUnreadable) as exc:
+        return {"ok": False, "code": "direct_invalid", "message": str(exc), **counts, "imported": 0, "unviewed": 0}
+
+
 def _validate_version_name(version: Any) -> str | None:
     if not isinstance(version, str) or not _VERSION_SAFE_RE.fullmatch(version):
         return None
-    if version not in photos_viewing._MAIN_REQUIRED_KEYS:
+    if photos_viewing._required_keys_for_version(version) is None:
         return None
     return version
+
+
+def _is_best_tier(tier: Any) -> bool:
+    return tier in (footage_tiers.TIER_BEST, photos_triage.TIER4_BEST)
+
+
+def _is_cut_tier(tier: Any) -> bool:
+    return tier in (footage_tiers.TIER_CUT, photos_triage.TIER4_CUT)
+
+
+def _is_middle_tier(tier: Any) -> bool:
+    return tier in (footage_tiers.TIER_MAYBE, photos_triage.TIER4_GOOD, photos_triage.TIER4_COLD)
+
+
+def _is_converted_three_tier(human: Any, predicted: Any) -> bool:
+    return human in photos_triage.VALID_TIERS and predicted in photos_triage.VALID_FOUR_TIERS
+
+
+def _tiers_match(human: Any, predicted: Any) -> bool:
+    if human not in photos_triage.ALL_VALID_TIERS or predicted not in photos_triage.ALL_VALID_TIERS:
+        return False
+    if (human in photos_triage.VALID_FOUR_TIERS) == (predicted in photos_triage.VALID_FOUR_TIERS):
+        return human == predicted
+    return (
+        (_is_best_tier(human) and _is_best_tier(predicted))
+        or (_is_cut_tier(human) and _is_cut_tier(predicted))
+        or (_is_middle_tier(human) and _is_middle_tier(predicted))
+    )
 
 
 def _compute_metrics(case_results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -569,6 +782,7 @@ def _compute_metrics(case_results: Sequence[Mapping[str, Any]]) -> dict[str, Any
     effective_count = 0
     missing_result_count = 0
     matched_count = 0
+    converted_3tier_count = 0
     predicted_cut_count = 0
     cut_fp_count = 0
     missed_cut_count = 0
@@ -581,27 +795,29 @@ def _compute_metrics(case_results: Sequence[Mapping[str, Any]]) -> dict[str, Any
     for row in case_results:
         human = row["humanTier"]
         predicted = row.get("predictedTier")
-        if row.get("modelResultMissing") or predicted not in photos_triage.VALID_TIERS:
+        if row.get("modelResultMissing") or predicted not in photos_triage.ALL_VALID_TIERS:
             missing_result_count += 1
             continue
         effective_count += 1
-        if predicted == human:
+        if _is_converted_three_tier(human, predicted):
+            converted_3tier_count += 1
+        if _tiers_match(human, predicted):
             matched_count += 1
-        if human == footage_tiers.TIER_CUT:
+        if _is_cut_tier(human):
             human_cut_count += 1
-            if predicted != footage_tiers.TIER_CUT:
+            if not _is_cut_tier(predicted):
                 missed_cut_count += 1
-        if predicted == footage_tiers.TIER_CUT:
+        if _is_cut_tier(predicted):
             predicted_cut_count += 1
-            if human != footage_tiers.TIER_CUT:
+            if not _is_cut_tier(human):
                 cut_fp_count += 1
-        if human == footage_tiers.TIER_BEST:
+        if _is_best_tier(human):
             human_best_count += 1
-            if predicted == footage_tiers.TIER_BEST:
+            if _is_best_tier(predicted):
                 best_matched_count += 1
-        if predicted == footage_tiers.TIER_BEST:
+        if _is_best_tier(predicted):
             predicted_best_count += 1
-            if human != footage_tiers.TIER_BEST:
+            if not _is_best_tier(human):
                 best_over_predicted_count += 1
 
     if effective_count > 0:
@@ -627,6 +843,7 @@ def _compute_metrics(case_results: Sequence[Mapping[str, Any]]) -> dict[str, Any
         "effectiveCount": effective_count,
         "missingResultCount": missing_result_count,
         "matchedCount": matched_count,
+        "convertedThreeTierCount": converted_3tier_count,
         "matchRate": match_rate,
         "matchRateLabel": match_rate_label,
         "predictedCutCount": predicted_cut_count,
@@ -639,8 +856,34 @@ def _compute_metrics(case_results: Sequence[Mapping[str, Any]]) -> dict[str, Any
         "humanBestCount": human_best_count,
         "predictedBestCount": predicted_best_count,
         "bestMatchedCount": best_matched_count,
+        "bestPrecision": best_matched_count / predicted_best_count if predicted_best_count else None,
+        "bestRecall": best_matched_count / human_best_count if human_best_count else None,
+        "bestPrecisionLabel": f"{best_matched_count / predicted_best_count:.2%}" if predicted_best_count else "样本不足",
+        "bestRecallLabel": f"{best_matched_count / human_best_count:.2%}" if human_best_count else "样本不足",
         "bestOverPredictedCount": best_over_predicted_count,
     }
+
+
+def _restore_origins(batch, cases):
+    by_id = {case["caseId"]: case for case in cases}
+    trips = {}
+    for item in batch["items"]:
+        case = by_id[item["localIdentifier"]]
+        item["sourceKind"] = case["sourceKind"]
+        trip = case.get("tripId") or "trip-undated"
+        item["tripId"] = trip
+        group = trips.setdefault(trip, {"trip_id": trip, "kind": "undated", "asset_ids": [],
+                                       "captured_at_start": None, "captured_at_end": None})
+        group["asset_ids"].append(case["caseId"])
+        date = case.get("creationDate")
+        if date:
+            group["kind"] = "trip"
+            group["captured_at_start"] = min(group["captured_at_start"] or date, date)
+            group["captured_at_end"] = max(group["captured_at_end"] or date, date)
+    batch["trips"] = list(trips.values())
+    sources = {c["sourceKind"] for c in cases}
+    # The desk owns synthetic previews only. Folder batches trigger real-original verification.
+    batch["sourceKinds"] = sorted(sources)
 
 
 def _build_eval_desk_batch(
@@ -686,6 +929,9 @@ def _build_eval_desk_batch(
             "hasLocation": False,
             "latitude": None,
             "longitude": None,
+            **({"place": case["place"]} if isinstance(case.get("place"), str) and case["place"].strip() else {}),
+            **({"favorite": True} if case.get("favorite") is True else {}),
+            **({"madeAlbum": True} if case.get("madeAlbum") is True else {}),
             "pixelWidth": case.get("pixelWidth") or pw,
             "pixelHeight": case.get("pixelHeight") or ph,
             "previewWidth": pw,
@@ -722,6 +968,7 @@ def _build_eval_desk_batch(
         model_name=None,
         source_kind=photos_triage.SOURCE_KIND_ICLOUD,
     )
+    _restore_origins(batch_payload, cases)
     _write_private_json(batch_dir / "batch.json", batch_payload)
 
     # Sanity verify the generated batch passes the real loaders.
@@ -732,15 +979,27 @@ def _build_eval_desk_batch(
     return batch_dir, raw_items
 
 
-def _load_run_results(root: Path, version: str) -> tuple[dict[str, Any] | None, str | None]:
+def _load_run_results(root: Path, version: str, attempt=None, *, slot=None) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(version, str) or not _VERSION_SAFE_RE.fullmatch(version):
         return None, "invalid_version"
-    parent_state = _check_parent_dirs_readable(root, ".desk-state", "photo-judge-eval", "runs", version)
+    parts = ("runs", version) if attempt is None else ("attempts", version, str(attempt))
+    parent = _eval_root(root).joinpath(*parts[:-1])
+    if slot is None:
+        current, err = _read_json_strict(parent / f".{parts[-1]}.current.json")
+        if err != "missing":
+            if err or not isinstance(current, dict):
+                return None, "eval_run_unreadable"
+            slot = current.get("slot")
+            if not isinstance(slot, str) or not re.fullmatch(re.escape(parts[-1]) + r"(?:-[0-9a-f]{64})?", slot):
+                return None, "eval_run_unreadable"
+    if slot:
+        parts = (*parts[:-1], slot)
+    parent_state = _check_parent_dirs_readable(root, ".desk-state", "photo-judge-eval", *parts)
     if parent_state == "missing":
         return None, "run_not_found"
     if parent_state is not None:
         return None, "eval_run_unreadable"
-    run_dir = _eval_root(root) / "runs" / version
+    run_dir = _eval_root(root).joinpath(*parts)
     doc, err = _read_json_strict(run_dir / "results.json")
     if err == "missing":
         return None, "run_not_found"
@@ -770,6 +1029,76 @@ def _load_run_results(root: Path, version: str) -> tuple[dict[str, Any] | None, 
     return doc, None
 
 
+def _read_roster(root, roster):
+    entries = json.loads(Path(roster).read_text(encoding="utf-8"))
+    dest = _ensure_private_dir_chain(root, ".desk-state", "photo-judge-eval")
+    _ensure_private_dir_chain(dest, "previews")
+    rows = []
+    seen = set()
+    for entry in entries:
+        path = Path(entry["path"])
+        digest, data, (width, height) = _direct_preview(path, entry.get("sha256"))
+        if digest in seen:
+            raise ValueError("名单有重复图")
+        seen.add(digest)
+        sha = hashlib.sha256(data).hexdigest()
+        _write_private_bytes(_eval_preview_path(dest, sha), data)
+        rows.append({"caseId": _case_id_for(entry["source"], digest), "localIdentifier": digest,
+                     "sourceKind": entry["source"], "tripId": entry["group"], "humanTier": None,
+                     "suggestedTier": None, "previewSha256": sha, "previewWidth": width,
+                     "previewHeight": height, "creationDate": None, "modificationDate": None})
+    return rows, stable_json_hash(rows), None
+
+
+def run_stability(version, *, times=3, seed=42, **options):
+    from itertools import combinations
+    from statistics import median
+
+    if type(times) is not int or times < 2:
+        return {"ok": False, "code": "invalid_times", "message": "至少需要两次。"}
+    files = []
+    predictions = []
+    for attempt in range(1, times + 1):
+        result = run_version(version, attempt=attempt, seed=seed, **options)
+        if not result["ok"]:
+            return {**result, "attempt": attempt}
+        path = Path(result["results_file"])
+        doc, err = _read_json_strict(path)
+        if err or not isinstance(doc, dict):
+            return {"ok": False, "code": "unreadable", "message": "本次结果读不到。"}
+        signature = tuple(doc[k] for k in ("casesSha256", "rulesSha256", "promptSha256", "seed"))
+        if files and signature != first:
+            return {"ok": False, "code": "inputs_changed", "message": "各次输入不一致。"}
+        first = signature
+        if not files and options.get("rules") is None:
+            frozen, err = _read_json_strict(path.parent / "rules.json")
+            if err or not isinstance(frozen, dict) or not isinstance(frozen.get("rules"), list):
+                return {"ok": False, "code": "rules_invalid", "message": "首轮判法快照读不到。"}
+            options["rules"] = frozen["rules"]
+        files.append(str(path))
+        predictions.append({r["caseId"]: r["predictedTier"] for r in doc["items"]})
+    if not predictions[0] or any(p.keys() != predictions[0].keys() or None in p.values() for p in predictions):
+        return {"ok": False, "code": "missing_result", "message": "各次结果不齐。"}
+    agreement = sum(len({p[k] for p in predictions}) == 1 for k in predictions[0]) / len(predictions[0])
+    best = [{k for k, v in p.items() if _is_best_tier(v)} for p in predictions]
+    overlaps = [len(a & b) / len(a | b) for a, b in combinations(best, 2) if a or b]
+    low = min(overlaps) if overlaps else "样本不足"
+    mid = median(overlaps) if overlaps else "样本不足"
+    tier_label = "四档一致" if photos_viewing.is_four_tier_version(version) else "三档一致"
+    return {"ok": True, "seed": seed, "files": files, "agreement": agreement,
+            "bestOverlapMin": low, "bestOverlapMedian": mid,
+            "message": f"{tier_label} {agreement:.2%}，特别好重合度最低 {low}，中位数 {mid}，种子 {seed}。"}
+
+
+def _reason_overlap(reason, text):
+    a, b = ("".join(c for c in v if c.isalnum()) for v in (reason, text))
+    if not a or not b:
+        return False
+    if min(len(a), len(b)) < 4:
+        return a == b
+    return a in b or b in a
+
+
 def run_version(
     version: str,
     *,
@@ -783,8 +1112,15 @@ def run_version(
     timeout_sec: float | None = None,
     rng: random.Random | None = None,
     rerun: bool = False,
+    attempt: int | None = None,
+    seed: int = 42,
+    roster: Path | str | None = None,
 ) -> dict[str, Any]:
     """Evaluate a prompt version on the collected reference set using view_batch + apply_opinions."""
+    if attempt is not None and (type(attempt) is not int or attempt < 1):
+        return {"ok": False, "code": "invalid_attempt", "message": "次数编号应为正整数。"}
+    if roster and attempt is None:
+        return {"ok": False, "code": "attempt_required", "message": "外部名单需指定次数编号。"}
     valid_version = _validate_version_name(version)
     if valid_version is None:
         return {
@@ -805,15 +1141,6 @@ def run_version(
 
     explicit_rules: list[dict[str, str]] | None = None
     explicit_rules_sha: str | None = None
-    if rules is not None:
-        if isinstance(rules, (str, bytes)) or not isinstance(rules, Sequence):
-            return {"ok": False, "code": "rules_invalid", "message": "传入的用户判法格式无效。"}
-        try:
-            explicit_rules = phone_port.validate_rules_payload({"rules": list(rules)})
-        except DeskUnreadable:
-            return {"ok": False, "code": "rules_invalid", "message": "传入的用户判法格式无效。"}
-        explicit_rules_sha = stable_json_hash(explicit_rules)
-
     root = local_media_root(media_root)
     vol_identity, vol_err = photos_album_pull.capture_volume_identity(root)
     if vol_err or vol_identity is None:
@@ -823,7 +1150,47 @@ def run_version(
             "message": "素材盘未挂载或已断开，无法评测。",
         }
 
-    cases, cases_sha, cases_err = _load_cases_file(root)
+    try:
+        cases, cases_sha, cases_err = _read_roster(root, roster) if roster else _load_cases_file(root)
+    except (OSError, TypeError, KeyError, ValueError, AttributeError) as exc:
+        return {"ok": False, "code": "invalid_roster", "message": str(exc)}
+    snapshot_sha = cases_sha
+    exams = []
+    if cases:
+        try:
+            _check_splits(cases)
+        except ValueError as exc:
+            return {"ok": False, "code": "split_conflict", "message": str(exc)}
+        exams = [r for r in cases if r.get("set") == "exam"]
+        if exams:
+            cases = exams
+            if rules is None:
+                return {"ok": False, "code": "exam_rules_required", "message": "考试需要明确传入冻结判法。"}
+    if rules is not None:
+        if not isinstance(rules, (list, tuple)) or any(not isinstance(r, Mapping) for r in rules):
+            return {"ok": False, "code": "rules_invalid", "message": "判法格式无效。"}
+        if exams:
+            forbidden = {r[k] for r in exams for k in ("caseId", "localIdentifier", "tripId", "previewSha256")}
+            forbidden.discard(None)
+            reasons = {r["overrideReason"].strip() for r in exams if r["overrideReason"].strip()}
+            fields = ("caseId", "localIdentifier", "tripId", "previewSha256")
+            leaked = [i for i, rule in enumerate(rules, 1)
+                      if any(str(rule.get(k)) in forbidden for k in fields)
+                      or any(_reason_overlap(reason, str(rule.get("text", ""))) for reason in reasons)]
+            if leaked:
+                return {"ok": False, "code": "exam_leak", "leakCount": len(leaked), "ruleNumbers": leaked,
+                        "message": f"发现 {len(leaked)} 条考试来源判法，第 { '、'.join(map(str, leaked)) } 条。"}
+        try:
+            explicit_rules = phone_port.validate_rules_payload({
+                "rules": [{k: v for k, v in r.items() if k not in ("caseId", "localIdentifier", "tripId", "previewSha256")}
+                          for r in rules]})
+        except DeskUnreadable:
+            return {"ok": False, "code": "rules_invalid", "message": "判法格式无效。"}
+        explicit_rules_sha = stable_json_hash(explicit_rules)
+    if cases and attempt is not None:
+        random.Random(seed).shuffle(cases)
+        cases_sha = stable_json_hash([seed, cases])
+        rng = random.Random(seed)
     if cases_err == "missing":
         return {
             "ok": False,
@@ -855,7 +1222,12 @@ def run_version(
 
     try:
         eval_root = _ensure_private_dir_chain(root, ".desk-state", "photo-judge-eval")
-        runs_dir = _ensure_private_dir_chain(eval_root, "runs")
+        if attempt is None:
+            runs_dir = _ensure_private_dir_chain(eval_root, "runs")
+            slot = valid_version
+        else:
+            runs_dir = _ensure_private_dir_chain(eval_root, "attempts", valid_version)
+            slot = str(attempt)
     except OSError:
         return {
             "ok": False,
@@ -872,7 +1244,43 @@ def run_version(
                 "message": "评测目录正被另一个操作占用，请稍后再试。",
             }
 
-        run_dir = runs_dir / valid_version
+        if not roster:
+            _, latest_sha, latest_err = _load_cases_file(root)
+            if latest_err or latest_sha != snapshot_sha:
+                return {"ok": False, "code": "cases_changed", "message": "等待期间对照集已变化，请重新评测。"}
+        primary = runs_dir / slot
+        pointer = runs_dir / f".{slot}.current.json"
+        change = None
+        if primary.exists() and not primary.is_symlink():
+            if rerun and explicit_rules is None:
+                explicit_rules, rules_err = photos_viewing._fetch_viewing_rules(
+                    root, rules_port=rules_port, desk_command=desk_command)
+                if rules_err or explicit_rules is None:
+                    return {"ok": False, "code": rules_err or "rules_unavailable", "message": "读取判法失败。"}
+                explicit_rules_sha = stable_json_hash(explicit_rules)
+            previous, err = _read_json_strict(primary / "meta.json")
+            if err or not isinstance(previous, dict):
+                return {"ok": False, "code": "eval_run_unreadable", "message": "原留档不可读。"}
+            if not all(isinstance(previous.get(k), str) for k in ("casesSha256", "rulesSha256", "promptSha256")):
+                return {"ok": False, "code": "eval_run_unreadable", "message": "原留档缺输入指纹。"}
+            if previous["casesSha256"] != cases_sha:
+                change = "cases_changed"
+            elif previous["promptSha256"] != prompt_sha:
+                change = "prompt_changed"
+            elif explicit_rules_sha and explicit_rules_sha != previous["rulesSha256"]:
+                change = "rules_changed"
+            if change:
+                if explicit_rules is None:
+                    snapshot, err = _read_json_strict(primary / "rules.json")
+                    if err or not isinstance(snapshot, dict) or not isinstance(snapshot.get("rules"), list):
+                        return {"ok": False, "code": "rules_invalid", "message": "原留档规则不可读。"}
+                    explicit_rules = snapshot["rules"]
+                    explicit_rules_sha = stable_json_hash(explicit_rules)
+                    if explicit_rules_sha != previous["rulesSha256"]:
+                        return {"ok": False, "code": "rules_invalid", "message": "原留档规则指纹不符。"}
+                fingerprint = stable_json_hash([cases_sha, prompt_sha, explicit_rules_sha, seed])
+                slot = f"{slot}-{fingerprint}"
+        run_dir = runs_dir / slot
         eval_batch_id = f"eval-{valid_version.replace('.', '_')}"
         meta_path = run_dir / "meta.json"
         rules_path = run_dir / "rules.json"
@@ -880,7 +1288,7 @@ def run_version(
         desk_root = run_dir / "desk"
 
         can_resume = False
-        restarted_reason: str | None = None
+        restarted_reason: str | None = change
         frozen_rules: list[dict[str, str]] | None = None
         frozen_rules_sha: str | None = None
 
@@ -892,12 +1300,13 @@ def run_version(
             }
 
         if run_dir.exists() and not rerun:
-            existing_results, res_err = _load_run_results(root, valid_version)
+            existing_results, res_err = _load_run_results(root, valid_version, attempt, slot=slot)
             if res_err is None and existing_results is not None:
                 same_cases = existing_results["casesSha256"] == cases_sha
                 same_prompt = existing_results["promptSha256"] == prompt_sha
                 same_rules = explicit_rules_sha is None or existing_results["rulesSha256"] == explicit_rules_sha
                 if same_cases and same_prompt and same_rules:
+                    _write_private_json(pointer, {"slot": slot})
                     m = existing_results["metrics"]
                     return {
                         "ok": True,
@@ -971,9 +1380,11 @@ def run_version(
                 frozen_rules_sha = stable_json_hash(frozen_rules)
 
             if run_dir.exists():
+                if not rerun:
+                    return {"ok": False, "code": "inputs_changed", "message": "留档不匹配，保留原目录。"}
                 shutil.rmtree(run_dir)
             try:
-                _ensure_private_dir_chain(runs_dir, valid_version)
+                _ensure_private_dir_chain(runs_dir, slot)
                 _ensure_private_dir_chain(run_dir, "desk")
                 _build_eval_desk_batch(
                     desk_root=desk_root,
@@ -1019,8 +1430,8 @@ def run_version(
             saved_ops, op_err = photos_triage._load_model_opinions_file(opinions_path)
             if op_err is None and saved_ops is not None:
                 try:
-                    pv, rsha = photos_triage._judge_metadata(eval_batch_dir, saved_ops)
-                    if pv == valid_version and rsha == frozen_rules_sha:
+                    pv, psha, rsha = photos_triage._judge_metadata(eval_batch_dir, saved_ops)
+                    if pv == valid_version and psha == prompt_sha and rsha == frozen_rules_sha:
                         viewing_already_done = True
                 except ValueError:
                     viewing_already_done = False
@@ -1071,6 +1482,8 @@ def run_version(
                 "message": f"版本 {valid_version} 评测结果文件读取失败。",
             }
 
+        _restore_origins(final_batch, cases)
+        _write_private_json(eval_batch_dir / "batch.json", final_batch)
         final_items_by_id = {str(it["localIdentifier"]): it for it in final_batch["items"]}
         case_results: list[dict[str, Any]] = []
         for case in cases:
@@ -1079,28 +1492,33 @@ def run_version(
             final_it = final_items_by_id.get(cid)
             has_model_result = (
                 isinstance(raw_op, Mapping)
-                and raw_op.get("tier") in photos_triage.VALID_TIERS
+                and raw_op.get("tier") in photos_triage.ALL_VALID_TIERS
                 and isinstance(final_it, Mapping)
-                and final_it.get("suggestedTier") in photos_triage.VALID_TIERS
+                and final_it.get("suggestedTier") in photos_triage.ALL_VALID_TIERS
             )
             predicted_tier = str(final_it["suggestedTier"]) if has_model_result and final_it is not None else None
             case_results.append({
                 "caseId": cid,
+                "tripId": case.get("tripId"),
+                "set": case.get("set", "practice"),
                 "sourceKind": case["sourceKind"],
                 "localIdentifier": case["localIdentifier"],
+                "reviewMode": case.get("reviewMode"),
                 "humanTier": case["humanTier"],
                 "originalSuggestedTier": case["suggestedTier"],
                 "predictedTier": predicted_tier,
                 "modelResultMissing": not has_model_result,
-                "matched": bool(has_model_result and predicted_tier == case["humanTier"]),
+                "matched": bool(has_model_result and _tiers_match(case["humanTier"], predicted_tier)),
+                "convertedFromThreeTier": bool(has_model_result and _is_converted_three_tier(case["humanTier"], predicted_tier)),
                 "flaw": str(final_it.get("flaw") or "") if isinstance(final_it, Mapping) else "",
                 "reasonCode": str(final_it.get("reasonCode") or "") if isinstance(final_it, Mapping) else "",
                 "detail": str(final_it.get("detail") or "") if isinstance(final_it, Mapping) else "",
             })
 
-        metrics = _compute_metrics(case_results)
+        metrics = _review_metrics([r for r in case_results if r["humanTier"] is not None])
         finished_at = _now_utc_iso()
         results_doc = {
+            **({"attempt": attempt, "seed": seed} if attempt is not None else {}),
             "schemaVersion": SCHEMA_VERSION,
             "version": valid_version,
             "promptSha256": prompt_sha,
@@ -1114,6 +1532,7 @@ def run_version(
         try:
             photos_album_pull.verify_volume_identity(root, vol_identity)
             _write_private_json(results_path, results_doc)
+            _write_private_json(pointer, {"slot": slot})
             meta_update, _ = _read_json_strict(meta_path)
             if isinstance(meta_update, dict):
                 meta_update["status"] = "completed"
@@ -1144,6 +1563,26 @@ def run_version(
         return out
 
 
+def _review_metrics(rows):
+    metrics = _compute_metrics(rows)
+    if all(row.get("reviewMode") in ("viewed", "batch") for row in rows):
+        viewed = [row for row in rows if row["reviewMode"] == "viewed"]
+        metrics.update(viewedCount=len(viewed), batchCount=len(rows) - len(viewed),
+                       viewedMetrics=_compute_metrics(viewed))
+    return metrics
+
+
+def _review_summary(metrics):
+    viewed = metrics.get("viewedMetrics")
+    if not isinstance(viewed, dict) or any(metrics.get(k) is None for k in ("viewedCount", "batchCount")):
+        return "逐张看过和默认认可的张数及分项成绩读不到"
+    return (f"逐张看过 {metrics['viewedCount']} 张，没改动、默认认可 {metrics['batchCount']} 张，"
+            f"只算逐张看过的对上 {viewed['matchedCount']}/{viewed['effectiveCount']}（{viewed['matchRateLabel']}），"
+            f"建议删误判 {viewed['cutFalsePositiveCount']} 张（{viewed['cutFalsePositiveRateLabel']}），"
+            f"漏删 {viewed['missedCutCount']}，特别好对上 {viewed['bestMatchedCount']}、多报 {viewed['bestOverPredictedCount']}，"
+            f"选准率 {viewed['bestPrecisionLabel']}，找回率 {viewed['bestRecallLabel']}，无结果 {viewed['missingResultCount']} 张")
+
+
 def _format_run_message(version: str, m: Mapping[str, Any], *, reused: bool) -> str:
     prefix = f"版本 {version} 已有同对照集评测结果" if reused else f"已完成版本 {version} 评测"
     parts = [
@@ -1154,9 +1593,47 @@ def _format_run_message(version: str, m: Mapping[str, Any], *, reused: bool) -> 
     ]
     if m["missingResultCount"] > 0:
         parts.append(f"无结果 {m['missingResultCount']} 张")
+    if m.get("convertedThreeTierCount", 0) > 0:
+        parts.append(f"其中三档旧答案换算 {m['convertedThreeTierCount']} 张")
     if m["cutFalsePositiveOver2Pct"]:
         parts.append("提醒：建议删误判率超过 2%")
+    parts.append(f"特别好选准率 {m.get('bestPrecisionLabel', '样本不足')}，找回率 {m.get('bestRecallLabel', '样本不足')}")
+    parts.append(_review_summary(m))
+    parts.append("30 张只够开始比较，不代表已经学会")
     return f"{prefix}：{'，'.join(parts)}。"
+
+
+def _activation_gate(bm, nm):
+    match_rate_not_worse = (
+        bm["effectiveCount"] > 0
+        and nm["effectiveCount"] > 0
+        and (nm["matchedCount"] * bm["effectiveCount"] >= bm["matchedCount"] * nm["effectiveCount"])
+    )
+    cut_fp_not_increased = nm["cutFalsePositiveCount"] <= bm["cutFalsePositiveCount"]
+    enough_cases = nm["effectiveCount"] >= MIN_CASES_FOR_ACTIVATE
+    short_by = max(0, MIN_CASES_FOR_ACTIVATE - nm["effectiveCount"])
+
+    block_reasons: list[str] = []
+    if nm["missingResultCount"] > 0:
+        block_reasons.append(f"新版有 {nm['missingResultCount']} 张模型没给出结果")
+    if bm["missingResultCount"] > 0:
+        block_reasons.append(f"基准版有 {bm['missingResultCount']} 张模型没给出结果")
+    if not enough_cases:
+        block_reasons.append(f"有效对照只有 {nm['effectiveCount']} 张，不足 {MIN_CASES_FOR_ACTIVATE} 张（还差 {short_by} 张）")
+    if not match_rate_not_worse:
+        block_reasons.append("对上比例下降")
+    if not cut_fp_not_increased:
+        block_reasons.append("建议删误判张数增加")
+
+    for label, denominator in (("选准率", "predictedBestCount"), ("找回率", "humanBestCount")):
+        if not bm[denominator] or not nm[denominator]:
+            block_reasons.append(f"特别好{label}样本不足")
+        elif nm["bestMatchedCount"] * bm[denominator] < bm["bestMatchedCount"] * nm[denominator]:
+            block_reasons.append(f"特别好{label}下降")
+    return {"match_rate_not_worse": match_rate_not_worse,
+            "cut_false_positive_not_increased": cut_fp_not_increased,
+            "short_by": short_by, "block_reasons": block_reasons,
+            "can_activate": not block_reasons}
 
 
 def compare_versions(
@@ -1222,7 +1699,7 @@ def compare_versions(
         }
 
     # Check against current cases.json so stale results after reference-set changes cannot pass off as current.
-    _, current_cases_sha, cases_err = _load_cases_file(root)
+    current_cases, current_cases_sha, cases_err = _load_cases_file(root)
     if cases_err == "unreadable":
         return {
             "ok": False,
@@ -1231,6 +1708,8 @@ def compare_versions(
             "new_version": new_version,
             "message": "当前对照集文件损坏或不可读，拒绝比较。",
         }
+    if current_cases is None:
+        return {"ok": False, "code": "cases_missing", "message": "当前对照集不存在，无法核实评测。"}
     if cases_err is None and current_cases_sha != new_doc["casesSha256"]:
         return {
             "ok": False,
@@ -1242,32 +1721,33 @@ def compare_versions(
             "message": "当前对照集已变化，旧评测结果不能充数，请重新评测后再比较。",
         }
 
-    bm = _compute_metrics(base_doc["items"])
-    nm = _compute_metrics(new_doc["items"])
+    try:
+        _check_splits(current_cases)
+    except ValueError as exc:
+        return {"ok": False, "code": "split_conflict", "message": str(exc)}
+    expected = [c for c in current_cases if c.get("set") == "exam"] or current_cases
+    answers = {r["caseId"]: r["humanTier"] for r in expected}
+    for doc in (base_doc, new_doc):
+        rows = doc["items"]
+        if (len(rows) != len(answers) or any(not isinstance(r, dict) for r in rows)
+                or {r.get("caseId"): r.get("humanTier") for r in rows} != answers):
+            return {"ok": False, "code": "cases_changed", "message": "结果名单或人工档与当前对照不一致。"}
 
-    match_rate_not_worse = (
-        bm["effectiveCount"] > 0
-        and nm["effectiveCount"] > 0
-        and (nm["matchedCount"] * bm["effectiveCount"] >= bm["matchedCount"] * nm["effectiveCount"])
-    )
-    cut_fp_not_increased = nm["cutFalsePositiveCount"] <= bm["cutFalsePositiveCount"]
-    no_missing = bm["missingResultCount"] == 0 and nm["missingResultCount"] == 0
-    enough_cases = nm["effectiveCount"] >= MIN_CASES_FOR_ACTIVATE
-    short_by = max(0, MIN_CASES_FOR_ACTIVATE - nm["effectiveCount"])
+    bm = _review_metrics(base_doc["items"])
+    nm = _review_metrics(new_doc["items"])
 
-    block_reasons: list[str] = []
-    if nm["missingResultCount"] > 0:
-        block_reasons.append(f"新版有 {nm['missingResultCount']} 张模型没给出结果")
-    if bm["missingResultCount"] > 0:
-        block_reasons.append(f"基准版有 {bm['missingResultCount']} 张模型没给出结果")
-    if not enough_cases:
-        block_reasons.append(f"有效对照只有 {nm['effectiveCount']} 张，不足 {MIN_CASES_FOR_ACTIVATE} 张（还差 {short_by} 张）")
-    if not match_rate_not_worse:
-        block_reasons.append("对上比例下降")
-    if not cut_fp_not_increased:
-        block_reasons.append("建议删误判张数增加")
+    gate = _activation_gate(bm, nm)
+    match_rate_not_worse = gate["match_rate_not_worse"]
+    cut_fp_not_increased = gate["cut_false_positive_not_increased"]
+    short_by = gate["short_by"]
+    block_reasons = gate["block_reasons"]
 
     warnings: list[str] = []
+    if "viewedMetrics" in bm and "viewedMetrics" in nm:
+        viewed_gate = _activation_gate(bm["viewedMetrics"], nm["viewedMetrics"])
+        if viewed_gate["can_activate"] != gate["can_activate"]:
+            verdict = "可启用" if viewed_gate["can_activate"] else "不可启用"
+            warnings.append(f"只算逐张看过的照片则{verdict}，与主分结论相反")
     if nm["cutFalsePositiveOver2Pct"]:
         warnings.append(f"建议删误判率 {nm['cutFalsePositiveRateLabel']} 超过 2%")
 
@@ -1277,9 +1757,11 @@ def compare_versions(
         else None
     )
     cut_fp_delta = nm["cutFalsePositiveCount"] - bm["cutFalsePositiveCount"]
-    can_activate = no_missing and enough_cases and match_rate_not_worse and cut_fp_not_increased
+    can_activate = gate["can_activate"]
 
     summary_parts = [
+        f"{MIN_CASES_FOR_ACTIVATE} 张仅是比较下限，不代表已学会",
+        f"特别好选准率 {nm['bestPrecisionLabel']}，找回率 {nm['bestRecallLabel']}",
         f"{new_version} 对比 {base_version}：对上 {nm['matchRateLabel']}（原 {bm['matchRateLabel']}）",
         f"建议删误判 {nm['cutFalsePositiveCount']} 张/{nm['cutFalsePositiveRateLabel']}（原 {bm['cutFalsePositiveCount']} 张/{bm['cutFalsePositiveRateLabel']}）",
         f"漏删 {nm['missedCutCount']} 张（原 {bm['missedCutCount']}）",
@@ -1287,6 +1769,9 @@ def compare_versions(
     ]
     if nm["missingResultCount"] > 0 or bm["missingResultCount"] > 0:
         summary_parts.append(f"无结果 新版 {nm['missingResultCount']} / 基准 {bm['missingResultCount']} 张")
+    if nm.get("convertedThreeTierCount", 0) > 0:
+        summary_parts.append(f"其中新版按三档旧答案换算 {nm['convertedThreeTierCount']} 张")
+    summary_parts.extend(("基准" + _review_summary(bm), "新版" + _review_summary(nm)))
     if warnings:
         summary_parts.append(f"提醒：{'；'.join(warnings)}")
     if can_activate:
@@ -1349,14 +1834,6 @@ def activate_version(
             "message": "素材盘未挂载或已断开，无法启用版本。",
         }
 
-    current_version, active_err = photos_viewing.resolve_active_prompt_version(root)
-    if active_err is not None or current_version is None:
-        return {
-            "ok": False,
-            "code": active_err or "active_version_unreadable",
-            "message": "当前启用版本文件损坏或版本无效，拒绝继续启用。",
-        }
-
     try:
         eval_root = _ensure_private_dir_chain(root, ".desk-state", "photo-judge-eval")
     except OSError:
@@ -1375,6 +1852,14 @@ def activate_version(
                 "message": "对照集目录正被另一个操作占用，请稍后再试。",
             }
 
+        current_version, active_err = photos_viewing.resolve_active_prompt_version(root)
+        if active_err is not None or current_version is None:
+            return {
+                "ok": False,
+                "code": active_err or "active_version_unreadable",
+                "message": "当前启用版本文件损坏或版本无效，拒绝继续启用。",
+            }
+
         cmp_res = compare_versions(current_version, valid_version, media_root=root)
         if not cmp_res.get("ok"):
             return cmp_res
@@ -1382,6 +1867,7 @@ def activate_version(
         bm = cmp_res["base_metrics"]
         nm = cmp_res["new_metrics"]
 
+        details = " " + _review_summary(nm) + "".join("，提醒：" + w for w in cmp_res["warnings"])
         if nm["missingResultCount"] > 0 or bm["missingResultCount"] > 0:
             return {
                 "ok": False,
@@ -1391,7 +1877,7 @@ def activate_version(
                 "base_metrics": bm,
                 "new_metrics": nm,
                 "message": (
-                    f"模型没给出结果的张数不为零（新版 {nm['missingResultCount']} 张、当前版 {bm['missingResultCount']} 张），不能启用。"
+                    f"模型没给出结果的张数不为零（新版 {nm['missingResultCount']} 张、当前版 {bm['missingResultCount']} 张），不能启用。" + details
                 ),
             }
 
@@ -1407,28 +1893,15 @@ def activate_version(
                 "short_by": short_by,
                 "base_metrics": bm,
                 "new_metrics": nm,
-                "message": f"有效对照只有 {nm['effectiveCount']} 张，不足 {MIN_CASES_FOR_ACTIVATE} 张，还差 {short_by} 张，不能启用。",
+                "message": f"有效对照只有 {nm['effectiveCount']} 张，不足 {MIN_CASES_FOR_ACTIVATE} 张，还差 {short_by} 张，不能启用。" + details,
             }
 
-        if not cmp_res["match_rate_not_worse"] or not cmp_res["cut_false_positive_not_increased"]:
-            reasons: list[str] = []
-            if not cmp_res["match_rate_not_worse"]:
-                reasons.append(f"对上比例下降（{nm['matchRateLabel']} 低于 {bm['matchRateLabel']}）")
-            if not cmp_res["cut_false_positive_not_increased"]:
-                reasons.append(
-                    f"建议删误判张数增加（{nm['cutFalsePositiveCount']} 多于 {bm['cutFalsePositiveCount']}）"
-                )
-            return {
-                "ok": False,
-                "code": "regression_detected",
-                "version": valid_version,
-                "previous_version": current_version,
-                "match_rate_not_worse": cmp_res["match_rate_not_worse"],
-                "cut_false_positive_not_increased": cmp_res["cut_false_positive_not_increased"],
-                "base_metrics": bm,
-                "new_metrics": nm,
-                "message": f"版本 {valid_version} 相比 {current_version} {'且'.join(reasons)}，不能启用。",
-            }
+        if not cmp_res["can_activate"]:
+            return {"ok": False, "code": "regression_detected", "version": valid_version,
+                    "previous_version": current_version, "base_metrics": bm, "new_metrics": nm,
+                    "match_rate_not_worse": cmp_res["match_rate_not_worse"],
+                    "cut_false_positive_not_increased": cmp_res["cut_false_positive_not_increased"],
+                    "message": cmp_res["message"]}
 
         activated_at = _now_utc_iso()
         active_doc = {
@@ -1455,7 +1928,6 @@ def activate_version(
             }
 
         warnings = list(cmp_res.get("warnings") or [])
-        warn_suffix = f"（提醒：{'；'.join(warnings)}）" if warnings else ""
         return {
             "ok": True,
             "code": "ok",
@@ -1470,7 +1942,7 @@ def activate_version(
             "warnings": warnings,
             "message": (
                 f"已启用判图版本 {valid_version}（上一版 {current_version}，"
-                f"对上 {nm['matchRateLabel']}，建议删误判 {nm['cutFalsePositiveCount']} 张/{nm['cutFalsePositiveRateLabel']}）{warn_suffix}。"
+                f"对上 {nm['matchRateLabel']}，建议删误判 {nm['cutFalsePositiveCount']} 张/{nm['cutFalsePositiveRateLabel']}）{details}。"
             ),
         }
 
@@ -1483,9 +1955,16 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", dest="top_json", action="store_true", help="输出结构化 JSON")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_collect = sub.add_parser("collect", help="收集逐张看过的人工决定进对照集")
+    p_collect = sub.add_parser("collect", help="收集已提交的分档决定进对照集")
     p_collect.add_argument("--media-root", default=None, help="可选素材根路径")
     p_collect.add_argument("--json", action="store_true", help="输出结构化 JSON")
+
+    direct = sub.add_parser("collect-direct", help="收集直接发出的批次")
+    for name in ("sent", "judged", "decisions"):
+        direct.add_argument("--" + name, required=True)
+    direct.add_argument("--shown")
+    direct.add_argument("--media-root")
+    direct.add_argument("--json", action="store_true")
 
     p_run = sub.add_parser("run", help="拿对照集重判指定说明版本")
     p_run.add_argument("--version", required=True, help="说明版本，如 v1.1 或 v1.3")
@@ -1493,6 +1972,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--rerun", action="store_true", help="忽略已有结果重新评测")
     p_run.add_argument("--media-root", default=None, help="可选素材根路径")
     p_run.add_argument("--json", action="store_true", help="输出结构化 JSON")
+
+    for collector in (p_collect, direct):
+        collector.add_argument("--exam-trip", action="append", dest="exam_trips")
+
+    p_run.add_argument("--attempt", type=int)
+    stability = sub.add_parser("stability")
+    stability.add_argument("--version", required=True)
+    stability.add_argument("--times", type=int, default=3)
+    stability.add_argument("--rerun", action="store_true")
+    stability.add_argument("--media-root")
+    stability.add_argument("--json", action="store_true")
+    for command in (p_run, stability):
+        command.add_argument("--roster")
+        command.add_argument("--rules")
+        command.add_argument("--seed", type=int, default=42)
 
     p_cmp = sub.add_parser("compare", help="比较两个已评测版本的指标")
     p_cmp.add_argument("--base", required=True, help="基准版本")
@@ -1513,15 +2007,26 @@ def main(argv: list[str] | None = None) -> int:
     media_root = getattr(args, "media_root", None) or getattr(args, "top_media_root", None)
     as_json = bool(getattr(args, "json", False) or getattr(args, "top_json", False))
 
+    rules = None
+    if getattr(args, "rules", None):
+        snapshot, error = _read_json_strict(Path(args.rules))
+        if error or not isinstance(snapshot, dict) or not isinstance(snapshot.get("rules"), list):
+            parser.error("规则文件需含 rules 数组")
+        rules = snapshot["rules"]
     if args.command == "collect":
-        result = collect_cases(media_root=media_root)
+        result = collect_cases(media_root=media_root, exam_trips=args.exam_trips)
+    elif args.command == "collect-direct":
+        result = collect_direct_cases(args.sent, args.judged, args.decisions, shown=args.shown, media_root=media_root, exam_trips=args.exam_trips)
     elif args.command == "run":
         result = run_version(
             args.version,
             media_root=media_root,
             timeout_sec=args.timeout,
-            rerun=bool(args.rerun),
+            rerun=bool(args.rerun), attempt=args.attempt, seed=args.seed, roster=args.roster, rules=rules,
         )
+    elif args.command == "stability":
+        result = run_stability(args.version, times=args.times, seed=args.seed, roster=args.roster, rules=rules,
+                               media_root=media_root, rerun=args.rerun)
     elif args.command == "compare":
         result = compare_versions(args.base, args.new, media_root=media_root)
     elif args.command == "activate":
