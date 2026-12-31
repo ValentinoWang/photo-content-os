@@ -17,11 +17,11 @@
 
 | 单元 | 文件 | 位置 | 改法 | 验证命令 | 完成条件 |
 | --- | --- | --- | --- | --- | --- |
-| D2 | `scripts/intake/phone_pack.py`<br>`scripts/intake/phone_port.py`<br>`scripts/intake/phone_transfer.py`<br>`tests/test_phone_pack.py`<br>`tests/test_phone_transfer.py`<br>`tests/test_phone_replay.py`<br>`tests/fixtures/desk-phone.json` | `phone_pack.py` 484 行摘要、960–1050 行装包；`phone_port.py` 88–102 行字段表、430–560 行校验、1092 行发送；`phone_transfer.py` 536–600 行续发 | 按「已定取舍」逐条做，每条先写会红的断言再改绿 | `/Users/vsiyo/.photo-content-os/evidence/desk-photo-source/d2-check.sh` | 退出码 0；旧包摘要与改前相同 |
+| D2 | `scripts/intake/phone_pack.py`<br>`scripts/intake/phone_port.py`<br>`scripts/intake/phone_transfer.py`<br>`tests/test_phone_pack.py`<br>`tests/test_phone_transfer.py`<br>`tests/test_phone_replay.py`<br>`tests/fixtures/desk-phone.json` | `phone_pack.py` 484 行摘要、960–1050 行装包；`phone_port.py` 88–102 行字段表、430–560 行校验、1092 行发送；`phone_transfer.py` 536–600 行续发 | 按「已定取舍」逐条做，每条先写会红的断言再改绿 | `~/.photo-content-os/evidence/desk-photo-source/d2-check.sh` | 退出码 0；旧包摘要与改前相同 |
 
 - 范围补充（总控授权）：`PHOTOS_CAPABILITY` 所在的常量文件可以加一个新能力名；同一条发送链路上不改就做不成的文件直接改，不用停下来问，在汇报里列出来和理由。
 - 必须有的测试：有能力时两个字段原样发出；没能力时发的是旧包、理由按第 4 条拼；拼完超 60 字只留理由；短语带本机路径或人名相册名被清掉；第 5 条的续发；策划台算出的固定摘要（空包 `7fe668d2463ebbbaa06eb637de073159deb4d04e3c3b0d98e158463a0c091e1b`，标题「旧」、时间都为空）这边也算得出。
-- 接口样例以策划台为准：`/Volumes/PDWork/worktrees/planning-desk-desk-photo-source/apps/media/web/contracts/desk-phone.json`，只读，照它更新本仓库的 `tests/fixtures/desk-phone.json`。
+- 接口样例以策划台为准：`策划台仓库的 apps/media/web/contracts/desk-phone.json`，只读，照它更新本仓库的 `tests/fixtures/desk-phone.json`。
 - 不真调模型，不读真素材目录，不碰照片库，不真发照片。
 - 目标层：medium
 - 汇报开头先列关键改动位置：文件、行号范围、改了什么、哪里风险高。
