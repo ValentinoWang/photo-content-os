@@ -8,6 +8,7 @@ from fractions import Fraction
 import hashlib
 from importlib import import_module
 from importlib.util import find_spec
+import inspect
 import json
 import logging
 import math
@@ -41,7 +42,7 @@ from studio.desk import approvals, jobs, runtime as desk_runtime
 from studio.desk.sessions import DeskError
 from studio.direct.handoff_contract import read_run_record
 from studio.project_store import ProjectStoreError
-from studio.roughcut import film_store, film_submit
+from studio.roughcut import export_ticket, film_store, film_submit
 from studio.roughcut.export_ticket import ExportTicketError, issue_export, tickets_for
 from studio.script_sheet import service as script_service
 
@@ -60,6 +61,7 @@ _DIRECT_DELIVER_MARKERS = ("direct-deliver.json", "direct-deliver", "direct-deli
 _SUGGEST_PROJECT_MARKERS = ("ai-analysis/edit_suggestions.json",)
 _SUGGEST_RUN_MARKERS = ("native-suggest.json",)
 _RUNNING_STATES = frozenset({"sound", "words", "building"})
+_READONLY_CUT_KINDS = frozenset({"choppy", "fast", "missed"})
 _EDITOR_NAMES = {
     "concat": "Concat",
     "otio_kdenlive": "Kdenlive",
@@ -1193,6 +1195,11 @@ def _new_ledger(
         "scriptSnapshot": script_snapshot,
         "scriptText": _script_text_from_snapshot(script_snapshot),
         "decisions": {},
+        "retakeBindings": {},
+        "pendingDecisions": None,
+        "pendingRetakeBindings": None,
+        "pendingScriptSnapshot": None,
+        "pendingScriptText": None,
         "first": None,
         "sound": None,
         "listen": [],
@@ -1845,7 +1852,7 @@ def _build_show_payload(
     ):
         deliver_info = film_submit.deliver_state(app, project_id)
     receiving_info = get_receiving(app, project_id, run_id)
-    return {
+    payload: dict[str, Any] = {
         "projectId": project_id,
         "title": str(project.get("title") or ""),
         "group": group,
@@ -1888,6 +1895,18 @@ def _build_show_payload(
         "unreadableRuns": int(unreadable_runs),
         "doubleCharge": _double_charge_info(takes_view),
     }
+    if effective_state == "building":
+        pending_decisions = ledger.get("pendingDecisions")
+        confirmed_decisions = ledger.get("decisions") or {}
+        if isinstance(pending_decisions, Mapping):
+            pending_count = sum(
+                1 for cid, action in pending_decisions.items()
+                if confirmed_decisions.get(cid) != action
+            )
+        else:
+            pending_count = 0
+        payload["pendingCount"] = pending_count
+    return payload
 
 
 def _update_progress(app: Any, ledger: dict[str, Any], *, step: str, done: int, total: int, seconds: float = 0.0,
@@ -2073,33 +2092,186 @@ def _consume_ack_double(app: Any, project_id: str, run_id: str, tkey: str) -> bo
     return consumed["ok"]
 
 
+def _clear_pending_fields(ledger: dict[str, Any]) -> None:
+    ledger["pendingDecisions"] = None
+    ledger["pendingRetakeBindings"] = None
+    ledger["pendingScriptSnapshot"] = None
+    ledger["pendingScriptText"] = None
+
+
+def _sound_backup_path(mdir: Path, new_version: int) -> Path:
+    return mdir / f".sound-prev-v{new_version}.m4a"
+
+
+def _backup_sound_file(sound_dst: Path, sound_backup: Path) -> bool:
+    if not sound_dst.is_file():
+        return False
+    try:
+        sound_backup.unlink(missing_ok=True)
+        try:
+            os.link(sound_dst, sound_backup)
+        except OSError:
+            shutil.copy2(sound_dst, sound_backup)
+        return True
+    except OSError:
+        LOGGER.warning("备份旧声音文件失败 path=%s", sound_dst)
+        return False
+
+
+def _restore_sound_file(mdir: Path, new_version: int, prev_version: int) -> None:
+    sound_backup = _sound_backup_path(mdir, new_version)
+    sound_dst = mdir / "sound.m4a"
+    if sound_backup.is_file():
+        try:
+            os.replace(sound_backup, sound_dst)
+        except OSError:
+            LOGGER.warning("恢复旧声音文件失败 path=%s", sound_dst)
+    elif prev_version == 0:
+        try:
+            if sound_dst.is_file() or sound_dst.is_symlink():
+                sound_dst.unlink()
+        except OSError:
+            pass
+
+
+def _snapshot_export_ticket_ids(app: Any) -> set[str] | None:
+    try:
+        return {p.stem for p in export_ticket._iter_ticket_paths(app)}
+    except (OSError, ExportTicketError):
+        # None means the listing is unknown, not that there are no tickets.
+        LOGGER.warning("读不到导出票据目录", exc_info=True)
+        return None
+
+
+def _revoke_uncommitted_export_ticket(app: Any, project_id: str, export_id: str | None) -> bool:
+    if not isinstance(export_id, str) or not export_ticket._EXPORT_ID_RE.match(export_id):
+        return False
+    try:
+        tdir = export_ticket._tickets_dir(app)
+        if not tdir.exists():
+            return False
+        tpath = export_ticket._ticket_path(app, export_id)
+        with export_ticket._file_lock(tdir / ".lock"):
+            with export_ticket._file_lock(tpath.with_suffix(".lock")):
+                rec = export_ticket._read_ticket_file(tpath)
+                if (
+                    rec is None
+                    or rec.get("state") != "issued"
+                    or rec.get("projectId") != project_id
+                    or rec.get("origin") != "speech"
+                ):
+                    return False
+                tpath.unlink(missing_ok=True)
+                manifest_path = Path(rec["projectDir"]) / export_ticket.RETURN_MANIFEST_NAME
+                try:
+                    if export_ticket._manifest_matches_export(rec["projectDir"], rec):
+                        manifest_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return True
+    except (OSError, ExportTicketError):
+        LOGGER.warning("撤销未提交导出票失败 project=%s export_id=%s", project_id, export_id)
+        return False
+
+
+def _cleanup_half_written_export_tickets(
+    app: Any,
+    *,
+    project_id: str,
+    project_dir: Path,
+    before_ids: set[str] | None,
+) -> list[str]:
+    if before_ids is None:
+        return []
+    try:
+        target_dir = str(project_dir.expanduser().resolve())
+    except OSError:
+        target_dir = str(project_dir)
+    removed: list[str] = []
+    try:
+        tdir = export_ticket._tickets_dir(app)
+        if not tdir.exists():
+            return []
+        with export_ticket._file_lock(tdir / ".lock"):
+            for path in export_ticket._iter_ticket_paths(app):
+                if path.stem in before_ids:
+                    continue
+                with export_ticket._file_lock(path.with_suffix(".lock")):
+                    try:
+                        rec = export_ticket._read_ticket_file(path)
+                    except ExportTicketError:
+                        continue
+                    if (
+                        rec is None
+                        or rec.get("state") != "issued"
+                        or rec.get("projectId") != project_id
+                        or rec.get("origin") != "speech"
+                        or rec.get("projectDir") != target_dir
+                    ):
+                        continue
+                    if export_ticket._manifest_matches_export(target_dir, rec):
+                        continue
+                    path.unlink(missing_ok=True)
+                    removed.append(rec["exportId"])
+    except (OSError, ExportTicketError):
+        LOGGER.warning("清理半写导出票失败 project=%s", project_id)
+    return removed
+
+
+def _cleanup_uncommitted_media(app: Any, project_id: str, run_id: str, new_version: int, prev_version: int) -> None:
+    mdir = _media_dir(app, project_id, run_id)
+    shutil.rmtree(mdir / f".stage-v{new_version}", ignore_errors=True)
+    if new_version > prev_version:
+        orphan_preview = mdir / f"first-{new_version}.mp4"
+        try:
+            if orphan_preview.is_file() or orphan_preview.is_symlink():
+                orphan_preview.unlink()
+        except OSError:
+            pass
+    _restore_sound_file(mdir, new_version, prev_version)
+
+
 def _recover_build_swap(app: Any, ledger: dict[str, Any]) -> None:
-    """Restore previous editor directory if a prior build crashed before committing."""
+    """Restore previous editor directory and clear pending rebuild state if a prior build crashed."""
     swap = ledger.get("buildSwap")
     if not isinstance(swap, dict):
         return
-    run_dir = _run_dir_for(ledger)
+    run_root = _run_project_root_for(ledger)
     prev_raw = swap.get("prev")
     target_raw = swap.get("target")
-    if run_dir is not None and isinstance(prev_raw, str) and isinstance(target_raw, str):
-        resolved_run = run_dir.resolve()
-        prev_dir = Path(prev_raw).resolve()
-        target_dir = Path(target_raw).resolve()
-        if prev_dir.is_relative_to(resolved_run) and target_dir.is_relative_to(resolved_run):
-            if prev_dir.is_dir():
-                if target_dir.exists():
-                    shutil.rmtree(target_dir)
-                os.replace(prev_dir, target_dir)
-                LOGGER.warning("恢复上一版工程 project=%s run=%s", ledger["projectId"], ledger["runId"])
+    swap_ver = swap.get("version")
     prev_ver = swap.get("prevVersion")
+    swap_export_id = swap.get("exportId")
+    if isinstance(swap_export_id, str):
+        _revoke_uncommitted_export_ticket(app, ledger["projectId"], swap_export_id)
+    if run_root is not None and isinstance(target_raw, str):
+        target_dir = Path(target_raw).resolve()
+        if target_dir.is_relative_to(run_root):
+            if isinstance(prev_raw, str):
+                prev_dir = Path(prev_raw).resolve()
+                if prev_dir.is_relative_to(run_root) and prev_dir.is_dir():
+                    if target_dir.exists():
+                        shutil.rmtree(target_dir)
+                    os.replace(prev_dir, target_dir)
+                    LOGGER.warning("恢复上一版工程 project=%s run=%s", ledger["projectId"], ledger["runId"])
+            elif target_dir != run_root and target_dir.exists():
+                shutil.rmtree(target_dir, ignore_errors=True)
+                LOGGER.warning("清理未完成的本地重建目录 project=%s run=%s", ledger["projectId"], ledger["runId"])
+    if isinstance(swap_ver, int) and not isinstance(swap_ver, bool):
+        prev_v = prev_ver if isinstance(prev_ver, int) and not isinstance(prev_ver, bool) else 0
+        _cleanup_uncommitted_media(app, ledger["projectId"], ledger["runId"], swap_ver, prev_v)
 
     def apply(fresh: dict[str, Any]) -> None:
         fresh["buildSwap"] = None
-        if isinstance(prev_ver, int) and prev_ver >= 0 and int(fresh.get("version") or 0) > prev_ver:
+        fresh["pendingVersion"] = None
+        _clear_pending_fields(fresh)
+        if isinstance(prev_ver, int) and not isinstance(prev_ver, bool) and prev_ver >= 0 and int(fresh.get("version") or 0) > prev_ver:
             fresh["version"] = prev_ver
 
     fresh = _mutate_ledger(app, ledger["projectId"], ledger["runId"], apply)
     ledger["buildSwap"] = None
+    ledger["pendingVersion"] = None
+    _clear_pending_fields(ledger)
     ledger["version"] = fresh["version"]
 
 
@@ -2552,116 +2724,202 @@ def _build_first_version(
     ledger["state"] = "building"
     ledger["pendingVersion"] = new_version
     ledger["fail"] = None
-    decisions_snapshot = dict(fresh_b.get("decisions") or {})
-    script_text_snapshot = str(fresh_b.get("scriptText") or "")
+    pending_decisions_raw = fresh_b.get("pendingDecisions")
+    has_pending_decisions = isinstance(pending_decisions_raw, Mapping)
+    decisions_snapshot = (
+        dict(pending_decisions_raw)
+        if has_pending_decisions
+        else dict(fresh_b.get("decisions") or {})
+    )
+    pending_bindings_raw = fresh_b.get("pendingRetakeBindings")
+    if isinstance(pending_bindings_raw, Mapping):
+        retake_bindings_snapshot = dict(pending_bindings_raw)
+    else:
+        raw_retake_bindings = fresh_b.get("retakeBindings")
+        retake_bindings_snapshot = (
+            dict(raw_retake_bindings)
+            if isinstance(raw_retake_bindings, Mapping)
+            else {}
+        )
+    pending_script_snap_raw = fresh_b.get("pendingScriptSnapshot")
+    pending_script_snap = dict(pending_script_snap_raw) if isinstance(pending_script_snap_raw, Mapping) else None
+    pending_script_text_raw = fresh_b.get("pendingScriptText")
+    has_pending_script = pending_script_snap is not None or (
+        isinstance(pending_script_text_raw, str) and bool(pending_script_text_raw.strip())
+    )
+    if isinstance(pending_script_text_raw, str) and pending_script_text_raw.strip():
+        script_text_snapshot = pending_script_text_raw
+    elif pending_script_snap is not None:
+        script_text_snapshot = _script_text_from_snapshot(pending_script_snap)
+    else:
+        script_text_snapshot = str(fresh_b.get("scriptText") or "")
     _desk_gate_write(app, ledger, state="working", steps=[
         {"step": "transcribe", "status": "completed", "failureCode": None},
         {"step": "editor", "status": "running", "failureCode": None},
     ])
 
     run_dir = _run_dir_for(ledger)
-    backup_dir: Path | None = None
-    if ledger["line"] == "desk" and run_dir is not None:
-        output_dir = run_dir / "editor"
-        if output_dir.exists():
-            if prev_version >= 1 and (output_dir / "first.json").is_file():
-                backup_dir = run_dir / f"editor-v{prev_version}"
-                if backup_dir.exists():
-                    shutil.rmtree(backup_dir)
-                swap_rec = {
-                    "prev": str(backup_dir),
-                    "target": str(output_dir),
-                    "version": new_version,
-                    "prevVersion": prev_version,
-                }
-                _mutate_ledger(app, project_id, run_id, lambda f: f.__setitem__("buildSwap", swap_rec))
-                ledger["buildSwap"] = swap_rec
-                try:
-                    os.replace(output_dir, backup_dir)
-                except OSError:
-                    _mutate_ledger(app, project_id, run_id, lambda f: f.__setitem__("buildSwap", None))
-                    ledger["buildSwap"] = None
-                    raise
-            else:
-                shutil.rmtree(output_dir)
-    else:
-        output_dir = Path(ledger["projectDir"]) / "draft-project" / "speech" / run_id / str(new_version)
-        if output_dir.exists():
-            shutil.rmtree(output_dir)
-
+    is_desk_run = ledger["line"] == "desk" and run_dir is not None
+    output_dir = (
+        run_dir / "editor"
+        if is_desk_run
+        else Path(ledger["projectDir"]) / "draft-project" / "speech" / run_id / str(new_version)
+    )
     final_media_dir = _media_dir(app, project_id, run_id)
     stage_media_dir = final_media_dir / f".stage-v{new_version}"
-    if stage_media_dir.exists():
-        shutil.rmtree(stage_media_dir)
-    stage_media_dir.mkdir(parents=True, exist_ok=True)
-
-    project = _validate_project(app, project_id)
+    sound_backup_path = _sound_backup_path(final_media_dir, new_version)
+    backup_dir: Path | None = None
+    swapped_to_backup = False
+    clean_output_on_fail = not is_desk_run
+    issued_export_id: str | None = None
     report = exec_ctx.get("report_progress") if exec_ctx else None
 
     def on_step(name: str) -> None:
         _update_progress(app, ledger, step="building", done=0, total=1, report_progress=report)
 
     def _restore_backup() -> None:
-        if output_dir.exists():
+        if issued_export_id is not None:
+            _revoke_uncommitted_export_ticket(app, project_id, issued_export_id)
+        if swapped_to_backup:
+            if output_dir.exists():
+                shutil.rmtree(output_dir, ignore_errors=True)
+            if backup_dir is not None and backup_dir.is_dir():
+                os.replace(backup_dir, output_dir)
+        elif clean_output_on_fail and output_dir.exists():
             shutil.rmtree(output_dir, ignore_errors=True)
-        shutil.rmtree(stage_media_dir, ignore_errors=True)
-        if backup_dir is not None and backup_dir.is_dir():
-            os.replace(backup_dir, output_dir)
+        _cleanup_uncommitted_media(app, project_id, run_id, new_version, prev_version)
 
     stopped_after_export = {"yes": False}
     committed = False
     fresh_done: dict[str, Any] = {}
     try:
+        if is_desk_run:
+            if output_dir.exists():
+                if prev_version >= 1 and (output_dir / "first.json").is_file():
+                    backup_dir = run_dir / f"editor-v{prev_version}"
+                    if backup_dir.exists():
+                        shutil.rmtree(backup_dir)
+                    swap_rec: dict[str, Any] = {
+                        "prev": str(backup_dir),
+                        "target": str(output_dir),
+                        "version": new_version,
+                        "prevVersion": prev_version,
+                    }
+                    _mutate_ledger(app, project_id, run_id, lambda f: f.__setitem__("buildSwap", swap_rec))
+                    ledger["buildSwap"] = swap_rec
+                    os.replace(output_dir, backup_dir)
+                    swapped_to_backup = True
+                else:
+                    clean_output_on_fail = True
+                    shutil.rmtree(output_dir)
+            else:
+                clean_output_on_fail = True
+        else:
+            if prev_version >= 1:
+                swap_rec = {
+                    "prev": None,
+                    "target": str(output_dir),
+                    "version": new_version,
+                    "prevVersion": prev_version,
+                }
+                _mutate_ledger(app, project_id, run_id, lambda f: f.__setitem__("buildSwap", swap_rec))
+                ledger["buildSwap"] = swap_rec
+            if output_dir.exists():
+                shutil.rmtree(output_dir)
+
+        if stage_media_dir.exists():
+            shutil.rmtree(stage_media_dir)
+        stage_media_dir.mkdir(parents=True, exist_ok=True)
+
+        project = _validate_project(app, project_id)
+
         delivery_spec = _build_delivery_spec(spoken_takes)
+        build_kwargs: dict[str, Any] = {
+            "output_dir": output_dir,
+            "media_dir": stage_media_dir,
+            "project_id": project_id,
+            "project_revision": int(project["revision"]),
+            "decisions": decisions_snapshot or None,
+            "media_root": Path(ledger["mediaRoot"]),
+            "should_stop": lambda: _is_stopped(app, run_id, exec_ctx, project_id=project_id),
+            "on_step": on_step,
+        }
+        if _build_first_supports_retake_bindings(speech_first.build_first):
+            build_kwargs["retake_bindings"] = retake_bindings_snapshot
         result = speech_first.build_first(
             spoken_takes,
             spoken_transcripts,
             script_text_snapshot,
             delivery_spec,
-            output_dir=output_dir,
-            media_dir=stage_media_dir,
-            project_id=project_id,
-            project_revision=int(project["revision"]),
-            decisions=decisions_snapshot or None,
-            media_root=Path(ledger["mediaRoot"]),
-            should_stop=lambda: _is_stopped(app, run_id, exec_ctx, project_id=project_id),
-            on_step=on_step,
+            **build_kwargs,
         )
 
         # If user requested stop right as build finished, roll back to previous version cleanly.
         if _is_stopped(app, run_id, exec_ctx, project_id=project_id):
             raise SpeechError(409, "stopped", "已停下")
 
-        # Atomically promote preview and sound files.
+        # Issue export ticket once the project is complete, before promoting media or committing.
+        export_pending = False
+        for _ in range(15):
+            if getattr(app, "server", None) is not None:
+                break
+            time.sleep(0.1)
+        result_project_dir = Path(result["projectDir"])
+        before_ticket_ids = _snapshot_export_ticket_ids(app)
+        try:
+            issued_ticket = issue_export(
+                app,
+                project_dir=result_project_dir,
+                project_id=project_id,
+                revision=int(project["revision"]),
+                origin="speech",
+            )
+            if isinstance(issued_ticket, Mapping) and isinstance(issued_ticket.get("exportId"), str):
+                issued_export_id = issued_ticket["exportId"]
+        except ExportTicketError as exc:
+            removed_orphans = _cleanup_half_written_export_tickets(
+                app,
+                project_id=project_id,
+                project_dir=result_project_dir,
+                before_ids=before_ticket_ids,
+            )
+            if removed_orphans:
+                LOGGER.warning("清理半写导出票 project=%s tickets=%s", project_id, removed_orphans)
+                err_no = (
+                    errno.ENOSPC
+                    if isinstance(exc.__cause__, OSError) and exc.__cause__.errno == errno.ENOSPC
+                    else errno.EIO
+                )
+                raise OSError(err_no, "export_ticket_partial_write") from exc
+            if getattr(app, "server", None) is None:
+                export_pending = True
+            else:
+                LOGGER.warning("发导出票失败 %s: %s", project_id, exc.code)
+                export_pending = True
+
+        if _is_stopped(app, run_id, exec_ctx, project_id=project_id):
+            raise SpeechError(409, "stopped", "已停下")
+
+        if issued_export_id is not None and isinstance(ledger.get("buildSwap"), Mapping):
+            def attach_swap_ticket(fresh: dict[str, Any], eid: str = issued_export_id) -> None:
+                cur_swap = fresh.get("buildSwap")
+                if isinstance(cur_swap, dict):
+                    cur_swap["exportId"] = eid
+            _mutate_ledger(app, project_id, run_id, attach_swap_ticket)
+            if isinstance(ledger.get("buildSwap"), dict):
+                ledger["buildSwap"]["exportId"] = issued_export_id
+
+        # Atomically promote preview and sound files (keeping a backup of prior sound until commit succeeds).
         preview_src = Path(result["previewPath"])
         sound_src = Path(result["soundPath"])
         final_media_dir.mkdir(parents=True, exist_ok=True)
         if preview_src.is_file():
             os.replace(preview_src, final_media_dir / f"first-{new_version}.mp4")
         if sound_src.is_file():
-            os.replace(sound_src, final_media_dir / "sound.m4a")
+            sound_dst = final_media_dir / "sound.m4a"
+            _backup_sound_file(sound_dst, sound_backup_path)
+            os.replace(sound_src, sound_dst)
         shutil.rmtree(stage_media_dir, ignore_errors=True)
-
-        # Issue export ticket once the project is complete.
-        export_pending = False
-        for _ in range(15):
-            if getattr(app, "server", None) is not None:
-                break
-            time.sleep(0.1)
-        try:
-            issue_export(
-                app,
-                project_dir=Path(result["projectDir"]),
-                project_id=project_id,
-                revision=int(project["revision"]),
-                origin="speech",
-            )
-        except ExportTicketError as exc:
-            if getattr(app, "server", None) is None:
-                export_pending = True
-            else:
-                LOGGER.warning("发导出票失败 %s: %s", project_id, exc.code)
-                export_pending = True
 
         def commit_ready(fresh: dict[str, Any]) -> None:
             if fresh.get("stopRequested") or _stop_event(app, run_id).is_set():
@@ -2670,6 +2928,17 @@ def _build_first_version(
             fresh["version"] = new_version
             fresh["pendingVersion"] = None
             fresh["buildSwap"] = None
+            if isinstance(result.get("effectiveDecisions"), Mapping):
+                fresh["decisions"] = dict(result["effectiveDecisions"])
+            elif has_pending_decisions:
+                fresh["decisions"] = dict(decisions_snapshot)
+            if isinstance(result.get("retakeBindings"), Mapping):
+                fresh["retakeBindings"] = dict(result["retakeBindings"])
+            if has_pending_script:
+                if pending_script_snap is not None:
+                    fresh["scriptSnapshot"] = dict(pending_script_snap)
+                fresh["scriptText"] = script_text_snapshot
+            _clear_pending_fields(fresh)
             fresh["exportPending"] = export_pending
             fresh["first"] = {
                 "no": new_version,
@@ -2697,15 +2966,21 @@ def _build_first_version(
             _restore_backup()
             if isinstance(exc, SpeechError) and exc.code == "stopped":
                 status, code, reason, next_action, can_retry = (409, "stopped", exc.message, "需要时再点「开始剪」", True)
+            elif isinstance(exc, SpeechError):
+                status, code, reason = exc.status, exc.code, exc.message
+                next_action = _fail_reason_for(exc.code, take_no=exc.take_no)[1]
+                can_retry = exc.code not in {"editor_one_take_only", "nothing_left"}
             else:
                 status, code, reason, next_action, can_retry = _classify_build_error(exc)
             if code == "stopped":
                 def finish_stop(fresh: dict[str, Any]) -> None:
                     fresh["buildSwap"] = None
                     fresh["pendingVersion"] = None
+                    _clear_pending_fields(fresh)
                 _mutate_ledger(app, project_id, run_id, finish_stop)
                 ledger["buildSwap"] = None
                 ledger["pendingVersion"] = None
+                _clear_pending_fields(ledger)
                 raise SpeechError(409, "stopped", reason) from exc
             # Log redacted traceback (never raw absolute source paths or script text).
             safe_tb = _redact_text("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)), script_text=script_text_snapshot)
@@ -2723,10 +2998,12 @@ def _build_first_version(
             def finish_fail(fresh: dict[str, Any]) -> None:
                 fresh["buildSwap"] = None
                 fresh["pendingVersion"] = None
+                _clear_pending_fields(fresh)
                 fresh["fail"] = fail_info
             _mutate_ledger(app, project_id, run_id, finish_fail)
             ledger["buildSwap"] = None
             ledger["pendingVersion"] = None
+            _clear_pending_fields(ledger)
             ledger["fail"] = fail_info
             raise SpeechError(status, code, reason) from exc
         raise
@@ -2737,10 +3014,16 @@ def _build_first_version(
         def finish_stop_after_export(fresh: dict[str, Any]) -> None:
             fresh["buildSwap"] = None
             fresh["pendingVersion"] = None
+            _clear_pending_fields(fresh)
         _mutate_ledger(app, project_id, run_id, finish_stop_after_export)
         ledger["buildSwap"] = None
         ledger["pendingVersion"] = None
+        _clear_pending_fields(ledger)
         raise SpeechError(409, "stopped", "已停下")
+    try:
+        sound_backup_path.unlink(missing_ok=True)
+    except OSError:
+        pass
     ledger.update(fresh_done)
     _resolve_step_images(app, project_id, ledger, schedule=True)
     _desk_gate_write(app, ledger, state="ready", steps=[
@@ -2774,6 +3057,8 @@ def _execute_pipeline(
                     fresh["state"] = "stopped"
                     fresh["autoStartQueued"] = False
                     fresh["queuedAt"] = None
+                    fresh["pendingVersion"] = None
+                    _clear_pending_fields(fresh)
                     fresh["fail"] = None
                     fresh["progress"] = None
                 _mutate_ledger(app, project_id, run_id, finish_queued_stop)
@@ -2790,6 +3075,8 @@ def _execute_pipeline(
                 ledger["state"] = "stopped"
                 ledger["autoStartQueued"] = False
                 ledger["queuedAt"] = None
+                ledger["pendingVersion"] = None
+                _clear_pending_fields(ledger)
                 ledger["fail"] = None
                 ledger["progress"] = None
                 _write_ledger(app, ledger)
@@ -2939,6 +3226,8 @@ def _execute_pipeline(
             if exc.code == "stopped":
                 def finish_stopped(fresh: dict[str, Any]) -> None:
                     fresh["state"] = "stopped"
+                    fresh["pendingVersion"] = None
+                    _clear_pending_fields(fresh)
                     fresh["fail"] = None
                     fresh["progress"] = None
                 _mutate_ledger(app, project_id, run_id, finish_stopped)
@@ -2948,6 +3237,8 @@ def _execute_pipeline(
             def finish_err(fresh: dict[str, Any]) -> dict[str, Any]:
                 failed_step = fresh.get("state") or ledger.get("state") or "failed"
                 fresh["state"] = "failed"
+                fresh["pendingVersion"] = None
+                _clear_pending_fields(fresh)
                 if not fresh.get("fail"):
                     reason, next_action = _fail_reason_for(exc.code, take_no=exc.take_no)
                     fresh["fail"] = {
@@ -2971,13 +3262,15 @@ def _execute_pipeline(
         except Exception as exc:
             safe_tb = _redact_text(
                 "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
-                script_text=str(ledger.get("scriptText") or ""),
+                script_text=f"{ledger.get('scriptText') or ''}\n{ledger.get('pendingScriptText') or ''}",
             )
             LOGGER.error("口播处理出错 project=%s run=%s err=%s\n%s",
                          project_id, run_id, type(exc).__name__, safe_tb)
             def finish_unhandled(fresh: dict[str, Any]) -> None:
                 failed_step = fresh.get("state") or ledger.get("state") or "failed"
                 fresh["state"] = "failed"
+                fresh["pendingVersion"] = None
+                _clear_pending_fields(fresh)
                 fresh["fail"] = {
                     "code": "operation_failed",
                     "reason": _FAIL_REASON_BY_CODE["operation_failed"][0],
@@ -3395,6 +3688,44 @@ def resume_runs(app: Any) -> list[str]:
             elif state in {"sound", "words"}:
                 to_resume.append((project_id, run_id, False))
             elif state == "building":
+                swap = ledger.get("buildSwap")
+                has_prev_version = int(ledger.get("version") or 0) >= 1 or (
+                    isinstance(swap, Mapping)
+                    and isinstance(swap.get("prevVersion"), int)
+                    and not isinstance(swap.get("prevVersion"), bool)
+                    and swap["prevVersion"] >= 1
+                )
+                if has_prev_version:
+                    with _project_lock(app, project_id):
+                        try:
+                            cur = _load_run(app, project_id, run_id)
+                        except SpeechError:
+                            continue
+                        if cur.get("state") != "building":
+                            continue
+                        _recover_build_swap(app, cur)
+                        reason, next_action = _fail_reason_for("build_failed")
+                        fail_info = {
+                            "code": "build_failed",
+                            "reason": reason,
+                            "next": next_action,
+                            "takeNo": None,
+                            "step": "building",
+                            "canRetry": True,
+                            "mayDoubleCharge": False,
+                        }
+                        def finish_crashed_rebuild(fresh: dict[str, Any], fi: dict[str, Any] = fail_info) -> None:
+                            fresh["state"] = "failed"
+                            fresh["fail"] = fi
+                            fresh["progress"] = None
+                            fresh["pendingVersion"] = None
+                            fresh["buildSwap"] = None
+                            _clear_pending_fields(fresh)
+                        fresh_rec = _mutate_ledger(app, project_id, run_id, finish_crashed_rebuild)
+                    _desk_gate_write(app, fresh_rec, state="failed", steps=[
+                        {"step": "editor", "status": "failed", "failureCode": "build_failed"},
+                    ])
+                    continue
                 build_only = all(
                     (speech_job.read_receipt(_receipts_dir(app), t.get("takeKey") or speech_job.take_key(t)) or {}).get("state") == "done"
                     for t in ledger.get("takes") or []
@@ -3550,6 +3881,111 @@ def _apply_exec_ask(
         }
 
 
+def _build_first_supports_retake_bindings(fn: Any) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "retake_bindings" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def _allowed_cut_actions(row: Mapping[str, Any]) -> frozenset[str]:
+    kind = str(row.get("kind") or "")
+    if kind in _READONLY_CUT_KINDS:
+        return frozenset()
+    raw_actions = row.get("actions")
+    has_actions = isinstance(raw_actions, Sequence) and not isinstance(raw_actions, (str, bytes))
+    declared = {str(a) for a in raw_actions if isinstance(a, str)} if has_actions else set()
+
+    if kind == "pause":
+        allowed = {"cut", "keep", "longer"}
+        return frozenset(declared & allowed) if has_actions else frozenset(allowed)
+    if kind == "filler":
+        allowed = {"cut", "keep"}
+        return frozenset(declared & allowed) if has_actions else frozenset(allowed)
+    if kind == "tail":
+        if has_actions:
+            return frozenset(declared & {"keep", "longer"})
+        return frozenset({"keep"})
+    if kind == "retake":
+        if has_actions:
+            saveable = declared & {"first", "cut", "keep"}
+            if saveable:
+                # Preserve legacy "keep" compatibility for retakes while gating "first" on explicit eligibility.
+                saveable.add("keep")
+            return frozenset(saveable)
+        # Legacy ledger without `actions`: disallow "first", preserve "keep"/"cut".
+        return frozenset({"keep", "cut"})
+    return frozenset()
+
+
+def _allowed_actions_by_cut_id(ledger: Mapping[str, Any]) -> dict[str, frozenset[str]]:
+    allowed_by_id: dict[str, frozenset[str]] = {}
+    for source in (ledger.get("cuts") or (), ledger.get("listen") or ()):
+        if not isinstance(source, Sequence) or isinstance(source, (str, bytes)):
+            continue
+        for row in source:
+            if not isinstance(row, Mapping) or row.get("id") is None:
+                continue
+            cid = str(row["id"])
+            row_allowed = _allowed_cut_actions(row)
+            if cid in allowed_by_id:
+                allowed_by_id[cid] = allowed_by_id[cid] & row_allowed
+            else:
+                allowed_by_id[cid] = row_allowed
+    return allowed_by_id
+
+
+def _retake_binding_for_cut(
+    ledger: Mapping[str, Any],
+    cid: str,
+    row: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    existing = ledger.get("retakeBindings")
+    if isinstance(existing, Mapping):
+        bound = existing.get(cid)
+        if isinstance(bound, Mapping):
+            return dict(bound)
+    if not isinstance(row, Mapping) or str(row.get("kind") or "") != "retake":
+        return None
+    again = row.get("again")
+    if not isinstance(again, Mapping):
+        return None
+    raw_takes = ledger.get("takes") or ()
+    spoken_takes = [t for t in raw_takes if isinstance(t, Mapping) and not t.get("silent")]
+    if not spoken_takes:
+        spoken_takes = [t for t in raw_takes if isinstance(t, Mapping)]
+    take_no = row.get("takeNo")
+    rep_take_no = again.get("takeNo")
+    if type(take_no) is not int or type(rep_take_no) is not int:
+        return None
+    if not (1 <= take_no <= len(spoken_takes) and 1 <= rep_take_no <= len(spoken_takes)):
+        return None
+    try:
+        take_key = _take_key_of(spoken_takes[take_no - 1])
+        rep_key = _take_key_of(spoken_takes[rep_take_no - 1])
+        start = round(float(row["start"]), 3)
+        end = round(float(row["end"]), 3)
+        rep_start = round(float(again["start"]), 3)
+        rep_end = round(float(again["end"]), 3)
+    except (KeyError, TypeError, ValueError, speech_job.SpeechJobError):
+        return None
+    if not all(math.isfinite(v) for v in (start, end, rep_start, rep_end)):
+        return None
+    return {
+        "take_key": take_key,
+        "start": start,
+        "end": end,
+        "repeated_at": {
+            "take_key": rep_key,
+            "start": rep_start,
+            "end": rep_end,
+        },
+    }
+
+
 def _failure(status: int, code: str, message: str):
     return status, {"ok": False, "error": {"code": code, "message": message}}
 
@@ -3694,16 +4130,41 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]):
                     raise SpeechError(409, "already_running", "正在剪这一版")
                 if int(ledger.get("version") or 0) != int(value["version"]):
                     raise SpeechError(409, "version_changed", "版次已经变了，请重新读取")
-                known_ids = {str(c.get("id")) for c in (ledger.get("cuts") or [])} | {
-                    str(c.get("id")) for c in (ledger.get("listen") or [])
-                }
-                decisions = dict(ledger.get("decisions") or {})
+                allowed_by_id = _allowed_actions_by_cut_id(ledger)
+                rows_by_id: dict[str, Mapping[str, Any]] = {}
+                for source in (ledger.get("cuts") or (), ledger.get("listen") or ()):
+                    if not isinstance(source, Sequence) or isinstance(source, (str, bytes)):
+                        continue
+                    for row in source:
+                        if isinstance(row, Mapping) and row.get("id") is not None:
+                            cid_row = str(row["id"])
+                            if cid_row not in rows_by_id or (
+                                rows_by_id[cid_row].get("again") is None and row.get("again") is not None
+                            ):
+                                rows_by_id[cid_row] = row
+                pending_decisions = dict(ledger.get("decisions") or {})
+                raw_existing_bindings = ledger.get("retakeBindings")
+                pending_retake_bindings = (
+                    dict(raw_existing_bindings)
+                    if isinstance(raw_existing_bindings, Mapping)
+                    else {}
+                )
                 for item in value["items"]:
                     cid = item["id"]
-                    if cid not in known_ids:
+                    if cid not in allowed_by_id:
                         raise SpeechError(422, "cut_unknown", "找不到这一处剪点")
-                    decisions[cid] = item["do"]
-                ledger["decisions"] = decisions
+                    action = item["do"]
+                    if action not in allowed_by_id[cid]:
+                        raise SpeechError(422, "decision_invalid", _fail_reason_for("decision_invalid")[0])
+                    pending_decisions[cid] = action
+                    if action == "first":
+                        binding = _retake_binding_for_cut(ledger, cid, rows_by_id.get(cid))
+                        if binding is not None:
+                            pending_retake_bindings[cid] = binding
+                ledger["pendingDecisions"] = pending_decisions
+                ledger["pendingRetakeBindings"] = pending_retake_bindings
+                ledger["pendingScriptSnapshot"] = None
+                ledger["pendingScriptText"] = None
                 ledger["pendingVersion"] = int(ledger["version"]) + 1
                 ledger["state"] = "building"
                 ledger["stopRequested"] = False
@@ -3728,8 +4189,10 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]):
                 snapshot = ledger.get("scriptSnapshot") or {}
                 if ledger.get("line") == "desk" and int(snapshot.get("version") or 0) != current_script["version"]:
                     raise SpeechError(409, "desk_must_resend", "策划台改了稿子，要从策划台重新交稿")
-                ledger["scriptSnapshot"] = current_script
-                ledger["scriptText"] = _script_text_from_snapshot(current_script)
+                ledger["pendingDecisions"] = None
+                ledger["pendingRetakeBindings"] = None
+                ledger["pendingScriptSnapshot"] = current_script
+                ledger["pendingScriptText"] = _script_text_from_snapshot(current_script)
                 ledger["pendingVersion"] = int(ledger.get("version") or 0) + 1
                 ledger["state"] = "building"
                 ledger["stopRequested"] = False
@@ -3755,6 +4218,8 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]):
                 if not is_active and (is_waiting or is_queued):
                     ledger["autoStartQueued"] = False
                     ledger["queuedAt"] = None
+                    ledger["pendingVersion"] = None
+                    _clear_pending_fields(ledger)
                     ledger["state"] = "stopped"
                     ledger["fail"] = None
                     ledger["progress"] = None
@@ -3827,7 +4292,7 @@ def script_bindings():
         "type": "object",
         "additionalProperties": False,
         "required": ["id", "do"],
-        "properties": {"id": nonempty, "do": {"enum": ["cut", "keep", "longer"]}},
+        "properties": {"id": nonempty, "do": {"enum": ["first", "cut", "keep", "longer"]}},
     }
 
     show_spec: dict[str, Any] = {

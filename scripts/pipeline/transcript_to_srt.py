@@ -13,6 +13,7 @@ import math
 import re
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,7 @@ else:
     )
 _CLAUSE_END = re.compile(r"[。！？.!?;；，,]\s*$")
 _CJK_SPACE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")
+_CAPTION_CONNECTORS = frozenset(".-+/:%±_×")
 
 
 class TranscriptSrtError(ValueError):
@@ -51,6 +53,180 @@ def _finite_time(value: Any, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
         raise TranscriptSrtError(f"{label}_invalid")
     return float(value)
+
+
+def display_width(text: str) -> float:
+    return sum((0.5 if char.isascii() or "\uff61" <= char <= "\uff9f" else 1.0 for char in text), 0.0)
+
+
+def _is_punct_or_symbol(ch: str) -> bool:
+    return unicodedata.category(ch)[:1] in ("P", "S")
+
+
+def _split_source_gap(gap: str, *, has_prev: bool) -> tuple[str, str, str]:
+    """Split a punctuation/whitespace gap from source_text into (attach_prev, separator, attach_curr)."""
+    if not gap:
+        return "", "", ""
+    if gap.isspace():
+        return "", gap if has_prev else "", ""
+    if not all(ch.isspace() or _is_punct_or_symbol(ch) for ch in gap):
+        return "", "", ""
+    if not has_prev:
+        return "", "", gap.lstrip()
+    idx = 0
+    n = len(gap)
+    while idx < n and not gap[idx].isspace() and unicodedata.category(gap[idx]) not in ("Ps", "Pi"):
+        idx += 1
+    attach_prev = gap[:idx]
+    ws_start = idx
+    while idx < n and gap[idx].isspace():
+        idx += 1
+    separator = gap[ws_start:idx]
+    attach_curr = gap[idx:]
+    return attach_prev, separator, attach_curr
+
+
+def _leading_source_punct(tail: str) -> str:
+    """Extract leading punctuation/symbols from unconsumed source_text tail."""
+    if not tail:
+        return ""
+    idx = 0
+    n = len(tail)
+    while idx < n and (tail[idx].isspace() or _is_punct_or_symbol(tail[idx])):
+        idx += 1
+    return tail[:idx].strip()
+
+
+def _is_ascii_alnum(ch: str) -> bool:
+    return ch.isascii() and ch.isalnum()
+
+
+def _joins_caption_connector(unit: str, token: str) -> bool:
+    """Look behind a standalone connector in the assembled unit."""
+    left, right = unit[-1], token[0]
+    if right in _CAPTION_CONNECTORS:
+        return _is_ascii_alnum(left)
+    if left == ".":
+        return unit[-2:-1].isdigit() and right.isdigit()
+    if left in "-+±" and right.isdigit():
+        return True
+    if left in _CAPTION_CONNECTORS:
+        return _is_ascii_alnum(unit[-2:-1]) and _is_ascii_alnum(right)
+
+    # Without source spacing, infer only a version prefix or a known quantity
+    # suffix. Ordinary English words still need the fallback space.
+    if right.isdigit() and unit.lstrip() in ("v", "V"):
+        return True
+    return left.isdigit() and token.rstrip("。，！？,.;!?") in ("元", "左右", "fps", "dB", "h")
+
+
+def split_words_to_caption_cues(
+    words: list[dict[str, Any]], *,
+    source_text: str | None = None,
+    max_width: float = 14.0,
+    pause_seconds: float = DEFAULT_PAUSE_SECONDS,
+    min_duration: float = 0.3,
+    strip_trailing_punct: bool = False,
+) -> list[tuple[float, float, str]]:
+    """Keep each leading separator until the final cue boundaries are known."""
+    units: list[tuple[float, float, str]] = []
+    cursor = 0
+    previous = ""
+    matched_any = False
+    for word in words:
+        if not isinstance(word, dict):
+            raise TranscriptSrtError("transcript_word_invalid")
+        start = _finite_time(word.get("start"), "word_start")
+        end = _finite_time(word.get("end"), "word_end")
+        raw = word.get("text")
+        if not isinstance(raw, str) or not raw.strip():
+            raise TranscriptSrtError("transcript_word_text_invalid")
+        if end <= start or (units and start < units[-1][1]):
+            raise TranscriptSrtError("transcript_word_timing_invalid")
+
+        token = raw.strip()
+        index = source_text.find(token, cursor) if source_text is not None else -1
+        matched = index >= 0
+        gap = source_text[cursor:index] if source_text is not None and matched else ""
+        adjacent = matched and index == cursor
+        if matched:
+            cursor = index + len(token)
+            matched_any = True
+
+        digits = previous[-1:].isdigit() and token[0].isdigit()
+        ascii_pair = _is_ascii_alnum(previous[-1:]) and _is_ascii_alnum(token[0])
+        if units and matched and gap == "." and digits:
+            left, _right, unit = units[-1]
+            units[-1] = (left, end, unit + "." + token)
+            previous = token
+            continue
+
+        attach_prev, gap_sep, attach_curr = _split_source_gap(gap, has_prev=bool(units))
+        if attach_prev and units:
+            left, right, unit = units[-1]
+            units[-1] = (left, right, unit + attach_prev)
+
+        atomic_join = bool(units) and (
+            (adjacent and (digits or ascii_pair))
+            or (not matched and digits)
+            or (
+                (not gap or gap in _CAPTION_CONNECTORS)
+                and start - units[-1][1] < pause_seconds - 1e-9
+                and _joins_caption_connector(units[-1][2], token)
+            )
+        )
+        separator = ""
+        if not atomic_join:
+            if gap_sep:
+                separator = gap_sep
+            elif ascii_pair and not matched and not digits:
+                separator = " "
+        previous = token
+
+        if atomic_join:
+            left, _right, unit = units[-1]
+            units[-1] = (left, end, unit + token)
+            continue
+        units.append((start, end, separator + attach_curr + token))
+
+    if source_text is not None and matched_any and units and cursor < len(source_text):
+        tail_punct = _leading_source_punct(source_text[cursor:])
+        if tail_punct:
+            left, right, unit = units[-1]
+            units[-1] = (left, right, unit + tail_punct)
+
+    cues: list[tuple[float, float, str]] = []
+    for start, end, token in units:
+        if cues:
+            left, right, line = cues[-1]
+            candidate = line + token
+            if (
+                start - right < pause_seconds - 1e-9
+                and not _CLAUSE_END.search(line)
+                and display_width(candidate.lstrip()) <= max_width
+            ):
+                cues[-1] = (left, end, candidate)
+                continue
+        cues.append((start, end, token))
+
+    merged: list[tuple[float, float, str]] = []
+    for start, end, line in cues:
+        if merged:
+            left, right, prior = merged[-1]
+            short = min(right - left, end - start) < min_duration - 1e-9
+            if (short and start - right < pause_seconds - 1e-9
+                    and display_width(prior + line) <= max_width):
+                merged[-1] = (left, end, prior + line)
+                continue
+        merged.append((start, end, line.lstrip()))
+
+    result = []
+    for start, end, line in merged:
+        if strip_trailing_punct:
+            line = line.rstrip("。，")
+        if line and round(end * 1000) > round(start * 1000):
+            result.append((start, end, line))
+    return result
 
 
 def _join_tokens(tokens: list[str]) -> str:

@@ -1576,6 +1576,13 @@ time.sleep(60)
         )
         assert editor_json.is_file()
         assert editor_json.read_bytes() == v1_bytes
+        from studio import speech
+        recovered = speech._load_run(app2, pid, ready1["runId"])
+        assert recovered["version"] == 1
+        assert recovered["decisions"] == {}
+        assert recovered.get("pendingDecisions") is None
+        assert recovered.get("pendingVersion") is None
+        assert recovered.get("buildSwap") is None
     finally:
         _stop_server(s2, w2)
 
@@ -1979,6 +1986,13 @@ time.sleep(60)
         )
         assert show2["version"] == 1
         assert editor_json.read_bytes() == v1_bytes
+        from studio import speech
+        recovered = speech._load_run(app2, pid, ready1["runId"])
+        assert recovered["version"] == 1
+        assert recovered["decisions"] == {}
+        assert recovered.get("pendingDecisions") is None
+        assert recovered.get("pendingVersion") is None
+        assert recovered.get("buildSwap") is None
     finally:
         _stop_server(s2, w2)
 
@@ -1987,10 +2001,10 @@ def test_export_ticket_oserror_restores_v1_and_retry_builds_v2(tmp_path, monkeyp
     from studio import speech
 
     world = _setup_world(tmp_path, monkeypatch, take_count=2)
-    s, app, w = _start_server(world, provider=_FakeProvider())
+    provider = _FakeProvider()
+    s, app, w = _start_server(world, provider=provider)
     try:
         hdr = _browser_headers(s)
-        agent_hdr = _agent_headers(world["state_dir"], s)
         proj = _create_project(app, world["project_dir"], title="发票报错回滚")
         pid = proj["id"]
         _write_handoff(world, proj, job_id="job_export_oserror")
@@ -2034,6 +2048,90 @@ def test_export_ticket_oserror_restores_v1_and_retry_builds_v2(tmp_path, monkeyp
             timeout=30,
         )
         assert failed["version"] == 1
+        assert failed["fail"]["code"] == "build_io_failed"
+        assert editor_json.read_bytes() == v1_bytes
+        failed_ledger = speech._load_run(app, pid, ready1["runId"])
+        assert failed_ledger["decisions"] == {}
+        assert failed_ledger.get("pendingDecisions") is None
+        assert failed_ledger.get("pendingVersion") is None
+        assert failed_ledger.get("buildSwap") is None
+
+        monkeypatch.setattr(speech, "issue_export", orig_issue)
+        c_retry, r_retry = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": ready1["runId"], "version": 1, "items": cut_items},
+            headers=hdr,
+        )
+        assert c_retry == 200, r_retry
+        ready2 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        assert ready2["version"] == 2
+        assert editor_json.read_bytes() != v1_bytes
+        assert len(provider.submits) == 2
+        done_ledger = speech._load_run(app, pid, ready1["runId"])
+        assert done_ledger["decisions"] == {item["id"]: item["do"] for item in cut_items}
+        assert done_ledger.get("pendingDecisions") is None
+    finally:
+        _stop_server(s, w)
+
+
+def test_export_ticket_oserror_retry_via_speech_start_rebuilds_v2(tmp_path, monkeypatch):
+    from studio import speech
+
+    world = _setup_world(tmp_path, monkeypatch, take_count=2)
+    provider = _FakeProvider()
+    s, app, w = _start_server(world, provider=provider)
+    try:
+        hdr = _browser_headers(s)
+        agent_hdr = _agent_headers(world["state_dir"], s)
+        proj = _create_project(app, world["project_dir"], title="发票报错后开始剪恢复")
+        pid = proj["id"]
+        _write_handoff(world, proj, job_id="job_export_oserror_start")
+        asking = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "asking" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=15,
+        )
+        cli._request(s.server_port, "/api/desk/run/asks.decide",
+                     body={"askId": asking["ask"]["askId"], "decision": "approve"}, headers=hdr)
+        ready1 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        digest = hashlib.sha256(b"job_export_oserror_start").hexdigest()[:32]
+        editor_json = world["workspace_dir"] / "runs" / digest / "editor" / "concat-project" / "concat.json"
+        v1_bytes = editor_json.read_bytes()
+        cut_items = [{"id": c["id"], "do": "keep"} for c in ready1["cuts"] if c.get("state") == "cut"]
+        if not cut_items:
+            cut_items = [{"id": ready1["cuts"][0]["id"], "do": "cut"}]
+
+        orig_issue = speech.issue_export
+
+        def fail_issue(*args, **kwargs):
+            raise OSError("disk hiccup on ticket")
+
+        monkeypatch.setattr(speech, "issue_export", fail_issue)
+        c_cut, r_cut = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": ready1["runId"], "version": 1, "items": cut_items},
+            headers=hdr,
+        )
+        assert c_cut == 200, r_cut
+        failed = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "failed" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        assert failed["version"] == 1
+        assert failed["fail"]["code"] == "build_io_failed"
         assert editor_json.read_bytes() == v1_bytes
 
         monkeypatch.setattr(speech, "issue_export", orig_issue)
@@ -2050,7 +2148,13 @@ def test_export_ticket_oserror_restores_v1_and_retry_builds_v2(tmp_path, monkeyp
             timeout=30,
         )
         assert ready2["version"] == 2
-        assert editor_json.read_bytes() != v1_bytes
+        assert len(provider.submits) == 2
+        done_ledger = speech._load_run(app, pid, ready1["runId"])
+        assert done_ledger["decisions"] == {}
+        assert done_ledger["exportPending"] is False
+        assert done_ledger.get("pendingDecisions") is None
+        assert done_ledger.get("pendingVersion") is None
+        assert done_ledger.get("buildSwap") is None
     finally:
         _stop_server(s, w)
 
@@ -2127,6 +2231,11 @@ def test_stopped_after_export_restores_before_clearing_build_swap(tmp_path, monk
         assert stopped["version"] == 1
         assert editor_json.read_bytes() == v1_bytes
         assert order == ["restore", "clear_swap"], order
+        stopped_ledger = speech._load_run(app, pid, ready1["runId"])
+        assert stopped_ledger["decisions"] == {}
+        assert stopped_ledger.get("pendingDecisions") is None
+        assert stopped_ledger.get("pendingVersion") is None
+        assert stopped_ledger.get("buildSwap") is None
     finally:
         _stop_server(s, w)
 
@@ -3260,3 +3369,1285 @@ def test_cached_probe_duration_logs_narrow_errors_and_returns_none(tmp_path, mon
         assert speech._cached_probe_duration(fp2) is None
     assert any("读取无音轨录像时长失败" in r.getMessage() for r in caplog.records)
     assert all(str(fp2) not in r.getMessage() for r in caplog.records)
+
+
+def test_atomic_rebuild_rollback_four_paths_desk(tmp_path, monkeypatch):
+    from creative import speech_first
+    from edit_backends.interface import BackendError
+    from studio import speech
+    from studio.roughcut.export_ticket import ExportTicketError
+
+    world = _setup_world(tmp_path, monkeypatch, take_count=2)
+    provider = _FakeProvider()
+    s, app, w = _start_server(world, provider=provider)
+    try:
+        hdr = _browser_headers(s)
+        proj = _create_project(app, world["project_dir"], title="策划台四类回滚")
+        pid = proj["id"]
+        _write_handoff(world, proj, job_id="job_desk_atomic_4")
+        asking = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "asking" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=15,
+        )
+        cli._request(s.server_port, "/api/desk/run/asks.decide",
+                     body={"askId": asking["ask"]["askId"], "decision": "approve"}, headers=hdr)
+        ready1 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        run_id = ready1["runId"]
+        assert len(provider.submits) == 2
+        digest = hashlib.sha256(b"job_desk_atomic_4").hexdigest()[:32]
+        run_dir = world["workspace_dir"] / "runs" / digest
+        editor_dir = run_dir / "editor"
+        editor_json = editor_dir / "concat-project" / "concat.json"
+        v1_bytes = editor_json.read_bytes()
+        v1_ledger = speech._load_run(app, pid, run_id)
+        v1_script_snap = dict(v1_ledger["scriptSnapshot"])
+        v1_script_text = str(v1_ledger["scriptText"])
+        cut_items = [{"id": c["id"], "do": "keep"} for c in ready1["cuts"][:2]]
+        assert cut_items
+
+        # 1) Rebuild failure: while building, pendingCount is exposed and confirmed decisions stay untouched;
+        #    on failure, real fail code is kept, pending is cleared, and v1 is restored.
+        orig_build = speech_first.build_first
+        entered_fail = threading.Event()
+        release_fail = threading.Event()
+
+        def fail_once(*args, **kwargs):
+            entered_fail.set()
+            release_fail.wait(timeout=10)
+            raise BackendError("concat_app_missing")
+
+        monkeypatch.setattr(speech_first, "build_first", fail_once)
+        c_cut1, r_cut1 = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": cut_items},
+            headers=hdr,
+        )
+        assert c_cut1 == 200 and r_cut1["data"]["state"] == "building"
+        assert r_cut1["data"]["pendingCount"] == len(cut_items)
+        assert entered_fail.wait(timeout=10)
+        building_show = _speech_show(s, hdr, pid)[1]["data"]
+        assert building_show["state"] == "building"
+        assert building_show["pendingCount"] == len(cut_items)
+        mid_ledger = speech._load_run(app, pid, run_id)
+        assert mid_ledger["decisions"] == {}
+        assert mid_ledger["pendingDecisions"] == {item["id"]: item["do"] for item in cut_items}
+        release_fail.set()
+
+        failed1 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "failed" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=20,
+        )
+        assert failed1["version"] == 1
+        assert failed1["fail"]["code"] == "editor_unavailable"
+        assert "pendingCount" not in failed1
+        assert editor_json.read_bytes() == v1_bytes
+        l_fail = speech._load_run(app, pid, run_id)
+        assert l_fail["decisions"] == {}
+        assert l_fail["scriptSnapshot"] == v1_script_snap
+        assert l_fail["scriptText"] == v1_script_text
+        assert l_fail.get("pendingDecisions") is None
+        assert l_fail.get("pendingScriptSnapshot") is None
+        assert l_fail.get("pendingScriptText") is None
+        assert l_fail.get("pendingVersion") is None
+        assert l_fail.get("buildSwap") is None
+
+        # 2) User speech.stop during build: restores v1 and clears pending without overwriting confirmed decisions.
+        entered_stop = threading.Event()
+
+        def hang_for_stop(*args, should_stop=None, **kwargs):
+            entered_stop.set()
+            while True:
+                if should_stop is not None and should_stop():
+                    raise batch.BatchError("stopped")
+                time.sleep(0.02)
+
+        monkeypatch.setattr(speech_first, "build_first", hang_for_stop)
+        c_cut2, r_cut2 = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": cut_items},
+            headers=hdr,
+        )
+        assert c_cut2 == 200 and r_cut2["data"]["pendingCount"] == len(cut_items)
+        assert entered_stop.wait(timeout=10)
+        c_st, _ = cli._request(
+            s.server_port, "/api/desk/run/speech.stop",
+            body={"projectId": pid, "runId": run_id},
+            headers=hdr,
+        )
+        assert c_st == 200
+        stopped = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "stopped" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=10,
+        )
+        assert stopped["version"] == 1 and stopped["fail"] is None
+        assert editor_json.read_bytes() == v1_bytes
+        l_stop = speech._load_run(app, pid, run_id)
+        assert l_stop["decisions"] == {}
+        assert l_stop.get("pendingDecisions") is None
+        assert l_stop.get("pendingVersion") is None
+        assert l_stop.get("buildSwap") is None
+
+        # 3) Crash recovery without fail_build mock: resume_runs recovers v1 and does NOT build phantom v2.
+        monkeypatch.setattr(speech_first, "build_first", orig_build)
+        backup_dir = run_dir / "editor-v1"
+        os.replace(editor_dir, backup_dir)
+        (editor_dir / "concat-project").mkdir(parents=True, exist_ok=True)
+        (editor_dir / "concat-project" / "concat.json").write_text('{"corrupt": true}', encoding="utf-8")
+        mdir = speech._media_dir(app, pid, run_id)
+        (mdir / "first-2.mp4").write_bytes(b"orphan-v2")
+        (mdir / ".stage-v2").mkdir(parents=True, exist_ok=True)
+        (mdir / ".stage-v2" / "tmp.mp4").write_bytes(b"stage")
+
+        def seed_crashed(fresh):
+            fresh["state"] = "building"
+            fresh["version"] = 1
+            fresh["pendingVersion"] = 2
+            fresh["pendingDecisions"] = {item["id"]: item["do"] for item in cut_items}
+            fresh["buildSwap"] = {
+                "prev": str(backup_dir),
+                "target": str(editor_dir),
+                "version": 2,
+                "prevVersion": 1,
+            }
+
+        speech._mutate_ledger(app, pid, run_id, seed_crashed)
+        resumed = speech.resume_runs(app)
+        assert run_id not in resumed
+        assert editor_json.read_bytes() == v1_bytes
+        assert not (mdir / "first-2.mp4").exists()
+        assert not (mdir / ".stage-v2").exists()
+        l_crash = speech._load_run(app, pid, run_id)
+        assert l_crash["state"] == "failed"
+        assert l_crash["fail"]["code"] == "build_failed"
+        assert l_crash["version"] == 1
+        assert l_crash["decisions"] == {}
+        assert l_crash.get("pendingDecisions") is None
+        assert l_crash.get("pendingVersion") is None
+        assert l_crash.get("buildSwap") is None
+
+        # 4) Legitimate ExportTicketError still commits v2 with exportPending=True and 0 extra ASR calls.
+        orig_issue = speech.issue_export
+
+        def ticket_err(*args, **kwargs):
+            raise ExportTicketError(503, "export_unreadable", "导出记录暂时读不到")
+
+        monkeypatch.setattr(speech, "issue_export", ticket_err)
+        c_cut4, r_cut4 = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": cut_items},
+            headers=hdr,
+        )
+        assert c_cut4 == 200, r_cut4
+        ready2 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        monkeypatch.setattr(speech, "issue_export", orig_issue)
+        assert ready2["version"] == 2
+        assert len(provider.submits) == 2
+        l_done = speech._load_run(app, pid, run_id)
+        assert l_done["exportPending"] is True
+        assert l_done["decisions"] == {item["id"]: item["do"] for item in cut_items}
+        assert l_done.get("pendingDecisions") is None
+        assert l_done.get("pendingVersion") is None
+        assert l_done.get("buildSwap") is None
+    finally:
+        _stop_server(s, w)
+
+
+def test_atomic_rebuild_rollback_four_paths_local(tmp_path, monkeypatch):
+    from creative import speech_first
+    from edit_backends.interface import BackendError
+    from studio import speech
+
+    world = _setup_world(tmp_path, monkeypatch, take_count=2)
+    provider = _FakeProvider()
+    s, app, w = _start_server(world, provider=provider)
+    try:
+        hdr = _browser_headers(s)
+        agent_hdr = _agent_headers(world["state_dir"], s)
+        proj = _create_project(app, world["project_dir"], title="本地四类回滚", script_text="这是第段话。")
+        pid = proj["id"]
+        c_ask, r_ask = cli._request(
+            s.server_port, "/api/desk/run/speech.start",
+            body={"projectId": pid, "takes": [{"name": "take-01.mp4"}, {"name": "take-02.mp4"}]},
+            headers=agent_hdr,
+        )
+        assert c_ask == 428, r_ask
+        cli._request(s.server_port, "/api/desk/run/asks.decide",
+                     body={"askId": r_ask["askId"], "decision": "approve"}, headers=hdr)
+        ready1 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        run_id = ready1["runId"]
+        assert len(provider.submits) == 2
+        v1_dir = world["project_dir"] / "draft-project" / "speech" / run_id / "1"
+        v2_dir = world["project_dir"] / "draft-project" / "speech" / run_id / "2"
+        v1_json = v1_dir / "concat-project" / "concat.json"
+        v1_bytes = v1_json.read_bytes()
+        mdir = speech._media_dir(app, pid, run_id)
+        v1_ledger = speech._load_run(app, pid, run_id)
+        v1_script_snap = dict(v1_ledger["scriptSnapshot"])
+        v1_script_text = str(v1_ledger["scriptText"])
+        cut_items = [{"id": c["id"], "do": "keep"} for c in ready1["cuts"][:1]]
+        assert cut_items
+
+        # Edit local script so speech.recut has a new script snapshot to stage in pendingScript*.
+        new_script_text = "这是第段话。\n补加的新句子。"
+        script_service.save_draft(app, pid, base_version=v1_script_snap["version"], text=new_script_text, actor="user")
+        orig_build = speech_first.build_first
+        orig_issue = speech.issue_export
+
+        # 1) Rebuild failure on local speech.recut: confirmed script stays v1 while building and after failure.
+        entered_fail = threading.Event()
+        release_fail = threading.Event()
+
+        def fail_recut(*args, output_dir, **kwargs):
+            (Path(output_dir) / "concat-project").mkdir(parents=True, exist_ok=True)
+            (Path(output_dir) / "concat-project" / "partial.tmp").write_text("half", encoding="utf-8")
+            entered_fail.set()
+            release_fail.wait(timeout=10)
+            raise BackendError("concat_app_missing")
+
+        monkeypatch.setattr(speech_first, "build_first", fail_recut)
+        c_rec, r_rec = cli._request(
+            s.server_port, "/api/desk/run/speech.recut",
+            body={"projectId": pid, "runId": run_id},
+            headers=hdr,
+        )
+        assert c_rec == 200 and r_rec["data"]["state"] == "building"
+        assert r_rec["data"]["pendingCount"] == 0
+        assert entered_fail.wait(timeout=10)
+        mid = speech._load_run(app, pid, run_id)
+        assert mid["scriptSnapshot"] == v1_script_snap
+        assert mid["scriptText"] == v1_script_text
+        assert mid["pendingScriptText"] == new_script_text
+        assert mid["pendingScriptSnapshot"]["version"] == v1_script_snap["version"] + 1
+        release_fail.set()
+
+        failed1 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "failed" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=20,
+        )
+        assert failed1["version"] == 1
+        assert failed1["fail"]["code"] == "editor_unavailable"
+        assert failed1["script"]["changed"] is not None and failed1["script"]["changed"]["canRecut"] is True
+        assert v1_json.read_bytes() == v1_bytes
+        assert not v2_dir.exists()
+        assert not (mdir / "first-2.mp4").exists()
+        l_fail = speech._load_run(app, pid, run_id)
+        assert l_fail["scriptSnapshot"] == v1_script_snap
+        assert l_fail["scriptText"] == v1_script_text
+        assert l_fail["decisions"] == {}
+        assert l_fail.get("pendingScriptSnapshot") is None
+        assert l_fail.get("pendingScriptText") is None
+        assert l_fail.get("pendingDecisions") is None
+        assert l_fail.get("pendingVersion") is None
+        assert l_fail.get("buildSwap") is None
+
+        # 2) User speech.stop after issue_export on local speech.cuts: restores v1 and clears pending + v2 dir.
+        monkeypatch.setattr(speech_first, "build_first", orig_build)
+
+        def stop_during_issue(*args, **kwargs):
+            res = orig_issue(*args, **kwargs)
+            speech._stop_event(app, run_id).set()
+            return res
+
+        monkeypatch.setattr(speech, "issue_export", stop_during_issue)
+        c_cut, r_cut = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": cut_items},
+            headers=hdr,
+        )
+        assert c_cut == 200 and r_cut["data"]["pendingCount"] == len(cut_items)
+        stopped = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "stopped" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        monkeypatch.setattr(speech, "issue_export", orig_issue)
+        assert stopped["version"] == 1 and stopped["fail"] is None
+        assert v1_json.read_bytes() == v1_bytes
+        assert not v2_dir.exists()
+        assert not (mdir / "first-2.mp4").exists()
+        l_stop = speech._load_run(app, pid, run_id)
+        assert l_stop["decisions"] == {}
+        assert l_stop["scriptSnapshot"] == v1_script_snap
+        assert l_stop.get("pendingDecisions") is None
+        assert l_stop.get("pendingVersion") is None
+        assert l_stop.get("buildSwap") is None
+
+        # 3) Crash recovery on local rebuild via resume_runs/_recover_build_swap: cleans partial v2 dir & pending.
+        (v2_dir / "concat-project").mkdir(parents=True, exist_ok=True)
+        (v2_dir / "concat-project" / "concat.json").write_text('{"half": true}', encoding="utf-8")
+        (mdir / "first-2.mp4").write_bytes(b"orphan-local-v2")
+        (mdir / ".stage-v2").mkdir(parents=True, exist_ok=True)
+
+        def seed_local_crash(fresh):
+            fresh["state"] = "building"
+            fresh["version"] = 1
+            fresh["pendingVersion"] = 2
+            fresh["pendingDecisions"] = {item["id"]: item["do"] for item in cut_items}
+            fresh["pendingScriptSnapshot"] = {"version": v1_script_snap["version"] + 1, "segments": [{"no": 1, "id": "s1", "text": new_script_text}]}
+            fresh["pendingScriptText"] = new_script_text
+            fresh["buildSwap"] = {
+                "prev": None,
+                "target": str(v2_dir),
+                "version": 2,
+                "prevVersion": 1,
+            }
+
+        speech._mutate_ledger(app, pid, run_id, seed_local_crash)
+        resumed = speech.resume_runs(app)
+        assert run_id not in resumed
+        assert v1_json.read_bytes() == v1_bytes
+        assert not v2_dir.exists()
+        assert not (mdir / "first-2.mp4").exists()
+        assert not (mdir / ".stage-v2").exists()
+        l_crash = speech._load_run(app, pid, run_id)
+        assert l_crash["state"] == "failed"
+        assert l_crash["fail"]["code"] == "build_failed"
+        assert l_crash["version"] == 1
+        assert l_crash["decisions"] == {}
+        assert l_crash["scriptSnapshot"] == v1_script_snap
+        assert l_crash["scriptText"] == v1_script_text
+        assert l_crash.get("pendingDecisions") is None
+        assert l_crash.get("pendingScriptSnapshot") is None
+        assert l_crash.get("pendingScriptText") is None
+        assert l_crash.get("pendingVersion") is None
+        assert l_crash.get("buildSwap") is None
+
+        # 4) issue_export unexpected OSError on local speech.recut: rolls back and retry succeeds with 0 extra submits.
+        def fail_issue_os(*args, **kwargs):
+            raise OSError("local ticket disk error")
+
+        monkeypatch.setattr(speech, "issue_export", fail_issue_os)
+        c_rec4, _ = cli._request(
+            s.server_port, "/api/desk/run/speech.recut",
+            body={"projectId": pid, "runId": run_id},
+            headers=hdr,
+        )
+        assert c_rec4 == 200
+        failed4 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "failed" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        assert failed4["version"] == 1
+        assert failed4["fail"]["code"] == "build_io_failed"
+        assert v1_json.read_bytes() == v1_bytes
+        assert not v2_dir.exists()
+        assert not (mdir / "first-2.mp4").exists()
+        l_f4 = speech._load_run(app, pid, run_id)
+        assert l_f4["scriptSnapshot"] == v1_script_snap
+        assert l_f4["scriptText"] == v1_script_text
+        assert l_f4.get("pendingScriptSnapshot") is None
+        assert l_f4.get("pendingScriptText") is None
+        assert l_f4.get("pendingVersion") is None
+        assert l_f4.get("buildSwap") is None
+
+        monkeypatch.setattr(speech, "issue_export", orig_issue)
+        c_ok, _ = cli._request(
+            s.server_port, "/api/desk/run/speech.recut",
+            body={"projectId": pid, "runId": run_id},
+            headers=hdr,
+        )
+        assert c_ok == 200
+        ready2 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        assert ready2["version"] == 2
+        assert ready2["script"]["changed"] is None
+        assert (v2_dir / "concat-project" / "concat.json").is_file()
+        assert len(provider.submits) == 2
+        l_done = speech._load_run(app, pid, run_id)
+        assert l_done["scriptText"] == new_script_text
+        assert l_done["scriptSnapshot"]["version"] == v1_script_snap["version"] + 1
+        assert l_done.get("pendingScriptSnapshot") is None
+        assert l_done.get("pendingScriptText") is None
+        assert l_done.get("pendingDecisions") is None
+    finally:
+        _stop_server(s, w)
+
+
+def test_legacy_ledger_without_pending_fields_compat(tmp_path, monkeypatch):
+    from studio import speech
+
+    world = _setup_world(tmp_path, monkeypatch, take_count=1)
+    provider = _FakeProvider()
+    s, app, w = _start_server(world, provider=provider)
+    try:
+        hdr = _browser_headers(s)
+        agent_hdr = _agent_headers(world["state_dir"], s)
+        proj = _create_project(app, world["project_dir"], title="历史账本兼容")
+        pid = proj["id"]
+        c_ask, r_ask = cli._request(
+            s.server_port, "/api/desk/run/speech.start",
+            body={"projectId": pid, "takes": [{"name": "take-01.mp4"}]},
+            headers=agent_hdr,
+        )
+        assert c_ask == 428
+        cli._request(s.server_port, "/api/desk/run/asks.decide",
+                     body={"askId": r_ask["askId"], "decision": "approve"}, headers=hdr)
+        ready1 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        run_id = ready1["runId"]
+
+        # Strip new pending* keys to simulate a historical ledger on disk (BE-12).
+        def strip_pending(fresh):
+            for key in ("pendingDecisions", "pendingScriptSnapshot", "pendingScriptText"):
+                fresh.pop(key, None)
+
+        speech._mutate_ledger(app, pid, run_id, strip_pending)
+        raw_disk = json.loads(speech._ledger_path(app, pid, run_id).read_text(encoding="utf-8"))
+        assert "pendingDecisions" not in raw_disk
+        assert "pendingScriptSnapshot" not in raw_disk
+        assert "pendingScriptText" not in raw_disk
+
+        c_show, r_show = _speech_show(s, hdr, pid)
+        assert c_show == 200 and r_show["data"]["state"] == "ready" and r_show["data"]["version"] == 1
+
+        # Triggering speech.start (build_only fallback to confirmed fields) works with 0 extra submits.
+        speech._mutate_ledger(app, pid, run_id, lambda f: f.__setitem__("state", "failed"))
+        c_start, r_start = cli._request(
+            s.server_port, "/api/desk/run/speech.start",
+            body={"projectId": pid, "runId": run_id},
+            headers=agent_hdr,
+        )
+        assert c_start == 200, r_start
+        ready2 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        assert ready2["version"] == 2
+        assert len(provider.submits) == 1
+    finally:
+        _stop_server(s, w)
+
+
+def _make_take_with_silence(path: Path, *, duration: float, silence: tuple[float, float], seed: int) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    s0, s1 = silence
+    a_filter = f"volume=enable='between(t,{s0},{s1})':volume=0"
+    cmd = [
+        "ffmpeg", "-y", "-v", "error", "-nostdin",
+        "-f", "lavfi", "-i", f"color=c=blue:s=160x90:r=25:d={duration}",
+        "-f", "lavfi", "-i", f"anoisesrc=d={duration}:c=pink:r=48000:a=0.35:s={seed}",
+        "-af", a_filter,
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-ar", "48000", "-ac", "1",
+        str(path),
+    ]
+    subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=60)
+    return path
+
+
+class _ScriptedProvider(_FakeProvider):
+    def __init__(self, take_specs: list[list[tuple[float, float, str]]]):
+        super().__init__()
+        self._take_specs = take_specs
+
+    def fetch(self, task_id: str, *, language=None, should_stop=None):
+        with self.lock:
+            self.fetches.append(task_id)
+            idx = int(task_id.split("_")[1]) - 1
+        segs = self._take_specs[idx]
+        words = [{"text": txt, "start": a, "end": b} for a, b, txt in segs]
+        return {
+            "provider": self.name,
+            "language": language or "zh",
+            "segments": [{
+                "id": 0,
+                "start_sec": words[0]["start"],
+                "end_sec": words[-1]["end"],
+                "text": "".join(w["text"] for w in words),
+                "words": words,
+            }],
+            "words": words,
+        }
+
+
+def test_speech_cuts_retake_first_e2e_and_script_invalidation(tmp_path, monkeypatch):
+    """End-to-end speech.cuts 'first' keeps pass 1 & cuts pass 2, enforces 400/422/409 atomically, and cleans stale 'first' on script recut."""
+    from studio import speech
+
+    world = _setup_world(tmp_path, monkeypatch, take_count=0)
+    t1 = _make_take_with_silence(world["project_dir"] / "take-01.mp4", duration=5.0, silence=(3.2, 4.2), seed=801)
+    t2 = _make_take_with_silence(world["project_dir"] / "take-02.mp4", duration=4.5, silence=(0.0, 0.05), seed=802)
+    world["takes"] = [
+        {"ref": t1.name, "sha256": file_sha256(t1)},
+        {"ref": t2.name, "sha256": file_sha256(t2)},
+    ]
+    provider = _ScriptedProvider([
+        [
+            (0.10, 0.40, "其实"),
+            (0.45, 1.00, "第一句开头。"),
+            (1.10, 1.80, "第二句讲重点。"),
+            (1.90, 3.00, "顺便插一句闲话。"),
+            (4.30, 4.85, "这里接着闲聊。"),
+        ],
+        [
+            (0.20, 0.90, "第二句讲重点。"),
+            (1.00, 1.40, "这一句语速超级超级超级快。"),
+            (1.50, 2.20, "最后一句收尾。"),
+            (2.30, 2.80, "半句重说"),
+            (2.90, 4.10, "半句重说补全。"),
+        ],
+    ])
+    s, app, w = _start_server(world, provider=provider)
+    try:
+        hdr = _browser_headers(s)
+        agent_hdr = _agent_headers(world["state_dir"], s)
+        script_v1 = "第一句开头。第二句讲重点。这一句语速超级超级超级快。最后一句收尾。半句重说补全。稿子里漏掉的一句。"
+        proj = _create_project(app, world["project_dir"], title="重说留第一遍端到端", script_text=script_v1)
+        pid = proj["id"]
+
+        c_ask, r_ask = cli._request(
+            s.server_port, "/api/desk/run/speech.start",
+            body={"projectId": pid, "takes": [{"name": "take-01.mp4"}, {"name": "take-02.mp4"}]},
+            headers=agent_hdr,
+        )
+        assert c_ask == 428, r_ask
+        cli._request(s.server_port, "/api/desk/run/asks.decide",
+                     body={"askId": r_ask["askId"], "decision": "approve"}, headers=hdr)
+        ready1 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        run_id = ready1["runId"]
+        assert ready1["version"] == 1
+        assert len(provider.submits) == 2
+
+        ret_ok = next(c for c in ready1["listen"] if c["kind"] == "retake" and "第二句讲重点" in c["text"])
+        ret_inelig = next(c for c in ready1["cuts"] if c["kind"] == "retake" and "半句重说" in c["text"])
+        filler = next(c for c in ready1["cuts"] if c["kind"] == "filler")
+        pause = next(c for c in ready1["cuts"] if c["kind"] == "pause")
+        fast_item = next(c for c in ready1["listen"] if c["kind"] == "fast")
+        missed_item = next(c for c in ready1["listen"] if c["kind"] == "missed")
+
+        assert ret_ok["actions"] == ["first", "cut", "twice"]
+        assert "first" not in ret_inelig["actions"]
+        assert filler["actions"] == ["cut", "keep"]
+        assert pause["actions"] == ["cut", "keep", "longer"]
+        assert fast_item["actions"] == []
+        assert missed_item["actions"] == []
+
+        ledger_path = speech._ledger_path(app, pid, run_id)
+        v1_ledger = speech._load_run(app, pid, run_id)
+        assert ret_ok["id"] in (v1_ledger.get("retakeBindings") or {})
+        assert ret_inelig["id"] not in (v1_ledger.get("retakeBindings") or {})
+        assert v1_ledger["decisions"] == {}
+        v1_bytes = ledger_path.read_bytes()
+
+        # 1) Unregistered actions ("twice", arbitrary string) -> 400 invalid_parameters, zero disk change.
+        for bad_do in ("twice", "delete_all"):
+            c_bad, r_bad = cli._request(
+                s.server_port, "/api/desk/run/speech.cuts",
+                body={"projectId": pid, "runId": run_id, "version": 1, "items": [{"id": ret_ok["id"], "do": bad_do}]},
+                headers=hdr,
+            )
+            assert c_bad == 400 and r_bad["error"]["code"] == "invalid_parameters", (bad_do, c_bad, r_bad)
+
+        # 2) Unknown cut ID -> 422 cut_unknown.
+        c_unk, r_unk = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": [{"id": "unknown_cut_id", "do": "keep"}]},
+            headers=hdr,
+        )
+        assert c_unk == 422 and r_unk["error"]["code"] == "cut_unknown", (c_unk, r_unk)
+
+        # 3) Registered action incompatible with item kind/eligibility -> 422 decision_invalid.
+        invalid_single_cases = [
+            (ret_inelig["id"], "first"),
+            (ret_ok["id"], "longer"),
+            (filler["id"], "longer"),
+            (filler["id"], "first"),
+            (pause["id"], "first"),
+            (fast_item["id"], "keep"),
+            (fast_item["id"], "cut"),
+            (missed_item["id"], "keep"),
+            (missed_item["id"], "first"),
+        ]
+        for cid, action in invalid_single_cases:
+            c_inv, r_inv = cli._request(
+                s.server_port, "/api/desk/run/speech.cuts",
+                body={"projectId": pid, "runId": run_id, "version": 1, "items": [{"id": cid, "do": action}]},
+                headers=hdr,
+            )
+            assert c_inv == 422 and r_inv["error"]["code"] == "decision_invalid", (cid, action, c_inv, r_inv)
+
+        # 4) Mixed valid + invalid batches reject atomically with zero state/disk mutation.
+        mixed_batches = [
+            (422, "decision_invalid", [{"id": ret_ok["id"], "do": "first"}, {"id": ret_inelig["id"], "do": "first"}]),
+            (422, "decision_invalid", [{"id": pause["id"], "do": "keep"}, {"id": filler["id"], "do": "longer"}]),
+            (422, "cut_unknown", [{"id": ret_ok["id"], "do": "first"}, {"id": "missing_id", "do": "keep"}]),
+            (400, "invalid_parameters", [{"id": pause["id"], "do": "keep"}, {"id": ret_ok["id"], "do": "twice"}]),
+        ]
+        for exp_status, exp_code, items in mixed_batches:
+            c_mix, r_mix = cli._request(
+                s.server_port, "/api/desk/run/speech.cuts",
+                body={"projectId": pid, "runId": run_id, "version": 1, "items": items},
+                headers=hdr,
+            )
+            assert c_mix == exp_status and r_mix["error"]["code"] == exp_code, (items, c_mix, r_mix)
+
+        assert ledger_path.read_bytes() == v1_bytes
+        after_reject = speech._load_run(app, pid, run_id)
+        assert after_reject["decisions"] == {}
+        assert after_reject.get("pendingDecisions") is None
+        assert after_reject["state"] == "ready"
+        assert after_reject["version"] == 1
+
+        # 5) Valid 'first' recut succeeds end-to-end: pass 1 kept, pass 2 cut, effectiveDecisions & retakeBindings persisted.
+        c_first, r_first = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={
+                "projectId": pid,
+                "runId": run_id,
+                "version": 1,
+                "items": [{"id": ret_ok["id"], "do": "first"}, {"id": pause["id"], "do": "keep"}],
+            },
+            headers=hdr,
+        )
+        assert c_first == 200 and r_first["data"]["state"] == "building", r_first
+        ready2 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" and r[1]["data"]["version"] == 2 else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        ret_v2 = next(c for c in ready2["listen"] if c["id"] == ret_ok["id"])
+        ret_cut_v2 = next(c for c in ready2["cuts"] if c["id"] == ret_ok["id"])
+        assert ret_v2["chosen"] == "first"
+        assert ret_cut_v2["chosen"] == "first"
+
+        edl_v2 = json.loads(
+            (world["project_dir"] / "draft-project" / "speech" / run_id / "2" / "spoken-edl.json").read_text(encoding="utf-8")
+        )
+        take1_clips = [c for c in edl_v2["clips"] if c["take_no"] == 1]
+        take2_clips = [c for c in edl_v2["clips"] if c["take_no"] == 2]
+        # Pass 1 on take 1 (1.10..1.80) is retained; pass 2 on take 2 (0.20..0.90) is cut out.
+        assert any(c["source_start_sec"] <= 1.15 and c["source_end_sec"] >= 1.75 for c in take1_clips), take1_clips
+        assert not any(c["source_start_sec"] < 0.85 and c["source_end_sec"] > 0.25 for c in take2_clips), take2_clips
+
+        l_v2 = speech._load_run(app, pid, run_id)
+        assert l_v2["decisions"] == {ret_ok["id"]: "first", pause["id"]: "keep"}
+        assert ret_ok["id"] in (l_v2.get("retakeBindings") or {})
+        assert len(provider.submits) == 2
+
+        # 6) Stale version -> 409 version_changed.
+        c_stale, r_stale = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": [{"id": ret_ok["id"], "do": "cut"}]},
+            headers=hdr,
+        )
+        assert c_stale == 409 and r_stale["error"]["code"] == "version_changed", (c_stale, r_stale)
+
+        # 7) Script change invalidates 'first': build_first cleans effectiveDecisions & commit_ready persists cleaned decisions/retakeBindings.
+        script_v2 = "第一句开头。第二句讲重点。第二句讲重点。这一句语速超级超级超级快。最后一句收尾。半句重说补全。"
+        script_service.save_draft(app, pid, base_version=l_v2["scriptSnapshot"]["version"], text=script_v2, actor="user")
+        c_recut, r_recut = cli._request(
+            s.server_port, "/api/desk/run/speech.recut",
+            body={"projectId": pid, "runId": run_id},
+            headers=hdr,
+        )
+        assert c_recut == 200, r_recut
+        ready3 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" and r[1]["data"]["version"] == 3 else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        assert ready3["version"] == 3
+        l_v3 = speech._load_run(app, pid, run_id)
+        assert ret_ok["id"] not in l_v3["decisions"]
+        assert l_v3["decisions"].get(pause["id"]) == "keep"
+        assert ret_ok["id"] not in (l_v3.get("retakeBindings") or {})
+
+        # 8) Refining guard -> 409 already_refining.
+        speech._mutate_ledger(app, pid, run_id, lambda f: f.__setitem__("refining", True))
+        c_ref, r_ref = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 3, "items": [{"id": pause["id"], "do": "cut"}]},
+            headers=hdr,
+        )
+        assert c_ref == 409 and r_ref["error"]["code"] == "already_refining", (c_ref, r_ref)
+    finally:
+        _stop_server(s, w)
+
+
+def test_speech_cuts_validation_matrix_legacy_ledger_and_mock_compat(tmp_path, monkeypatch):
+    """Verify tail/choppy/retake-keep rules, mixed batch preservation with existing decisions, legacy ledger without actions/retakeBindings, and legacy build_first doubles."""
+    from creative import speech_first
+    from studio import speech
+
+    world = _setup_world(tmp_path, monkeypatch, take_count=1)
+    provider = _FakeProvider()
+    s, app, w = _start_server(world, provider=provider)
+    try:
+        hdr = _browser_headers(s)
+        agent_hdr = _agent_headers(world["state_dir"], s)
+        proj = _create_project(app, world["project_dir"], title="剪点校验矩阵与旧账本兼容")
+        pid = proj["id"]
+        c_ask, r_ask = cli._request(
+            s.server_port, "/api/desk/run/speech.start",
+            body={"projectId": pid, "takes": [{"name": "take-01.mp4"}]},
+            headers=agent_hdr,
+        )
+        assert c_ask == 428
+        cli._request(s.server_port, "/api/desk/run/asks.decide",
+                     body={"askId": r_ask["askId"], "decision": "approve"}, headers=hdr)
+        ready1 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        run_id = ready1["runId"]
+        pause_id = ready1["cuts"][0]["id"]
+
+        # Seed synthetic listen/cuts items covering choppy, non-extendable tail, extendable tail, and eligible retake.
+        def seed_matrix(fresh):
+            fresh["decisions"] = {pause_id: "keep"}
+            fresh["cuts"].append({
+                "id": "ret_elig", "kind": "retake", "takeNo": 1, "start": 0.2, "end": 0.6,
+                "at": 0.2, "firstAt": 0.2, "text": "重说。", "state": "cut", "again": None,
+                "actions": ["first", "cut", "twice"], "chosen": None,
+            })
+            fresh["listen"].extend([
+                {
+                    "id": "choppy_1", "kind": "choppy", "takeNo": 1, "start": 0.1, "end": 0.4,
+                    "at": 0.1, "firstAt": 0.1, "text": "太碎", "state": "kept", "again": None,
+                    "why": "这里切得太碎", "actions": [], "chosen": None,
+                },
+                {
+                    "id": "tail_fixed", "kind": "tail", "takeNo": 1, "start": 1.0, "end": 1.0,
+                    "at": 1.0, "firstAt": 1.0, "text": "不能放长", "state": "kept", "again": None,
+                    "why": "后面没有画面可以放长了", "actions": ["keep"], "chosen": None,
+                },
+                {
+                    "id": "tail_ext", "kind": "tail", "takeNo": 1, "start": 1.1, "end": 1.1,
+                    "at": 1.1, "firstAt": 1.1, "text": "可以放长", "state": "kept", "again": None,
+                    "why": "最后一个字像被切掉了", "actions": ["keep", "longer"], "chosen": None,
+                },
+            ])
+
+        speech._mutate_ledger(app, pid, run_id, seed_matrix)
+        ledger_path = speech._ledger_path(app, pid, run_id)
+        before_bytes = ledger_path.read_bytes()
+
+        # Choppy rejects all actions; non-extendable tail rejects 'longer'/'cut'/'first'; extendable tail rejects 'cut'/'first'.
+        for cid, bad_do in (
+            ("choppy_1", "keep"),
+            ("choppy_1", "cut"),
+            ("choppy_1", "longer"),
+            ("choppy_1", "first"),
+            ("tail_fixed", "longer"),
+            ("tail_fixed", "cut"),
+            ("tail_fixed", "first"),
+            ("tail_ext", "cut"),
+            ("tail_ext", "first"),
+            ("ret_elig", "longer"),
+        ):
+            c_inv, r_inv = cli._request(
+                s.server_port, "/api/desk/run/speech.cuts",
+                body={"projectId": pid, "runId": run_id, "version": 1, "items": [{"id": cid, "do": bad_do}]},
+                headers=hdr,
+            )
+            assert c_inv == 422 and r_inv["error"]["code"] == "decision_invalid", (cid, bad_do, c_inv, r_inv)
+
+        # Mixed valid + invalid batch preserves existing confirmed decisions and leaves pendingDecisions None.
+        c_mix, r_mix = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={
+                "projectId": pid,
+                "runId": run_id,
+                "version": 1,
+                "items": [{"id": "tail_ext", "do": "longer"}, {"id": "tail_fixed", "do": "longer"}],
+            },
+            headers=hdr,
+        )
+        assert c_mix == 422 and r_mix["error"]["code"] == "decision_invalid", (c_mix, r_mix)
+        assert ledger_path.read_bytes() == before_bytes
+        l_mid = speech._load_run(app, pid, run_id)
+        assert l_mid["decisions"] == {pause_id: "keep"}
+        assert l_mid.get("pendingDecisions") is None
+        allowed_mid = speech._allowed_actions_by_cut_id(l_mid)
+        assert allowed_mid["ret_elig"] == frozenset({"first", "cut", "keep"})
+        assert allowed_mid["tail_ext"] == frozenset({"keep", "longer"})
+        assert allowed_mid["tail_fixed"] == frozenset({"keep"})
+        assert allowed_mid["choppy_1"] == frozenset()
+
+        # Legacy ledger (BE-12): strip actions and retakeBindings -> legacy retake rejects 'first' but accepts 'keep'; legacy tail rejects 'longer'.
+        def strip_legacy_fields(fresh):
+            fresh.pop("retakeBindings", None)
+            for row in fresh["cuts"]:
+                row.pop("actions", None)
+            for row in fresh["listen"]:
+                row.pop("actions", None)
+
+        speech._mutate_ledger(app, pid, run_id, strip_legacy_fields)
+        c_leg_first, r_leg_first = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": [{"id": "ret_elig", "do": "first"}]},
+            headers=hdr,
+        )
+        assert c_leg_first == 422 and r_leg_first["error"]["code"] == "decision_invalid", (c_leg_first, r_leg_first)
+
+        c_leg_tail, r_leg_tail = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": [{"id": "tail_ext", "do": "longer"}]},
+            headers=hdr,
+        )
+        assert c_leg_tail == 422 and r_leg_tail["error"]["code"] == "decision_invalid", (c_leg_tail, r_leg_tail)
+
+        # Compatibility with a build_first test double that neither accepts retake_bindings nor returns effectiveDecisions/retakeBindings.
+        orig_build = speech_first.build_first
+        called_legacy_double = {"yes": False}
+
+        def legacy_double(
+            takes,
+            transcripts,
+            script,
+            delivery_spec,
+            *,
+            output_dir,
+            media_dir,
+            project_id,
+            project_revision,
+            decisions=None,
+            media_root=None,
+            should_stop=None,
+            on_step=None,
+        ):
+            called_legacy_double["yes"] = True
+            real = orig_build(
+                takes,
+                transcripts,
+                script,
+                delivery_spec,
+                output_dir=output_dir,
+                media_dir=media_dir,
+                project_id=project_id,
+                project_revision=project_revision,
+                decisions=decisions,
+                media_root=media_root,
+                should_stop=should_stop,
+                on_step=on_step,
+            )
+            real.pop("effectiveDecisions", None)
+            real.pop("retakeBindings", None)
+            return real
+
+        monkeypatch.setattr(speech_first, "build_first", legacy_double)
+        c_keep, r_keep = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": [{"id": "ret_elig", "do": "keep"}, {"id": "tail_fixed", "do": "keep"}]},
+            headers=hdr,
+        )
+        assert c_keep == 200, r_keep
+        ready2 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" and r[1]["data"]["version"] == 2 else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        assert called_legacy_double["yes"] is True
+        assert ready2["version"] == 2
+        l_done = speech._load_run(app, pid, run_id)
+        assert l_done["decisions"] == {pause_id: "keep", "ret_elig": "keep", "tail_fixed": "keep"}
+    finally:
+        _stop_server(s, w)
+
+
+def test_desk_rebuild_prep_failure_restores_v1_and_first_retry_keeps_choices(tmp_path, monkeypatch):
+    from studio import speech
+
+    world = _setup_world(tmp_path, monkeypatch, take_count=2)
+    provider = _FakeProvider()
+    s, app, w = _start_server(world, provider=provider)
+    try:
+        hdr = _browser_headers(s)
+        proj = _create_project(app, world["project_dir"], title="desk准备阶段故障回滚")
+        pid = proj["id"]
+        _write_handoff(world, proj, job_id="job_desk_prep_fail")
+        asking = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "asking" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=15,
+        )
+        cli._request(s.server_port, "/api/desk/run/asks.decide",
+                     body={"askId": asking["ask"]["askId"], "decision": "approve"}, headers=hdr)
+        ready1 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        run_id = ready1["runId"]
+        digest = hashlib.sha256(b"job_desk_prep_fail").hexdigest()[:32]
+        run_dir = world["workspace_dir"] / "runs" / digest
+        editor_dir = run_dir / "editor"
+        backup_dir = run_dir / "editor-v1"
+        editor_json = editor_dir / "concat-project" / "concat.json"
+        v1_bytes = editor_json.read_bytes()
+        cut_items = [{"id": c["id"], "do": "keep"} for c in ready1["cuts"] if c.get("state") == "cut"]
+        if not cut_items:
+            cut_items = [{"id": ready1["cuts"][0]["id"], "do": "cut"}]
+
+        orig_mkdir = Path.mkdir
+        tripped = {"once": False}
+
+        def fail_stage_mkdir(self, *args, **kwargs):
+            if not tripped["once"] and self.name == ".stage-v2":
+                tripped["once"] = True
+                raise OSError("cannot create stage dir")
+            return orig_mkdir(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "mkdir", fail_stage_mkdir)
+        c_cut, r_cut = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": cut_items},
+            headers=hdr,
+        )
+        assert c_cut == 200, r_cut
+        failed = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "failed" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        monkeypatch.setattr(Path, "mkdir", orig_mkdir)
+
+        assert tripped["once"] is True
+        assert failed["version"] == 1
+        assert failed["fail"]["code"] == "build_io_failed"
+        assert editor_dir.is_dir()
+        assert editor_json.read_bytes() == v1_bytes
+        assert not backup_dir.exists()
+        l_fail = speech._load_run(app, pid, run_id)
+        assert l_fail["decisions"] == {}
+        assert l_fail.get("buildSwap") is None
+        assert l_fail.get("pendingDecisions") is None
+        assert l_fail.get("pendingRetakeBindings") is None
+        assert l_fail.get("pendingVersion") is None
+
+        # First retry after prep failure must preserve the newly submitted cut choices.
+        c_retry, r_retry = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": cut_items},
+            headers=hdr,
+        )
+        assert c_retry == 200, r_retry
+        ready2 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        assert ready2["version"] == 2
+        assert len(provider.submits) == 2
+        l_done = speech._load_run(app, pid, run_id)
+        assert l_done["decisions"] == {item["id"]: item["do"] for item in cut_items}
+        assert l_done.get("buildSwap") is None
+    finally:
+        _stop_server(s, w)
+
+
+def test_uncommitted_rebuild_rolls_back_sound_and_export_ticket_and_half_write(tmp_path, monkeypatch):
+    from creative import speech_first
+    from studio import speech
+    from studio.roughcut import export_ticket
+
+    world = _setup_world(tmp_path, monkeypatch, take_count=2)
+    provider = _FakeProvider()
+    s, app, w = _start_server(world, provider=provider)
+    try:
+        hdr = _browser_headers(s)
+        proj = _create_project(app, world["project_dir"], title="声音与票据事务回滚")
+        pid = proj["id"]
+        _write_handoff(world, proj, job_id="job_sound_ticket_rollback")
+        asking = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "asking" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=15,
+        )
+        cli._request(s.server_port, "/api/desk/run/asks.decide",
+                     body={"askId": asking["ask"]["askId"], "decision": "approve"}, headers=hdr)
+        ready1 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        run_id = ready1["runId"]
+        digest = hashlib.sha256(b"job_sound_ticket_rollback").hexdigest()[:32]
+        editor_json = world["workspace_dir"] / "runs" / digest / "editor" / "concat-project" / "concat.json"
+        v1_editor_bytes = editor_json.read_bytes()
+        mdir = speech._media_dir(app, pid, run_id)
+        sound_file = mdir / "sound.m4a"
+        v1_sound_bytes = sound_file.read_bytes()
+        v1_tickets = export_ticket.tickets_for(app, pid)
+        v1_ticket_ids = {t["exportId"] for t in v1_tickets}
+        assert len(v1_ticket_ids) == 1
+        cut_items = [{"id": c["id"], "do": "keep"} for c in ready1["cuts"] if c.get("state") == "cut"]
+        if not cut_items:
+            cut_items = [{"id": ready1["cuts"][0]["id"], "do": "cut"}]
+
+        orig_build = speech_first.build_first
+        orig_mutate = speech._mutate_ledger
+        v2_sound_sentinel = b"V2-DISTINCT-SOUND-BYTES"
+
+        def build_with_distinct_sound(*args, **kwargs):
+            res = orig_build(*args, **kwargs)
+            Path(res["soundPath"]).write_bytes(v2_sound_sentinel)
+            return res
+
+        # 1) Real issue_export succeeds & sound.m4a is promoted, then stop triggers before commit_ready commits.
+        monkeypatch.setattr(speech_first, "build_first", build_with_distinct_sound)
+
+        def stop_on_commit(app_, pid_, rid_, mutator):
+            if getattr(mutator, "__name__", "") == "commit_ready":
+                assert sound_file.read_bytes() == v2_sound_sentinel
+                speech._stop_event(app_, rid_).set()
+            return orig_mutate(app_, pid_, rid_, mutator)
+
+        monkeypatch.setattr(speech, "_mutate_ledger", stop_on_commit)
+        c_cut1, r_cut1 = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": cut_items},
+            headers=hdr,
+        )
+        assert c_cut1 == 200, r_cut1
+        stopped = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "stopped" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        monkeypatch.setattr(speech, "_mutate_ledger", orig_mutate)
+        assert stopped["version"] == 1
+        assert editor_json.read_bytes() == v1_editor_bytes
+        assert sound_file.read_bytes() == v1_sound_bytes
+        assert not (mdir / ".sound-prev-v2.m4a").exists()
+        assert not (mdir / "first-2.mp4").exists()
+        assert {t["exportId"] for t in export_ticket.tickets_for(app, pid)} == v1_ticket_ids
+
+        # 2) Real issue_export succeeds & sound.m4a is promoted, then commit_ready fails to persist ledger.
+        fail_once = {"tripped": False}
+
+        def fail_on_commit(app_, pid_, rid_, mutator):
+            if not fail_once["tripped"] and getattr(mutator, "__name__", "") == "commit_ready":
+                fail_once["tripped"] = True
+                assert sound_file.read_bytes() == v2_sound_sentinel
+                raise OSError("ledger commit disk error")
+            return orig_mutate(app_, pid_, rid_, mutator)
+
+        monkeypatch.setattr(speech, "_mutate_ledger", fail_on_commit)
+        c_cut2, r_cut2 = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": cut_items},
+            headers=hdr,
+        )
+        assert c_cut2 == 200, r_cut2
+        failed2 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "failed" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        monkeypatch.setattr(speech, "_mutate_ledger", orig_mutate)
+        assert fail_once["tripped"] is True
+        assert failed2["version"] == 1
+        assert failed2["fail"]["code"] == "build_io_failed"
+        assert editor_json.read_bytes() == v1_editor_bytes
+        assert sound_file.read_bytes() == v1_sound_bytes
+        assert not (mdir / ".sound-prev-v2.m4a").exists()
+        assert {t["exportId"] for t in export_ticket.tickets_for(app, pid)} == v1_ticket_ids
+
+        # 3) Half-written export ticket: ticket file written, then .studio-return.json write fails.
+        orig_write_json = export_ticket._write_json_0600
+        half_tripped = {"once": False}
+
+        def fail_manifest_write(path, data):
+            if not half_tripped["once"] and Path(path).name == export_ticket.RETURN_MANIFEST_NAME:
+                half_tripped["once"] = True
+                raise OSError("manifest write failed after ticket file")
+            return orig_write_json(path, data)
+
+        monkeypatch.setattr(export_ticket, "_write_json_0600", fail_manifest_write)
+        c_cut3, r_cut3 = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": cut_items},
+            headers=hdr,
+        )
+        assert c_cut3 == 200, r_cut3
+        failed3 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "failed" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        monkeypatch.setattr(export_ticket, "_write_json_0600", orig_write_json)
+        assert half_tripped["once"] is True
+        assert failed3["version"] == 1
+        assert failed3["fail"]["code"] == "build_io_failed"
+        assert editor_json.read_bytes() == v1_editor_bytes
+        assert sound_file.read_bytes() == v1_sound_bytes
+        assert {t["exportId"] for t in export_ticket.tickets_for(app, pid)} == v1_ticket_ids
+
+        # 4) Clean retry succeeds, commits V2 sound, cleans backup, and issues exactly 1 new ticket.
+        c_cut4, r_cut4 = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": cut_items},
+            headers=hdr,
+        )
+        assert c_cut4 == 200, r_cut4
+        ready2 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        monkeypatch.setattr(speech_first, "build_first", orig_build)
+        assert ready2["version"] == 2
+        assert sound_file.read_bytes() == v2_sound_sentinel
+        assert not (mdir / ".sound-prev-v2.m4a").exists()
+        after_tickets = export_ticket.tickets_for(app, pid)
+        assert len({t["exportId"] for t in after_tickets} - v1_ticket_ids) == 1
+        assert len(provider.submits) == 2
+    finally:
+        _stop_server(s, w)
+
+
+def test_missing_retake_binding_downgrades_confirmed_first_and_new_first_binds_via_cuts(tmp_path, monkeypatch):
+    from studio import speech
+
+    world = _setup_world(tmp_path, monkeypatch, take_count=0)
+    t1 = _make_take_with_silence(world["project_dir"] / "take-01.mp4", duration=4.5, silence=(3.2, 4.0), seed=831)
+    t2 = _make_take_with_silence(world["project_dir"] / "take-02.mp4", duration=4.5, silence=(0.0, 0.05), seed=832)
+    world["takes"] = [
+        {"ref": t1.name, "sha256": file_sha256(t1)},
+        {"ref": t2.name, "sha256": file_sha256(t2)},
+    ]
+    provider = _ScriptedProvider([
+        [
+            (0.10, 0.80, "第一句开头。"),
+            (0.90, 1.70, "第二句讲重点。"),
+            (1.90, 3.00, "这里补充一句。"),
+        ],
+        [
+            (0.20, 1.00, "第二句讲重点。"),
+            (1.20, 2.20, "最后一句收尾。"),
+        ],
+    ])
+    s, app, w = _start_server(world, provider=provider)
+    try:
+        hdr = _browser_headers(s)
+        agent_hdr = _agent_headers(world["state_dir"], s)
+        script_v1 = "第一句开头。第二句讲重点。最后一句收尾。"
+        proj = _create_project(app, world["project_dir"], title="缺失绑定降级与新选绑定", script_text=script_v1)
+        pid = proj["id"]
+
+        c_ask, r_ask = cli._request(
+            s.server_port, "/api/desk/run/speech.start",
+            body={"projectId": pid, "takes": [{"name": "take-01.mp4"}, {"name": "take-02.mp4"}]},
+            headers=agent_hdr,
+        )
+        assert c_ask == 428, r_ask
+        cli._request(s.server_port, "/api/desk/run/asks.decide",
+                     body={"askId": r_ask["askId"], "decision": "approve"}, headers=hdr)
+        ready1 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        run_id = ready1["runId"]
+        ret_ok = next(c for c in ready1["listen"] if c["kind"] == "retake" and "第二句讲重点" in c["text"])
+        assert ret_ok["actions"] == ["first", "cut", "twice"]
+
+        # 1) Strip retakeBindings before choosing a brand-new 'first' via speech.cuts:
+        #    speech.cuts writes pendingRetakeBindings so the new 'first' is NOT falsely dropped.
+        speech._mutate_ledger(app, pid, run_id, lambda f: f.__setitem__("retakeBindings", {}))
+        c_first, r_first = cli._request(
+            s.server_port, "/api/desk/run/speech.cuts",
+            body={"projectId": pid, "runId": run_id, "version": 1, "items": [{"id": ret_ok["id"], "do": "first"}]},
+            headers=hdr,
+        )
+        assert c_first == 200, r_first
+        ready2 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" and r[1]["data"]["version"] == 2 else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        l_v2 = speech._load_run(app, pid, run_id)
+        assert l_v2["decisions"].get(ret_ok["id"]) == "first"
+        assert ret_ok["id"] in (l_v2.get("retakeBindings") or {})
+        assert next(c for c in ready2["listen"] if c["id"] == ret_ok["id"])["chosen"] == "first"
+
+        # 2) Strip retakeBindings on an ALREADY-CONFIRMED 'first' and trigger speech.recut:
+        #    missing binding must downgrade confirmed 'first' to pending re-listen (chosen=None, default cut).
+        speech._mutate_ledger(app, pid, run_id, lambda f: f.__setitem__("retakeBindings", {}))
+        script_v2 = "第一句开头。第二句讲重点。最后一句收尾。\n"
+        script_service.save_draft(app, pid, base_version=l_v2["scriptSnapshot"]["version"], text=script_v2, actor="user")
+        c_recut, r_recut = cli._request(
+            s.server_port, "/api/desk/run/speech.recut",
+            body={"projectId": pid, "runId": run_id},
+            headers=hdr,
+        )
+        assert c_recut == 200, r_recut
+        ready3 = _wait_for(
+            lambda: (lambda r: r[1]["data"] if r[0] == 200 and r[1]["data"]["state"] == "ready" and r[1]["data"]["version"] == 3 else None)(
+                _speech_show(s, hdr, pid)
+            ),
+            timeout=30,
+        )
+        l_v3 = speech._load_run(app, pid, run_id)
+        assert ret_ok["id"] not in l_v3["decisions"]
+        assert ret_ok["id"] in (l_v3.get("retakeBindings") or {})
+        ret_v3 = next(c for c in ready3["listen"] if c["id"] == ret_ok["id"])
+        assert ret_v3["chosen"] is None
+        assert ret_v3["state"] == "cut"
+        edl_v3 = json.loads(
+            (world["project_dir"] / "draft-project" / "speech" / run_id / "3" / "spoken-edl.json").read_text(encoding="utf-8")
+        )
+        # Default cut restored: pass 2 on take 2 (0.20..1.00) is kept, pass 1 on take 1 (0.90..1.70) is cut.
+        take2_clips = [c for c in edl_v3["clips"] if c["take_no"] == 2]
+        assert any(c["source_start_sec"] <= 0.25 and c["source_end_sec"] >= 0.95 for c in take2_clips), take2_clips
+    finally:
+        _stop_server(s, w)

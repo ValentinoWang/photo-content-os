@@ -1531,10 +1531,15 @@ const browser = await chromium.launch({executablePath: executable || undefined})
 async function saveFull(page, filename, {width, height}) {
   await page.evaluate(() => Promise.all([...document.images].map(img => img.complete ? null : new Promise(r => { img.onload = img.onerror = r; }))));
   await page.waitForTimeout(150);
+  // Keep fixed viewport height (never stretch viewport to fullH) and scroll through before full-page capture.
   const fullH = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, window.innerHeight));
   if (fullH > height) {
-    await page.setViewportSize({width, height: fullH});
-    await page.waitForTimeout(150);
+    for (let y = height; y < fullH; y += Math.max(200, Math.floor(height * 0.8))) {
+      await page.evaluate(top => window.scrollTo(0, top), y);
+      await page.waitForTimeout(50);
+    }
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(100);
   }
   await page.screenshot({path: path.join(outDir, filename), fullPage: true, type: 'jpeg', quality: 88});
 }

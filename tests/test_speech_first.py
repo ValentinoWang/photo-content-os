@@ -332,7 +332,8 @@ def test_same_file_non_adjacent_ranges_both_kept_in_order(tmp_path):
     assert edl["clips"][0]["source_end_sec"] == pytest.approx(2.2, abs=0.05)
     assert edl["clips"][1]["source_start_sec"] == pytest.approx(3.8, abs=0.05)
     assert edl["clips"][1]["source_end_sec"] == pytest.approx(6.0, abs=0.05)
-    assert [c["text"] for c in edl["captions"]] == ["第一段在这里。", "第二段在后面。"]
+    assert [c["text"] for c in edl["captions"]] == ["第一段在这里", "第二段在后面"]
+    assert [c["caption"] for c in edl["clips"]] == ["第一段在这里。", "第二段在后面。"]
 
 
 def test_take_ranges_overlap_and_nothing_left(tmp_path):
@@ -499,7 +500,7 @@ def test_unaligned_script_cuts_only_pauses_and_notes_first_listen(tmp_path):
     assert "停顿" in first_item["why"]
 
 
-def test_listen_cap_ordering_and_handled_count(tmp_path):
+def test_listen_risk_ordering_and_handled_count(tmp_path):
     src = tmp_path / "listen.mp4"
     _make_take_video(src, fps=25, hdr=False, duration=5.0, silence=(2.0, 3.0), seed=306)
     takes = [_make_take_dict(1, src, seconds=5.0)]
@@ -507,14 +508,14 @@ def test_listen_cap_ordering_and_handled_count(tmp_path):
     words = [
         (0.1, 0.25, "其实"),
         (0.3, 0.45, "那么"),
-        (0.5, 0.65, "一个"),
+        (0.5, 0.65, "就是说"),
         (0.7, 0.85, "其实"),
         (0.9, 1.05, "那么"),
-        (1.1, 1.25, "一个"),
+        (1.1, 1.25, "就是说"),
         (1.3, 1.9, "这一句话说得特别特别特别快。"),
         (3.1, 3.25, "其实"),
         (3.3, 3.45, "那么"),
-        (3.5, 3.65, "一个"),
+        (3.5, 3.65, "就是说"),
         (3.7, 4.8, "最后再把所有内容收尾完整。"),
     ]
     tr = _make_transcript(words)
@@ -525,12 +526,74 @@ def test_listen_cap_ordering_and_handled_count(tmp_path):
         project_id="p_lis", project_revision=1, media_root=tmp_path,
     )
     listen = result["listen"]
-    assert len(listen) <= 8
-    first_ats = [item["firstAt"] for item in listen]
-    assert first_ats == sorted(first_ats)
+    order = ["tail", "choppy", "retake", "missed", "fast", "filler"]
+    assert sum(row["kind"] == "filler" for row in listen) == 9
+    assert listen == sorted(listen, key=lambda row: (order.index(row["kind"]), row["firstAt"], row["id"]))
     assert any(item["kind"] == "missed" and item["text"] == "漏说一句。" for item in listen)
     assert any(item["kind"] == "fast" for item in listen)
     assert result["handledCount"] >= 1
+    assert result["handledCount"] == len({row["id"] for row in result["cuts"] if row["state"] == "cut"})
+
+
+def test_full_listen_tail_and_replayed_choices():
+    entry = dict(take_no=1, range_start=0, range_end=12, source_offset=0, document={"segments": []})
+    clip = dict(take_no=1, source_start_sec=0, source_end_sec=12, timeline_start_sec=0,
+                timeline_end_sec=12, _tail_id="tail")
+    fillers = [
+        dict(id=str(i), kind="filler", take_no=1, raw_start=i, raw_end=i + 0.2,
+             text="其实", state="kept")
+        for i in reversed(range(10))
+    ]
+    meta = dict(takes=[entry], clips=[clip], cuts=fillers, alignment={"mode": "script"})
+    report = {"checks": [{"check": "word_tail", "warning_codes": ["word_tail_cut"],
+                          "details": {"clip_index": 0}}]}
+    choices = {str(i): "keep" for i in range(9)}
+    for decisions in (None, choices, choices):
+        _, rows, count, _ = speech_first._build_cuts_and_listen(meta, report, decisions)
+        assert [row["id"] for row in rows] == ["tail", *map(str, range(10))]
+        assert {row["id"]: row["chosen"] for row in rows if row["chosen"]} == (decisions or {})
+        assert count == 0
+
+    deleted = dict(fillers[0], state="cut", cut_start=9)
+    meta["cuts"] = [deleted, deleted.copy(), *fillers[1:]]
+    meta["alignment"] = {"mode": "unaligned"}
+    _, rows, count, _ = speech_first._build_cuts_and_listen(meta, report, {"9": "cut"})
+    assert [row["kind"] for row in rows] == ["missed", "tail"] + ["filler"] * 11
+    assert count == 1
+
+
+def test_one_classifier_requires_explicit_filler_override():
+    document = _make_transcript([(0, 0.2, "一个"), (0.3, 0.5, "其实")])
+    document["segments"][0]["precision"] = "word"
+    assert [hit["evidence_text"] for hit in spoken.detect_filler_candidates(document)] == ["其实"]
+    assert [hit["evidence_text"] for hit in spoken.detect_filler_candidates(document, ["一个"])] == ["一个"]
+
+
+def test_default_fillers_include_er_and_stay_kept(tmp_path):
+    raw = _make_transcript([
+        (0.1, 0.3, "嗯"),
+        (0.35, 0.55, "额"),
+        (0.6, 0.8, "啊"),
+        (0.85, 1.05, "一个"),
+        (1.1, 1.3, "呃"),
+        (1.35, 1.55, "其实"),
+        (1.6, 2.2, "第一句。"),
+    ])
+    validated = spoken.validate_transcript(raw, duration=3.0)
+    hits = spoken.detect_filler_candidates(validated)
+    assert [hit["evidence_text"] for hit in hits] == ["呃", "其实"]
+    assert all(hit["needs_review"] and not hit["auto_cut_allowed"] and hit["cut"] is None for hit in hits)
+
+    src = tmp_path / "er_filler.mp4"
+    _make_take_video(src, fps=25, hdr=False, duration=3.0, silence=(2.4, 2.8), seed=309)
+    _, meta = batch.build_batch_plan(
+        [src], "第一句。", _spec(25, False, 3.0),
+        project_id="p_er", project_revision=1,
+        transcripts=[raw], ranges=[(0.0, 3.0)], media_root=tmp_path,
+    )
+    fillers = [row for row in meta["cuts"] if row["kind"] == "filler"]
+    assert [row["text"] for row in fillers] == ["呃", "其实"]
+    assert all(row["state"] == "kept" and not row["auto_cut_allowed"] for row in fillers)
 
 
 def test_should_stop_aborts_between_steps_without_first_json(tmp_path):
@@ -949,19 +1012,19 @@ def test_render_preview_and_sound_timeout_scales_with_duration(tmp_path, monkeyp
 
 def test_tail_longer_stable_id_keep_revert_and_unextendable_cases(tmp_path):
     """Tail longer extends clip end by 0.2s, keeps stable id/row after warning clears, reverts on keep, and marks unextendable cases."""
-    # Case 1: extendable tail before a retake cut (word ends 0.02s before retake -> word_tail_cut fires).
+    # Case 1: extendable tail before a pause cut (retake boundary cap keeps tail inside pause gap).
     src = tmp_path / "tail_retake.mp4"
-    _make_take_video(src, fps=25, hdr=False, duration=5.0, silence=(4.6, 4.9), seed=901)
-    takes = [_make_take_dict(1, src, seconds=5.0)]
+    _make_take_video(src, fps=25, hdr=False, duration=6.0, silence=(1.0, 2.0), seed=901)
+    takes = [_make_take_dict(1, src, seconds=6.0)]
     tr = _make_transcript([
         (0.10, 0.98, "第一句说清楚。"),
-        (1.00, 1.90, "第二句讲重点。"),
-        (2.10, 3.00, "第二句讲重点。"),
-        (3.10, 3.40, "就是说"),
-        (3.50, 4.40, "第三句收好尾。"),
+        (2.10, 2.80, "第二句讲重点。"),
+        (3.00, 3.80, "第二句讲重点。"),
+        (3.90, 4.20, "就是说"),
+        (4.30, 5.20, "第三句收好尾。"),
     ])
     script = "第一句说清楚。第二句讲重点。第三句收好尾。"
-    spec = _spec(25, False, 5.0)
+    spec = {**_spec(25, False, 6.0), "word_tail_sec": 0.2}
 
     v1 = speech_first.build_first(
         takes, [tr], script, spec,
@@ -1114,17 +1177,16 @@ def test_tail_longer_frame_alignment_at_25_2997_60_fps(tmp_path):
     """Tail longer works cleanly at 25, 29.97, and 60 fps with frame-aligned clip boundaries."""
     tr = _make_transcript([
         (0.10, 0.98, "第一句说清楚。"),
-        (1.00, 1.90, "第二句讲重点。"),
-        (2.10, 3.00, "第二句讲重点。"),
+        (2.10, 3.20, "第二句讲重点。"),
     ])
     script = "第一句说清楚。第二句讲重点。"
     for idx, (fps_val, rate_str) in enumerate(((25, "25"), (29.97, "30000/1001"), (60, "60")), 1):
         src = tmp_path / f"fps_{idx}.mp4"
-        _make_numbered_take(src, rate=rate_str, duration=3.5, silences=[(3.1, 3.4)], seed=910 + idx, freq_hz=700)
-        takes = [_make_take_dict(1, src, seconds=3.5)]
+        _make_numbered_take(src, rate=rate_str, duration=4.0, silences=[(1.0, 2.0)], seed=910 + idx, freq_hz=700)
+        takes = [_make_take_dict(1, src, seconds=4.0)]
         spec = {
             "fps": fps_val, "hdr": False, "bit_depth": 8, "color_transfer": "bt709",
-            "target_duration_sec": 3.5, "subtitle_mode": "editable",
+            "target_duration_sec": 4.0, "subtitle_mode": "editable", "word_tail_sec": 0.2,
         }
         v1 = speech_first.build_first(
             takes, [tr], script, spec,
@@ -1161,19 +1223,19 @@ def test_tail_longer_frame_alignment_at_25_2997_60_fps(tmp_path):
 def test_listen_why_copy_matches_spec_and_forbids_jargon(tmp_path):
     """All listen why strings use plain Chinese spec copy without '剪点' or '阈值'."""
     src = tmp_path / "copy.mp4"
-    _make_take_video(src, fps=25, hdr=False, duration=5.5, silence=(4.9, 5.4), seed=920)
-    takes = [_make_take_dict(1, src, seconds=5.5)]
+    _make_take_video(src, fps=25, hdr=False, duration=6.5, silence=(1.0, 2.0), seed=920)
+    takes = [_make_take_dict(1, src, seconds=6.5)]
     tr = _make_transcript([
         (0.10, 0.35, "其实"),
         (0.40, 0.98, "第一句说清楚。"),
-        (1.00, 1.80, "第二句讲重点。"),
-        (1.90, 2.70, "第二句讲重点。"),
-        (2.80, 3.30, "这一句话说得特别特别特别快。"),
-        (3.40, 4.70, "最后一句正常说完。"),
+        (2.10, 2.90, "第二句讲重点。"),
+        (3.00, 3.80, "第二句讲重点。"),
+        (3.90, 4.40, "这一句话说得特别特别特别快。"),
+        (4.50, 5.70, "最后一句正常说完。"),
     ])
     script = "第一句说清楚。第二句讲重点。这一句话说得特别特别特别快。最后一句正常说完。还有一句没说到。"
     res = speech_first.build_first(
-        takes, [tr], script, _spec(25, False, 5.5),
+        takes, [tr], script, {**_spec(25, False, 6.5), "word_tail_sec": 0.2},
         output_dir=tmp_path / "out", media_dir=tmp_path / "media",
         project_id="p_copy", project_revision=1, media_root=tmp_path,
     )
@@ -1185,3 +1247,330 @@ def test_listen_why_copy_matches_spec_and_forbids_jargon(tmp_path):
     assert by_kind["filler"][0]["why"] == "像口水词，也可能是你的语气"
     assert by_kind["tail"][0]["why"] == "最后一个字像被切掉了"
     assert by_kind["retake"][0]["why"] == "两遍都清楚，默认留后一遍"
+
+
+def test_cuts_listen_consistency_retake_first_at_and_actions(tmp_path):
+    """cuts[]/listen[] share exact fields/actions; retake firstAt tracks kept pass while again stays pass 2."""
+    take1 = _make_take_video(tmp_path / "t1.mp4", fps=25, hdr=False, duration=5.0, silence=(3.2, 4.2), seed=931)
+    take2 = _make_take_video(tmp_path / "t2.mp4", fps=25, hdr=False, duration=4.0, silence=(0.0, 0.05), seed=932)
+    takes = [
+        _make_take_dict(1, take1, seconds=5.0),
+        _make_take_dict(2, take2, seconds=4.0),
+    ]
+    tr1 = _make_transcript([
+        (0.10, 0.40, "其实"),
+        (0.45, 1.00, "第一句开头。"),
+        (1.10, 1.80, "第二句讲重点。"),
+        (1.90, 3.00, "顺便插一句闲话。"),
+        (4.30, 4.85, "这里接着闲聊。"),
+    ])
+    tr2 = _make_transcript([
+        (0.20, 0.90, "第二句讲重点。"),
+        (1.10, 2.00, "最后一句收尾。"),
+        (2.10, 2.60, "半句重说"),
+        (2.70, 3.80, "半句重说补全。"),
+    ])
+    script = "第一句开头。第二句讲重点。最后一句收尾。半句重说补全。"
+    spec = _spec(25, False, 9.0)
+
+    def _assert_cuts_listen_sync(res: dict) -> None:
+        cut_by_id = {c["id"]: c for c in res["cuts"]}
+        shared_keys = (
+            "id", "kind", "takeNo", "start", "end", "at", "firstAt",
+            "text", "state", "again", "actions", "chosen",
+        )
+        for row in res["cuts"]:
+            assert set(row.keys()) == set(shared_keys)
+            if row["kind"] == "pause":
+                assert row["actions"] == ["cut", "keep", "longer"]
+            elif row["kind"] == "filler":
+                assert row["actions"] == ["cut", "keep"]
+            elif row["kind"] == "retake":
+                assert row["actions"] in (["first", "cut", "twice"], ["keep", "cut", "twice"], ["keep", "cut"])
+        for lrow in res["listen"]:
+            if lrow["id"] in cut_by_id:
+                crow = cut_by_id[lrow["id"]]
+                for k in shared_keys:
+                    assert lrow[k] == crow[k], (k, lrow, crow)
+            elif lrow["kind"] in ("choppy", "fast", "missed"):
+                assert lrow["actions"] == []
+            elif lrow["kind"] == "tail":
+                assert lrow["actions"] in (["keep", "longer"], ["keep"])
+
+    # 1) Default (pass 1 cut, pass 2 kept)
+    base = speech_first.build_first(
+        takes, [tr1, tr2], script, spec,
+        output_dir=tmp_path / "base", media_dir=tmp_path / "base_m",
+        project_id="p_u07", project_revision=1, media_root=tmp_path,
+    )
+    _assert_cuts_listen_sync(base)
+    ret = next(c for c in base["listen"] if c["kind"] == "retake" and "第二句讲重点" in c["text"])
+    ineli = next(c for c in base["cuts"] if c["kind"] == "retake" and "半句重说" in c["text"])
+    assert ret["actions"] == ["first", "cut", "twice"]
+    assert ret["chosen"] is None
+    assert ret["again"] is not None and ret["again"]["takeNo"] == 2
+    assert ret["again"]["start"] == pytest.approx(0.2, abs=0.01)
+    assert ineli["actions"] == ["keep", "cut", "twice"]  # can_choose_first=False -> no "first"
+    assert base["effectiveDecisions"] == {}
+    assert ret["id"] in base["retakeBindings"]
+    assert ineli["id"] not in base["retakeBindings"]
+
+    base_edl = json.loads(Path(base["edlPath"]).read_text(encoding="utf-8"))
+    take2_clip_base = next(c for c in base_edl["clips"] if c["take_no"] == 2)
+    expected_pass2_tl = round(take2_clip_base["timeline_start_sec"] + (0.2 - take2_clip_base["source_start_sec"]), 3)
+    assert ret["firstAt"] == pytest.approx(expected_pass2_tl, abs=0.04)
+
+    # 2) Explicit "cut": same as default, firstAt still points to pass 2
+    cut_res = speech_first.build_first(
+        takes, [tr1, tr2], script, spec,
+        output_dir=tmp_path / "cut", media_dir=tmp_path / "cut_m",
+        project_id="p_u07", project_revision=1, media_root=tmp_path,
+        decisions={ret["id"]: "cut"},
+        retake_bindings=base["retakeBindings"],
+    )
+    _assert_cuts_listen_sync(cut_res)
+    ret_cut = next(c for c in cut_res["listen"] if c["id"] == ret["id"])
+    assert ret_cut["chosen"] == "cut"
+    assert ret_cut["firstAt"] == pytest.approx(ret["firstAt"], abs=0.002)
+    assert ret_cut["again"] == ret["again"]
+    assert cut_res["effectiveDecisions"] == {ret["id"]: "cut"}
+
+    # 3) "first": pass 1 kept, pass 2 cut; firstAt points to pass 1; again stays pass 2!
+    first_res = speech_first.build_first(
+        takes, [tr1, tr2], script, spec,
+        output_dir=tmp_path / "first", media_dir=tmp_path / "first_m",
+        project_id="p_u07", project_revision=1, media_root=tmp_path,
+        decisions={ret["id"]: "first"},
+        retake_bindings=base["retakeBindings"],
+    )
+    _assert_cuts_listen_sync(first_res)
+    ret_first = next(c for c in first_res["listen"] if c["id"] == ret["id"])
+    assert ret_first["chosen"] == "first"
+    assert ret_first["actions"] == ["first", "cut", "twice"]
+    assert ret_first["again"] == ret["again"]
+    first_edl = json.loads(Path(first_res["edlPath"]).read_text(encoding="utf-8"))
+    take1_clip_first = first_edl["clips"][0]
+    expected_pass1_tl = round(take1_clip_first["timeline_start_sec"] + (1.1 - take1_clip_first["source_start_sec"]), 3)
+    assert ret_first["firstAt"] == pytest.approx(expected_pass1_tl, abs=0.04)
+    assert ret_first["firstAt"] < ret["firstAt"] - 1.0  # clearly pass 1 (take 1), not pass 2 (take 2)
+    assert first_res["effectiveDecisions"] == {ret["id"]: "first"}
+    assert first_res["retakeBindings"][ret["id"]] == base["retakeBindings"][ret["id"]]
+
+    # 4) Legacy "keep": keeps both passes, NEVER migrated to "first", firstAt points to pass 1
+    keep_res = speech_first.build_first(
+        takes, [tr1, tr2], script, spec,
+        output_dir=tmp_path / "keep", media_dir=tmp_path / "keep_m",
+        project_id="p_u07", project_revision=1, media_root=tmp_path,
+        decisions={ret["id"]: "keep"},
+        retake_bindings=base["retakeBindings"],
+    )
+    _assert_cuts_listen_sync(keep_res)
+    ret_keep = next(c for c in keep_res["listen"] if c["id"] == ret["id"])
+    assert ret_keep["chosen"] == "keep"
+    assert ret_keep["state"] == "kept"
+    assert ret_keep["again"] == ret["again"]
+    assert ret_keep["firstAt"] == pytest.approx(expected_pass1_tl, abs=0.04)
+    assert keep_res["effectiveDecisions"] == {ret["id"]: "keep"}
+
+    # 5) Retake without repeated_at (again=None) omits both "first" and "twice"
+    synth_meta = {
+        "takes": [{"take_no": 1, "take_key": "tk1", "range_start": 0.0, "range_end": 5.0, "source_offset": 0.0, "document": {"segments": []}}],
+        "clips": [{"take_no": 1, "source_start_sec": 0.0, "source_end_sec": 5.0, "timeline_start_sec": 0.0, "timeline_end_sec": 5.0}],
+        "cuts": [{
+            "id": "r_no_again", "kind": "retake", "take_no": 1,
+            "raw_start": 1.0, "raw_end": 2.0, "cut_start": 1.0, "cut_end": 2.0,
+            "text": "无后遍。", "state": "cut", "reason": "script_repeated_sentence",
+            "repeated_at": None, "can_choose_first": True,
+        }],
+        "alignment": {"mode": "script"},
+    }
+    s_cuts, s_listen, _, _ = speech_first._build_cuts_and_listen(synth_meta, {"checks": []}, None)
+    assert s_cuts[0]["actions"] == ["keep", "cut"]
+    assert s_listen[0]["actions"] == ["keep", "cut"]
+
+
+def test_retake_first_invalidated_on_script_change_and_binding_mismatch(tmp_path):
+    """Stale 'first' clears to pending listen (chosen=None) on script change or binding mismatch; legacy 'keep' stays."""
+    src = _make_take_video(tmp_path / "stale.mp4", fps=25, hdr=False, duration=6.0, silence=(4.4, 5.2), seed=935)
+    takes = [_make_take_dict(1, src, seconds=6.0)]
+    tr = _make_transcript([
+        (0.10, 0.80, "第一句开头。"),
+        (0.90, 1.60, "第二句讲重点。"),
+        (1.80, 2.50, "第二句讲重点。"),
+        (2.70, 3.40, "第二句讲重点。"),
+        (3.50, 4.30, "第三句收尾。"),
+        (5.30, 5.90, "最后补充。"),
+    ])
+    # Wait: in v1 we want ONLY two readings of "第二句讲重点。" so can_choose_first=True.
+    # Use a 2-reading transcript for v1 and a script change that makes can_choose_first=False!
+    tr2 = _make_transcript([
+        (0.10, 0.80, "第一句开头。"),
+        (0.90, 1.60, "第二句讲重点。"),
+        (1.80, 2.50, "第二句讲重点。"),
+        (2.70, 4.30, "第三句收尾。"),
+        (5.30, 5.90, "最后补充。"),
+    ])
+    script_v1 = "第一句开头。第二句讲重点。第三句收尾。最后补充。"
+    spec = _spec(25, False, 6.0)
+
+    v1 = speech_first.build_first(
+        takes, [tr2], script_v1, spec,
+        output_dir=tmp_path / "v1", media_dir=tmp_path / "v1_m",
+        project_id="p_stale", project_revision=1, media_root=tmp_path,
+    )
+    ret = next(c for c in v1["listen"] if c["kind"] == "retake")
+    pause = next(c for c in v1["cuts"] if c["kind"] == "pause")
+    assert ret["actions"] == ["first", "cut", "twice"]
+    v1_first = speech_first.build_first(
+        takes, [tr2], script_v1, spec,
+        output_dir=tmp_path / "v1f", media_dir=tmp_path / "v1f_m",
+        project_id="p_stale", project_revision=1, media_root=tmp_path,
+        decisions={ret["id"]: "first", pause["id"]: "keep"},
+        retake_bindings=v1["retakeBindings"],
+    )
+    assert v1_first["effectiveDecisions"] == {ret["id"]: "first", pause["id"]: "keep"}
+
+    # Case A: script edited so sentence appears twice in script -> script_unique becomes False -> can_choose_first=False
+    script_dup = "第一句开头。第二句讲重点。第二句讲重点。第三句收尾。最后补充。"
+    # With 3 readings in tr and duplicate in script, or duplicate in script with 2 readings:
+    # Let's test BOTH:
+    # A1) 3 readings (tr) with script_v1 -> same retake id, can_choose_first=False (tested even without retake_bindings!)
+    v_inelig = speech_first.build_first(
+        takes, [tr], script_v1, spec,
+        output_dir=tmp_path / "inelig", media_dir=tmp_path / "inelig_m",
+        project_id="p_stale", project_revision=2, media_root=tmp_path,
+        decisions=v1_first["effectiveDecisions"],
+    )
+    ret_inelig = next(c for c in v_inelig["listen"] if c["id"] == ret["id"])
+    assert ret_inelig["chosen"] is None
+    assert ret_inelig["actions"] == ["keep", "cut", "twice"]
+    assert ret["id"] not in v_inelig["effectiveDecisions"]
+    assert v_inelig["effectiveDecisions"].get(pause["id"]) == "keep"
+    assert ret["id"] not in v_inelig["retakeBindings"]
+
+    # Case B: dual-end binding mismatch (repeated_at shifted while can_choose_first stays True)
+    bad_bindings = {
+        ret["id"]: {
+            **v1_first["retakeBindings"][ret["id"]],
+            "repeated_at": {
+                **v1_first["retakeBindings"][ret["id"]]["repeated_at"],
+                "start": 2.9,
+                "end": 3.6,
+            },
+        }
+    }
+    v_mismatch = speech_first.build_first(
+        takes, [tr2], script_v1, spec,
+        output_dir=tmp_path / "mismatch", media_dir=tmp_path / "mismatch_m",
+        project_id="p_stale", project_revision=2, media_root=tmp_path,
+        decisions={ret["id"]: "first", pause["id"]: "keep"},
+        retake_bindings=bad_bindings,
+    )
+    ret_mis = next(c for c in v_mismatch["listen"] if c["id"] == ret["id"])
+    assert ret_mis["chosen"] is None
+    assert ret_mis["state"] == "cut"
+    assert ret["id"] not in v_mismatch["effectiveDecisions"]
+    assert v_mismatch["effectiveDecisions"] == {pause["id"]: "keep"}
+    # Fresh binding is returned so re-choosing "first" after re-listening works.
+    assert v_mismatch["retakeBindings"][ret["id"]] == v1["retakeBindings"][ret["id"]]
+    v_rechosen = speech_first.build_first(
+        takes, [tr2], script_v1, spec,
+        output_dir=tmp_path / "rechosen", media_dir=tmp_path / "rechosen_m",
+        project_id="p_stale", project_revision=3, media_root=tmp_path,
+        decisions={ret["id"]: "first", pause["id"]: "keep"},
+        retake_bindings=v_mismatch["retakeBindings"],
+    )
+    assert v_rechosen["effectiveDecisions"] == {ret["id"]: "first", pause["id"]: "keep"}
+    assert next(c for c in v_rechosen["listen"] if c["id"] == ret["id"])["chosen"] == "first"
+
+    # Case C: script edited so retake disappears completely (unaligned or duplicate-script absorbs it)
+    v_gone = speech_first.build_first(
+        takes, [tr2], script_dup, spec,
+        output_dir=tmp_path / "gone", media_dir=tmp_path / "gone_m",
+        project_id="p_stale", project_revision=3, media_root=tmp_path,
+        decisions={ret["id"]: "first", pause["id"]: "keep"},
+        retake_bindings=v1_first["retakeBindings"],
+    )
+    assert ret["id"] not in v_gone["effectiveDecisions"]
+    assert v_gone["effectiveDecisions"] == {pause["id"]: "keep"}
+
+    # Case D: old "keep" decision is NEVER migrated to "first", even with binding mismatch
+    v_old_keep = speech_first.build_first(
+        takes, [tr2], script_v1, spec,
+        output_dir=tmp_path / "old_keep", media_dir=tmp_path / "old_keep_m",
+        project_id="p_stale", project_revision=3, media_root=tmp_path,
+        decisions={ret["id"]: "keep"},
+        retake_bindings=bad_bindings,
+    )
+    ret_ok = next(c for c in v_old_keep["listen"] if c["id"] == ret["id"])
+    assert ret_ok["chosen"] == "keep"
+    assert v_old_keep["effectiveDecisions"] == {ret["id"]: "keep"}
+
+
+def test_build_first_splits_long_captions_and_respects_cuts_and_off_mode(tmp_path):
+    """Studio build_first splits long sentences, strips trailing '。，', keeps clip['caption'], never crosses cuts, and honors subtitle_mode=off."""
+    src = _make_take_video(tmp_path / "cap.mp4", fps=25, hdr=False, duration=6.5, silence=(3.2, 4.2), seed=938)
+    takes = [_make_take_dict(1, src, seconds=6.5)]
+    words_a = [
+        (0.10, 0.45, "今天"), (0.45, 0.80, "我们"), (0.80, 1.15, "一起"),
+        (1.15, 1.50, "详细"), (1.50, 1.85, "拆解"), (1.85, 2.20, "口播"),
+        (2.20, 2.55, "自动"), (2.55, 2.95, "粗剪，"),
+    ]
+    words_b = [
+        (4.30, 4.65, "然后"), (4.65, 5.00, "看看"), (5.00, 5.35, "字幕"),
+        (5.35, 5.70, "怎么"), (5.70, 6.20, "拆行。"),
+    ]
+    tr = {
+        "segments": [
+            {
+                "start_sec": 0.10,
+                "end_sec": 2.95,
+                "words": [{"start": a, "end": b, "text": t} for a, b, t in words_a],
+                "text": "".join(t for _, _, t in words_a),
+            },
+            {
+                "start_sec": 4.30,
+                "end_sec": 6.20,
+                "words": [{"start": a, "end": b, "text": t} for a, b, t in words_b],
+                "text": "".join(t for _, _, t in words_b),
+            },
+        ]
+    }
+    script = "".join(t for _, _, t in words_a) + "".join(t for _, _, t in words_b)
+
+    res = speech_first.build_first(
+        takes, [tr], script, _spec(25, False, 6.5),
+        output_dir=tmp_path / "cap_on", media_dir=tmp_path / "cap_on_m",
+        project_id="p_cap", project_revision=1, media_root=tmp_path,
+    )
+    edl = json.loads(Path(res["edlPath"]).read_text(encoding="utf-8"))
+    assert len(edl["clips"]) == 2
+    # clip["caption"] keeps original text with punctuation intact.
+    assert edl["clips"][0]["caption"] == "今天我们一起详细拆解口播自动粗剪，"
+    assert edl["clips"][1]["caption"] == "然后看看字幕怎么拆行。"
+
+    caps = edl["captions"]
+    # First clip's 17-char sentence splits into >= 2 cues; total >= 3 cues.
+    assert len(caps) >= 3
+    for i, cue in enumerate(caps):
+        assert cue["end"] > cue["start"]
+        assert not cue["text"].endswith(("。", "，")), cue
+        if i > 0:
+            assert cue["start"] >= caps[i - 1]["end"] - 1e-9
+        # Every cue must fall completely inside one clip (never cross cut point).
+        assert any(
+            clip["timeline_start_sec"] - 1e-9 <= cue["start"]
+            and cue["end"] <= clip["timeline_end_sec"] + 1e-9
+            for clip in edl["clips"]
+        ), (cue, edl["clips"])
+
+    # subtitle_mode="off" -> empty captions list
+    off_spec = {**_spec(25, False, 6.5), "subtitle_mode": "off"}
+    res_off = speech_first.build_first(
+        takes, [tr], script, off_spec,
+        output_dir=tmp_path / "cap_off", media_dir=tmp_path / "cap_off_m",
+        project_id="p_cap", project_revision=1, media_root=tmp_path,
+    )
+    edl_off = json.loads(Path(res_off["edlPath"]).read_text(encoding="utf-8"))
+    assert edl_off["captions"] == []
+    assert edl_off["clips"][0]["caption"] == "今天我们一起详细拆解口播自动粗剪，"

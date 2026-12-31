@@ -556,6 +556,10 @@ def _place_trimmed_clip(call, *, media_id: str, media_duration: float, track_id:
     clip = call("clip_add", mediaId=media_id, trackId=track_id, start=timeline_start)["createdId"]
     tail = source_start + duration - media_duration
     if tail < -1e-6:
+        # Concat reports media duration at millisecond precision, so a sub-millisecond
+        # tail residue can overlap the next clip and push it onto a new track.
+        if tail < -0.001:
+            tail -= 0.001
         call("clip_trim", clipId=clip, edge="end", delta=tail)
     if source_start > 1e-6:
         call("clip_trim", clipId=clip, edge="start", delta=source_start)

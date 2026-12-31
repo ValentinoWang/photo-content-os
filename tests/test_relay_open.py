@@ -1942,10 +1942,16 @@ def test_s04_screenshots_against_draft(tmp_path, monkeypatch):
             },
         ]
         all_cuts = [
-            {"id": f"c_{i:03d}", "kind": "pause" if i % 5 else ("retake" if i % 10 == 0 else "filler"),
-             "takeNo": 1, "start": float(i), "end": float(i) + 0.5, "at": float(i), "firstAt": float(i),
-             "text": "讲错了重说" if i % 10 == 0 else ("就是说" if i % 5 == 0 else ""),
-             "state": "cut" if i % 5 else "kept", "again": None}
+            {
+                "id": f"c_{i:03d}",
+                "kind": "pause" if i % 5 else ("retake" if i % 10 == 0 else "filler"),
+                "takeNo": 1, "start": float(i), "end": float(i) + 0.5, "at": float(i), "firstAt": float(i),
+                "text": "讲错了重说" if i % 10 == 0 else ("就是说" if i % 5 == 0 else ""),
+                "state": "cut" if i % 5 else "kept",
+                "again": {"takeNo": 1, "start": float(i) + 0.6, "end": float(i) + 1.1, "at": float(i) + 0.6} if i % 10 == 0 else None,
+                "actions": ["cut", "keep", "longer"] if i % 5 else (["first", "cut", "twice"] if i % 10 == 0 else ["cut", "keep"]),
+                "chosen": None,
+            }
             for i in range(44)
         ]
 
@@ -1993,10 +1999,15 @@ async function waitImages(page) {
 
 async function saveFull(page, filename, {width, height}) {
   await waitImages(page);
+  // Keep fixed viewport height (never stretch viewport to fullH) and scroll through before full-page capture.
   const fullH = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, window.innerHeight));
   if (fullH > height) {
-    await page.setViewportSize({width, height: fullH});
-    await page.waitForTimeout(150);
+    for (let y = height; y < fullH; y += Math.max(200, Math.floor(height * 0.8))) {
+      await page.evaluate(top => window.scrollTo(0, top), y);
+      await page.waitForTimeout(50);
+    }
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(100);
   }
   await page.screenshot({path: path.join(outDir, filename), fullPage: true, type: 'jpeg', quality: 88});
 }
@@ -2034,8 +2045,16 @@ try {
         const h1 = document.querySelector('[data-design-id="relay-head"] h1');
         const dock = document.querySelector('[data-design-id="relay-bar"]');
         const side = document.querySelector('#app > .side');
+        const h1Top = h1.getBoundingClientRect().top;
+        const h1Mt = parseFloat(getComputedStyle(h1).marginTop) || 0;
+        const fullH = Math.round(document.documentElement.scrollHeight);
+        const maxScroll = Math.max(0, fullH - window.innerHeight);
+        if (maxScroll > 0) window.scrollTo(0, maxScroll);
+        const dockBottom = dock.getBoundingClientRect().bottom;
+        const sideTop = side ? side.getBoundingClientRect().top : null;
+        if (maxScroll > 0) window.scrollTo(0, 0);
         return {
-          fullH: Math.round(document.documentElement.scrollHeight),
+          fullH,
           listenBorder: parseFloat(getComputedStyle(listen).borderTopWidth) || 0,
           changedBorder: parseFloat(getComputedStyle(changed).borderTopWidth) || 0,
           listenBox: listen.getBoundingClientRect(),
@@ -2051,10 +2070,10 @@ try {
           pillOffsetLeft: pill.getBoundingClientRect().left - player.getBoundingClientRect().left,
           pillPadLeft: parseFloat(getComputedStyle(pill).paddingLeft),
           playBg: getComputedStyle(playBtn).backgroundColor,
-          h1Top: h1.getBoundingClientRect().top,
-          h1Mt: parseFloat(getComputedStyle(h1).marginTop) || 0,
-          dockBottom: dock.getBoundingClientRect().bottom,
-          sideTop: side ? side.getBoundingClientRect().top : null,
+          h1Top,
+          h1Mt,
+          dockBottom,
+          sideTop,
         };
       });
       const near = (val, exp, tol, label) => {
@@ -2095,8 +2114,6 @@ try {
         if (m.b0AfterH < 40) {
           throw new Error(`${spec.name} mobile button ::after hit height ${m.b0AfterH} < 40`);
         }
-        await page.setViewportSize({width: 390, height: 844});
-        await page.waitForTimeout(100);
         const relayShortTaps = await page.evaluate(() => {
           __SHORT_TAPS_JS__
           return shortTaps();

@@ -146,7 +146,7 @@ def candidate(kind: str, start: float, end: float, text: str, confidence: float,
             "cut": {"start": start, "end": end} if auto_cut_allowed else None, **extra}
 
 
-DEFAULT_FILLERS = ("就是说", "那么", "一个", "其实")
+DEFAULT_FILLERS = ("就是说", "那么", "其实", "呃")
 
 
 def detect_filler_candidates(document: TranscriptDocument,

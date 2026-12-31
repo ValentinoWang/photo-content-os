@@ -253,3 +253,172 @@ def test_studio_concat_return_loopback_endpoint(tmp_path, monkeypatch):
         server.shutdown()
         server.server_close()
 
+
+def test_concat_edl_sub_millisecond_duration_stays_on_single_track(tmp_path, monkeypatch):
+    app = tmp_path / "Concat.app"
+    binary = app / "Contents/MacOS/concat"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.setenv("CONTENT_OS_CONCAT_APP", str(app))
+
+    src = tmp_path / "media/waic.mp4"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"mock-media")
+
+    real_duration = 439.089342
+    reported_duration = round(real_duration, 3)  # 439.089 (Concat ms precision)
+    edl_path = tmp_path / "edl.json"
+    edl_path.write_text(json.dumps({
+        "project_id": "p-waic", "project_revision": 1,
+        "clips": [
+            {"slot": 1, "time_range": "0.000-5.000", "source_start_sec": 10.0, "source_file": str(src)},
+            {"slot": 2, "time_range": "5.000-10.000", "source_start_sec": 20.0, "source_file": str(src)},
+            {"slot": 3, "time_range": "10.000-15.000", "source_start_sec": 30.0, "source_file": str(src)},
+            {"slot": 4, "time_range": "15.000-20.000", "source_start_sec": 434.089, "source_file": str(src)},
+        ],
+    }), encoding="utf-8")
+
+    state_holder: dict[str, object] = {}
+
+    class MillisecondDurationMCP:
+        def __init__(self, *args, **kwargs):
+            self.tracks = [{"id": "t0", "index": 0}]
+            self.media = []
+            self.real_durations: dict[str, float] = {}
+            self.clips: list[dict] = []
+            self.trim_calls: list[dict] = []
+            state_holder["mcp"] = self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def _overlaps(self, track_id: str, start: float, end: float, *, exclude_id: str | None = None) -> bool:
+            return any(
+                c["track"] == track_id and c["id"] != exclude_id and c["start"] < end and start < c["end"]
+                for c in self.clips
+            )
+
+        def _pick_track(self, preferred: str, start: float, end: float, *, exclude_id: str | None = None) -> str:
+            if not self._overlaps(preferred, start, end, exclude_id=exclude_id):
+                return preferred
+            for tr in self.tracks:
+                if tr["id"] != preferred and not self._overlaps(tr["id"], start, end, exclude_id=exclude_id):
+                    return tr["id"]
+            tid = f"t{len(self.tracks)}"
+            self.tracks.append({"id": tid, "index": len(self.tracks)})
+            return tid
+
+        def call(self, tool, args, **kwargs):
+            check_call(tool, args)
+            if tool == "project_create":
+                proj = Path(args["location"]) / args["name"]
+                proj.mkdir(parents=True, exist_ok=True)
+                (proj / "concat.json").write_text('{"ok":true}\n', encoding="utf-8")
+                return {"timeline": {"tracks": list(self.tracks), "clips": [], "duration": 0.0}, "media": []}
+            if tool == "media_import":
+                mid = f"m{len(self.media) + 1}"
+                self.media.append({"id": mid, "path": args["file"], "duration": reported_duration})
+                self.real_durations[mid] = real_duration
+                return {"createdId": mid, "media": list(self.media)}
+            if tool == "clip_add":
+                cid = f"c{len(self.clips) + 1}"
+                start = float(args["start"])
+                end = start + self.real_durations[args["mediaId"]]
+                track = self._pick_track(args["trackId"], start, end)
+                self.clips.append({
+                    "id": cid, "kind": "video", "track": track, "media": args["mediaId"],
+                    "start": start, "end": end, "sourceStart": 0.0,
+                })
+                return {"createdId": cid}
+            if tool == "clip_trim":
+                self.trim_calls.append(dict(args))
+                clip = next(c for c in self.clips if c["id"] == args["clipId"])
+                delta = float(args["delta"])
+                if args["edge"] == "end":
+                    clip["end"] += delta
+                else:
+                    clip["start"] += delta
+                    clip["sourceStart"] += delta
+                return {"ok": True}
+            if tool == "clips_move":
+                for move in args["moves"]:
+                    clip = next(c for c in self.clips if c["id"] == move["clipId"])
+                    dur = clip["end"] - clip["start"]
+                    new_start = float(move["start"])
+                    new_end = new_start + dur
+                    clip["track"] = self._pick_track(move["trackId"], new_start, new_end, exclude_id=clip["id"])
+                    clip["start"] = new_start
+                    clip["end"] = new_end
+                return {"ok": True}
+            if tool in ("project_save", "project_close"):
+                return {"ok": True}
+            if tool == "timeline_read":
+                return {
+                    "project": {"fps": 30, "width": 1920, "height": 1080},
+                    "media": list(self.media),
+                    "timeline": {
+                        "duration": max((c["end"] for c in self.clips), default=0.0),
+                        "tracks": list(self.tracks),
+                        "clips": [{**c, "duration": c["end"] - c["start"]} for c in self.clips],
+                    },
+                }
+            raise AssertionError(f"unexpected tool {tool}")
+
+    monkeypatch.setattr(concat_adapter, "ConcatMCP", MillisecondDurationMCP)
+    monkeypatch.setattr(
+        concat_adapter, "probe_media",
+        lambda _p: {"streams": [{"codec_type": "video", "width": 1920, "height": 1080}]},
+    )
+
+    out_dir = tmp_path / "out"
+    receipt = concat_adapter.Backend().generate_from_edl(
+        edl_path=edl_path, output_dir=out_dir, media_root=tmp_path / "media",
+        project_id="p-waic", project_revision=1,
+    )
+    assert receipt["status"] == "candidate"
+    assert receipt["readback"]["track_count"] == 1
+    assert len(receipt["readback"]["pictures"]) == 4
+    mcp = state_holder["mcp"]
+    assert {c["track"] for c in mcp.clips} == {"t0"}
+    # Slot 4 reaches the media end (tail == 0.0), so no end-trim should be issued for c4.
+    assert not any(call["clipId"] == "c4" and call["edge"] == "end" for call in mcp.trim_calls)
+
+
+def test_place_trimmed_clip_tail_padding_and_near_zero_boundary():
+    recorded = []
+
+    def fake_call(tool, **kwargs):
+        recorded.append((tool, kwargs))
+        if tool == "clip_add":
+            return {"createdId": "c1"}
+        return {"ok": True}
+
+    # tail < -0.001 gets an extra -0.001s pad
+    concat_adapter._place_trimmed_clip(
+        fake_call, media_id="m1", media_duration=10.0, track_id="t0",
+        timeline_start=0.0, source_start=1.0, duration=2.0,
+    )
+    end_trims = [kw["delta"] for t, kw in recorded if t == "clip_trim" and kw["edge"] == "end"]
+    assert end_trims == [pytest.approx(-7.001)]
+
+    # tail near 0 (-0.001 <= tail < -1e-6) stays untouched (no extra -0.001s)
+    recorded.clear()
+    concat_adapter._place_trimmed_clip(
+        fake_call, media_id="m1", media_duration=10.0, track_id="t0",
+        timeline_start=0.0, source_start=7.9995, duration=2.0,
+    )
+    end_trims = [kw["delta"] for t, kw in recorded if t == "clip_trim" and kw["edge"] == "end"]
+    assert end_trims == [pytest.approx(-0.0005)]
+
+    # tail == 0 at media end issues no end-trim at all
+    recorded.clear()
+    concat_adapter._place_trimmed_clip(
+        fake_call, media_id="m1", media_duration=10.0, track_id="t0",
+        timeline_start=0.0, source_start=8.0, duration=2.0,
+    )
+    assert not any(t == "clip_trim" and kw["edge"] == "end" for t, kw in recorded)
+

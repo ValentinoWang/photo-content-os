@@ -1,0 +1,36 @@
+{
+  "source_commit": "8aa6c367b0d75c1973d51e79613de0762a36bf46",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-31/pho-r43-speech-cut-fixes/acceptance/unit/result.md",
+      "result_sha256": "311adec3a8f9880a3b5dde191ad954eb309b6978730e9668d5287dc48563decf",
+      "source_identity": "8aa6c367b0d75c1973d51e79613de0762a36bf46",
+      "layer": "machine/unit",
+      "run_id": "r43-0851"
+    }
+  ],
+  "patch_id": "6ac9298faaf13d450fc95acdc3a27f9fd5959825",
+  "preimage": {
+    "acceptance/requests/2026-W53/2026-12-31-Pho_R43-speech-cut-fixes/request.json": "",
+    "acceptance/requests/2026-W53/2026-12-31-Pho_R43-speech-cut-fixes/request.md": "",
+    "docs/design-drafts/page-project-relay--pick-either-take--2026-12-31/frontend-task.json": "",
+    "docs/design-drafts/page-project-relay--pick-either-take--2026-12-31/index.html": "",
+    "docs/design-drafts/page-project-relay--pick-either-take--2026-12-31/receipts/a2ac1685b905011b2415e6b3a6f14189e432ae56d0f4bfe838b407b63030d540.json": "",
+    "scripts/creative/speech_first.py": "5cb7baf09fb80e31fb3ea3fa81110de20d1976b3",
+    "scripts/creative/spoken_batch_roughcut.py": "cd10e291937203ead5ef6a192f3d05fa635b8048",
+    "scripts/creative/spoken_edit.py": "e6cf968941a1051fe3e6289f369a0e991326271d",
+    "scripts/edit_backends/editors/concat_adapter.py": "fab66254b53d2612d64b31e9ec26ce1e25652e5e",
+    "scripts/pipeline/transcript_to_srt.py": "4a52eb00e93f2a78cc435b6e12f2ce0a63f85064",
+    "studio/speech.py": "0b3f64dd6a5ae08aff10d7ae892ce61d3ced3bd7",
+    "studio/static/pages/relay-first.js": "bd28bec4821f09cdf9bc557d7e3e805cda364505",
+    "tests/test_concat_studio_alignment.py": "3fb8b843ad17f459de1bab1b9134f554a5f10544",
+    "tests/test_relay_first_ui.py": "51c941e58304228d78aaec00f56fbc6d3f5d6677",
+    "tests/test_relay_open.py": "5825306ac5b6703502e747555eaa71bc58991cbd",
+    "tests/test_relay_page_ui.py": "b940be7b5ac094fa2208bb827135fc9572614cb7",
+    "tests/test_speech_first.py": "f481a0b676293889bcdc9a2d607a8111054e442f",
+    "tests/test_speech_run.py": "226460f77b20e453a8824069a27b35240d34a55d",
+    "tests/test_spoken_batch_roughcut.py": "2da42aa91ee6c35c5b5f0e481116fcc96b1e99f0",
+    "tests/test_transcript_to_srt.py": "9a2fb19927302d2010fb01973409ce8274d28cac"
+  },
+  "binding": "folded-patch/v1"
+}

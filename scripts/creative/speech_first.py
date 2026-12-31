@@ -30,7 +30,6 @@ from video_tools.video_subtitles import _caption_encoding, _requires_hdr
 
 DEFAULT_PAUSES = {"thresholdDb": -35, "minSeconds": 0.4, "keepSeconds": 0.12}
 _BAR_COUNT = 170
-_LISTEN_LIMIT = 8
 _FAST_CHARS_PER_SEC = 7.5
 _FIRST_MANIFEST = "first.json"
 _PREVIEW_NAME = "first.mp4"
@@ -389,6 +388,26 @@ def _hash_id(label: str) -> str:
     return hashlib.sha256(label.encode("utf-8")).hexdigest()[:12]
 
 
+def _actions_for_item(
+    kind: str,
+    *,
+    can_choose_first: bool = False,
+    has_again: bool = False,
+    can_extend: bool = False,
+) -> list[str]:
+    if kind == "pause":
+        return ["cut", "keep", "longer"]
+    if kind == "filler":
+        return ["cut", "keep"]
+    if kind == "retake":
+        if can_choose_first and has_again:
+            return ["first", "cut", "twice"]
+        return ["keep", "cut", "twice"] if has_again else ["keep", "cut"]
+    if kind == "tail":
+        return ["keep", "longer"] if can_extend else ["keep"]
+    return []
+
+
 def _build_cuts_and_listen(
     meta: dict,
     report: dict,
@@ -407,8 +426,6 @@ def _build_cuts_and_listen(
     for item in meta["cuts"]:
         entry = entries_by_no[item["take_no"]]
         at = _source_to_at(entry, item["raw_start"])
-        anchor = item["cut_start"] if item["state"] == "cut" else item["raw_start"]
-        first_at = _source_to_first_at(item["take_no"], anchor, clips)
         again = None
         if item["kind"] == "retake" and item.get("repeated_at"):
             rep = item["repeated_at"]
@@ -420,6 +437,26 @@ def _build_cuts_and_listen(
                 "end": round(float(rep["end"]), 3),
                 "at": rep_at,
             }
+        chosen = applied_decisions.get(item["id"])
+        actions = _actions_for_item(
+            item["kind"],
+            can_choose_first=bool(item.get("can_choose_first")),
+            has_again=again is not None,
+        )
+        if item["kind"] == "retake":
+            if chosen in ("first", "keep"):
+                first_at = _source_to_first_at(item["take_no"], item["raw_start"], clips)
+            elif item.get("repeated_at"):
+                rep = item["repeated_at"]
+                rep_take_no = rep.get("take_no", item["take_no"])
+                first_at = _source_to_first_at(rep_take_no, float(rep["start"]), clips)
+            else:
+                anchor = item["cut_start"] if item["state"] == "cut" else item["raw_start"]
+                first_at = _source_to_first_at(item["take_no"], anchor, clips)
+        else:
+            anchor = item["cut_start"] if item["state"] == "cut" else item["raw_start"]
+            first_at = _source_to_first_at(item["take_no"], anchor, clips)
+
         cut_row = {
             "id": item["id"],
             "kind": item["kind"],
@@ -431,6 +468,8 @@ def _build_cuts_and_listen(
             "text": item["text"],
             "state": item["state"],
             "again": again,
+            "actions": actions,
+            "chosen": chosen,
         }
         cuts.append(cut_row)
         if item["state"] == "cut":
@@ -439,21 +478,20 @@ def _build_cuts_and_listen(
             elif item["kind"] == "retake":
                 removed_retakes += 1
 
-        chosen = applied_decisions.get(item["id"])
         if item["kind"] == "filler":
             listen_candidates.append({
                 **cut_row,
+                "actions": list(actions),
                 "why": "像口水词，也可能是你的语气",
-                "actions": ["cut", "keep"],
-                "chosen": chosen,
             })
-        elif item["kind"] == "retake" and item.get("reason") == "script_repeated_sentence":
-            actions = ["keep", "cut", "twice"] if again else ["keep", "cut"]
+        elif item["kind"] == "retake" and (
+            item.get("reason") == "script_repeated_sentence"
+            or item.get("_stale_first_cleared")
+        ):
             listen_candidates.append({
                 **cut_row,
+                "actions": list(actions),
                 "why": "两遍都清楚，默认留后一遍",
-                "actions": actions,
-                "chosen": chosen,
             })
 
     # Inspect QA checks for word_tail_cut, dense_cuts, and short_clip.
@@ -504,12 +542,8 @@ def _build_cuts_and_listen(
         if idx not in warned_tail_indices and chosen is None:
             continue
         can_extend = bool(clip.get("_tail_can_extend", False))
-        if can_extend:
-            tail_why = "最后一个字像被切掉了"
-            tail_actions = ["keep", "longer"]
-        else:
-            tail_why = "后面没有画面可以放长了"
-            tail_actions = ["keep"]
+        tail_why = "最后一个字像被切掉了" if can_extend else "后面没有画面可以放长了"
+        tail_actions = _actions_for_item("tail", can_extend=can_extend)
         listen_candidates.append({
             "id": tail_id,
             "kind": "tail",
@@ -627,26 +661,15 @@ def _build_cuts_and_listen(
                 "chosen": None,
             })
 
-    listen_candidates.sort(key=lambda row: (row["firstAt"], row["id"]))
-    cap = _LISTEN_LIMIT - 1 if unaligned_item is not None else _LISTEN_LIMIT
-    if len(listen_candidates) > cap and any(row["chosen"] is not None for row in listen_candidates):
-        chosen_rows = [row for row in listen_candidates if row["chosen"] is not None][:cap]
-        chosen_ids = {row["id"] for row in chosen_rows}
-        rest_rows = [row for row in listen_candidates if row["id"] not in chosen_ids][: max(0, cap - len(chosen_rows))]
-        selected = sorted([*chosen_rows, *rest_rows], key=lambda row: (row["firstAt"], row["id"]))
-        overflow = max(0, len(listen_candidates) - len(selected))
-    else:
-        selected = listen_candidates[:cap]
-        overflow = max(0, len(listen_candidates) - cap)
+    priority = {kind: rank for rank, kind in enumerate(
+        ("tail", "choppy", "retake", "missed", "fast", "filler")
+    )}
+    listen_candidates.sort(key=lambda row: (priority[row["kind"]], row["firstAt"], row["id"]))
     if unaligned_item is not None:
-        listen = [unaligned_item, *selected]
-    else:
-        listen = selected
+        listen_candidates.insert(0, unaligned_item)
 
-    listen_ids = {row["id"] for row in listen}
-    auto_handled = sum(1 for row in cuts if row["state"] == "cut" and row["id"] not in listen_ids)
-    handled_count = auto_handled + overflow
-    return cuts, listen, handled_count, {"pauses": removed_pauses, "retakes": removed_retakes}
+    handled_count = len({row["id"] for row in cuts if row["state"] == "cut"})
+    return cuts, listen_candidates, handled_count, {"pauses": removed_pauses, "retakes": removed_retakes}
 
 
 def build_first(
@@ -660,6 +683,7 @@ def build_first(
     project_id: str,
     project_revision: int,
     decisions: dict[str, str] | None = None,
+    retake_bindings: dict[str, dict] | None = None,
     media_root: Path | None = None,
     should_stop: Callable[[], bool] | None = None,
     on_step: Callable[[str], None] | None = None,
@@ -686,6 +710,9 @@ def build_first(
         decisions=decisions, media_root=root,
         take_hashes=hashes, take_keys=keys,
         output_fps_rate=output_fps_rate,
+        split_captions=True,
+        retake_bindings=retake_bindings,
+        drop_invalid_first=True,
     )
     edl_path = out / "spoken-edl.json"
     write_json_atomic(edl_path, edl, allow_nan=False, random_temp=True, cleanup="error")
@@ -741,7 +768,9 @@ def build_first(
         "height": preview_h,
     }
     report = check_spoken_output(preview_path, edl, check_spec)
-    cuts, listen, handled_count, removed = _build_cuts_and_listen(meta, report, decisions)
+    effective_decisions = dict(meta.get("effective_decisions") or {})
+    active_retake_bindings = dict(meta.get("retake_bindings") or {})
+    cuts, listen, handled_count, removed = _build_cuts_and_listen(meta, report, effective_decisions)
     codes = sorted(set(report.get("error_codes") or []) | set(report.get("warning_codes") or []))
 
     result = {
@@ -756,6 +785,8 @@ def build_first(
         "bars": bars,
         "listen": listen,
         "cuts": cuts,
+        "effectiveDecisions": effective_decisions,
+        "retakeBindings": active_retake_bindings,
         "checks": {"status": report["status"], "codes": codes},
     }
     write_json_atomic(

@@ -148,3 +148,217 @@ def test_cli_runs_and_refuses_to_overwrite_input(tmp_path):
     )
     assert rejected.returncode != 0
     assert "output_must_not_overwrite_input" in rejected.stderr
+
+
+def _caption_words(*tokens):
+    return [{"text": token, "start": i / 2, "end": (i + 1) / 2}
+            for i, token in enumerate(tokens)]
+
+
+def test_caption_width_and_long_sentence():
+    assert tts.display_width("中Ａa1, ") == 4
+    words = _caption_words(*("字" * 37))
+    assert tts.split_words_to_caption_cues(words) == [
+        (0, 7, "字" * 14), (7, 14, "字" * 14), (14, 18.5, "字" * 9),
+    ]
+    assert tts.transcript_to_cues(_word_transcript(_caption_words("20", "26"))) == [
+        (0, 1, "20 26")
+    ]
+
+
+def test_caption_source_spacing_and_atomic_words():
+    words = _caption_words("用", "20", "26", "Con", "cat", "CLI")
+    source = "用2026Concat CLI"
+    assert tts.split_words_to_caption_cues(words, source_text=source) == [(0, 3, source)]
+    assert tts.split_words_to_caption_cues(words, source_text=source, max_width=2) == [
+        (0, .5, "用"), (.5, 2.5, "2026Concat"), (2.5, 3, "CLI"),
+    ]
+    assert tts.split_words_to_caption_cues(words[:3], max_width=2) == [
+        (0, .5, "用"), (.5, 1.5, "2026"),
+    ]
+    long = "x" * 30
+    assert tts.split_words_to_caption_cues(_caption_words("前", long, "后")) == [
+        (0, .5, "前"), (.5, 1, long), (1, 1.5, "后"),
+    ]
+
+
+def test_caption_short_merge_and_safe_retention():
+    words = [{"start": 0, "end": .1, "text": "好，"},
+             {"start": .1, "end": .6, "text": "继续"}]
+    assert tts.split_words_to_caption_cues(words) == [(0, .6, "好，继续")]
+    assert tts.split_words_to_caption_cues(words, max_width=3) == [
+        (0, .1, "好，"), (.1, .6, "继续"),
+    ]
+    words[1].update(start=.5, end=.7)
+    assert tts.split_words_to_caption_cues(words, pause_seconds=.4) == [
+        (0, .1, "好，"), (.5, .7, "继续"),
+    ]
+
+
+def test_caption_strip_only_affects_display():
+    words = _caption_words("甲，", "乙。", "丙！")
+    assert tts.split_words_to_caption_cues(words, strip_trailing_punct=True) == [
+        (0, .5, "甲"), (.5, 1, "乙"), (1, 1.5, "丙！"),
+    ]
+    assert words == _caption_words("甲，", "乙。", "丙！")
+    assert tts.split_words_to_caption_cues(words)[0] == (0, .5, "甲，")
+
+
+def test_caption_invalid_time_then_retry():
+    words = _caption_words("甲", "乙")
+    for value in (float("nan"), -1, True, .4):
+        words[1]["start"] = value
+        with pytest.raises(tts.TranscriptSrtError):
+            tts.split_words_to_caption_cues(words)
+    words[1]["start"] = .5
+    assert tts.split_words_to_caption_cues(words) == [(0, 1, "甲乙")]
+
+
+def test_caption_preserves_source_punctuation_for_clause_break_and_tail():
+    words = [
+        {"start": 0.0, "end": 0.5, "text": "先说"},
+        {"start": 0.5, "end": 1.0, "text": "接着说"},
+    ]
+    assert tts.split_words_to_caption_cues(words, source_text="先说，接着说！") == [
+        (0.0, 0.5, "先说，"),
+        (0.5, 1.0, "接着说！"),
+    ]
+    assert tts.split_words_to_caption_cues(
+        words, source_text="先说，接着说！", strip_trailing_punct=True
+    ) == [
+        (0.0, 0.5, "先说"),
+        (0.5, 1.0, "接着说！"),
+    ]
+    assert tts.split_words_to_caption_cues(
+        words, source_text="先说，接着说。", strip_trailing_punct=True
+    ) == [
+        (0.0, 0.5, "先说"),
+        (0.5, 1.0, "接着说"),
+    ]
+    en_words = [
+        {"start": 0.0, "end": 0.5, "text": "Hello"},
+        {"start": 0.5, "end": 1.0, "text": "world"},
+    ]
+    assert tts.split_words_to_caption_cues(en_words, source_text="Hello, world!") == [
+        (0.0, 0.5, "Hello,"),
+        (0.5, 1.0, "world!"),
+    ]
+
+
+def test_caption_atomic_digits_and_ascii_word_survive_pause():
+    digit_words = [
+        {"start": 0.0, "end": 0.3, "text": "20"},
+        {"start": 0.8, "end": 1.1, "text": "26"},
+    ]
+    assert tts.split_words_to_caption_cues(
+        digit_words, source_text="2026", pause_seconds=0.4
+    ) == [(0.0, 1.1, "2026")]
+    assert tts.split_words_to_caption_cues(
+        digit_words, pause_seconds=0.4
+    ) == [(0.0, 1.1, "2026")]
+    assert tts.split_words_to_caption_cues(
+        digit_words, source_text="20 26", pause_seconds=0.4
+    ) == [(0.0, 0.3, "20"), (0.8, 1.1, "26")]
+
+    en_words = [
+        {"start": 0.0, "end": 0.3, "text": "Con"},
+        {"start": 0.8, "end": 1.1, "text": "cat"},
+        {"start": 1.6, "end": 2.0, "text": "CLI"},
+    ]
+    assert tts.split_words_to_caption_cues(
+        en_words, source_text="Concat CLI", pause_seconds=0.4
+    ) == [(0.0, 1.1, "Concat"), (1.6, 2.0, "CLI")]
+
+
+@pytest.mark.parametrize("with_source", [True, False])
+@pytest.mark.parametrize("protected,parts,tail", [
+    ("8.1左右", ("8", ".", "1", "左右。"), ""),
+    ("0.13元", ("0", ".", "13", "元"), ""),
+    ("29.97fps", ("29", ".", "97", "fps"), "画"),
+    ("v0.2.14", ("v", "0", ".", "2", ".", "14"), "版"),
+    ("-40dB", ("-", "40", "dB"), "声"),
+    ("Claude/GPT", ("Claude", "/", "GPT"), "用"),
+    ("24h±2h", ("24", "h", "±", "2", "h"), "内"),
+    ("13×17", ("13", "×", "17"), "格"),
+])
+def test_caption_connector_units_survive_split_and_line_end(with_source, protected, parts, tail):
+    for pad in range(15):
+        tokens = (*("字" * pad), *parts) + ((tail,) if tail else ())
+        source = "".join(tokens)
+        cues = tts.split_words_to_caption_cues(
+            _caption_words(*tokens), source_text=source if with_source else None
+        )
+        if pad == 0:
+            assert cues == [(0, len(tokens) / 2, source)]
+        assert "".join(text for _, _, text in cues) == source
+        assert any(protected in text for _, _, text in cues), (pad, cues)
+        assert all(tts.display_width(text) <= 14 for _, _, text in cues), (pad, cues)
+
+
+def test_caption_real_funasr_decimal_and_whole_vs_split_version():
+    words = _caption_words("8", ".", "1", "左右。")
+    assert tts.split_words_to_caption_cues(words) == [(0, 2, "8.1左右。")]
+    assert tts.transcript_to_cues(_word_transcript(words)) == [
+        (0, 1, "8."), (1, 2, "1左右。"),
+    ]
+
+    parts = ("v", "0", ".", "2", ".", "14")
+    for pad in range(15):
+        prefix = _caption_words(*("字" * pad))
+        start = pad / 2
+        split = [{"text": part, "start": start + i / 8, "end": start + (i + 1) / 8}
+                 for i, part in enumerate(parts)]
+        end = split[-1]["end"]
+        whole = [{"text": "v0.2.14", "start": start, "end": end}]
+        suffix = [{"text": "后", "start": end, "end": end + .5}]
+        for source in (None, "字" * pad + "v0.2.14后"):
+            assert (
+                tts.split_words_to_caption_cues(prefix + split + suffix, source_text=source)
+                == tts.split_words_to_caption_cues(prefix + whole + suffix, source_text=source)
+            )
+
+    for tokens in (("+", "3", "dB"), ("16", ":", "9"), ("50", "%"), ("foo", "_", "bar")):
+        unit = "".join(tokens)
+        for pad in (13, 14):
+            words = _caption_words(*("字" * pad), *tokens)
+            for source in (None, "字" * pad + unit):
+                cues = tts.split_words_to_caption_cues(words, source_text=source)
+                assert any(unit in text for _, _, text in cues), (unit, cues)
+
+
+def test_caption_connector_pause_and_source_spacing():
+    paused = _caption_words("8", ".", "1")
+    paused[-1].update(start=1.4, end=1.9)
+    assert tts.split_words_to_caption_cues(paused, source_text="8.1", pause_seconds=.4) == [
+        (0, 1, "8."), (1.4, 1.9, "1"),
+    ]
+    # A dot recovered from the source still joins the original pair across a pause.
+    assert tts.split_words_to_caption_cues(
+        [paused[0], paused[-1]], source_text="8.1", pause_seconds=.4
+    ) == [(0, 1.9, "8.1")]
+    assert tts.split_words_to_caption_cues(
+        _caption_words("Claude", "/", "GPT"), source_text="Claude / GPT", max_width=4
+    ) == [(0, 1, "Claude /"), (1, 1.5, "GPT")]
+    assert tts.split_words_to_caption_cues(_caption_words("8", ".", "1"), source_text="8. 1") == [
+        (0, 1, "8."), (1, 1.5, "1"),
+    ]
+    assert tts.split_words_to_caption_cues(
+        _caption_words("Claude", "GPT"), source_text="Claude/GPT", max_width=4
+    ) == [(0, 1, "Claude/GPT")]
+    assert tts.split_words_to_caption_cues(_caption_words("24", "h"), source_text="24 h") == [
+        (0, 1, "24 h"),
+    ]
+    assert tts.split_words_to_caption_cues(_caption_words("24", "hours")) == [(0, 1, "24 hours")]
+
+
+def test_caption_english_sentence_dot_still_breaks():
+    for source in ("OK. Next", "OK.Next", None):
+        assert tts.split_words_to_caption_cues(_caption_words("OK.", "Next"), source_text=source) == [
+            (0, .5, "OK."), (.5, 1, "Next"),
+        ]
+        assert tts.split_words_to_caption_cues(_caption_words("OK", ".", "Next"), source_text=source) == [
+            (0, 1, "OK."), (1, 1.5, "Next"),
+        ]
+    assert tts.split_words_to_caption_cues(_caption_words("OK.", "下一句")) == [
+        (0, .5, "OK."), (.5, 1, "下一句"),
+    ]

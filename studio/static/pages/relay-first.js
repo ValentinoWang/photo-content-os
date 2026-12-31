@@ -3,13 +3,20 @@ import {sheet} from '/ui/desk.js';
 
 const DEBOUNCE_MS = 1500;
 const COLLAPSE_THRESHOLD = 4;
+const LISTEN_COLLAPSE_LIMIT = 8;
 
 const ACTION_LABELS = {
+  first: '用第一遍',
   cut: '去掉',
   keep: '留着',
   longer: '放长一点',
   twice: '听两遍',
 };
+
+function actionLabel(item, action) {
+  if (item?.kind === 'retake' && action === 'cut') return '用第二遍';
+  return ACTION_LABELS[action] || '';
+}
 
 const KIND_LABELS = {
   pause: '停顿',
@@ -30,14 +37,14 @@ const STYLES = `
 .rl-root .rlf-status[data-tone="ok"]{background:var(--ok-bg);color:var(--ok)}
 .rl-root .rlf-status-text{flex:1 1 160px;min-width:0;margin:0}
 .rl-root .rlf-list{list-style:none;margin:0;padding:0}
-.rl-root .rlf-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-top:1px solid var(--rule);background:var(--panel)}
-.rl-root button.rlf-seek{flex:1 1 auto;min-width:0;display:grid;gap:2px;padding:0;border:0;background:none;text-align:left;color:var(--ink);cursor:pointer;font-family:var(--f-ui)}
+.rl-root .rlf-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;padding:12px 18px;border-top:1px solid var(--rule);background:var(--panel)}
+.rl-root button.rlf-seek{flex:1 1 150px;min-width:0;display:grid;gap:2px;padding:0;border:0;background:none;text-align:left;color:var(--ink);cursor:pointer;font-family:var(--f-ui)}
 .rl-root button.rlf-seek:hover .rlf-row-title{color:var(--ac-soft)}
 .rl-root button.rlf-seek:focus-visible{outline:2px solid var(--ac);outline-offset:2px;border-radius:var(--r-xs)}
 .rl-root .rlf-row-title{display:block;color:var(--ink);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .rl-root .rlf-row-why{display:block;color:var(--ink-3);overflow-wrap:anywhere}
-.rl-root .rlf-row-static{flex:1 1 auto;min-width:0;display:grid;gap:2px}
-.rl-root .rlf-row-acts{display:flex;align-items:center;gap:8px;flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end}
+.rl-root .rlf-row-static{flex:1 1 150px;min-width:0;display:grid;gap:2px}
+.rl-root .rlf-row-acts{display:flex;align-items:center;gap:8px;flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end;margin-left:auto}
 .rl-root button.rlf-btn{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:5px 11px;border-radius:var(--r-md);border:1px solid var(--rule-2);background:var(--panel);color:var(--ink-2);font-family:var(--f-ui);font-size:var(--ty-note-size);font-weight:var(--ty-note-weight);line-height:var(--ty-note-lh);white-space:nowrap;box-shadow:none;cursor:pointer}
 .rl-root button.rlf-btn:hover:not(:disabled){border-color:var(--ac-2);background:var(--panel-2)}
 .rl-root button.rlf-btn[aria-pressed="true"],.rl-root button.rlf-btn.is-active{border-color:var(--ac);background:var(--ac-bg);color:var(--ac-soft);font-weight:600}
@@ -152,6 +159,8 @@ function errorText(error) {
       return '上一轮还在重剪，等剪完再试一次';
     case 'cut_unknown':
       return '找不到这一处剪点，请刷新后再试';
+    case 'decision_invalid':
+      return '这一处剪点的选择不对，没法重剪';
     case 'offline':
       return '制作台连不上了，选的还在';
     case 'timeout':
@@ -191,10 +200,39 @@ function cutDisplayText(cut) {
 }
 
 function cutStateLabel(cut, decision) {
+  if (cut?.kind === 'retake') {
+    if (decision === 'first') return '留第一遍';
+    if (decision === 'cut') return '留第二遍';
+    if (decision === 'keep') return '两遍都留';
+    return cut?.state === 'kept' ? '两遍都留' : '留第二遍';
+  }
   if (decision === 'longer') return '放长 0.2 秒';
   if (decision === 'cut') return '已去掉';
   if (decision === 'keep') return '留着';
   return cut?.state === 'cut' ? '已去掉' : '留着';
+}
+
+const TERMINAL_STATES = new Set(['failed', 'stopped', 'interrupted', 'refining', 'expired']);
+const ROLLBACK_STATES = new Set(['failed', 'stopped', 'interrupted']);
+
+function readListenExpanded(projectId, runId) {
+  if (!runId || typeof sessionStorage === 'undefined') return false;
+  try {
+    return sessionStorage.getItem(`rlf:listenExpanded:${projectId || ''}:${runId}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeListenExpanded(projectId, runId, expanded) {
+  if (!runId || typeof sessionStorage === 'undefined') return;
+  try {
+    const key = `rlf:listenExpanded:${projectId || ''}:${runId}`;
+    if (expanded) sessionStorage.setItem(key, '1');
+    else sessionStorage.removeItem(key);
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
 }
 
 export async function mount(ctx) {
@@ -211,18 +249,40 @@ export async function mount(ctx) {
   let flushing = false;
   let flushedOnLeave = false;
   let diffExpanded = false;
+  let listenExpanded = readListenExpanded(ctx.projectId, currentData?.runId);
 
   // Choice layers (highest priority first): pending -> failed -> inFlight -> submitted -> server item.chosen
   const pendingChoices = new Map();
   const failedChoices = new Map();
+  let failedVersion = null;
   let inFlight = null; // {items: Map, version, count}
   let submitted = null; // {items: Map, version, count}
   let cutsError = '';
+  let rollbackNotice = '';
   let recutBusy = false;
   let recutError = '';
   let listenSig = '';
   let changedSig = '';
   let openAllRefresh = null;
+  let openTwiceRefresh = null;
+
+  const refreshSheets = () => {
+    openAllRefresh?.();
+    openTwiceRefresh?.();
+  };
+
+  const isOlderRead = (next, current) =>
+    Boolean(next?.readAt && current?.readAt && next.readAt < current.readAt);
+
+  const clearFailedChoices = () => {
+    failedChoices.clear();
+    failedVersion = null;
+    cutsError = '';
+  };
+
+  const reconcileFailedChoices = version => {
+    if (failedVersion !== null && version > failedVersion) clearFailedChoices();
+  };
 
   const listenCard = document.createElement('section');
   listenCard.className = 'rlf-card';
@@ -259,9 +319,10 @@ export async function mount(ctx) {
 
   const retakePassKeeping = item => {
     const dec = effectiveDecision(item.id, item.chosen);
-    if (dec === 'keep') return 1;
+    if (dec === 'first') return 1;
     if (dec === 'cut') return 2;
-    return item.state === 'kept' ? 1 : 2;
+    if (dec === 'keep') return 'both';
+    return item.state === 'kept' ? 'both' : 2;
   };
 
   const playTimeline = (sec, {video = false, end = null} = {}) => {
@@ -295,6 +356,7 @@ export async function mount(ctx) {
 
   const queueDecision = (itemId, action, serverChosen = null) => {
     if (!currentData || isReadonly(currentData)) return;
+    rollbackNotice = '';
     if (serverChosen != null && action === serverChosen && !failedChoices.has(itemId) && !inFlight?.items.has(itemId) && !submitted?.items.has(itemId)) {
       pendingChoices.delete(itemId);
     } else {
@@ -303,9 +365,10 @@ export async function mount(ctx) {
     // Keep failed choices intact until retry succeeds, except overwrite if user picks a new choice for same id.
     if (failedChoices.has(itemId)) {
       failedChoices.delete(itemId);
+      if (failedChoices.size === 0) clearFailedChoices();
     }
     renderListen(currentData);
-    openAllRefresh?.();
+    refreshSheets();
     if (pendingChoices.size > 0 && !flushing && currentData.state !== 'building') {
       scheduleFlush();
     } else if (pendingChoices.size === 0 && failedChoices.size === 0) {
@@ -333,94 +396,167 @@ export async function mount(ctx) {
       failedChoices.delete(k);
     }
     const items = [...batchMap.entries()].map(([id, doVal]) => ({id, do: doVal}));
+    const sendRunId = currentData.runId;
     const sendVersion = Number(currentData.version) || 1;
     inFlight = {items: batchMap, version: sendVersion, count: items.length};
-    cutsError = '';
+    if (failedChoices.size === 0) clearFailedChoices();
+    rollbackNotice = '';
     flushing = true;
     if (!disposed) renderListen(currentData);
-    openAllRefresh?.();
+    refreshSheets();
 
     try {
       const res = await relay.act(
         'speech.cuts',
-        {projectId: ctx.projectId, runId: currentData.runId, version: sendVersion, items},
+        {projectId: ctx.projectId, runId: sendRunId, version: sendVersion, items},
         keepalive ? {keepalive: true} : undefined,
       );
       const nextData = res?.data ?? res;
-      submitted = {
-        items: new Map(batchMap),
-        version: sendVersion,
-        count: items.length,
-      };
       inFlight = null;
       flushing = false;
-      if (!disposed) {
-        if (nextData && typeof nextData === 'object' && (Number(nextData.version) || 0) >= (Number(currentData?.version) || 0)) {
-          currentData = nextData;
+      if (currentData?.runId && currentData.runId !== sendRunId) {
+        return;
+      }
+      const nextVer = Number(nextData?.version) || 0;
+      const curVer = Number(currentData?.version) || 0;
+      const nextState = nextData?.state;
+      const curState = currentData?.state;
+      const alreadyCommitted = curVer > sendVersion || nextVer > sendVersion;
+      const olderResponse = nextVer === curVer && isOlderRead(nextData, currentData);
+      // A same-version build can follow an earlier failure. Only a newer read can supersede its acknowledgement.
+      const settledState = olderResponse ? curState : nextState;
+      const alreadyTerminated = TERMINAL_STATES.has(settledState);
+      reconcileFailedChoices(Math.max(nextVer, curVer));
+      if (!alreadyCommitted && !alreadyTerminated) {
+        submitted = {
+          items: new Map(batchMap),
+          version: sendVersion,
+          count: items.length,
+        };
+      } else {
+        submitted = null;
+        if (!alreadyCommitted && ROLLBACK_STATES.has(settledState)) {
+          rollbackNotice = '重剪没完成，已退回上一版选择';
         }
+      }
+      if (!disposed) {
+        if (nextVer > 0 && nextVer >= curVer && !olderResponse) currentData = nextData;
         renderListen(currentData);
         renderChanged(currentData);
-        openAllRefresh?.();
+        refreshSheets();
         relay.reload?.();
       }
     } catch (error) {
-      for (const [k, v] of batchMap) {
-        if (!pendingChoices.has(k)) failedChoices.set(k, v);
+      if (currentData?.runId && currentData.runId !== sendRunId) {
+        inFlight = null;
+        flushing = false;
+        return;
+      }
+      if ((Number(currentData?.version) || 0) <= sendVersion) {
+        for (const [k, v] of batchMap) {
+          if (!pendingChoices.has(k)) failedChoices.set(k, v);
+        }
+        if (failedChoices.size > 0) {
+          failedVersion = sendVersion;
+          cutsError = errorText(error);
+        }
       }
       inFlight = null;
       flushing = false;
-      cutsError = errorText(error);
       if (!disposed) {
         renderListen(currentData);
-        openAllRefresh?.();
-        if (error?.code === 'version_changed') {
+        refreshSheets();
+        if (error?.code === 'version_changed' || error?.code === 'timeout') {
           relay.reload?.();
         }
       }
     }
   };
 
-  const openTwiceSheet = (item, trigger) => {
+  const openTwiceSheet = (itemId, trigger) => {
     const body = document.createElement('div');
     body.className = 'rlf-sheet-body';
-    const readonly = isReadonly(currentData);
-    const keeping = retakePassKeeping(item);
-    const firstDur = Math.max(0.2, (Number(item.end) || 0) - (Number(item.start) || 0));
-    const again = item.again || {at: item.at, start: item.start, end: item.end, takeNo: item.takeNo};
-    const secondDur = Math.max(0.2, (Number(again.end) || 0) - (Number(again.start) || 0));
-    const passText = item.text ? escapeHtml(item.text) : '重说的这一句';
+    const runId = currentData?.runId;
+    const latestItem = () => currentData?.runId === runId
+      ? (currentData?.listen || []).find(item => item.id === itemId)
+      : null;
+    let lastHtml = '';
+    const renderPasses = () => {
+      const item = latestItem();
+      if (disposed || !item) {
+        dlg.close();
+        return;
+      }
+      const readonly = isReadonly(currentData);
+      const keeping = retakePassKeeping(item);
+      const again = item.again || {at: item.at, start: item.start, end: item.end, takeNo: item.takeNo};
+      const passText = item.text ? escapeHtml(item.text) : '重说的这一句';
+      const firstKept = keeping === 1 || keeping === 'both';
+      const secondKept = keeping === 2 || keeping === 'both';
+      const pickActions = readonly
+        ? []
+        : (Array.isArray(item.actions)
+          ? item.actions.filter(a => a === 'first' || a === 'cut' || a === 'keep')
+          : []);
 
-    body.innerHTML =
-      `<div class="rlf-pass-card${keeping === 1 ? ' is-current' : ''}">` +
-      `<div class="rlf-pass-head"><strong class="ty-row-title">第一遍 · ${escapeHtml(formatClock(item.at))}</strong>` +
-      `${keeping === 1 ? '<span class="rlf-pass-badge ty-label">当前留着</span>' : ''}</div>` +
-      `<p class="rlf-pass-text ty-body">${passText}</p>` +
-      `<div><button type="button" class="rlf-btn" data-rlf-play="1">播放第一遍</button></div></div>` +
-      `<div class="rlf-pass-card${keeping === 2 ? ' is-current' : ''}">` +
-      `<div class="rlf-pass-head"><strong class="ty-row-title">第二遍 · ${escapeHtml(formatClock(again.at))}</strong>` +
-      `${keeping === 2 ? '<span class="rlf-pass-badge ty-label">当前留着</span>' : ''}</div>` +
-      `<p class="rlf-pass-text ty-body">${passText}</p>` +
-      `<div><button type="button" class="rlf-btn" data-rlf-play="2">播放第二遍</button></div></div>` +
-      (readonly
+      const footHtml = readonly
         ? `<p class="rlf-sheet-note ty-note">剪点在 Concat 里改</p>`
-        : `<div class="rlf-pass-foot">` +
-          `<button type="button" class="rlf-btn${keeping === 1 ? ' is-active' : ''}" data-rlf-pick="keep" aria-pressed="${keeping === 1}">用第一遍</button>` +
-          `<button type="button" class="rlf-btn${keeping === 2 ? ' is-active' : ''}" data-rlf-pick="cut" aria-pressed="${keeping === 2}">用第二遍</button>` +
-          `</div>`);
+        : (pickActions.length
+          ? `<div class="rlf-pass-foot">${pickActions.map(act => {
+            const isActive = (act === 'first' && keeping === 1)
+              || (act === 'cut' && keeping === 2)
+              || (act === 'keep' && keeping === 'both');
+            return `<button type="button" class="rlf-btn${isActive ? ' is-active' : ''}" data-rlf-pick="${act}" aria-pressed="${isActive}">${escapeHtml(actionLabel(item, act))}</button>`;
+          }).join('')}</div>`
+          : '');
 
-    const dlg = sheet({title: '听两遍', body, trigger});
-    body.querySelector('[data-rlf-play="1"]').onclick = () => playTimeline(item.at, {end: (Number(item.at) || 0) + firstDur});
-    body.querySelector('[data-rlf-play="2"]').onclick = () => playTimeline(again.at, {end: (Number(again.at) || 0) + secondDur});
-    if (!readonly) {
-      body.querySelector('[data-rlf-pick="keep"]').onclick = () => {
-        queueDecision(item.id, 'keep', item.chosen);
-        dlg.close();
-      };
-      body.querySelector('[data-rlf-pick="cut"]').onclick = () => {
-        queueDecision(item.id, 'cut', item.chosen);
-        dlg.close();
-      };
-    }
+      const html =
+        `<div class="rlf-pass-card${firstKept ? ' is-current' : ''}">` +
+        `<div class="rlf-pass-head"><strong class="ty-row-title">第一遍 · ${escapeHtml(formatClock(item.at))}</strong>` +
+        `${firstKept ? '<span class="rlf-pass-badge ty-label">当前留着</span>' : ''}</div>` +
+        `<p class="rlf-pass-text ty-body">${passText}</p>` +
+        `<div><button type="button" class="rlf-btn" data-rlf-play="1">播放第一遍</button></div></div>` +
+        `<div class="rlf-pass-card${secondKept ? ' is-current' : ''}">` +
+        `<div class="rlf-pass-head"><strong class="ty-row-title">第二遍 · ${escapeHtml(formatClock(again.at))}</strong>` +
+        `${secondKept ? '<span class="rlf-pass-badge ty-label">当前留着</span>' : ''}</div>` +
+        `<p class="rlf-pass-text ty-body">${passText}</p>` +
+        `<div><button type="button" class="rlf-btn" data-rlf-play="2">播放第二遍</button></div></div>` +
+        footHtml;
+
+      if (html === lastHtml) return;
+      lastHtml = html;
+      const focused = document.activeElement;
+      body.innerHTML = html;
+      if (focused && !focused.isConnected) {
+        const replacement = [...body.querySelectorAll('button')].find(btn =>
+          btn.dataset.rlfPlay === focused.dataset.rlfPlay && btn.dataset.rlfPick === focused.dataset.rlfPick);
+        (replacement || dlg.querySelector('header button'))?.focus({preventScroll: true});
+      }
+    };
+
+    const dlg = sheet({
+      title: '听两遍', body, trigger,
+      onClose: () => {
+        if (openTwiceRefresh === renderPasses) openTwiceRefresh = null;
+      },
+    });
+    openTwiceRefresh = renderPasses;
+    renderPasses();
+    body.addEventListener('click', ev => {
+      const item = latestItem();
+      const btn = ev.target?.closest?.('button');
+      if (!item || !btn) return;
+      if (btn.dataset.rlfPlay) {
+        const pass = btn.dataset.rlfPlay === '2' ? item.again || item : item;
+        const duration = Math.max(0.2, (Number(pass.end) || 0) - (Number(pass.start) || 0));
+        playTimeline(pass.at, {end: (Number(pass.at) || 0) + duration});
+        return;
+      }
+      const action = btn.dataset.rlfPick;
+      if (!action || !item.actions?.includes(action)) return;
+      queueDecision(item.id, action, item.chosen ?? null);
+      dlg.close();
+    });
   };
 
   const openAllSheet = trigger => {
@@ -465,18 +601,19 @@ export async function mount(ctx) {
       const htmlParts = new Array(shown.length);
       for (let i = 0; i < shown.length; i++) {
         const c = shown[i];
-        const dec = effectiveDecision(c.id, null);
-        const effCut = dec === 'cut' || (dec == null && c.state === 'cut');
-        const effKeep = dec === 'keep' || (dec == null && c.state === 'kept');
-        const effLonger = dec === 'longer';
+        const dec = effectiveDecision(c.id, c.chosen);
         const kindLabel = KIND_LABELS[c.kind] || '剪点';
-        const longerBtn = !readonly && c.kind === 'pause'
-          ? `<button type="button" class="rlf-btn${effLonger ? ' is-active' : ''}" data-rlf-do="longer" data-id="${escapeHtml(c.id)}" aria-pressed="${effLonger}">放长一点</button>`
-          : '';
-        const mutBtns = readonly ? '' :
-          `<button type="button" class="rlf-btn${effCut ? ' is-active' : ''}" data-rlf-do="cut" data-id="${escapeHtml(c.id)}" aria-pressed="${effCut}">去掉</button>` +
-          `<button type="button" class="rlf-btn${effKeep ? ' is-active' : ''}" data-rlf-do="keep" data-id="${escapeHtml(c.id)}" aria-pressed="${effKeep}">留着</button>` +
-          longerBtn;
+        const execActions = readonly
+          ? []
+          : (Array.isArray(c.actions)
+            ? c.actions.filter(a => a !== 'twice' && Object.hasOwn(ACTION_LABELS, a))
+            : []);
+        const mutBtns = execActions.map(act => {
+          const isActive = dec != null
+            ? dec === act
+            : (act === 'cut' && c.state === 'cut') || (act === 'keep' && c.state === 'kept');
+          return `<button type="button" class="rlf-btn${isActive ? ' is-active' : ''}" data-rlf-do="${act}" data-id="${escapeHtml(c.id)}" aria-pressed="${isActive}">${escapeHtml(actionLabel(c, act))}</button>`;
+        }).join('');
         htmlParts[i] =
           `<li class="rlf-all-row">` +
           `<div class="rlf-all-main">` +
@@ -515,7 +652,11 @@ export async function mount(ctx) {
       }
       const doBtn = ev.target?.closest?.('[data-rlf-do]');
       if (doBtn) {
-        queueDecision(doBtn.dataset.id, doBtn.dataset.rlfDo, null);
+        const cut = (currentData?.cuts || []).find(c => c.id === doBtn.dataset.id);
+        const action = doBtn.dataset.rlfDo;
+        const allowed = Array.isArray(cut?.actions) ? cut.actions : [];
+        if (!cut || action === 'twice' || !Object.hasOwn(ACTION_LABELS, action) || !allowed.includes(action)) return;
+        queueDecision(cut.id, action, cut.chosen ?? null);
       }
     });
 
@@ -539,11 +680,36 @@ export async function mount(ctx) {
       return;
     }
     listenCard.hidden = false;
-    const listen = Array.isArray(data.listen) ? data.listen : [];
+    const rawListen = Array.isArray(data.listen) ? data.listen : [];
+    const seenIds = new Set();
+    const listen = [];
+    for (const item of rawListen) {
+      if (!item || item.id == null || seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      listen.push(item);
+    }
     const cuts = Array.isArray(data.cuts) ? data.cuts : [];
-    const handledCount = Number(data.handledCount) || 0;
+    const rawHandled = Number(data.handledCount);
+    const handledCount = Number.isFinite(rawHandled) && rawHandled > 0 ? Math.trunc(rawHandled) : 0;
     const readonly = isReadonly(data);
     const title = listen.length > 0 ? `要你听一下的 ${listen.length} 处` : '没有要你听的';
+
+    let pendingListenCount = 0;
+    let readonlyNoticeCount = 0;
+    for (const item of listen) {
+      const hasExec = Array.isArray(item.actions) && item.actions.some(a => Object.hasOwn(ACTION_LABELS, a));
+      if (!hasExec) {
+        readonlyNoticeCount++;
+      } else if (effectiveDecision(item.id, item.chosen) == null) {
+        pendingListenCount++;
+      }
+    }
+
+    const collapsedListen = listen.filter((item, idx) =>
+      idx < LISTEN_COLLAPSE_LIMIT || effectiveDecision(item.id, item.chosen) != null);
+    const hasOverflow = collapsedListen.length < listen.length;
+    const visibleListen = (listenExpanded || !hasOverflow) ? listen : collapsedListen;
+    const hiddenCount = listen.length - collapsedListen.length;
 
     // Determine status banner.
     let statusTone = '';
@@ -563,32 +729,36 @@ export async function mount(ctx) {
     } else if (pendingChoices.size > 0) {
       statusTone = '';
       statusText = `已选 ${pendingChoices.size} 处，马上重剪`;
+    } else if (rollbackNotice && ROLLBACK_STATES.has(data.state)) {
+      statusTone = 'cut';
+      statusText = rollbackNotice;
     }
 
-    const rowStates = listen.map(item => [
+    const rowStates = visibleListen.map(item => [
       item.id, item.kind, item.firstAt, item.at, item.text, item.why,
       item.state, item.chosen, effectiveDecision(item.id, item.chosen),
       Array.isArray(item.actions) ? item.actions.join(',') : '',
     ]);
     const sig = JSON.stringify({
       title, readonly, handledCount, cutsLen: cuts.length,
+      pendingListenCount, readonlyNoticeCount,
+      listenExpanded, hasOverflow, hiddenCount,
       statusTone, statusText, statusRetry, rowStates,
     });
     if (sig === listenSig) return;
     listenSig = sig;
 
-    const showHandledRow = handledCount > 0 || cuts.length > 0;
-    const handledN = handledCount > 0 ? handledCount : cuts.length;
+    const showAllBtn = cuts.length > 0 || handledCount > 0;
 
-    const rowsHtml = listen.map(item => {
+    const rowsHtml = visibleListen.map(item => {
       const headline = formatListenHeadline(item);
       const dec = effectiveDecision(item.id, item.chosen);
-      const actions = readonly ? [] : (Array.isArray(item.actions) ? item.actions.filter(a => a in ACTION_LABELS) : []);
+      const actions = readonly ? [] : (Array.isArray(item.actions) ? item.actions.filter(a => Object.hasOwn(ACTION_LABELS, a)) : []);
       const actsHtml = actions.length
         ? `<div class="rlf-row-acts">${actions.map(act => {
           const isActive = act === 'twice' ? false : dec === act;
           const pressedAttr = act === 'twice' ? '' : ` aria-pressed="${isActive}"`;
-          return `<button type="button" class="rlf-btn${isActive ? ' is-active' : ''}" data-rlf-act="${act}" data-id="${escapeHtml(item.id)}"${pressedAttr}>${ACTION_LABELS[act]}</button>`;
+          return `<button type="button" class="rlf-btn${isActive ? ' is-active' : ''}" data-rlf-act="${act}" data-id="${escapeHtml(item.id)}"${pressedAttr}>${escapeHtml(actionLabel(item, act))}</button>`;
         }).join('')}</div>`
         : '';
       return `<li class="rlf-row">` +
@@ -598,15 +768,22 @@ export async function mount(ctx) {
         `</button>${actsHtml}</li>`;
     }).join('');
 
-    const handledHtml = showHandledRow
+    const expandHtml = hasOverflow
       ? `<li class="rlf-row">` +
         `<div class="rlf-row-static">` +
-        `<span class="rlf-row-title ty-row-title">其余 ${handledN} 处已处理</span>` +
-        `<span class="rlf-row-why ty-note">能逐处试听、留着或去掉</span>` +
+        `<span class="rlf-row-why ty-note">${listenExpanded ? `已显示全部 ${listen.length} 处` : `还有 ${hiddenCount} 处已折叠`}</span>` +
         `</div>` +
-        `<div class="rlf-row-acts"><button type="button" class="rlf-btn" data-rlf-all="open">看全部</button></div>` +
+        `<div class="rlf-row-acts"><button type="button" class="rlf-btn" data-rlf-listen-toggle="1" aria-expanded="${listenExpanded}">${listenExpanded ? '收起' : `展开全部 ${listen.length} 处`}</button></div>` +
         `</li>`
       : '';
+
+    const handledHtml = `<li class="rlf-row">` +
+      `<div class="rlf-row-static">` +
+      `<span class="rlf-row-title ty-row-title">实际已剪 ${handledCount} 处</span>` +
+      `<span class="rlf-row-why ty-note">待试听 ${pendingListenCount} 处 · 只读提醒 ${readonlyNoticeCount} 处</span>` +
+      `</div>` +
+      (showAllBtn ? `<div class="rlf-row-acts"><button type="button" class="rlf-btn" data-rlf-all="open">看全部</button></div>` : '') +
+      `</li>`;
 
     const statusHtml = statusText
       ? `<div class="rlf-status" data-tone="${statusTone}" role="${statusTone === 'cut' ? 'alert' : 'status'}">` +
@@ -619,9 +796,7 @@ export async function mount(ctx) {
       ? `<p class="rlf-readonly-note ty-note">剪点在 Concat 里改</p>`
       : '';
 
-    const listBody = (rowsHtml || handledHtml)
-      ? `<ul class="rlf-list">${rowsHtml}${handledHtml}</ul>`
-      : `<p class="rlf-empty ty-note">每一处都处理好了</p>`;
+    const listBody = `<ul class="rlf-list">${rowsHtml}${expandHtml}${handledHtml}</ul>`;
 
     listenCard.innerHTML =
       `<div class="rlf-head"><h2 class="sec-title ty-section-title">${escapeHtml(title)}</h2></div>` +
@@ -642,11 +817,20 @@ export async function mount(ctx) {
       const item = (currentData?.listen || []).find(r => r.id === actBtn.dataset.id);
       if (!item) return;
       const action = actBtn.dataset.rlfAct;
+      const allowed = Array.isArray(item.actions) ? item.actions : [];
+      if (!Object.hasOwn(ACTION_LABELS, action) || !allowed.includes(action)) return;
       if (action === 'twice') {
-        openTwiceSheet(item, actBtn);
+        openTwiceSheet(item.id, actBtn);
       } else {
-        queueDecision(item.id, action, item.chosen);
+        queueDecision(item.id, action, item.chosen ?? null);
       }
+      return;
+    }
+    const toggleBtn = ev.target?.closest?.('[data-rlf-listen-toggle]');
+    if (toggleBtn) {
+      listenExpanded = !listenExpanded;
+      writeListenExpanded(ctx.projectId, currentData?.runId, listenExpanded);
+      renderListen(currentData);
       return;
     }
     const allBtn = ev.target?.closest?.('[data-rlf-all]');
@@ -669,7 +853,7 @@ export async function mount(ctx) {
       const res = await relay.act('speech.recut', {projectId: ctx.projectId, runId: currentData.runId});
       const nextData = res?.data ?? res;
       if (nextData && typeof nextData === 'object' && (Number(nextData.version) || 0) >= (Number(currentData?.version) || 0)) {
-        currentData = nextData;
+        handleData(nextData);
       }
       recutBusy = false;
       renderListen(currentData);
@@ -786,14 +970,41 @@ export async function mount(ctx) {
     if (!next || typeof next !== 'object' || disposed) return;
     const nextVer = Number(next.version) || 0;
     const curVer = Number(currentData?.version) || 0;
-    if (curVer > 0 && nextVer < curVer) return;
-    // Ignore stale ready polls at or below submitted.version while server rebuilds next version.
-    if (submitted && next.state === 'ready' && nextVer <= submitted.version) {
-      return;
+    const runChanged = Boolean(currentData?.runId && next.runId && next.runId !== currentData.runId);
+    if (runChanged) {
+      clearDebounce();
+      pendingChoices.clear();
+      clearFailedChoices();
+      inFlight = null;
+      submitted = null;
+      rollbackNotice = '';
+      diffExpanded = false;
+      listenExpanded = readListenExpanded(ctx.projectId, next.runId);
+    } else {
+      if (nextVer < curVer || (nextVer === curVer && isOlderRead(next, currentData))) return;
+      // Ignore stale ready polls at or below submitted.version while server rebuilds next version.
+      if (submitted && next.state === 'ready' && nextVer <= submitted.version) {
+        return;
+      }
+    }
+    if (!currentData?.runId && next.runId) {
+      listenExpanded = readListenExpanded(ctx.projectId, next.runId);
     }
     currentData = next;
-    if (submitted && (nextVer > submitted.version || ['failed', 'stopped', 'interrupted', 'refining', 'expired'].includes(next.state))) {
-      submitted = null;
+    reconcileFailedChoices(nextVer);
+    if (submitted) {
+      if (nextVer > submitted.version) {
+        submitted = null;
+        rollbackNotice = '';
+      } else if (ROLLBACK_STATES.has(next.state)) {
+        submitted = null;
+        rollbackNotice = '重剪没完成，已退回上一版选择';
+      } else if (TERMINAL_STATES.has(next.state)) {
+        submitted = null;
+        rollbackNotice = '';
+      }
+    } else if (next.state === 'ready' || next.state === 'building') {
+      rollbackNotice = '';
     }
     // If user queued follow-up edits while server was busy, flush once server leaves building.
     if (pendingChoices.size > 0 && !flushing && next.state !== 'building' && debounceTimer == null) {
@@ -801,7 +1012,7 @@ export async function mount(ctx) {
     }
     renderListen(next);
     renderChanged(next);
-    openAllRefresh?.();
+    refreshSheets();
   };
 
   const onPageHide = () => {
@@ -819,6 +1030,7 @@ export async function mount(ctx) {
       flushCuts({keepalive: true});
     }
     disposed = true;
+    openTwiceRefresh?.();
     clearDebounce();
     if (typeof window !== 'undefined') {
       window.removeEventListener('pagehide', onPageHide);

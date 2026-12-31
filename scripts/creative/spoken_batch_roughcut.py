@@ -27,9 +27,10 @@ from edit_backends.interface import BackendError
 from edit_backends.precut import executable_cuts
 from edl_contract import canonical_time_range, normalise_edl
 from pipeline.transcribe_audio import FunASRProvider
+from pipeline.transcript_to_srt import split_words_to_caption_cues
 from runtime_paths import local_media_root
 
-_VALID_DECISIONS = frozenset({"cut", "keep", "longer"})
+_VALID_DECISIONS = frozenset({"cut", "keep", "longer", "first"})
 _LONGER_SHIFT_SEC = 0.2
 _TYPE_TO_KIND = {"silence": "pause", "repetition": "retake", "filler": "filler"}
 
@@ -185,6 +186,11 @@ def _slice_document(document: dict, start: float, end: float) -> dict:
     return {**document, "segments": sliced_segments, "words": sliced_words}
 
 
+def _spans_overlap(take_a: int, start_a: float, end_a: float,
+                   take_b: int, start_b: float, end_b: float) -> bool:
+    return take_a == take_b and min(end_a, end_b) > max(start_a, start_b) + 1e-6
+
+
 def _retakes_takes(take_entries: list[dict], handoff: dict, threshold: float,
                    *, include_take_no: bool) -> tuple[dict, list[dict]]:
     # Compare all takes in recording order without translating their source clocks.
@@ -205,53 +211,181 @@ def _retakes_takes(take_entries: list[dict], handoff: dict, threshold: float,
                 row["take_no"] = entry["take_no"]
     if alignment["mode"] != "script":
         return alignment, []
+
+    script_key_counts: dict[str, int] = {}
+    for row in alignment["sentences"]:
+        skey = spoken.text_key(row["text"])
+        if skey:
+            script_key_counts[skey] = script_key_counts.get(skey, 0) + 1
+
+    units_by_src: dict[str, list[tuple[int, dict]]] = {}
+    for u_idx, unit in enumerate(units):
+        units_by_src.setdefault(unit["source_file"], []).append((u_idx, unit))
+
+    def _unit_span_isolated(src_key: str, u_start: int, u_end: int,
+                            span_start: float, span_end: float) -> bool:
+        for u_idx, unit in units_by_src.get(src_key, ()):
+            if u_start <= u_idx <= u_end:
+                continue
+            if min(float(unit["end"]), span_end) > max(float(unit["start"]), span_start) + 1e-6:
+                return False
+        return True
+
+    def _has_other_exact_occurrence(needle: str, sentence_index: int,
+                                    first_span: tuple[int, int], kept_span: tuple[int, int]) -> bool:
+        other_chosen = [
+            m for idx, m in enumerate(chosen)
+            if idx != sentence_index and m is not None
+        ]
+        pos = 0
+        while (idx := tape.find(needle, pos)) >= 0:
+            pos = idx + 1
+            stop = idx + len(needle)
+            u0, u1 = units[owners[idx]], units[owners[stop - 1]]
+            if u0["source_file"] != u1["source_file"] or u0["left"] != idx or u1["right"] != stop:
+                continue
+            if (idx, stop) == first_span or (idx, stop) == kept_span:
+                continue
+            if any(c_left <= idx and stop <= c_right for c_left, c_right in other_chosen):
+                continue
+            return True
+        return False
+
     protected = set()
     for match in chosen:
         if match:
             protected.update(range(*match))
-    suggestions = []
+    suggestions: list[dict] = []
+    candidate_meta: list[dict] = []
     for row, match in zip(alignment["sentences"], chosen):
         if not match:
             continue
         left, right = match
         key = tape[left:right]
-        kept = units[owners[left]:owners[right - 1] + 1]
+        kept_u_start, kept_u_end = owners[left], owners[right - 1]
+        kept = units[kept_u_start:kept_u_end + 1]
+        rep_src_key = kept[0]["source_file"]
+        rep_entry = key_to_entry[rep_src_key]
+        rep_start = float(kept[0]["start"])
+        rep_end = float(kept[-1]["end"])
+        s_idx = row["sentence_index"]
+        prev_chosen_end = max((m[1] for m in chosen[:s_idx] if m is not None), default=0)
+        next_chosen_start = min((m[0] for m in chosen[s_idx + 1:] if m is not None), default=len(tape))
+
         cursor = 0
         while (start := tape.find(key[:4], cursor, left)) >= 0:
             cursor = start + 1
             end = start
             while end < left and end - start < len(key) and tape[end] == key[end - start]:
                 end += 1
-            first, last = units[owners[start]], units[owners[end - 1]]
+            first_u_start, first_u_end = owners[start], owners[end - 1]
+            first, last = units[first_u_start], units[first_u_end]
             if (first["source_file"] != last["source_file"] or first["left"] != start or last["right"] != end
                     or not protected.isdisjoint(range(start, end))):
                 continue
-            take = units[owners[start]:owners[end - 1] + 1]
+            take = units[first_u_start:first_u_end + 1]
             speakers = {w["speaker"] for w in take + kept if w["speaker"] is not None}
             clean_end = (end == left or units[owners[end]]["source_file"] != last["source_file"]
                          or re.search(r"[，,。.!！?？;；:：]\s*$", last["text"]))
             complete = end - start == len(key)
             exact = len(key) >= 4 and len(speakers) <= 1 and bool(clean_end)
             src_entry = key_to_entry[first["source_file"]]
+            first_start = float(first["start"])
+            first_end = float(last["end"])
             repeated_at: dict = {
-                "source_file": row["source_file"],
-                "start": row["start"],
-                "end": row["end"],
+                "source_file": rep_entry["path"],
+                "start": rep_start,
+                "end": rep_end,
             }
-            if include_take_no and "take_no" in row:
-                repeated_at["take_no"] = row["take_no"]
+            if include_take_no:
+                repeated_at["take_no"] = rep_entry["take_no"]
+            if "take_key" in rep_entry:
+                repeated_at["take_key"] = rep_entry["take_key"]
             extra: dict = {"source_file": src_entry["path"]}
             if include_take_no:
                 extra["take_no"] = src_entry["take_no"]
+            if "take_key" in src_entry:
+                extra["take_key"] = src_entry["take_key"]
+
+            take_speakers = {w["speaker"] for w in take}
+            kept_speakers = {w["speaker"] for w in kept}
+            single_speaker_safe = exact and take_speakers == kept_speakers and len(take_speakers) == 1
+            same_file_overlap = (
+                src_entry["path"] == rep_entry["path"]
+                and min(first_end, rep_end) > max(first_start, rep_start) + 1e-6
+            )
+            same_take_order_ok = (
+                src_entry["take_no"] != rep_entry["take_no"]
+                or first_end <= rep_start + 1e-6
+            )
+            non_overlapping = (
+                first_end > first_start + 1e-9
+                and rep_end > rep_start + 1e-9
+                and end <= left
+                and not same_file_overlap
+                and same_take_order_ok
+                and _unit_span_isolated(first["source_file"], first_u_start, first_u_end, first_start, first_end)
+                and _unit_span_isolated(rep_src_key, kept_u_start, kept_u_end, rep_start, rep_end)
+            )
+            preserves_order = prev_chosen_end <= start and end <= next_chosen_start
+            word_exact = all(u["exact"] for u in take + kept)
+            script_unique = script_key_counts.get(key, 0) == 1
+            tape_unique = not _has_other_exact_occurrence(key, s_idx, (start, end), (left, right))
+            base_eligible = (
+                complete
+                and single_speaker_safe
+                and word_exact
+                and non_overlapping
+                and preserves_order
+                and script_unique
+                and tape_unique
+            )
+
             suggestions.append(spoken.candidate(
-                "repetition", first["start"], last["end"], tape[start:end],
+                "repetition", first_start, first_end, tape[start:end],
                 (end - start) / len(key),
                 precision="word", basis="script",
-                sentence_index=row["sentence_index"],
+                sentence_index=s_idx,
                 reason="script_repeated_sentence" if complete else "script_interrupted_restart",
-                auto_cut_allowed=exact, repeated_at=repeated_at, **extra,
+                auto_cut_allowed=exact, repeated_at=repeated_at,
+                can_choose_first=base_eligible, **extra,
             ))
+            candidate_meta.append({
+                "sentence_index": s_idx,
+                "first_take_no": src_entry["take_no"],
+                "first_start": first_start,
+                "first_end": first_end,
+                "rep_take_no": rep_entry["take_no"],
+                "rep_start": rep_start,
+                "rep_end": rep_end,
+            })
             protected.update(range(start, end))
+
+    sentence_counts: dict[int, int] = {}
+    for meta in candidate_meta:
+        si = meta["sentence_index"]
+        sentence_counts[si] = sentence_counts.get(si, 0) + 1
+    for i, (item, meta_i) in enumerate(zip(suggestions, candidate_meta)):
+        if not item["can_choose_first"]:
+            continue
+        if sentence_counts[meta_i["sentence_index"]] != 1:
+            item["can_choose_first"] = False
+            continue
+        spans_i = (
+            (meta_i["first_take_no"], meta_i["first_start"], meta_i["first_end"]),
+            (meta_i["rep_take_no"], meta_i["rep_start"], meta_i["rep_end"]),
+        )
+        for j, meta_j in enumerate(candidate_meta):
+            if i == j:
+                continue
+            spans_j = (
+                (meta_j["first_take_no"], meta_j["first_start"], meta_j["first_end"]),
+                (meta_j["rep_take_no"], meta_j["rep_start"], meta_j["rep_end"]),
+            )
+            if any(_spans_overlap(*sa, *sb) for sa in spans_i for sb in spans_j):
+                item["can_choose_first"] = False
+                break
+
     return alignment, suggestions
 
 
@@ -341,8 +475,10 @@ def _exact_ms_frame_step(fps_rate: Fraction) -> int:
 
 
 def _snap_span_to_frames(left: float, right: float, words: list[dict], fps_rate: Fraction, *,
-                         prev_end_frame: int, max_frame: int, range_end_frame: int) -> tuple[int, int] | None:
-    """Snap a retained clip span to output frame-grid boundaries without cutting any word."""
+                         prev_end_frame: int, max_frame: int, range_end_frame: int,
+                         min_start_frame: int = 0, max_end_frame: int | None = None) -> tuple[int, int] | None:
+    """Snap a retained clip span to output frame-grid boundaries without cutting any word
+    or leaking across a deleted retake's boundaries."""
     step = _exact_ms_frame_step(fps_rate)
     start_frame = round(left * fps_rate / step) * step
     end_frame = round(right * fps_rate / step) * step
@@ -353,23 +489,72 @@ def _snap_span_to_frames(left: float, right: float, words: list[dict], fps_rate:
             start_frame = (math.floor(first_w * fps_rate) // step) * step
         if end_frame / fps_rate < last_w - 1e-9:
             end_frame = math.ceil(math.ceil(last_w * fps_rate) / step) * step
-        start_frame = max(prev_end_frame, max(0, start_frame))
+        start_frame = max(prev_end_frame, min_start_frame, 0, start_frame)
         if end_frame > range_end_frame and range_end_frame / fps_rate >= last_w - 1e-9:
             end_frame = range_end_frame
         else:
             end_frame = min(end_frame, max_frame)
     else:
-        start_frame = max(prev_end_frame, max(0, start_frame))
+        start_frame = max(prev_end_frame, min_start_frame, 0, start_frame)
         end_frame = min(end_frame, range_end_frame, max_frame)
+    if max_end_frame is not None:
+        end_frame = min(end_frame, max_end_frame)
     if end_frame <= start_frame:
         return None
     return start_frame, end_frame
 
 
+def _clip_captions(
+    document: dict,
+    *,
+    left: float,
+    right: float,
+    start: float,
+    tl_start: float,
+    finish: float,
+    split_captions: bool,
+) -> tuple[str, list[dict]]:
+    lines: list[str] = []
+    clip_caps: list[dict] = []
+    prev_end = round(float(tl_start), 3)
+    tl_min = prev_end
+    tl_max = round(float(finish), 3)
+    for segment in document["segments"]:
+        kept = [w for w in segment["words"] if left <= w["start"] and w["end"] <= right]
+        if not kept:
+            continue
+        text = segment["text"] if kept == segment["words"] else "".join(w["text"] for w in kept)
+        lines.append(text)
+        if not split_captions:
+            clip_caps.append({
+                "start": round(tl_start + kept[0]["start"] - start, 3),
+                "end": round(tl_start + kept[-1]["end"] - start, 3),
+                "text": text,
+            })
+            continue
+        cues = split_words_to_caption_cues(
+            kept,
+            source_text=text,
+            max_width=14.0,
+            min_duration=0.3,
+            strip_trailing_punct=True,
+        )
+        for cue_start, cue_end, cue_text in cues:
+            mapped_start = round(tl_start + cue_start - start, 3)
+            mapped_end = round(tl_start + cue_end - start, 3)
+            c_start = max(prev_end, min(tl_max, mapped_start))
+            c_end = max(tl_min, min(tl_max, mapped_end))
+            if round(c_end * 1000) > round(c_start * 1000):
+                clip_caps.append({"start": round(c_start, 3), "end": round(c_end, 3), "text": cue_text})
+                prev_end = round(c_end, 3)
+    return "".join(lines), clip_caps
+
+
 def _timeline_takes(take_entries: list[dict], cuts: list[dict], *, include_take_no: bool,
                     snap_to_frames: bool = False,
                     output_fps_rate: Fraction | None = None,
-                    decisions: dict[str, str] | None = None):
+                    decisions: dict[str, str] | None = None,
+                    split_captions: bool = False):
     clips, captions = [], []
     meta_clips = []
     offset = 0.0
@@ -393,20 +578,21 @@ def _timeline_takes(take_entries: list[dict], cuts: list[dict], *, include_take_
                     continue
                 tl_start = offset
                 finish = round(offset + end - start, 3)
-                lines = []
-                for segment in document["segments"]:
-                    kept = [w for w in segment["words"] if left <= w["start"] and w["end"] <= right]
-                    if not kept:
-                        continue
-                    text = segment["text"] if kept == segment["words"] else "".join(w["text"] for w in kept)
-                    lines.append(text)
-                    captions.append({"start": round(tl_start + kept[0]["start"] - start, 3),
-                                     "end": round(tl_start + kept[-1]["end"] - start, 3), "text": text})
+                caption_text, clip_caps = _clip_captions(
+                    document,
+                    left=left,
+                    right=right,
+                    start=start,
+                    tl_start=tl_start,
+                    finish=finish,
+                    split_captions=split_captions,
+                )
+                captions.extend(clip_caps)
                 clip = {"slot": len(clips) + 1, "source_file": path,
                         "source_start_sec": start, "source_end_sec": end,
                         "timeline_start_sec": tl_start, "timeline_end_sec": finish,
                         "time_range": canonical_time_range(tl_start, finish), "words": words,
-                        "purpose": "口播", "visual_need": "原片画面", "caption": "".join(lines),
+                        "purpose": "口播", "visual_need": "原片画面", "caption": caption_text,
                         "edit_note": "保留原声，字幕与批注独立编辑"}
                 if include_take_no:
                     clip["take_no"] = take_no
@@ -424,6 +610,7 @@ def _timeline_takes(take_entries: list[dict], cuts: list[dict], *, include_take_
     planned: list[dict] = []
     clips_by_take: dict[int, list[dict]] = {}
     max_frame_by_take: dict[int, int] = {}
+    retake_cuts_by_take: dict[int, list[dict]] = {}
     base_cum_frames = 0
     for entry in take_entries:
         take_no = entry["take_no"]
@@ -433,6 +620,7 @@ def _timeline_takes(take_entries: list[dict], cuts: list[dict], *, include_take_
             c for c in cuts
             if (c["take_no"] == take_no if "take_no" in c else c["source_file"] == path)
         ]
+        retake_cuts_by_take[take_no] = [c for c in local if c.get("type") == "repetition"]
         prev_end_frame = 0
         max_frame = math.floor(entry["file_duration"] * fps_rate + 1e-9)
         range_end_frame = min(max_frame, round(entry["range_end"] * fps_rate))
@@ -442,15 +630,37 @@ def _timeline_takes(take_entries: list[dict], cuts: list[dict], *, include_take_
         max_frame_by_take[take_no] = max_frame
         file_limit = _floor_ms(entry["file_duration"])
         take_planned: list[dict] = []
+        take_retakes = retake_cuts_by_take[take_no]
         for left, right, words in _retained(
             document, local, entry["file_duration"],
             range_start=entry["range_start"], range_end=entry["range_end"],
         ):
+            earlier_retakes = [
+                float(c["end"]) for c in take_retakes
+                if float(c["end"]) <= left + 1e-6
+            ]
+            later_retakes = [
+                float(c["start"]) for c in take_retakes
+                if float(c["start"]) >= right - 1e-6
+            ]
+            min_start_frame = (
+                math.ceil(max(earlier_retakes) * fps_rate - 1e-9)
+                if earlier_retakes
+                else 0
+            )
+            next_retake_sec = min(later_retakes) if later_retakes else None
+            max_end_frame = (
+                math.floor(next_retake_sec * fps_rate + 1e-9)
+                if next_retake_sec is not None
+                else None
+            )
             snapped = _snap_span_to_frames(
                 left, right, words, fps_rate,
                 prev_end_frame=prev_end_frame,
                 max_frame=max_frame,
                 range_end_frame=range_end_frame,
+                min_start_frame=min_start_frame,
+                max_end_frame=max_end_frame,
             )
             if snapped is None:
                 continue
@@ -461,8 +671,12 @@ def _timeline_takes(take_entries: list[dict], cuts: list[dict], *, include_take_
             finish = _ceil_ms(float((base_cum_frames + seg_frames) / fps_rate))
             tl_dur = round(finish - tl_start, 3)
             end = round(start + tl_dur, 3)
+            retake_end_limit = _floor_ms(next_retake_sec) if next_retake_sec is not None else None
             last_w = max((float(w["end"]) for w in words), default=0.0)
-            while end > file_limit and end_frame - 1 > start_frame and (end_frame - 1) / fps_rate >= last_w - 1e-9:
+            while end_frame - 1 > start_frame and (
+                (retake_end_limit is not None and end > retake_end_limit + 1e-9)
+                or (end > file_limit and (end_frame - 1) / fps_rate >= last_w - 1e-9)
+            ):
                 end_frame -= 1
                 seg_frames = end_frame - start_frame
                 finish = _ceil_ms(float((base_cum_frames + seg_frames) / fps_rate))
@@ -535,17 +749,25 @@ def _timeline_takes(take_entries: list[dict], cuts: list[dict], *, include_take_
         max_frame = max_frame_by_take[take_no]
         file_limit = _floor_ms(entry["file_duration"])
 
+        limit_frame = max_frame
+        bound_sec = file_limit
         if pc["take_pos"] + 1 < len(take_clips):
             next_start_frame = take_clips[pc["take_pos"] + 1]["start_frame"]
-            limit_frame = min(max_frame, next_start_frame)
-            bound_sec = min(file_limit, _ceil_ms(float(next_start_frame / fps_rate)))
-        else:
-            limit_frame = max_frame
-            bound_sec = file_limit
-            nr_frame = next_range_frame_by_take[take_no]
-            if nr_frame is not None:
-                limit_frame = min(limit_frame, nr_frame)
-                bound_sec = min(bound_sec, _ceil_ms(float(nr_frame / fps_rate)))
+            limit_frame = min(limit_frame, next_start_frame)
+            bound_sec = min(bound_sec, _ceil_ms(float(next_start_frame / fps_rate)))
+        nr_frame = next_range_frame_by_take[take_no]
+        if nr_frame is not None:
+            limit_frame = min(limit_frame, nr_frame)
+            bound_sec = min(bound_sec, _ceil_ms(float(nr_frame / fps_rate)))
+        later_retakes = [
+            float(c["start"]) for c in retake_cuts_by_take[take_no]
+            if float(c["start"]) >= right - 1e-6
+        ]
+        if later_retakes:
+            next_retake_sec = min(later_retakes)
+            retake_frame = math.floor(next_retake_sec * fps_rate + 1e-9)
+            limit_frame = min(limit_frame, retake_frame)
+            bound_sec = min(bound_sec, _floor_ms(next_retake_sec))
         limit_frame = max(base_end_frame, limit_frame)
 
         # Ceil to milliseconds so the written timestamp is never earlier than its
@@ -564,6 +786,8 @@ def _timeline_takes(take_entries: list[dict], cuts: list[dict], *, include_take_
 
         can_extend = cand_end_frame > base_end_frame
         tail_action = clean_decisions.get(pc["tail_id"])
+        if tail_action == "first":
+            raise BatchError("decision_invalid")
         tail_extended = tail_action == "longer" and can_extend
         end_frame = cand_end_frame if tail_extended else base_end_frame
 
@@ -574,9 +798,13 @@ def _timeline_takes(take_entries: list[dict], cuts: list[dict], *, include_take_
         # spurious atempo resampling delays in downstream QA).
         tl_dur = round(finish - tl_start, 3)
         end = round(start + tl_dur, 3)
+        retake_end_limit = _floor_ms(min(later_retakes)) if later_retakes else None
         if not tail_extended:
             last_w = max((float(w["end"]) for w in words), default=0.0)
-            while end > file_limit and end_frame - 1 > start_frame and (end_frame - 1) / fps_rate >= last_w - 1e-9:
+            while end_frame - 1 > start_frame and (
+                (retake_end_limit is not None and end > retake_end_limit + 1e-9)
+                or (end > file_limit and (end_frame - 1) / fps_rate >= last_w - 1e-9)
+            ):
                 # Shrink end_frame rather than shifting start earlier, so
                 # start >= source frame PTS always holds under round=up.
                 end_frame -= 1
@@ -586,20 +814,21 @@ def _timeline_takes(take_entries: list[dict], cuts: list[dict], *, include_take_
                 end = round(start + tl_dur, 3)
         cum_frames += seg_frames
 
-        lines = []
-        for segment in document["segments"]:
-            kept = [w for w in segment["words"] if left <= w["start"] and w["end"] <= right]
-            if not kept:
-                continue
-            text = segment["text"] if kept == segment["words"] else "".join(w["text"] for w in kept)
-            lines.append(text)
-            captions.append({"start": round(tl_start + kept[0]["start"] - start, 3),
-                             "end": round(tl_start + kept[-1]["end"] - start, 3), "text": text})
+        caption_text, clip_caps = _clip_captions(
+            document,
+            left=left,
+            right=right,
+            start=start,
+            tl_start=tl_start,
+            finish=finish,
+            split_captions=split_captions,
+        )
+        captions.extend(clip_caps)
         clip = {"slot": len(clips) + 1, "source_file": path,
                 "source_start_sec": start, "source_end_sec": end,
                 "timeline_start_sec": tl_start, "timeline_end_sec": finish,
                 "time_range": canonical_time_range(tl_start, finish), "words": words,
-                "purpose": "口播", "visual_need": "原片画面", "caption": "".join(lines),
+                "purpose": "口播", "visual_need": "原片画面", "caption": caption_text,
                 "edit_note": "保留原声，字幕与批注独立编辑"}
         if include_take_no:
             clip["take_no"] = take_no
@@ -639,12 +868,70 @@ def _validate_decisions(decisions: dict | None) -> dict[str, str]:
     return cleaned
 
 
-def _apply_cut_decisions(candidates: list[dict], entry_by_no: dict[int, dict], *,
-                         alignment_mode: str, pauses_enabled: bool,
-                         decisions: dict[str, str]) -> tuple[list[dict], list[dict]]:
+def _finite_rounded(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return round(float(value), 3)
+
+
+def _retake_binding(take_key: str, raw_start: float, raw_end: float, rep: dict | None) -> dict | None:
+    if not isinstance(take_key, str) or not take_key or not isinstance(rep, dict):
+        return None
+    rep_key = rep.get("take_key")
+    if not isinstance(rep_key, str) or not rep_key:
+        return None
+    first_start = _finite_rounded(raw_start)
+    first_end = _finite_rounded(raw_end)
+    rep_start = _finite_rounded(rep.get("start"))
+    rep_end = _finite_rounded(rep.get("end"))
+    if None in (first_start, first_end, rep_start, rep_end):
+        return None
+    return {
+        "take_key": take_key,
+        "start": first_start,
+        "end": first_end,
+        "repeated_at": {
+            "take_key": rep_key,
+            "start": rep_start,
+            "end": rep_end,
+        },
+    }
+
+
+def _binding_matches(saved: object, current: dict | None) -> bool:
+    if not isinstance(saved, dict) or current is None:
+        return False
+    saved_rep = saved.get("repeated_at")
+    if not isinstance(saved_rep, dict):
+        return False
+    cur_rep = current["repeated_at"]
+    return (
+        saved.get("take_key") == current["take_key"]
+        and _finite_rounded(saved.get("start")) == current["start"]
+        and _finite_rounded(saved.get("end")) == current["end"]
+        and saved_rep.get("take_key") == cur_rep["take_key"]
+        and _finite_rounded(saved_rep.get("start")) == cur_rep["start"]
+        and _finite_rounded(saved_rep.get("end")) == cur_rep["end"]
+    )
+
+
+def _apply_cut_decisions(
+    candidates: list[dict],
+    entry_by_no: dict[int, dict],
+    *,
+    alignment_mode: str,
+    pauses_enabled: bool,
+    decisions: dict[str, str],
+    retake_bindings: dict[str, dict] | None = None,
+    drop_invalid_first: bool = False,
+) -> tuple[list[dict], list[dict], dict[str, str], dict[str, dict], set[str]]:
     """Resolve final executable cuts and stable cut metadata for each candidate."""
     executable: list[dict] = []
     cut_records: list[dict] = []
+    effective_decisions: dict[str, str] = dict(decisions)
+    retake_bindings_out: dict[str, dict] = {}
+    matched_first_ids: set[str] = set()
+
     for hit in candidates:
         raw_type = hit.get("type")
         kind = _TYPE_TO_KIND.get(raw_type)
@@ -663,10 +950,70 @@ def _apply_cut_decisions(candidates: list[dict], entry_by_no: dict[int, dict], *
             # Fillers are kept by default unless the user chooses "cut".
             default_cut = False
 
+        rep = hit.get("repeated_at") if kind == "retake" else None
+        rep_entry = entry_by_no.get(rep.get("take_no")) if isinstance(rep, dict) else None
+        rep_start = _finite_rounded(rep.get("start")) if isinstance(rep, dict) else None
+        rep_end = _finite_rounded(rep.get("end")) if isinstance(rep, dict) else None
+        rep_valid = (
+            isinstance(rep, dict)
+            and rep_entry is not None
+            and ("take_key" not in rep or rep["take_key"] == rep_entry["take_key"])
+            and rep_start is not None
+            and rep_end is not None
+            and float(rep["end"]) > float(rep["start"]) + 1e-9
+        )
+        cur_binding = (
+            _retake_binding(entry["take_key"], raw_start, raw_end, rep)
+            if kind == "retake" and rep_valid
+            else None
+        )
+        can_first = (
+            kind == "retake"
+            and alignment_mode == "script"
+            and hit.get("can_choose_first") is True
+            and rep_valid
+            and cur_binding is not None
+        )
+        if can_first and cur_binding is not None:
+            retake_bindings_out[cid] = cur_binding
+
         action = decisions.get(cid)
+        cut_take_no = take_no
+        cut_take_key = entry["take_key"]
+        cut_source_file = entry["path"]
         cut_start, cut_end = raw_start, raw_end
+        stale_first_cleared = False
         if action == "keep":
             do_cut = False
+        elif action == "first":
+            if kind != "retake":
+                raise BatchError("decision_invalid")
+            if drop_invalid_first:
+                binding_ok = (
+                    isinstance(retake_bindings, dict)
+                    and cid in retake_bindings
+                    and _binding_matches(retake_bindings[cid], cur_binding)
+                )
+            else:
+                binding_ok = (
+                    True
+                    if (retake_bindings is None or cid not in retake_bindings)
+                    else _binding_matches(retake_bindings[cid], cur_binding)
+                )
+            if can_first and binding_ok:
+                assert isinstance(rep, dict) and rep_entry is not None
+                cut_take_no = rep["take_no"]
+                cut_take_key = rep_entry["take_key"]
+                cut_source_file = rep_entry["path"]
+                cut_start, cut_end = float(rep["start"]), float(rep["end"])
+                do_cut = True
+                matched_first_ids.add(cid)
+            elif drop_invalid_first:
+                effective_decisions.pop(cid, None)
+                stale_first_cleared = True
+                do_cut = default_cut
+            else:
+                raise BatchError("decision_invalid")
         elif action == "longer":
             shifted = raw_start + _LONGER_SHIFT_SEC
             if shifted < raw_end - 1e-9:
@@ -682,17 +1029,23 @@ def _apply_cut_decisions(candidates: list[dict], entry_by_no: dict[int, dict], *
         if do_cut:
             executable.append({
                 **hit,
+                "source_file": cut_source_file,
+                "take_no": cut_take_no,
+                "take_key": cut_take_key,
                 "start": cut_start,
                 "end": cut_end,
                 "cut": {"start": cut_start, "end": cut_end},
-                "take_no": take_no,
             })
         cut_records.append({
             "id": cid,
             "kind": kind,
             "take_no": take_no,
+            "take_key": entry["take_key"],
             "raw_start": raw_start,
             "raw_end": raw_end,
+            "cut_take_no": cut_take_no,
+            "cut_take_key": cut_take_key,
+            "cut_source_file": cut_source_file,
             "cut_start": cut_start,
             "cut_end": cut_end,
             "text": hit.get("evidence_text", ""),
@@ -700,8 +1053,10 @@ def _apply_cut_decisions(candidates: list[dict], entry_by_no: dict[int, dict], *
             "reason": hit.get("reason", ""),
             "repeated_at": hit.get("repeated_at"),
             "auto_cut_allowed": bool(hit.get("auto_cut_allowed")),
+            "can_choose_first": bool(can_first),
+            "_stale_first_cleared": stale_first_cleared,
         })
-    return executable, cut_records
+    return executable, cut_records, effective_decisions, retake_bindings_out, matched_first_ids
 
 
 def build_batch_plan(sources: list[Path], script: str, delivery_spec: dict, *,
@@ -716,7 +1071,10 @@ def build_batch_plan(sources: list[Path], script: str, delivery_spec: dict, *,
                      decisions: dict[str, str] | None = None,
                      take_hashes: list[str] | None = None,
                      take_keys: list[str] | None = None,
-                     output_fps_rate: Fraction | None = None) -> tuple[dict, dict]:
+                     output_fps_rate: Fraction | None = None,
+                     split_captions: bool = False,
+                     retake_bindings: dict[str, dict] | None = None,
+                     drop_invalid_first: bool = False) -> tuple[dict, dict]:
     """Compute the normalized spoken EDL and per-take metadata without touching the editor."""
     _check_spec(delivery_spec)
     if not isinstance(script, str) or not spoken.text_key(script):
@@ -729,6 +1087,8 @@ def build_batch_plan(sources: list[Path], script: str, delivery_spec: dict, *,
     if legacy_mode and len(set(paths)) != len(paths):
         raise BatchError("spoken_sources_invalid")
     clean_decisions = _validate_decisions(decisions)
+    if retake_bindings is not None and not isinstance(retake_bindings, dict):
+        raise BatchError("decisions_invalid")
     if transcripts is None:
         transcripts = _transcribe(paths)
     if not isinstance(transcripts, list) or len(transcripts) != len(paths):
@@ -821,25 +1181,42 @@ def build_batch_plan(sources: list[Path], script: str, delivery_spec: dict, *,
     if legacy_mode:
         chosen_cuts = executable_cuts(plan)
         cut_records: list[dict] = []
+        effective_decisions: dict[str, str] = {}
+        active_retake_bindings: dict[str, dict] = {}
+        matched_first_ids: set[str] = set()
     else:
-        chosen_cuts, cut_records = _apply_cut_decisions(
+        (
+            chosen_cuts,
+            cut_records,
+            effective_decisions,
+            active_retake_bindings,
+            matched_first_ids,
+        ) = _apply_cut_decisions(
             candidates, entry_by_no,
             alignment_mode=alignment["mode"],
             pauses_enabled=pauses_cfg is not None,
             decisions=clean_decisions,
+            retake_bindings=retake_bindings,
+            drop_invalid_first=drop_invalid_first,
         )
 
     resolved_fps = None if legacy_mode else (output_fps_rate or resolve_output_fps_rate(delivery_spec, paths[0]))
     if legacy_mode:
         clips, captions, duration = _timeline_takes(
             take_entries, chosen_cuts, include_take_no=False, snap_to_frames=False,
+            split_captions=split_captions,
         )
         meta_clips = clips
     else:
         clips, captions, duration, meta_clips = _timeline_takes(
             take_entries, chosen_cuts, include_take_no=True, snap_to_frames=True,
-            output_fps_rate=resolved_fps, decisions=clean_decisions,
+            output_fps_rate=resolved_fps, decisions=effective_decisions,
+            split_captions=split_captions,
         )
+        if drop_invalid_first:
+            for cid, act in list(effective_decisions.items()):
+                if act == "first" and cid not in matched_first_ids:
+                    effective_decisions.pop(cid, None)
         take_meta_clips: dict[int, list[dict]] = {}
         for mc in meta_clips:
             take_meta_clips.setdefault(mc["take_no"], []).append(mc)
@@ -855,7 +1232,9 @@ def build_batch_plan(sources: list[Path], script: str, delivery_spec: dict, *,
                 next_start = float(t_clips[pos + 1]["source_start_sec"]) if pos + 1 < len(t_clips) else None
                 touches_next = next_start is not None and new_end >= next_start - 1e-6
                 for rec in cut_records:
-                    if rec["take_no"] != take_no or rec["state"] != "cut":
+                    if rec.get("cut_take_no", rec["take_no"]) != take_no or rec["state"] != "cut":
+                        continue
+                    if rec["kind"] == "retake":
                         continue
                     if rec["cut_start"] < new_end - 1e-6 and rec["cut_end"] > base_end - 1e-6:
                         if rec["cut_end"] <= new_end + 1e-6 or (
@@ -887,6 +1266,8 @@ def build_batch_plan(sources: list[Path], script: str, delivery_spec: dict, *,
         "alignment": alignment,
         "cuts": cut_records,
         "output_fps_rate": resolved_fps,
+        "effective_decisions": effective_decisions,
+        "retake_bindings": active_retake_bindings,
     }
     return edl, meta
 
