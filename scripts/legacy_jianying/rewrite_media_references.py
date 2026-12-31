@@ -4,6 +4,12 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from scripts.legacy_jianying.jianying_roughcut import ProjectPlan
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -75,7 +81,7 @@ def string_fields(raw: bytes) -> dict[str, tuple[int, int, str]]:
     return fields
 
 
-def replace_fields(raw: bytes, changes: list[dict]) -> bytes:
+def replace_fields(raw: bytes, changes: list[JsonRecord]) -> bytes:
     fields = string_fields(raw)
     text = raw.decode('utf-8')
     spans = []
@@ -94,7 +100,7 @@ def replace_fields(raw: bytes, changes: list[dict]) -> bytes:
     return text.encode('utf-8')
 
 
-def verify_rewrite(record: dict, *, require_targets: bool = True) -> dict:
+def verify_rewrite(record: JsonRecord, *, require_targets: bool = True) -> JsonRecord:
     before = Path(record['backup']).read_bytes()
     after = Path(record['file']).read_bytes()
     if sha256(before) != record['before_sha256']:
@@ -128,8 +134,8 @@ def verify_rewrite(record: dict, *, require_targets: bool = True) -> dict:
             'targets_exist': not missing}
 
 
-def rewrite_drafts(plan: dict, *, draft_root: Path, backup_root: Path,
-                   evidence: Path, execute: bool) -> dict:
+def rewrite_drafts(plan: ProjectPlan, *, draft_root: Path, backup_root: Path,
+                   evidence: Path, execute: bool) -> JsonRecord:
     mapping = {Path(move['from']): Path(move['to']) for move in plan['moves']}
     media_root = Path(plan['roots'][0]).parent
     proposed, missing, skipped = [], [], []

@@ -3,6 +3,10 @@
 from __future__ import annotations
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -13,7 +17,7 @@ from media_ops.migrate_media_layout import inventory
 from legacy_jianying.rewrite_media_references import sha256, write_atomic
 
 
-def rollback(evidence: Path, *, execute: bool) -> dict:
+def rollback(evidence: Path, *, execute: bool) -> JsonRecord:
     metadata = json.loads((evidence / 'metadata-migration.json').read_bytes())
     drafts = json.loads((evidence / 'draft-rewrite.json').read_bytes())
     final = json.loads((evidence / 'final-verification.json').read_bytes())

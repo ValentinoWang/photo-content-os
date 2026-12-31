@@ -10,6 +10,34 @@ import re
 from typing import Any, Callable
 
 from jsonschema import Draft202012Validator
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from studio.server import StudioApplication
+    from typing import NotRequired, TypedDict
+
+    class CommandSpec(TypedDict):
+        op: str
+        legacy: NotRequired[str]
+        authorization: str
+        cost: bool
+        stoppable: bool
+        resumable: bool
+        parameters: JsonRecord
+        responses: dict[str, JsonRecord]
+        line: NotRequired[str]
+        method: NotRequired[str]
+        path: NotRequired[str]
+
+
+    class CommandCatalog(TypedDict):
+        ok: bool
+        operations: list[CommandSpec]
+
+
+    Quotation = Callable[[StudioApplication, JsonRecord], JsonRecord | None]
+
 
 Result = tuple[int, dict[str, Any]]
 Handler = Callable[[Any, str, dict], Result]
@@ -22,7 +50,7 @@ CATALOG_PATH = "/api/desk/catalog"
 _checked_schemas: set[str] = set()
 
 
-def _check_schema(schema: dict) -> None:
+def _check_schema(schema: JsonRecord) -> None:
     key = json.dumps(schema, sort_keys=True, ensure_ascii=False)
     if key not in _checked_schemas:
         Draft202012Validator.check_schema(schema)
@@ -35,11 +63,11 @@ def _failure(status: int, code: str, message: str) -> Result:
 
 @dataclass(frozen=True)
 class _Command:
-    spec: dict
+    spec: CommandSpec
     handler: Handler
     parameters: Draft202012Validator
     responses: dict[str, Draft202012Validator]
-    quote: Callable[[Any, dict], dict | None] | None = None
+    quote: Quotation | None = None
 
 
 class Registry:
@@ -49,7 +77,7 @@ class Registry:
         self._commands: dict[str, _Command] = {}
         self._legacy: dict[str, str] = {}
 
-    def register(self, line: str, spec: dict, handler: Handler) -> Result:
+    def register(self, line: str, spec: CommandSpec, handler: Handler) -> Result:
         op = spec["op"]
         legacy = spec.get("legacy")
         if op in self._commands or legacy in self._legacy:
@@ -83,22 +111,22 @@ class Registry:
     def operation_count(self) -> int:
         return len(self._commands)
 
-    def catalog(self) -> dict:
+    def catalog(self) -> CommandCatalog:
         return {"ok": True, "operations": [deepcopy(c.spec) for c in self._commands.values()]}
 
     def replacement(self, operation_id: str) -> str | None:
         """Legacy names are canonical OpenAPI operation IDs, never arbitrary paths."""
         return self._legacy.get(operation_id)
 
-    def specification(self, op: str) -> dict | None:
+    def specification(self, op: str) -> CommandSpec | None:
         command = self._commands.get(op)
         return deepcopy(command.spec) if command else None
 
-    def quote_handler(self, op: str) -> Callable[[Any, dict], dict | None] | None:
+    def quote_handler(self, op: str) -> Quotation | None:
         command = self._commands.get(op)
         return command.quote if command else None
 
-    def validate(self, op: str, value: dict) -> Result | None:
+    def validate(self, op: str, value: JsonRecord) -> Result | None:
         command = self._commands.get(op)
         if command is None:
             return _failure(404, "route_not_found", "接口不存在")
@@ -106,7 +134,7 @@ class Registry:
             return _failure(400, "invalid_parameters", "请检查填写的内容")
         return None
 
-    def dispatch(self, ctx, op: str, value: dict) -> Result:
+    def dispatch(self, ctx, op: str, value: JsonRecord) -> Result:
         failure = self.validate(op, value)
         if failure:
             return failure

@@ -17,6 +17,20 @@ Implements:
 """
 
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Protocol
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
+
+    class DiskUsage(Protocol):
+        total: int
+        used: int
+        free: int
+
 
 import sys as _sys
 from pathlib import Path as _Path
@@ -42,12 +56,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
 
 from atomic_write import write_bytes_atomic, write_json_atomic
 from intake import asset_library_index
 from media import file_sha256
-from media_ops.media_trash_flow import MediaTrashFlowError, get_system_trash_backend
+from media_ops.media_trash_flow import MediaTrashFlowError, TrashBackend, get_system_trash_backend
 from runtime_paths import local_media_root
 
 MAX_SEGMENT_SECONDS = Fraction(120, 1)
@@ -85,7 +99,7 @@ class SplitLongVideoError(Exception):
         code: str,
         message: str,
         *,
-        details: dict[str, Any] | None = None,
+        details: JsonRecord | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -211,7 +225,7 @@ def _validate_safe_id(value: object, label: str) -> str:
     return value
 
 
-def _resolve_state_dir(*, state_dir: str | Path | None = None, app: Any = None) -> Path:
+def _resolve_state_dir(*, state_dir: str | Path | None = None, app: StudioApplication | None = None) -> Path:
     if state_dir is not None:
         return Path(state_dir).expanduser().resolve()
     store = getattr(app, "store", None) if app is not None else None
@@ -233,7 +247,7 @@ def _dir_lock(target_path: Path):
         os.close(fd)
 
 
-def _read_json_if_exists(path: Path) -> dict[str, Any] | None:
+def _read_json_if_exists(path: Path) -> JsonRecord | None:
     if path.is_symlink():
         raise SplitLongVideoError(503, "state_unreadable", "切分记录无法读取，原片没有动。")
     try:
@@ -281,12 +295,12 @@ def _require_tool(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _choices_path(plan_id: str, *, state_dir: str | Path | None = None, app: Any = None) -> Path:
+def _choices_path(plan_id: str, *, state_dir: str | Path | None = None, app: StudioApplication | None = None) -> Path:
     safe_plan = _validate_safe_id(plan_id, "计划编号")
     return _resolve_state_dir(state_dir=state_dir, app=app) / "choices" / f"{safe_plan}.json"
 
 
-def _load_choices_unlocked(path: Path, plan_id: str) -> dict[str, Any]:
+def _load_choices_unlocked(path: Path, plan_id: str) -> JsonRecord:
     data = _read_json_if_exists(path)
     if data is None:
         return {"schemaVersion": 1, "planId": plan_id, "revision": 0, "choices": {}}
@@ -304,8 +318,8 @@ def get_split_choices(
     plan_id: str,
     *,
     state_dir: str | Path | None = None,
-    app: Any = None,
-) -> dict[str, Any]:
+    app: StudioApplication | None = None,
+) -> JsonRecord:
     """Read persisted split choices for a plan. Absent assets default to 'cut'."""
     safe_plan = _validate_safe_id(plan_id, "计划编号")
     path = _choices_path(safe_plan, state_dir=state_dir, app=app)
@@ -326,12 +340,12 @@ def get_split_choices(
 def set_split_choice(
     plan_id: str,
     asset_id: str,
-    mode: str,
+    mode: Literal["cut", "whole", "default"],
     *,
     expected_revision: int | None = None,
     state_dir: str | Path | None = None,
-    app: Any = None,
-) -> dict[str, Any]:
+    app: StudioApplication | None = None,
+) -> JsonRecord:
     """Persist a user choice for one long video in a plan.
 
     mode:
@@ -376,7 +390,7 @@ def set_split_choice(
     }
 
 
-def _effective_choice(plan_id: str | None, asset_id: str | None, *, state_dir: str | Path | None = None, app: Any = None) -> str:
+def _effective_choice(plan_id: str | None, asset_id: str | None, *, state_dir: str | Path | None = None, app: StudioApplication | None = None) -> str:
     if not plan_id or not asset_id:
         return "cut"
     choices = get_split_choices(plan_id, state_dir=state_dir, app=app)["choices"]
@@ -388,7 +402,7 @@ def _effective_choice(plan_id: str | None, asset_id: str | None, *, state_dir: s
 # ---------------------------------------------------------------------------
 
 
-def _extract_rotation(stream: Mapping[str, Any]) -> int:
+def _extract_rotation(stream: Mapping[str, JsonValue]) -> int:
     tags = stream.get("tags") or {}
     if isinstance(tags, Mapping) and "rotate" in tags:
         try:
@@ -404,7 +418,7 @@ def _extract_rotation(stream: Mapping[str, Any]) -> int:
     return 0
 
 
-def _extract_dovi(stream: Mapping[str, Any]) -> bool:
+def _extract_dovi(stream: Mapping[str, JsonValue]) -> bool:
     for item in stream.get("side_data_list") or ():
         if not isinstance(item, Mapping):
             continue
@@ -414,7 +428,7 @@ def _extract_dovi(stream: Mapping[str, Any]) -> bool:
     return False
 
 
-def _parse_stream_info(raw: Mapping[str, Any]) -> _StreamInfo:
+def _parse_stream_info(raw: Mapping[str, JsonValue]) -> _StreamInfo:
     tags = raw.get("tags") or {}
     handler = ""
     creation = None
@@ -621,7 +635,7 @@ def _frame_index_for_pts(frames: Sequence[_FrameInfo], target_pts: Fraction) -> 
     return lo
 
 
-def _normalize_ranges(raw_ranges: Sequence[Any], probe: _MediaProbe) -> list[tuple[int, int, bool]]:
+def _normalize_ranges(raw_ranges: Sequence[JsonValue], probe: _MediaProbe) -> list[tuple[int, int, bool]]:
     """Normalize input ranges to (start_frame, end_frame_exclusive, exact_flag)."""
     if not isinstance(raw_ranges, Sequence) or isinstance(raw_ranges, (str, bytes)) or not raw_ranges:
         raise SplitLongVideoError(422, "cut_mismatch", "没有给出有效的切分段，原片没有动。")
@@ -748,10 +762,10 @@ def _build_plan_segments(
     snapped_flags: Sequence[bool],
     probe: _MediaProbe,
     source_asset_id: str,
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     frames = probe.frames
     kf_indices = [f.index for f in frames if f.is_keyframe]
-    segments: list[dict[str, Any]] = []
+    segments: list[JsonRecord] = []
     for idx in range(len(bounds) - 1):
         sf = bounds[idx]
         ef = bounds[idx + 1]
@@ -788,15 +802,15 @@ def _build_plan_segments(
 
 def plan_split(
     source_path: str | Path,
-    ranges: Sequence[Any],
+    ranges: Sequence[JsonValue],
     *,
     asset_id: str | None = None,
     plan_id: str | None = None,
     snap_to_pause: bool = True,
     pause_window_seconds: float = float(DEFAULT_PAUSE_WINDOW_SECONDS),
     state_dir: str | Path | None = None,
-    app: Any = None,
-) -> dict[str, Any]:
+    app: StudioApplication | None = None,
+) -> JsonRecord:
     """Validate and compute exact-frame split plan without modifying any file.
 
     Returns 422 cut_mismatch if any segment exceeds 2 minutes or ranges do not
@@ -1109,7 +1123,7 @@ def _visible_part_packets(
 def _decode_source_edge_windows(
     source: Path,
     probe: _MediaProbe,
-    segments: Sequence[dict[str, Any]],
+    segments: Sequence[JsonRecord],
     gop_frames: int,
 ) -> tuple[dict[tuple[int, int], list[str]], int]:
     """Decode each source boundary window at most once and cache exact frame slices."""
@@ -1168,7 +1182,7 @@ def _verify_cut_part(
     *,
     source_probe: _MediaProbe,
     part_path: Path,
-    seg: dict[str, Any],
+    seg: JsonRecord,
     src_pkts: Sequence[_PacketSig],
     src_edge_cache: Mapping[tuple[int, int], list[str]],
     gop_frames: int,
@@ -1282,7 +1296,7 @@ def _frame_md5s(path: Path, *, raw: bool = False) -> list[str]:
     return digests
 
 
-def _dropped_tracks(source_streams: Sequence[_StreamInfo], part_streams: Sequence[_StreamInfo]) -> list[dict[str, Any]]:
+def _dropped_tracks(source_streams: Sequence[_StreamInfo], part_streams: Sequence[_StreamInfo]) -> list[JsonRecord]:
     remaining: dict[tuple[str, str, str], int] = {}
     remaining_by_type: dict[tuple[str, str], int] = {}
     for s in part_streams:
@@ -1291,7 +1305,7 @@ def _dropped_tracks(source_streams: Sequence[_StreamInfo], part_streams: Sequenc
         tkey = (s.codec_type, s.codec_name)
         remaining_by_type[tkey] = remaining_by_type.get(tkey, 0) + 1
 
-    dropped: list[dict[str, Any]] = []
+    dropped: list[JsonRecord] = []
     for s in source_streams:
         key = (s.codec_type, s.codec_name, s.handler_name)
         if remaining.get(key, 0) > 0:
@@ -1384,7 +1398,7 @@ def _check_not_in_use(
     asset_id: str | None,
     *,
     asset_index_path: Path | None = None,
-    in_use_checker: Callable[[str], Any] | None = None,
+    in_use_checker: Callable[[str], JsonValue] | None = None,
 ) -> None:
     if not asset_id:
         return
@@ -1413,7 +1427,7 @@ def _check_disk_space(
     probe: _MediaProbe,
     segment_count: int,
     *,
-    disk_usage_fn: Callable[[Path], Any] | None = None,
+    disk_usage_fn: Callable[[Path], DiskUsage] | None = None,
 ) -> None:
     avg_bytes_per_sec = Fraction(probe.size_bytes, 1) / max(probe.total_duration, Fraction(1, 1))
     gop_slack = int(avg_bytes_per_sec * probe.max_gop_seconds) if probe.max_gop_seconds > 0 else 0
@@ -1441,17 +1455,17 @@ def _check_disk_space(
 # ---------------------------------------------------------------------------
 
 
-def _receipt_path(receipt_id: str, *, state_dir: str | Path | None = None, app: Any = None) -> Path:
+def _receipt_path(receipt_id: str, *, state_dir: str | Path | None = None, app: StudioApplication | None = None) -> Path:
     safe_id = _validate_safe_id(receipt_id, "回执编号")
     return _resolve_state_dir(state_dir=state_dir, app=app) / "receipts" / f"{safe_id}.json"
 
 
-def _journal_path(asset_id: str, *, state_dir: str | Path | None = None, app: Any = None) -> Path:
+def _journal_path(asset_id: str, *, state_dir: str | Path | None = None, app: StudioApplication | None = None) -> Path:
     safe_id = _validate_safe_id(asset_id, "素材编号")
     return _resolve_state_dir(state_dir=state_dir, app=app) / "journals" / f"{safe_id}.json"
 
 
-def _write_journal(path: Path, journal: dict[str, Any], phase: str, **updates: Any) -> dict[str, Any]:
+def _write_journal(path: Path, journal: JsonRecord, phase: Literal["completed", "needs_attention", "published", "rolled_back", "trashing"], **updates: JsonValue) -> JsonRecord:
     journal = dict(journal)
     journal["phase"] = phase
     journal["updatedAt"] = _format_iso_datetime(datetime.now(timezone.utc))
@@ -1460,7 +1474,7 @@ def _write_journal(path: Path, journal: dict[str, Any], phase: str, **updates: A
     return journal
 
 
-def _find_in_trash(trash_backend: Any, expected_sha256: str, *, recorded_location_id: str | None = None) -> str | None:
+def _find_in_trash(trash_backend: TrashBackend | None, expected_sha256: str, *, recorded_location_id: str | None = None) -> str | None:
     """Locate a trashed original by recorded receipt id or verified content SHA-256."""
     if trash_backend is None or not callable(getattr(trash_backend, "verify_in_trash", None)):
         return None
@@ -1494,7 +1508,7 @@ def _find_in_trash(trash_backend: Any, expected_sha256: str, *, recorded_locatio
     return None
 
 
-def _receipt_from_journal(journal: Mapping[str, Any], *, status: str, trash_location_id: str | None) -> dict[str, Any]:
+def _receipt_from_journal(journal: Mapping[str, JsonValue], *, status: Literal["completed", "needs_attention"], trash_location_id: str | None) -> JsonRecord:
     return {
         "schemaVersion": 1,
         "receiptId": journal["receiptId"],
@@ -1520,11 +1534,11 @@ def _receipt_from_journal(journal: Mapping[str, Any], *, status: str, trash_loca
 
 def _record_needs_attention(
     *,
-    journal: dict[str, Any] | None,
+    journal: JsonRecord | None,
     j_path: Path,
     receipt_id: str,
     state_dir: str | Path | None,
-    app: Any,
+    app: StudioApplication,
     source_asset_id: str,
     source: Path,
     source_sha256: str,
@@ -1532,7 +1546,7 @@ def _record_needs_attention(
     candidate_number: str,
     idx_path: Path | None,
     added_index_ids: Sequence[str],
-    public_parts: Sequence[dict[str, Any]],
+    public_parts: Sequence[JsonRecord],
     trash_location_id: str | None,
 ) -> None:
     """Persist both receipt and journal in needs_attention state without masking errors."""
@@ -1580,15 +1594,15 @@ def _record_needs_attention(
 
 
 def _publish_no_overwrite(
-    staged_records: Sequence[dict[str, Any]],
+    staged_records: Sequence[JsonRecord],
     published_paths: list[Path] | None = None,
-) -> tuple[list[Path], list[tuple[dict[str, Any], str]]]:
+) -> tuple[list[Path], list[tuple[JsonRecord, str]]]:
     """Check every destination first; never overwrite a different existing file.
 
     Records each newly placed path into ``published_paths`` as it lands so a mid-publish
     error rolls back only files created by this call and preserves pre-existing matches.
     """
-    plan: list[tuple[dict[str, Any], str]] = []
+    plan: list[tuple[JsonRecord, str]] = []
     for rec in staged_records:
         final_path: Path = rec["finalPath"]
         if final_path.exists() or final_path.is_symlink():
@@ -1609,7 +1623,7 @@ def _publish_no_overwrite(
             plan.append((rec, "place"))
 
     newly_published: list[Path] = published_paths if published_paths is not None else []
-    done_actions: list[tuple[dict[str, Any], str]] = []
+    done_actions: list[tuple[JsonRecord, str]] = []
     for rec, action in plan:
         final_path = rec["finalPath"]
         staged_path = rec["stagedPath"]
@@ -1653,9 +1667,9 @@ def recover_split_journal(
     asset_id: str,
     *,
     state_dir: str | Path | None = None,
-    app: Any = None,
-    trash_backend: Any = None,
-) -> dict[str, Any] | None:
+    app: StudioApplication | None = None,
+    trash_backend: TrashBackend | None = None,
+) -> JsonRecord | None:
     """Reconcile a crash-interrupted split journal without ever deleting published segments."""
     if not asset_id or not _SAFE_ID_RE.fullmatch(asset_id):
         return None
@@ -1731,7 +1745,7 @@ def recover_split_journal(
         )
 
 
-def _validate_trash_backend(backend: Any) -> None:
+def _validate_trash_backend(backend: JsonValue) -> None:
     if backend is None or getattr(backend, "available", True) is False or getattr(backend, "recovery_proven", True) is False:
         raise SplitLongVideoError(503, "trash_unavailable", "最近删除功能暂时不可用，原片没有动。")
     for method in ("move_to_trash", "verify_in_trash", "restore_from_trash", "verify_restored"):
@@ -1764,10 +1778,10 @@ def _orientation_label(width: object, height: object) -> str | None:
     return "方形"
 
 
-def _shifted_rows(rows: Any, start_ms: int, end_ms: int, *, require_text: bool = False) -> list[dict[str, Any]]:
+def _shifted_rows(rows: JsonValue, start_ms: int, end_ms: int, *, require_text: bool = False) -> list[JsonRecord]:
     if not isinstance(rows, list):
         return []
-    shifted: list[dict[str, Any]] = []
+    shifted: list[JsonRecord] = []
     for item in rows:
         if not isinstance(item, dict):
             continue
@@ -1814,7 +1828,7 @@ def _part_captured_at(source_captured: object, start_ms: int) -> str:
 def _update_index_for_split(
     index_path: Path,
     source_asset_id: str,
-    parts: list[dict[str, Any]],
+    parts: list[JsonRecord],
 ) -> tuple[list[str], int | None]:
     """Register published segment entries inside asset_library_index lock."""
     with asset_library_index._locked(index_path):
@@ -1850,7 +1864,7 @@ def _update_index_for_split(
             width = part.get("width") if type(part.get("width")) is int and part["width"] > 0 else source_width
             height = part.get("height") if type(part.get("height")) is int and part["height"] > 0 else source_height
             orientation = part.get("orientation") or _orientation_label(width, height) or source_orientation
-            part_entry: dict[str, Any] = {
+            part_entry: JsonRecord = {
                 "asset_id": part["assetId"],
                 "title": f"{source_entry['title']} (第{part['no']}段)",
                 "category": source_entry["category"],
@@ -1915,7 +1929,7 @@ def _remove_index_assets(index_path: Path, asset_ids: Sequence[str]) -> list[str
 
 def split_long_video(
     source_path: str | Path,
-    ranges: Sequence[Any],
+    ranges: Sequence[JsonValue],
     *,
     output_dir: str | Path | None = None,
     asset_id: str | None = None,
@@ -1926,14 +1940,14 @@ def split_long_video(
     backend: str | None = None,
     snap_to_pause: bool = False,
     verify_full_sequence: bool = True,
-    trash_backend: Any = None,
-    disk_usage_fn: Callable[[Path], Any] | None = None,
-    in_use_checker: Callable[[str], Any] | None = None,
+    trash_backend: TrashBackend | None = None,
+    disk_usage_fn: Callable[[Path], DiskUsage] | None = None,
+    in_use_checker: Callable[[str], JsonValue] | None = None,
     asset_index_path: str | Path | None = None,
     state_dir: str | Path | None = None,
-    app: Any = None,
+    app: StudioApplication | None = None,
     on_before_publish: Callable[[int, Path], None] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Split a long video losslessly at exact frame boundaries.
 
     Default behavior cuts even if the user did not click confirm. If set_split_choice
@@ -2009,12 +2023,12 @@ def split_long_video(
     staging_dir.mkdir(parents=True, exist_ok=False)
 
     published_paths: list[Path] = []
-    public_parts: list[dict[str, Any]] = []
+    public_parts: list[JsonRecord] = []
     added_index_ids: list[str] = []
     receipt_id = f"split-{uuid.uuid4().hex[:16]}"
     candidate_number = f"SPLIT-{receipt_id}"
     j_path = _journal_path(source_asset_id, state_dir=state_dir, app=app)
-    journal: dict[str, Any] | None = None
+    journal: JsonRecord | None = None
     move_attempted = False
     trash_location_id: str | None = None
     try:
@@ -2032,9 +2046,9 @@ def split_long_video(
                 )
             src_edge_cache, source_decoded_frames = _decode_source_edge_windows(source, probe, segments, gop_frames)
 
-        staged_records: list[dict[str, Any]] = []
+        staged_records: list[JsonRecord] = []
         concat_pkt_md5s: list[str] = []
-        dropped_seen: dict[tuple[int, str, str, str], dict[str, Any]] = {}
+        dropped_seen: dict[tuple[int, str, str, str], JsonRecord] = {}
         part_decoded_frames = 0
 
         for seg in segments:
@@ -2306,11 +2320,11 @@ def split_long_video(
 def undo_split(
     split_receipt_id: str,
     *,
-    app: Any = None,
+    app: StudioApplication | None = None,
     state_dir: str | Path | None = None,
-    trash_backend: Any = None,
+    trash_backend: TrashBackend | None = None,
     asset_index_path: str | Path | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Restore the original video from trash and delete published segments + index entries."""
     safe_receipt = _validate_safe_id(split_receipt_id, "回执编号")
     r_path = _receipt_path(safe_receipt, state_dir=state_dir, app=app)
@@ -2404,7 +2418,7 @@ def undo_split(
 # ---------------------------------------------------------------------------
 
 
-def _handle_desk(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_desk(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = getattr(ctx, "app", None)
     try:
         if op != "footage.split.choice":

@@ -1,7 +1,11 @@
 """Select the automatic cuts that can be passed to a local editor."""
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 
-def executable_cuts(raw: dict) -> list[dict]:
+def executable_cuts(raw: 'JsonRecord') -> 'list[JsonRecord]':
     if (not isinstance(raw, dict) or not isinstance(raw.get("suggestions"), list)
             or not all(isinstance(item, dict) for item in raw["suggestions"])):
         raise ValueError("suggestions_list_required")

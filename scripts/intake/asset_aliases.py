@@ -1,15 +1,46 @@
 """Bidirectional lookups for the source-scoped aliases in a reconciliation plan."""
 from __future__ import annotations
 
+
 from collections import Counter, defaultdict
-from typing import Any
+from typing import TypedDict
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 
 if __package__ and "." in __package__:
     from ..media import MediaIdentityError
 else:
     from media import MediaIdentityError
 
-Alias = dict[str, Any]
+class Alias(TypedDict, total=False):
+    source: str
+    legacyId: str
+    legacyIds: list[str]
+    relative_path: str
+    assetId: str
+    sha256: str
+    references: dict[str, list[str]]
+    reason: str
+
+
+class FrozenAsset(TypedDict):
+    source: str
+    sha256: str
+
+
+class _PlanDigest(TypedDict, total=False):
+    frozenDigest: str
+
+
+class ReconcilePlan(_PlanDigest):
+    frozen: list[FrozenAsset]
+    aliases: list[Alias]
+    include: list[JsonRecord]
+    exclude: list[JsonRecord]
+    ambiguous: list[JsonRecord]
 
 
 def _invalid(message: str = "素材清单格式不正确。") -> MediaIdentityError:
@@ -41,7 +72,7 @@ def resolve_asset(aliases: list[Alias], source: str | None = None, sha256: str |
     return found
 
 
-def _reconcile(current: list[Alias], previous: list[Alias], plan: dict) -> None:
+def _reconcile(current: list[Alias], previous: list[Alias], plan: ReconcilePlan) -> None:
     """Keep independent originals. Only infer a move for a one-to-one source + hash."""
     by_id = defaultdict(list)
     by_hash = defaultdict(list)

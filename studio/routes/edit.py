@@ -1,5 +1,12 @@
 """Edit-line Studio registrar (film add/list/show + delayed bindings for sibling edit units)."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 from importlib import import_module
 from importlib.util import find_spec
@@ -60,7 +67,7 @@ def _failure(status: int, code: str, message: str):
     return status, {"ok": False, "error": {"code": code, "message": message}}
 
 
-def _allowed_roots(app: Any, project_id: str) -> list[Path]:
+def _allowed_roots(app: StudioApplication, project_id: str) -> list[Path]:
     from runtime_paths import local_media_root
 
     roots: list[Path] = []
@@ -79,7 +86,7 @@ def _allowed_roots(app: Any, project_id: str) -> list[Path]:
     return roots
 
 
-def _resolve_local_ref(app: Any, project_id: str, raw_ref: str, *, field_label: str) -> Path:
+def _resolve_local_ref(app: StudioApplication, project_id: str, raw_ref: str, *, field_label: str) -> Path:
     if not isinstance(raw_ref, str) or not raw_ref.strip():
         raise FilmStoreError(422, "film_invalid", f"缺少{field_label}")
     candidate = Path(raw_ref).expanduser()
@@ -100,7 +107,7 @@ def _resolve_local_ref(app: Any, project_id: str, raw_ref: str, *, field_label: 
     return resolved
 
 
-def _project_meta(app: Any, project: dict[str, Any]) -> dict[str, Any]:
+def _project_meta(app: StudioApplication, project: JsonRecord) -> JsonRecord:
     workspace = project.get("local_workspace") or {}
     meta: dict[str, Any] = {
         "projectTitle": project.get("title") or "未命名作品",
@@ -123,7 +130,7 @@ def _project_meta(app: Any, project: dict[str, Any]) -> dict[str, Any]:
     return meta
 
 
-def _handle(ctx: Any, op: str, value: dict[str, Any]):
+def _handle(ctx: RequestContext, op: str, value: JsonRecord):
     app = ctx.app
     try:
         project_id = value["projectId"]

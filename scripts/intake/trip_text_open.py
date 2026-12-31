@@ -20,11 +20,19 @@ from scripts.constants import (
 from scripts.intake import asset_library_index, inbox_frame, trip_text
 from scripts.runtime_paths import local_media_root
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
+
 _log = logging.getLogger("intake.trip_text_open")
 _ORIG_RESOLVE_EXTERNAL_ROOT = inbox_frame._resolve_external_root
 
 
-def _resolve_external_root_status(app: Any, location_id: str) -> tuple[str, Path | None]:
+def _resolve_external_root_status(app: StudioApplication, location_id: str) -> tuple[str, Path | None]:
     """Return ('ready', path), ('offline', None), ('archive_config_unreadable', None), or ('location_unregistered', None)."""
     loc_key = location_id.strip() if isinstance(location_id, str) else ""
     if not loc_key or loc_key in ("local", "cloud"):
@@ -124,7 +132,7 @@ def _frame_url_at(asset_id: str, version: int, start_ms: int) -> str:
     )
 
 
-def _find_sent_clip(app: Any, fingerprint: str) -> tuple[str, str | None]:
+def _find_sent_clip(app: StudioApplication, fingerprint: str) -> tuple[str, str | None]:
     """Read-only scan of trip-text/*.json; corrupt state raises unreadable, never not-sent."""
     trip_dir = trip_text._trip_dir(app)
     try:
@@ -199,7 +207,7 @@ def _find_sent_clip(app: Any, fingerprint: str) -> tuple[str, str | None]:
     return best[2], best[3]
 
 
-def _load_index_for_open(app: Any) -> dict[str, Any]:
+def _load_index_for_open(app: StudioApplication) -> JsonRecord:
     try:
         return trip_text._load_index(app)
     except trip_text.TripTextError as exc:
@@ -210,9 +218,9 @@ def _load_index_for_open(app: Any) -> dict[str, Any]:
 
 
 def _match_version_by_fingerprint(
-    index: dict[str, Any],
+    index: JsonRecord,
     fingerprint: str,
-) -> tuple[dict[str, Any], int, dict[str, Any], bool] | None:
+) -> tuple[JsonRecord, int, JsonRecord, bool] | None:
     """Return (asset, version_num, version_obj, is_latest) for exact sha256 match without upgrading versions."""
     for asset in index.get("assets") or []:
         if not isinstance(asset, dict):
@@ -241,9 +249,9 @@ def _match_version_by_fingerprint(
 
 
 def _collect_split_parts(
-    index: dict[str, Any],
+    index: JsonRecord,
     source_ids: set[str],
-) -> list[tuple[int, int, int, dict[str, Any], dict[str, Any]]]:
+) -> list[tuple[int, int, int, JsonRecord, JsonRecord]]:
     """Collect split child parts whose sourceAssetId/originalAssetId+part matches source_ids."""
     if not source_ids:
         return []
@@ -278,7 +286,7 @@ def _collect_split_parts(
     return found
 
 
-def _media_lookup_roots(app: Any) -> tuple[dict[str, Path], list[Path], list[Path]]:
+def _media_lookup_roots(app: StudioApplication) -> tuple[dict[str, Path], list[Path], list[Path]]:
     """Prepare (roots_by_name, project_roots, fallback_roots) once per board read or locate call."""
     roots_by_name, project_roots = inbox_frame._project_workspace_roots(app, asset_id="-")
     fallback_roots: list[Path] = []
@@ -297,9 +305,9 @@ def _media_lookup_roots(app: Any) -> tuple[dict[str, Path], list[Path], list[Pat
 
 
 def _resolve_version_media(
-    app: Any,
-    asset: dict[str, Any],
-    ver_obj: dict[str, Any],
+    app: StudioApplication,
+    asset: JsonRecord,
+    ver_obj: JsonRecord,
     *,
     roots_by_name: dict[str, Path],
     project_roots: list[Path],
@@ -384,9 +392,9 @@ def _resolve_version_media(
 
 
 def _check_version_media(
-    app: Any,
-    asset: dict[str, Any],
-    ver_obj: dict[str, Any],
+    app: StudioApplication,
+    asset: JsonRecord,
+    ver_obj: JsonRecord,
     *,
     roots_by_name: dict[str, Path],
     project_roots: list[Path],
@@ -408,7 +416,7 @@ def _check_version_media(
     return state
 
 
-def _duration_ms_of(asset: dict[str, Any], ver_obj: dict[str, Any]) -> int | None:
+def _duration_ms_of(asset: JsonRecord, ver_obj: JsonRecord) -> int | None:
     for obj in (ver_obj, asset):
         val = obj.get("durationMs")
         if type(val) is int and val > 0:
@@ -416,7 +424,7 @@ def _duration_ms_of(asset: dict[str, Any], ver_obj: dict[str, Any]) -> int | Non
     return None
 
 
-def locate_clip(app: Any, fingerprint: Any, start_ms: Any, end_ms: Any) -> dict[str, Any]:
+def locate_clip(app: StudioApplication, fingerprint: JsonValue, start_ms: JsonValue, end_ms: JsonValue) -> JsonRecord:
     """Locate a previously sent clip version (or its split parts) for [start_ms, end_ms)."""
     if (
         not isinstance(fingerprint, str)
@@ -536,7 +544,7 @@ def locate_clip(app: Any, fingerprint: Any, start_ms: Any, end_ms: Any) -> dict[
     }
 
 
-def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "trip_text.locate":
             data = locate_clip(ctx.app, value["fingerprint"], value["startMs"], value["endMs"])

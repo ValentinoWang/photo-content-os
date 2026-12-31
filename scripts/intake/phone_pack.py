@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 _REPO_ROOT_DIR = str(_Path(__file__).resolve().parents[2])
@@ -30,6 +35,7 @@ from PIL import Image, ImageCms, ImageFile, ImageOps, UnidentifiedImageError
 from intake import footage_probe, footage_tiers, photos_album_pull, photos_triage, trip_text
 from media import path_inside
 from runtime_paths import local_media_root
+
 
 PACK_MAPPING_SCHEMA_VERSION = 1
 
@@ -141,7 +147,7 @@ _EXACT_SAFE_KEEP_DETAILS: Mapping[str, str] = {
 }
 
 
-def _canonical_json_bytes(value: Any) -> bytes:
+def _canonical_json_bytes(value: JsonValue) -> bytes:
     return json.dumps(
         value,
         ensure_ascii=False,
@@ -155,7 +161,7 @@ def _has_lone_surrogate(value: str) -> bool:
     return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
 
 
-def _is_clean_text(value: Any, *, max_length: int, allow_empty: bool = False) -> bool:
+def _is_clean_text(value: JsonValue, *, max_length: int, allow_empty: bool = False) -> bool:
     if not isinstance(value, str):
         return False
     if "\u0000" in value or _has_lone_surrogate(value):
@@ -171,7 +177,7 @@ def _is_clean_text(value: Any, *, max_length: int, allow_empty: bool = False) ->
     return True
 
 
-def _normalize_iso_timestamp(raw: Any) -> tuple[str | None, datetime | None]:
+def _normalize_iso_timestamp(raw: JsonValue) -> tuple[str | None, datetime | None]:
     if not isinstance(raw, str) or not raw.strip():
         return None, None
     text = raw.strip()
@@ -205,7 +211,7 @@ def _load_existing_mapping(
     *,
     triage_batch_id: str,
     trip_id: str,
-) -> tuple[dict[str, Any] | None, str | None]:
+) -> tuple[JsonRecord | None, str | None]:
     """Load persisted private mapping for (triage_batch_id, trip_id), distinguishing missing vs unreadable."""
     trips_dir = pack_root / "trips"
     by_batch_dir = pack_root / "by-batch"
@@ -357,7 +363,7 @@ def _reencode_preview_pair(path: Path) -> tuple[bytes, bytes] | None:
     return thumb_bytes, large_bytes
 
 
-def _item_kind(raw_item: Mapping[str, Any]) -> str:
+def _item_kind(raw_item: Mapping[str, JsonValue]) -> str:
     if bool(raw_item.get("isLivePhoto", False)):
         return "live"
     if str(raw_item.get("mediaType") or "").lower() == "video":
@@ -365,14 +371,14 @@ def _item_kind(raw_item: Mapping[str, Any]) -> str:
     return "photo"
 
 
-def _parse_rule_edition(version: Any) -> int | None:
+def _parse_rule_edition(version: JsonValue) -> int | None:
     if not isinstance(version, str):
         return None
     m = _RULE_EDITION_RE.fullmatch(version.strip())
     return int(m.group(1)) if m else None
 
 
-def _load_rulebook_index() -> tuple[int, dict[str, Mapping[str, Any]]]:
+def _load_rulebook_index() -> tuple[int, dict[str, Mapping[str, JsonValue]]]:
     from intake import photos_viewing
 
     book = photos_viewing._load_rulebook_module().load_rulebook()
@@ -386,12 +392,12 @@ def _load_rulebook_index() -> tuple[int, dict[str, Mapping[str, Any]]]:
 
 
 def _resolve_four_tier_rule_fields(
-    raw_rule: Any,
+    raw_rule: JsonValue,
     *,
     batch_edition: int | None,
     current_edition: int,
-    rules_by_id: Mapping[str, Mapping[str, Any]],
-) -> dict[str, Any]:
+    rules_by_id: Mapping[str, Mapping[str, JsonValue]],
+) -> JsonRecord:
     if not isinstance(raw_rule, str):
         return {}
     rid = raw_rule.strip()
@@ -414,12 +420,12 @@ def _resolve_four_tier_rule_fields(
 
 
 def _resolve_four_tier_event(
-    raw_creation_date: Any,
-    raw_place: Any,
+    raw_creation_date: JsonValue,
+    raw_place: JsonValue,
     *,
     forbidden_local_ids: set[str],
     excluded_albums: set[str],
-) -> dict[str, Any]:
+) -> JsonRecord:
     _, dt = _normalize_iso_timestamp(raw_creation_date)
     if dt is None:
         return {}
@@ -466,7 +472,7 @@ def _resolve_default_title(
 
 
 def _sanitize_model_reason(
-    raw: Any,
+    raw: JsonValue,
     *,
     forbidden_local_ids: set[str],
     excluded_albums: set[str],
@@ -584,7 +590,7 @@ def _compute_batch_digest(
     title: str,
     shot_from: str | None,
     shot_to: str | None,
-    digest_items: list[dict[str, Any]],
+    digest_items: list[JsonRecord],
     source_kind: str | None = None,
 ) -> str:
     sorted_items = sorted(digest_items, key=lambda x: x["ordinal"])
@@ -606,7 +612,7 @@ def build_pack(
     title: str | None = None,
     media_root: str | Path | None = None,
     now_fn: Callable[[], datetime] = photos_triage._now_local,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Build a sanitized phone-review pack for a single triaged trip and persist its private ID mapping."""
     if not photos_triage._validate_batch_id(triage_batch_id):
         return {"ok": False, "code": "invalid_argument", "message": "批次编号格式无效。"}

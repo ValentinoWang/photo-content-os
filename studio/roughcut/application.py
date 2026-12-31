@@ -1,6 +1,7 @@
 """R226 application service: snapshots, pure plans, CAS, jobs and safe projections."""
 from __future__ import annotations
 
+
 import copy
 import hashlib
 import importlib
@@ -70,7 +71,7 @@ class MediaSlice:
     content_type: str
     start: int
     length: int
-    headers: dict
+    headers: dict[str, str]
 
 
 class RoughcutService:

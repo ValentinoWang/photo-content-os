@@ -4,6 +4,23 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Protocol
+    from PIL.Image import Image as PILImage
+    from scripts.media_ops.media_trash_flow import TrashBackend
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+    from studio.routes import RequestContext
+
+    class StateStore(Protocol):
+        state_dir: Path
+
+    class StudioApp(Protocol):
+        store: StateStore
+        media_root: Path | None
+        asset_index_path: Path | None
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 _REPO_ROOT_DIR = str(_Path(__file__).resolve().parents[2])
@@ -113,7 +130,7 @@ class ProcessingHistoryError(RuntimeError):
         self.message = str(message)
 
 
-def _state_dir(app: Any) -> Path:
+def _state_dir(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     state_dir = getattr(store, "state_dir", None)
     if state_dir is None:
@@ -121,14 +138,14 @@ def _state_dir(app: Any) -> Path:
     return Path(state_dir).expanduser().resolve()
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
     return _state_dir(app) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _local_media_root(app: Any) -> Path:
+def _local_media_root(app: StudioApplication) -> Path:
     explicit = getattr(app, "media_root", None)
     if explicit is not None:
         return Path(explicit).expanduser().resolve()
@@ -136,39 +153,39 @@ def _local_media_root(app: Any) -> Path:
     return local_media_root().resolve()
 
 
-def _returned_dir(app: Any) -> Path:
+def _returned_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / RETURNED_DIR_NAME
 
 
-def _swaps_dir(app: Any) -> Path:
+def _swaps_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / SWAPS_DIR_NAME
 
 
-def _pairs_dir(app: Any) -> Path:
+def _pairs_dir(app: StudioApplication) -> Path:
     return _swaps_dir(app) / PAIRS_SUBDIR
 
 
-def _batches_dir(app: Any) -> Path:
+def _batches_dir(app: StudioApplication) -> Path:
     return _swaps_dir(app) / BATCHES_SUBDIR
 
 
-def _frames_dir(app: Any) -> Path:
+def _frames_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / FRAMES_DIR_NAME
 
 
-def _pair_path(app: Any, pair_id: str) -> Path:
+def _pair_path(app: StudioApplication, pair_id: str) -> Path:
     return _pairs_dir(app) / f"{pair_id}.json"
 
 
-def _swap_path(app: Any, swap_id: str) -> Path:
+def _swap_path(app: StudioApplication, swap_id: str) -> Path:
     return _swaps_dir(app) / f"{swap_id}.json"
 
 
-def _batch_path(app: Any, key: str) -> Path:
+def _batch_path(app: StudioApplication, key: str) -> Path:
     return _batches_dir(app) / f"batch-{stable_json_hash(key)[:24]}.json"
 
 
-def _probe_cache_path(app: Any) -> Path:
+def _probe_cache_path(app: StudioApplication) -> Path:
     return _swaps_dir(app) / PROBE_CACHE_NAME
 
 
@@ -176,7 +193,7 @@ def _pair_id_for_return(return_id: str) -> str:
     return f"pair-{return_id[:16]}"
 
 
-def _save_json(path: Path, data: Mapping[str, Any]) -> None:
+def _save_json(path: Path, data: Mapping[str, JsonValue]) -> None:
     try:
         write_json_atomic(
             path,
@@ -195,7 +212,7 @@ def _save_json(path: Path, data: Mapping[str, Any]) -> None:
         raise ProcessingHistoryError(503, "mend_unreadable", "记录没存好，请稍后再试") from exc
 
 
-def _read_json_strict(path: Path, *, missing_error: tuple[int, str, str] | None = None) -> dict[str, Any] | None:
+def _read_json_strict(path: Path, *, missing_error: tuple[int, str, str] | None = None) -> JsonRecord | None:
     try:
         st = path.lstat()
     except FileNotFoundError as exc:
@@ -220,7 +237,7 @@ def _read_json_strict(path: Path, *, missing_error: tuple[int, str, str] | None 
 
 
 @contextmanager
-def _swaps_lock(app: Any, *, blocking: bool = True):
+def _swaps_lock(app: StudioApplication, *, blocking: bool = True):
     lock_path = _swaps_dir(app) / _LOCK_NAME
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_path.parent, os.O_RDONLY | os.O_DIRECTORY)
@@ -240,7 +257,7 @@ def _swaps_lock(app: Any, *, blocking: bool = True):
 
 
 @contextmanager
-def _work_usage_lock(app: Any, workspace: Path):
+def _work_usage_lock(app: StudioApplication, workspace: Path):
     """Acquire shared locks in strict DAG order matching take_assets and work_copies."""
     with take_assets._state_lock(app), work_copies._state_lock(app), work_copies._project_lock(workspace):
         yield
@@ -257,7 +274,7 @@ def _file_fingerprint_stat(path: Path) -> tuple[int, int, int]:
     return (int(st.st_size), int(st.st_mtime_ns), int(st.st_ino))
 
 
-def _index_has_asset(app: Any, asset_id: str) -> bool:
+def _index_has_asset(app: StudioApplication, asset_id: str) -> bool:
     """Strictly check whether ``asset_id`` is currently present in the asset index."""
     idx_path = _index_path(app)
     try:
@@ -269,7 +286,7 @@ def _index_has_asset(app: Any, asset_id: str) -> bool:
     return asset_library_index.get_asset(index, str(asset_id)) is not None
 
 
-def _load_index_strict(app: Any) -> dict[str, Any]:
+def _load_index_strict(app: StudioApplication) -> JsonRecord:
     path = _index_path(app)
     try:
         return asset_library_index.load_index(path)
@@ -416,7 +433,7 @@ def _media_kind_for_name(name: str) -> str | None:
     return None
 
 
-def _save_preview_jpeg(app: Any, return_id: str, rgb_img: Any) -> str | None:
+def _save_preview_jpeg(app: StudioApplication, return_id: str, rgb_img: PILImage) -> str | None:
     from PIL import Image
 
     try:
@@ -440,7 +457,7 @@ def _save_preview_jpeg(app: Any, return_id: str, rgb_img: Any) -> str | None:
         return None
 
 
-def _probe_image(path: Path, *, save_frame_app: Any = None, return_id: str | None = None) -> dict[str, Any]:
+def _probe_image(path: Path, *, save_frame_app: StudioApp | None = None, return_id: str | None = None) -> JsonRecord:
     from PIL import Image, ImageOps, UnidentifiedImageError
 
     try:
@@ -513,7 +530,7 @@ def _probe_image(path: Path, *, save_frame_app: Any = None, return_id: str | Non
     }
 
 
-def _extract_video_software(fmt_tags: Mapping[str, Any], stream_tags: Mapping[str, Any]) -> str | None:
+def _extract_video_software(fmt_tags: Mapping[str, JsonValue], stream_tags: Mapping[str, JsonValue]) -> str | None:
     for tags in (fmt_tags, stream_tags):
         for key in ("software", "com.apple.quicktime.software", "creator_tool", "app"):
             for k, v in tags.items():
@@ -530,7 +547,7 @@ def _extract_video_software(fmt_tags: Mapping[str, Any], stream_tags: Mapping[st
     return None
 
 
-def _probe_video(path: Path, *, save_frame_app: Any = None, return_id: str | None = None) -> dict[str, Any]:
+def _probe_video(path: Path, *, save_frame_app: StudioApp | None = None, return_id: str | None = None) -> JsonRecord:
     cmd = [
         "ffprobe", "-v", "error",
         "-print_format", "json",
@@ -655,7 +672,7 @@ def _probe_video(path: Path, *, save_frame_app: Any = None, return_id: str | Non
     }
 
 
-def _extract_video_preview(app: Any, return_id: str, path: Path, ts: float, width: int, height: int) -> str | None:
+def _extract_video_preview(app: StudioApplication, return_id: str, path: Path, ts: float, width: int, height: int) -> str | None:
     from PIL import Image
 
     out_w = min(320, max(16, width))
@@ -685,7 +702,7 @@ def _extract_video_preview(app: Any, return_id: str, path: Path, ts: float, widt
     return _save_preview_jpeg(app, return_id, img)
 
 
-def _probe_media(path: Path, *, kind: str | None = None, save_frame_app: Any = None, return_id: str | None = None) -> dict[str, Any]:
+def _probe_media(path: Path, *, kind: str | None = None, save_frame_app: StudioApp | None = None, return_id: str | None = None) -> JsonRecord:
     resolved_kind = kind or _media_kind_for_name(path.name)
     if resolved_kind == "image":
         return _probe_image(path, save_frame_app=save_frame_app, return_id=return_id)
@@ -694,7 +711,7 @@ def _probe_media(path: Path, *, kind: str | None = None, save_frame_app: Any = N
     raise ProcessingHistoryError(422, "unsupported_file", "只支持常见图片和视频格式")
 
 
-def _load_probe_cache(app: Any) -> dict[str, Any]:
+def _load_probe_cache(app: StudioApplication) -> JsonRecord:
     path = _probe_cache_path(app)
     try:
         data = _read_json_strict(path)
@@ -703,14 +720,14 @@ def _load_probe_cache(app: Any) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _save_probe_cache(app: Any, cache: Mapping[str, Any]) -> None:
+def _save_probe_cache(app: StudioApplication, cache: Mapping[str, JsonValue]) -> None:
     try:
         _save_json(_probe_cache_path(app), cache)
     except ProcessingHistoryError:
         pass
 
 
-def _probe_cached(app: Any, path: Path, sha256: str, *, kind: str | None = None, cache: dict[str, Any] | None = None) -> dict[str, Any]:
+def _probe_cached(app: StudioApplication, path: Path, sha256: str, *, kind: str | None = None, cache: JsonRecord | None = None) -> JsonRecord:
     if cache is not None and sha256 in cache and isinstance(cache[sha256], dict):
         cached = cache[sha256]
         if cached.get("probeStatus") == "ok":
@@ -721,7 +738,7 @@ def _probe_cached(app: Any, path: Path, sha256: str, *, kind: str | None = None,
     return probed
 
 
-def _load_receipt_strict(app: Any, return_id: str) -> dict[str, Any]:
+def _load_receipt_strict(app: StudioApplication, return_id: str) -> JsonRecord:
     if not isinstance(return_id, str) or not _RETURN_ID_RE.fullmatch(return_id):
         raise ProcessingHistoryError(400, "invalid_parameters", "回传编号无效，请刷新页面后再试")
     path = _returned_dir(app) / f"{return_id}.json"
@@ -741,7 +758,7 @@ def _load_receipt_strict(app: Any, return_id: str) -> dict[str, Any]:
     return data
 
 
-def _asset_primary_filename(asset: Mapping[str, Any]) -> str:
+def _asset_primary_filename(asset: Mapping[str, JsonValue]) -> str:
     orig_name = asset.get("originalFilename") or asset.get("original_filename")
     if isinstance(orig_name, str) and orig_name.strip():
         return Path(orig_name.strip()).name
@@ -751,7 +768,7 @@ def _asset_primary_filename(asset: Mapping[str, Any]) -> str:
     return str(asset.get("title") or asset.get("asset_id") or "")
 
 
-def _asset_frame(asset: Mapping[str, Any]) -> str | None:
+def _asset_frame(asset: Mapping[str, JsonValue]) -> str | None:
     latest = (asset.get("versions") or [{}])[-1]
     thumbs = latest.get("thumbnails") or []
     if thumbs:
@@ -767,7 +784,7 @@ def _asset_frame(asset: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _asset_stem_candidates(asset: Mapping[str, Any]) -> set[str]:
+def _asset_stem_candidates(asset: Mapping[str, JsonValue]) -> set[str]:
     stems: set[str] = set()
     for key in ("originalFilename", "original_filename", "source_relative_path"):
         val = asset.get(key)
@@ -784,7 +801,7 @@ def _asset_stem_candidates(asset: Mapping[str, Any]) -> set[str]:
     return stems
 
 
-def _asset_captured_at(asset: Mapping[str, Any], probed: Mapping[str, Any] | None) -> datetime | None:
+def _asset_captured_at(asset: Mapping[str, JsonValue], probed: Mapping[str, JsonValue] | None) -> datetime | None:
     latest = (asset.get("versions") or [{}])[-1]
     for raw in (
         asset.get("capturedAt"),
@@ -799,8 +816,8 @@ def _asset_captured_at(asset: Mapping[str, Any], probed: Mapping[str, Any] | Non
 
 
 def _resolve_asset_archive_location(
-    app: Any,
-    asset: Mapping[str, Any],
+    app: StudioApplication,
+    asset: Mapping[str, JsonValue],
     *,
     verify_sha: bool = False,
 ) -> tuple[Path | None, str, str]:
@@ -810,7 +827,7 @@ def _resolve_asset_archive_location(
     expected_sha = str(latest.get("sha256") or asset.get("source_sha256") or "")
     locs = list(latest.get("locations") or [])
 
-    def _sort_key(loc: Mapping[str, Any]) -> tuple[int, int]:
+    def _sort_key(loc: Mapping[str, JsonValue]) -> tuple[int, int]:
         kind = str(loc.get("kind") or "")
         loc_id = str(loc.get("locationId") or "local")
         return (0 if kind == "original" else 1, 0 if loc_id != "local" else 1)
@@ -854,7 +871,7 @@ def _resolve_asset_archive_location(
     return None, "", ""
 
 
-def _resolve_location_path(app: Any, loc_id: str, rel_posix: str) -> Path | None:
+def _resolve_location_path(app: StudioApplication, loc_id: str, rel_posix: str) -> Path | None:
     local_root = _local_media_root(app)
     root, state = take_assets._resolve_location_root(app, loc_id or "local", local_root)
     if state != "online" or root is None:
@@ -873,7 +890,7 @@ def _resolve_location_path(app: Any, loc_id: str, rel_posix: str) -> Path | None
     return parent_resolved / cand.name
 
 
-def _repaired_lineage_base(assets_by_id: Mapping[str, Mapping[str, Any]], start_id: str) -> str:
+def _repaired_lineage_base(assets_by_id: Mapping[str, Mapping[str, JsonValue]], start_id: str) -> str:
     """Walk non-part ``originalAssetId`` links to the lineage base; raise 422 on cycles."""
     seen: set[str] = set()
     curr = str(start_id)
@@ -895,7 +912,7 @@ def _repaired_lineage_base(assets_by_id: Mapping[str, Mapping[str, Any]], start_
         curr = str(parent)
 
 
-def _repaired_lineage_members(assets_by_id: Mapping[str, Mapping[str, Any]], asset_id: str) -> tuple[str, set[str]]:
+def _repaired_lineage_members(assets_by_id: Mapping[str, Mapping[str, JsonValue]], asset_id: str) -> tuple[str, set[str]]:
     """Return ``(base_id, all_non_part_lineage_ids)`` for an asset and its repaired versions."""
     base_id = _repaired_lineage_base(assets_by_id, asset_id)
     members: set[str] = {base_id}
@@ -915,12 +932,12 @@ def _repaired_lineage_members(assets_by_id: Mapping[str, Mapping[str, Any]], ass
 
 
 def _projects_using_asset_detail(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
     *,
-    assets_by_id: Mapping[str, Mapping[str, Any]] | None = None,
-    usage_cache: dict[str, tuple[bool, dict[str, Any]] | Exception] | None = None,
-) -> tuple[list[dict[str, str]], list[str]]:
+    assets_by_id: Mapping[str, Mapping[str, JsonValue]] | None = None,
+    usage_cache: JsonRecord | None = None,
+) -> tuple[list[JsonRecord], list[str]]:
     """Return ``(used_in_list, unreadable_project_titles)`` matching the asset's repaired lineage."""
     store = getattr(app, "store", None)
     if store is None or not hasattr(store, "list_projects") or not hasattr(store, "local_workspace_path"):
@@ -999,7 +1016,7 @@ def _projects_using_asset_detail(
     return used, unreadable
 
 
-def _projects_using_asset(app: Any, asset_id: str) -> list[dict[str, str]]:
+def _projects_using_asset(app: StudioApplication, asset_id: str) -> list[JsonRecord]:
     used, _ = _projects_using_asset_detail(app, asset_id)
     return used
 
@@ -1014,10 +1031,10 @@ def _aspect_ratio_cropped(w1: int | None, h1: int | None, w2: int | None, h2: in
 
 def _compare_pair(
     returned_name: str,
-    returned_probe: Mapping[str, Any],
-    asset: Mapping[str, Any],
-    orig_probe: Mapping[str, Any],
-) -> dict[str, Any]:
+    returned_probe: Mapping[str, JsonValue],
+    asset: Mapping[str, JsonValue],
+    orig_probe: Mapping[str, JsonValue],
+) -> JsonRecord:
     ret_stem = _normalize_stem(returned_name)
     name_match = bool(ret_stem) and (ret_stem in _asset_stem_candidates(asset))
 
@@ -1084,7 +1101,7 @@ def _compare_pair(
     }
 
 
-def _original_summary(asset: Mapping[str, Any]) -> dict[str, Any]:
+def _original_summary(asset: Mapping[str, JsonValue]) -> JsonRecord:
     latest = (asset.get("versions") or [{}])[-1]
     return {
         "assetId": str(asset["asset_id"]),
@@ -1095,7 +1112,7 @@ def _original_summary(asset: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _asset_indexed_time_matches(asset: Mapping[str, Any], ret_dt: datetime | None) -> bool:
+def _asset_indexed_time_matches(asset: Mapping[str, JsonValue], ret_dt: datetime | None) -> bool:
     if ret_dt is None:
         return False
     orig_dt = _asset_captured_at(asset, None)
@@ -1105,14 +1122,14 @@ def _asset_indexed_time_matches(asset: Mapping[str, Any], ret_dt: datetime | Non
 
 
 def _probe_and_compare_asset(
-    app: Any,
-    asset: Mapping[str, Any],
+    app: StudioApplication,
+    asset: Mapping[str, JsonValue],
     *,
     ret_name: str,
     ret_kind: str,
-    ret_probe: Mapping[str, Any],
-    cache: dict[str, Any],
-) -> tuple[dict[str, Any], bool]:
+    ret_probe: Mapping[str, JsonValue],
+    cache: JsonRecord,
+) -> tuple[JsonRecord, bool]:
     arch_path, _, _ = _resolve_asset_archive_location(app, asset, verify_sha=False)
     latest = (asset.get("versions") or [{}])[-1]
     orig_sha = str(latest.get("sha256") or asset.get("source_sha256") or "")
@@ -1127,12 +1144,12 @@ def _probe_and_compare_asset(
 
 
 def match_returned(
-    app: Any,
+    app: StudioApplication,
     return_ids: Sequence[str],
     *,
     _report_progress: ProgressFn | None = None,
     _should_stop: ShouldStopFn | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Match returned edited media receipts against archived originals."""
     if not isinstance(return_ids, Sequence) or isinstance(return_ids, (str, bytes)):
         raise ProcessingHistoryError(400, "invalid_parameters", "请提供回传文件编号列表")
@@ -1312,7 +1329,7 @@ def match_returned(
     return {"pairs": pairs_out}
 
 
-def _check_no_lineage_cycle(assets_by_id: Mapping[str, Mapping[str, Any]], start_id: str) -> str:
+def _check_no_lineage_cycle(assets_by_id: Mapping[str, Mapping[str, JsonValue]], start_id: str) -> str:
     """Walk ``originalAssetId`` to root; raise 422 ``lineage_cycle`` on cycles."""
     seen: set[str] = set()
     curr = start_id
@@ -1332,7 +1349,7 @@ def _check_no_lineage_cycle(assets_by_id: Mapping[str, Mapping[str, Any]], start
         curr = str(parent)
 
 
-def choose_pair(app: Any, pair_id: str, asset_id: str | None) -> dict[str, Any]:
+def choose_pair(app: StudioApplication, pair_id: str, asset_id: str | None) -> JsonRecord:
     """Manually bind a pair to an original asset, or mark it as new (``None``)."""
     with _swaps_lock(app, blocking=False):
         pair = _read_json_strict(
@@ -1373,11 +1390,11 @@ def choose_pair(app: Any, pair_id: str, asset_id: str | None) -> dict[str, Any]:
 
 
 def _next_repaired_relpath(
-    app: Any,
+    app: StudioApplication,
     loc_id: str,
     orig_rel_path: str,
     returned_ext: str,
-    index: Mapping[str, Any],
+    index: Mapping[str, JsonValue],
 ) -> str:
     local_root = _local_media_root(app)
     root, state = take_assets._resolve_location_root(app, loc_id or "local", local_root)
@@ -1434,7 +1451,7 @@ def _copy_verified_atomic(
     expected_size: int | None = None,
     overwrite: bool,
     expected_dest_stat: tuple[int, int, int] | None = None,
-    replace_lock: Callable[[], Any] | None = None,
+    replace_lock: Callable[[], JsonValue] | None = None,
     before_replace: Callable[[], None] | None = None,
     after_replace: Callable[[], None] | None = None,
     restore_mtime_ns: int | None = None,
@@ -1584,7 +1601,7 @@ def _cleanup_mend_temps(directory: Path, prefix: str = ".mend-swap.") -> None:
         _LOGGER.warning("扫描临时文件失败：%s", type(exc).__name__)
 
 
-def _is_live_photo_asset(asset: Mapping[str, Any], index: Mapping[str, Any]) -> bool:
+def _is_live_photo_asset(asset: Mapping[str, JsonValue], index: Mapping[str, JsonValue]) -> bool:
     latest = (asset.get("versions") or [{}])[-1]
     if latest.get("livePhotoId") or asset.get("livePhotoId"):
         return True
@@ -1594,7 +1611,7 @@ def _is_live_photo_asset(asset: Mapping[str, Any], index: Mapping[str, Any]) -> 
 
 
 def _build_repaired_asset_record(
-    orig: Mapping[str, Any],
+    orig: Mapping[str, JsonValue],
     *,
     new_asset_id: str,
     repaired_rel_path: str,
@@ -1606,7 +1623,7 @@ def _build_repaired_asset_record(
     at_iso: str,
     existing_card_paths: set[str],
     returned_captured_at: str | None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     orig_latest = (orig.get("versions") or [{}])[-1]
     orig_card = str(orig.get("card_path") or f"cards/{orig['asset_id']}.asset.md")
     base_stem = PurePosixPath(repaired_rel_path).stem
@@ -1725,7 +1742,7 @@ def _update_usage_file(
     return changed
 
 
-def _dedupe_append_usage(target: list[Any], items: Sequence[Any]) -> bool:
+def _dedupe_append_usage(target: list[JsonValue], items: Sequence[JsonValue]) -> bool:
     seen = {json.dumps(x, sort_keys=True, ensure_ascii=False) for x in target}
     changed = False
     for item in items:
@@ -1738,14 +1755,14 @@ def _dedupe_append_usage(target: list[Any], items: Sequence[Any]) -> bool:
 
 
 def _transfer_work_usage_in_index(
-    app: Any,
+    app: StudioApplication,
     *,
     from_asset_id: str,
     to_asset_id: str,
     project_id: str,
     remove_from_source: bool,
-    preset_migrated: Mapping[str, Any] | None = None,
-) -> dict[str, list[Any]]:
+    preset_migrated: Mapping[str, JsonValue] | None = None,
+) -> JsonRecord:
     """Move or copy usage entries for one project from ``from_asset_id`` to ``to_asset_id``."""
     idx_path = _index_path(app)
     migrated: dict[str, list[Any]] = {
@@ -1827,13 +1844,13 @@ def _transfer_work_usage_in_index(
 
 
 def _restore_work_usage_in_index(
-    app: Any,
+    app: StudioApplication,
     *,
     repaired_asset_id: str,
     prev_asset_id: str,
     project_id: str,
     remove_from_repaired: bool,
-    saved_usage: Mapping[str, Any] | None = None,
+    saved_usage: Mapping[str, JsonValue] | None = None,
 ) -> None:
     """Move usage entries for one project back from ``repaired_asset_id`` to ``prev_asset_id``."""
     idx_path = _index_path(app)
@@ -1908,7 +1925,7 @@ def _restore_work_usage_in_index(
         asset_library_index._write(idx_path, rebuilt)
 
 
-def _workspace_for_project(app: Any, project_id: str) -> Path | None:
+def _workspace_for_project(app: StudioApplication, project_id: str) -> Path | None:
     store = getattr(app, "store", None)
     if store is None or not hasattr(store, "local_workspace_path"):
         return None
@@ -1932,14 +1949,14 @@ def _workspace_for_project(app: Any, project_id: str) -> Path | None:
         raise ProcessingHistoryError(503, "mend_unreadable", "作品没读到") from exc
 
 
-def _get_trash_backend(app: Any) -> Any:
+def _get_trash_backend(app: StudioApplication) -> TrashBackend:
     backend = getattr(app, "trash_backend", None)
     if backend is not None:
         return backend
     return get_system_trash_backend(registry_path=_state_dir(app) / "trash-registry.json")
 
 
-def _check_trash_registry_readable(trash_backend: Any) -> None:
+def _check_trash_registry_readable(trash_backend: TrashBackend) -> None:
     reg_path = getattr(trash_backend, "registry_path", None)
     if not reg_path:
         return
@@ -1961,7 +1978,7 @@ def _check_trash_registry_readable(trash_backend: Any) -> None:
         raise ProcessingHistoryError(503, "mend_unreadable", "废纸篓登记读坏了，先没核对")
 
 
-def _find_in_trash(trash_backend: Any, expected_sha: str, recorded_loc: str | None) -> str | None:
+def _find_in_trash(trash_backend: TrashBackend, expected_sha: str, recorded_loc: str | None) -> str | None:
     if trash_backend is None or not callable(getattr(trash_backend, "verify_in_trash", None)):
         return None
     _check_trash_registry_readable(trash_backend)
@@ -1985,7 +2002,7 @@ def _find_in_trash(trash_backend: Any, expected_sha: str, recorded_loc: str | No
     return None
 
 
-def _record_undo_failure(app: Any, journal: dict[str, Any], message: str) -> None:
+def _record_undo_failure(app: StudioApplication, journal: JsonRecord, message: str) -> None:
     swap_id = str(journal.get("swapId") or "")
     if not swap_id:
         return
@@ -1996,7 +2013,7 @@ def _record_undo_failure(app: Any, journal: dict[str, Any], message: str) -> Non
         _LOGGER.warning("保存撤回失败原因未成功：%s", type(exc).__name__)
 
 
-def _find_active_swap_for_pair(app: Any, pair_id: str) -> dict[str, Any] | None:
+def _find_active_swap_for_pair(app: StudioApplication, pair_id: str) -> JsonRecord | None:
     swaps_dir = _swaps_dir(app)
     if not swaps_dir.is_dir():
         return None
@@ -2016,7 +2033,7 @@ def _find_active_swap_for_pair(app: Any, pair_id: str) -> dict[str, Any] | None:
     return matches[0]
 
 
-def _next_lineage_seq(app: Any, root_asset_id: str) -> int:
+def _next_lineage_seq(app: StudioApplication, root_asset_id: str) -> int:
     swaps_dir = _swaps_dir(app)
     if not swaps_dir.is_dir():
         return 1
@@ -2034,7 +2051,7 @@ def _next_lineage_seq(app: Any, root_asset_id: str) -> int:
     return max_seq + 1
 
 
-def _find_later_active_swap(app: Any, journal: Mapping[str, Any]) -> dict[str, Any] | None:
+def _find_later_active_swap(app: StudioApplication, journal: Mapping[str, JsonValue]) -> JsonRecord | None:
     swaps_dir = _swaps_dir(app)
     if not swaps_dir.is_dir():
         return None
@@ -2068,12 +2085,12 @@ def _find_later_active_swap(app: Any, journal: Mapping[str, Any]) -> dict[str, A
 
 
 def _finish_swap_journal(
-    app: Any,
-    journal: dict[str, Any],
+    app: StudioApplication,
+    journal: JsonRecord,
     *,
     after_step: StepHook | None = None,
     should_stop: ShouldStopFn | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     swap_id = str(journal["swapId"])
     jpath = _swap_path(app, swap_id)
     status = str(journal["status"])
@@ -2414,7 +2431,7 @@ def _finish_swap_journal(
     return dict(journal.get("result") or {})
 
 
-def _rollback_early_swap(app: Any, journal: dict[str, Any]) -> bool:
+def _rollback_early_swap(app: StudioApplication, journal: JsonRecord) -> bool:
     """Cleanly roll back a swap that stopped or failed before updating the asset index.
 
     Returns True when cleanly marked ``rolled_back``; False if cleanup could not finish
@@ -2454,13 +2471,13 @@ def _rollback_early_swap(app: Any, journal: dict[str, Any]) -> bool:
 
 
 def _swap_single_pair(
-    app: Any,
+    app: StudioApplication,
     pair_id: str,
     *,
     key: str,
     after_step: StepHook | None = None,
     should_stop: ShouldStopFn | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     pair = _read_json_strict(
         _pair_path(app, str(pair_id)),
         missing_error=(404, "pair_not_found", "找不到这一对修图记录"),
@@ -2737,14 +2754,14 @@ def _swap_single_pair(
 
 
 def swap_in(
-    app: Any,
+    app: StudioApplication,
     pair_ids: Sequence[str],
     *,
     key: str,
     _after_step: StepHook | None = None,
     _report_progress: ProgressFn | None = None,
     _should_stop: ShouldStopFn | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Swap matched edited files into archive and referencing works (batch max 50, stop on 3 consecutive failures)."""
     if not isinstance(pair_ids, Sequence) or isinstance(pair_ids, (str, bytes)) or not pair_ids:
         raise ProcessingHistoryError(400, "invalid_parameters", "请先选好要换上的文件")
@@ -2832,7 +2849,7 @@ def swap_in(
         return result
 
 
-def _undo_precheck(app: Any, journal: Mapping[str, Any]) -> None:
+def _undo_precheck(app: StudioApplication, journal: Mapping[str, JsonValue]) -> None:
     """Validate lineage order, workspace readability, busy state, usage readability, and source integrity."""
     later = _find_later_active_swap(app, journal)
     if later is not None:
@@ -2883,12 +2900,12 @@ def _undo_precheck(app: Any, journal: Mapping[str, Any]) -> None:
 
 
 def _finish_undo_journal(
-    app: Any,
-    journal: dict[str, Any],
+    app: StudioApplication,
+    journal: JsonRecord,
     *,
     after_step: StepHook | None = None,
     should_stop: ShouldStopFn | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     swap_id = str(journal["swapId"])
     jpath = _swap_path(app, swap_id)
     orig_id = str(journal["origAssetId"])
@@ -3139,12 +3156,12 @@ def _finish_undo_journal(
 
 
 def undo_swap(
-    app: Any,
+    app: StudioApplication,
     swap_id: str,
     *,
     _after_step: StepHook | None = None,
     _should_stop: ShouldStopFn | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Undo a completed swap: restore previous version in works (unless modified), remove index row, trash _已修."""
     with _swaps_lock(app):
         jpath = _swap_path(app, str(swap_id))
@@ -3173,7 +3190,7 @@ def undo_swap(
             raise
 
 
-def recover_swaps(app: Any) -> dict[str, int]:
+def recover_swaps(app: StudioApplication) -> JsonRecord:
     """Recover any swap/undo journals left unfinished by a crash."""
     swaps_dir = _swaps_dir(app)
     if not swaps_dir.is_dir():
@@ -3210,7 +3227,7 @@ def recover_swaps(app: Any) -> dict[str, int]:
     return counts
 
 
-def footage_boot(app: Any) -> None:
+def footage_boot(app: StudioApplication) -> None:
     """Return within 1s and spawn at most one background daemon thread to recover unfinished swaps."""
     try:
         swaps_dir = _swaps_dir(app)
@@ -3256,14 +3273,14 @@ def footage_boot(app: Any) -> None:
 
 
 def record_processing(
-    app: Any,
+    app: StudioApplication,
     *,
     asset_id: str,
     software: str | None,
     action: str,
     result_sha256: str,
     at: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Record a processing step performed directly by Studio on an asset."""
     clean_id = str(asset_id or "").strip()
     clean_action = str(action or "").strip()
@@ -3316,7 +3333,7 @@ def record_processing(
     return entry
 
 
-def history(app: Any, asset_id: str) -> list[dict[str, Any]]:
+def history(app: StudioApplication, asset_id: str) -> list[JsonRecord]:
     """Return chronological lineage history from original to current."""
     clean_id = str(asset_id or "").strip()
     if not clean_id:
@@ -3398,7 +3415,7 @@ def _extract_todo_note(tag_values: Sequence[str]) -> str:
     return "要修"
 
 
-def show_mend(app: Any, project_id: str | None = None) -> dict[str, Any]:
+def show_mend(app: StudioApplication, project_id: str | None = None) -> JsonRecord:
     """List current match pairs, todo items (shaky / toFix), and swapped count."""
     scope_ids: set[str] | None = None
     works_unreadable = False
@@ -3599,7 +3616,7 @@ def show_mend(app: Any, project_id: str | None = None) -> dict[str, Any]:
     return result
 
 
-def _launch_match_job(app: Any, return_ids: Sequence[str]) -> str:
+def _launch_match_job(app: StudioApplication, return_ids: Sequence[str]) -> str:
     from studio.desk import jobs
 
     if not isinstance(return_ids, Sequence) or isinstance(return_ids, (str, bytes)) or not return_ids:
@@ -3619,7 +3636,7 @@ def _launch_match_job(app: Any, return_ids: Sequence[str]) -> str:
         stepReceipt={"state": "running", "step": "准备认图", "canStop": True, "progress": dict(last_progress)},
     )
 
-    def report_progress(**progress: Any) -> None:
+    def report_progress(**progress: JsonValue) -> None:
         step = progress.pop("step", "正在认图")
         last_progress.clear()
         last_progress.update(progress)
@@ -3661,7 +3678,7 @@ def _launch_match_job(app: Any, return_ids: Sequence[str]) -> str:
     return job_id
 
 
-def _launch_swap_job(app: Any, pair_ids: Sequence[str], raw_key: str) -> str:
+def _launch_swap_job(app: StudioApplication, pair_ids: Sequence[str], raw_key: str) -> str:
     from studio.desk import jobs
 
     ids = [str(pid) for pid in pair_ids]
@@ -3687,7 +3704,7 @@ def _launch_swap_job(app: Any, pair_ids: Sequence[str], raw_key: str) -> str:
         stepReceipt={"state": "running", "step": "准备换上", "canStop": True, "progress": dict(last_progress)},
     )
 
-    def report_progress(**progress: Any) -> None:
+    def report_progress(**progress: JsonValue) -> None:
         step = progress.pop("step", "正在换上")
         last_progress.clear()
         last_progress.update(progress)
@@ -3729,7 +3746,7 @@ def _launch_swap_job(app: Any, pair_ids: Sequence[str], raw_key: str) -> str:
     return job_id
 
 
-def _launch_undo_job(app: Any, swap_id: str) -> str:
+def _launch_undo_job(app: StudioApplication, swap_id: str) -> str:
     from studio.desk import jobs
 
     journal = _read_json_strict(
@@ -3773,7 +3790,7 @@ def _launch_undo_job(app: Any, swap_id: str) -> str:
     return job_id
 
 
-def _handle_binding(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_binding(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "footage.mend.show":
             data = show_mend(ctx.app, value.get("projectId"))
@@ -3815,7 +3832,7 @@ def footage_bindings():
     revision = {"type": ["integer", "string"]}
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

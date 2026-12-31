@@ -5,7 +5,7 @@ import random
 import string
 from typing import Any, Dict
 
-def default_query() -> Dict[str, Any]:
+def default_query() -> 'dict[str, str]':
         ms_token = gen_false_ms_token()
         return {
             "device_platform": "webapp",

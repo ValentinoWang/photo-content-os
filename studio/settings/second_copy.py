@@ -28,6 +28,90 @@ from studio.settings.archive_location_config import (
     _resolve_binding_live,
     resolve_locations,
 )
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from scripts.intake.asset_library_index import Asset, AssetIndex, AssetVersion, CopyLocation
+    from studio.server import StudioApplication
+    from studio.settings.archive_location_config import DiskProbe, LocationView, ResolvedLocations, VolumeProbe
+    from typing import Literal, NotRequired, TypedDict
+
+    class Receipt(TypedDict, total=False):
+        location_id: str
+        published_dir: str
+        copied_files: list[dict[str, str]]
+        local_files: list[dict[str, str]]
+
+
+    class AssetCopies(TypedDict):
+        assetId: str
+        title: str
+        sha256: str
+        copies: dict[tuple[str, str], CopyLocation]
+
+
+    class VerifyJob(TypedDict, total=False):
+        schema_version: int
+        jobId: str
+        state: Literal["running", "stopping", "stopped", "done"]
+        stopReason: str | None
+        result: Literal["issues", "offline", "verified"] | None
+        locationId: str | None
+        targetDigest: str
+        totalCount: int
+        checkedCount: int
+        verifiedCount: int
+        checkedKeys: list[str]
+        currentTitle: str | None
+        mismatches: list[JsonRecord]
+        missing: list[JsonRecord]
+        unreadable: list[JsonRecord]
+        offlineVolumes: list[dict[str, str]]
+        volumeChangedVolumes: list[dict[str, str]]
+        startedAt: str
+        updatedAt: str
+        finishedAt: str | None
+
+
+    class Verification(TypedDict):
+        job: VerifyJob | None
+        alreadyRunning: NotRequired[bool]
+        resumed: NotRequired[bool]
+
+
+    class CountedVolume(LocationView):
+        storedCount: int
+
+    class CopyCounts(TypedDict, total=False):
+        state: Literal["ready", "unreadable", "denied"]
+        counted: bool
+        totalCount: int | None
+        localCount: int | None
+        hasSecondCopyCount: int | None
+        missingSecondCopyCount: int | None
+        unreadableReceiptsCount: int | None
+        primaryExternal: CountedVolume | None
+        locations: list[LocationView] | list[CountedVolume]
+        local: JsonRecord
+        verifyJob: VerifyJob | None
+        autoCopy: dict[str, str | int | None] | None
+        autoCopyState: str
+        revision: int
+        lifecycle: str
+        checkedAt: str
+
+
+    class Placement(TypedDict):
+        assetId: str
+        title: str
+        pc: dict[str, bool | str]
+        disk: dict[str, bool | str | None]
+        status: Literal["volume_changed", "both_online", "both_offline", "disk_only_online", "disk_only_offline", "pc_only", "missing"]
+        autoCopy: dict[str, str | int | None] | None
+        autoCopyState: str
+        checkedAt: str
+
 
 VERIFY_JOB_SCHEMA_VERSION = 1
 logger = logging.getLogger(__name__)
@@ -36,7 +120,7 @@ _VERIFY_FLUSH_INTERVAL_SECONDS = 1.0
 _VERIFY_CHUNK_SIZE = 1024 * 1024
 _DISCONNECT_ERRNOS = frozenset({errno.EIO, errno.ENXIO, errno.ENODEV, errno.ESTALE, errno.ENOTCONN})
 _STATE_LOCK = threading.Lock()
-_ACTIVE_THREADS: dict[str, tuple[threading.Thread, threading.Event]] = {}
+_ACTIVE_THREADS: dict[str, tuple[threading.Thread | None, threading.Event]] = {}
 
 
 class SecondCopyError(Exception):
@@ -54,7 +138,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def _state_dir(app: Any) -> Path:
+def _state_dir(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     if store is not None and getattr(store, "state_dir", None) is not None:
         return Path(store.state_dir).expanduser().resolve()
@@ -64,22 +148,22 @@ def _state_dir(app: Any) -> Path:
     raise SecondCopyError(503, "state_unavailable", "制作台状态目录不可用")
 
 
-def _verify_job_path(app: Any) -> Path:
+def _verify_job_path(app: StudioApplication) -> Path:
     return _state_dir(app) / VERIFY_JOB_SUBPATH
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
     return _state_dir(app) / "asset-library" / "index.json"
 
 
-def _receipts_dir(app: Any) -> Path:
+def _receipts_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / "archive-batches" / "receipts"
 
 
-def _load_index_state(app: Any) -> tuple[dict[str, Any] | None, str | None]:
+def _load_index_state(app: StudioApplication) -> tuple[AssetIndex | None, str | None]:
     path = _index_path(app)
     try:
         return asset_library_index.load_index(path), None
@@ -93,7 +177,7 @@ def _load_index_state(app: Any) -> tuple[dict[str, Any] | None, str | None]:
         return None, "unreadable"
 
 
-def _load_receipts_state(app: Any) -> tuple[list[dict[str, Any]], int, str | None]:
+def _load_receipts_state(app: StudioApplication) -> tuple[list[Receipt], int, str | None]:
     """Return ``(valid_receipts, unreadable_count, error_state)``."""
     rdir = _receipts_dir(app)
     try:
@@ -105,7 +189,7 @@ def _load_receipts_state(app: Any) -> tuple[list[dict[str, Any]], int, str | Non
     except OSError:
         return [], 0, "unreadable"
 
-    receipts: list[dict[str, Any]] = []
+    receipts: list[Receipt] = []
     unreadable = 0
     for path in entries:
         try:
@@ -117,18 +201,18 @@ def _load_receipts_state(app: Any) -> tuple[list[dict[str, Any]], int, str | Non
     return receipts, unreadable, None
 
 
-def _latest_version(asset: Mapping[str, Any]) -> Mapping[str, Any]:
+def _latest_version(asset: Asset) -> AssetVersion:
     versions = asset.get("versions")
     if isinstance(versions, list) and versions and isinstance(versions[-1], Mapping):
         return versions[-1]
     return {}
 
 
-def _asset_id(asset: Mapping[str, Any]) -> str:
+def _asset_id(asset: Asset) -> str:
     return str(asset.get("assetId") or asset.get("asset_id") or "").strip()
 
 
-def _asset_title(asset: Mapping[str, Any]) -> str:
+def _asset_title(asset: Asset) -> str:
     raw = str(asset.get("title") or "").strip()
     if raw:
         return raw
@@ -136,7 +220,7 @@ def _asset_title(asset: Mapping[str, Any]) -> str:
     return Path(rel).name if rel else (_asset_id(asset) or "未命名素材")
 
 
-def _asset_sha256(asset: Mapping[str, Any]) -> str:
+def _asset_sha256(asset: Asset) -> str:
     latest = _latest_version(asset)
     return str(latest.get("sha256") or asset.get("source_sha256") or asset.get("sha256") or "").strip()
 
@@ -161,7 +245,7 @@ def _safe_rel_under_root(root: Path, rel: str) -> Path | None:
 
 def _is_external_copy(
     loc_id: str,
-    locations_by_id: Mapping[str, Mapping[str, Any]],
+    locations_by_id: Mapping[str, LocationView],
     local_volume_id: str,
 ) -> bool:
     if not loc_id or loc_id == "local":
@@ -176,11 +260,11 @@ def _is_external_copy(
 
 
 def _collect_asset_copies(
-    index: Mapping[str, Any],
-    receipts: list[dict[str, Any]],
-) -> dict[str, dict[str, Any]]:
+    index: AssetIndex,
+    receipts: list[Receipt],
+) -> dict[str, AssetCopies]:
     """Build ``asset_id -> {title, sha256, copies: {(loc_id, path): info}}`` from index + receipts."""
-    records: dict[str, dict[str, Any]] = {}
+    records: dict[str, AssetCopies] = {}
 
     for asset in index.get("assets") or ():
         if not isinstance(asset, Mapping):
@@ -259,7 +343,7 @@ def _collect_asset_copies(
     return records
 
 
-def _load_verify_job(app: Any) -> dict[str, Any] | None:
+def _load_verify_job(app: StudioApplication) -> VerifyJob | None:
     path = _verify_job_path(app)
     try:
         if path.is_symlink():
@@ -272,7 +356,7 @@ def _load_verify_job(app: Any) -> dict[str, Any] | None:
     except OSError as exc:
         raise SecondCopyError(503, "verify_unreadable", "核对进度读不到") from exc
     try:
-        data = json.loads(raw)
+        data: VerifyJob = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise SecondCopyError(503, "verify_unreadable", "核对进度已损坏") from exc
     if not isinstance(data, dict) or data.get("schema_version") != VERIFY_JOB_SCHEMA_VERSION:
@@ -280,7 +364,7 @@ def _load_verify_job(app: Any) -> dict[str, Any] | None:
     return data
 
 
-def _save_verify_job(app: Any, job: Mapping[str, Any]) -> None:
+def _save_verify_job(app: StudioApplication, job: VerifyJob) -> None:
     path = _verify_job_path(app)
     try:
         write_json_atomic(
@@ -298,7 +382,7 @@ def _save_verify_job(app: Any, job: Mapping[str, Any]) -> None:
         raise SecondCopyError(503, "verify_unwritable", "核对进度没能保存") from exc
 
 
-def _public_verify_job(job: Mapping[str, Any] | None) -> dict[str, Any] | None:
+def _public_verify_job(job: VerifyJob | None) -> VerifyJob | None:
     if job is None:
         return None
     return {
@@ -322,7 +406,7 @@ def _public_verify_job(job: Mapping[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-def _normalize_stale_running_job(app: Any, job: dict[str, Any] | None, *, locked: bool = False) -> dict[str, Any] | None:
+def _normalize_stale_running_job(app: StudioApplication, job: VerifyJob | None, *, locked: bool = False) -> VerifyJob | None:
     if job is None or job.get("state") not in {"running", "stopping"}:
         return job
     state_key = str(_state_dir(app))
@@ -334,7 +418,7 @@ def _normalize_stale_running_job(app: Any, job: dict[str, Any] | None, *, locked
     alive = active is not None and (active[0] is None or active[0].is_alive())
     if alive:
         return job
-    updated = dict(job)
+    updated: VerifyJob = dict(job)
     updated["state"] = "stopped"
     updated["stopReason"] = updated.get("stopReason") or "interrupted"
     updated["result"] = None
@@ -369,12 +453,12 @@ def _chunked_file_sha256(
 
 
 def _safe_load_locations(
-    app: Any,
+    app: StudioApplication,
     *,
-    volume_probe: Callable[[Path], Any] | None = None,
-    disk_usage: Callable[[Path], Any] | None = None,
+    volume_probe: VolumeProbe | None = None,
+    disk_usage: DiskProbe | None = None,
     local_root: Path | str | None = None,
-) -> dict[str, Any]:
+) -> ResolvedLocations:
     return resolve_locations(
         app,
         volume_probe=volume_probe,
@@ -383,7 +467,7 @@ def _safe_load_locations(
     )
 
 
-def _load_auto_copy_state(app: Any) -> tuple[dict[str, Any] | None, str]:
+def _load_auto_copy_state(app: StudioApplication) -> tuple[dict[str, str | int | None] | None, str]:
     """Return (summarized replica status, state) where state is 'ready' or 'unreadable'."""
     try:
         from scripts.intake import archive_replica
@@ -407,13 +491,13 @@ def _load_auto_copy_state(app: Any) -> tuple[dict[str, Any] | None, str]:
 
 
 def count_second_copy(
-    app: Any,
+    app: StudioApplication,
     *,
-    volume_probe: Callable[[Path], Any] | None = None,
-    disk_usage: Callable[[Path], Any] | None = None,
+    volume_probe: VolumeProbe | None = None,
+    disk_usage: DiskProbe | None = None,
     local_root: Path | str | None = None,
     raise_on_error: bool = False,
-) -> dict[str, Any]:
+) -> CopyCounts:
     """Count real local and external second copies from index + archive receipts."""
     checked_at = _now_iso()
     try:
@@ -504,7 +588,7 @@ def count_second_copy(
             has_second += 1
 
     missing_second = total_count - has_second
-    enriched_locations = [
+    enriched_locations: list[CountedVolume] = [
         {**item, "storedCount": len(per_location_assets.get(item["id"], set()))}
         for item in locations
     ]
@@ -532,13 +616,13 @@ def count_second_copy(
 
 
 def where_for_asset(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
     *,
-    volume_probe: Callable[[Path], Any] | None = None,
-    disk_usage: Callable[[Path], Any] | None = None,
+    volume_probe: VolumeProbe | None = None,
+    disk_usage: DiskProbe | None = None,
     local_root: Path | str | None = None,
-) -> dict[str, Any]:
+) -> Placement:
     """Return honest per-asset placement (PC + external disk) without exposing paths."""
     if not isinstance(asset_id, str) or not asset_id.strip():
         raise SecondCopyError(422, "invalid_asset_id", "素材编号不对")
@@ -586,7 +670,7 @@ def where_for_asset(
             "verified": bool(chosen.get("verified")) and not disk_changed,
         }
         if disk_changed:
-            status = "volume_changed"
+            status: Literal["volume_changed", "both_online", "both_offline", "disk_only_online", "disk_only_offline", "pc_only", "missing"] = "volume_changed"
         elif pc_present and disk_online:
             status = "both_online"
         elif pc_present and not disk_online:
@@ -624,18 +708,18 @@ def where_for_asset(
     }
 
 
-def get_verify_status(app: Any) -> dict[str, Any]:
+def get_verify_status(app: StudioApplication) -> Verification:
     job = _normalize_stale_running_job(app, _load_verify_job(app))
     return {"job": _public_verify_job(job)}
 
 
 def _build_verify_targets(
-    app: Any,
+    app: StudioApplication,
     *,
     location_id: str | None = None,
-    volume_probe: Callable[[Path], Any] | None = None,
-    disk_usage: Callable[[Path], Any] | None = None,
-) -> tuple[list[dict[str, str]], dict[str, Mapping[str, Any]]]:
+    volume_probe: VolumeProbe | None = None,
+    disk_usage: DiskProbe | None = None,
+) -> tuple[list[dict[str, str]], dict[str, LocationView]]:
     loc_info = _safe_load_locations(app, volume_probe=volume_probe, disk_usage=disk_usage)
     locations = loc_info["locations"]
     locations_by_id = {item["id"]: item for item in locations}
@@ -674,16 +758,16 @@ def _build_verify_targets(
 
 
 def _run_verify_worker(
-    app: Any,
-    job: dict[str, Any],
+    app: StudioApplication,
+    job: VerifyJob,
     targets: list[dict[str, str]],
-    locations_by_id: dict[str, Mapping[str, Any]],
+    locations_by_id: Mapping[str, LocationView],
     stop_event: threading.Event,
     *,
-    volume_probe: Callable[[Path], Any] | None = None,
+    volume_probe: VolumeProbe | None = None,
     per_item_hook: Callable[[int, Mapping[str, str]], None] | None = None,
     chunk_size: int = _VERIFY_CHUNK_SIZE,
-) -> dict[str, Any]:
+) -> VerifyJob:
     store, app_obj = _extract_store_and_app(app)
     effective_probe = volume_probe or getattr(app, "archive_volume_probe", None)
     bindings = _load_bindings(store)["bindings"]
@@ -860,7 +944,7 @@ def _run_verify_worker(
     finished_at = _now_iso()
     has_issues = bool(mismatches or missing or unreadable or changed_vols)
     if has_issues:
-        result = "issues"
+        result: Literal["issues", "offline", "verified"] = "issues"
     elif offline_vols:
         result = "offline"
     else:
@@ -897,16 +981,16 @@ def _run_verify_worker(
 
 
 def verify_second_copy(
-    app: Any,
+    app: StudioApplication,
     *,
     location_id: str | None = None,
     resume: bool = True,
     background: bool = True,
-    volume_probe: Callable[[Path], Any] | None = None,
-    disk_usage: Callable[[Path], Any] | None = None,
+    volume_probe: VolumeProbe | None = None,
+    disk_usage: DiskProbe | None = None,
     per_item_hook: Callable[[int, Mapping[str, str]], None] | None = None,
     chunk_size: int = _VERIFY_CHUNK_SIZE,
-) -> dict[str, Any]:
+) -> Verification:
     """Start or resume a strictly read-only verification run."""
     state_key = str(_state_dir(app))
     with _STATE_LOCK:
@@ -959,7 +1043,7 @@ def verify_second_copy(
             and previous.get("targetDigest") == target_digest
             and int(previous.get("checkedCount") or 0) < len(targets)
         ):
-            job = dict(previous)
+            job: VerifyJob = dict(previous)
             job["state"] = "running"
             job["stopReason"] = None
             if previous.get("stopReason") == "disk_unplugged":
@@ -1043,7 +1127,7 @@ def verify_second_copy(
                 _ACTIVE_THREADS.pop(state_key, None)
 
 
-def stop_verify(app: Any) -> dict[str, Any]:
+def stop_verify(app: StudioApplication) -> Verification:
     """Request an active verification run to stop cleanly at its current checkpoint."""
     state_key = str(_state_dir(app))
     with _STATE_LOCK:

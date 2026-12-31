@@ -14,6 +14,12 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import EDLClip, EDLDocument
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 if __package__:
     from .constants import (
@@ -73,7 +79,7 @@ def _fail(code: str, message: str, path: str = "") -> None:
     raise EDLContractError(code=code, message=message, path=path)
 
 
-def parse_seconds(value: Any, *, path: str) -> float:
+def parse_seconds(value: JsonValue, *, path: str) -> float:
     if isinstance(value, bool):
         _fail("invalid_timing", "必须是非负秒数", path)
     try:
@@ -88,7 +94,7 @@ def parse_seconds(value: Any, *, path: str) -> float:
     return rounded
 
 
-def parse_time_range(value: Any, *, path: str = "time_range") -> tuple[float, float]:
+def parse_time_range(value: JsonValue, *, path: str = "time_range") -> tuple[float, float]:
     """Read the canonical string or the legacy timeline_in/timeline_out object."""
     if isinstance(value, str):
         match = re.fullmatch(
@@ -119,7 +125,7 @@ def canonical_time_range(start: float, end: float) -> str:
     return f"{start:.3f}-{end:.3f}"
 
 
-def _required_text(clip: dict[str, Any], field: str, *, path: str, allow_empty: bool = False) -> str:
+def _required_text(clip: EDLClip, field: str, *, path: str, allow_empty: bool = False) -> str:
     value = clip.get(field)
     if field == "caption" and not value:
         value = clip.get("subtitle")
@@ -130,7 +136,7 @@ def _required_text(clip: dict[str, Any], field: str, *, path: str, allow_empty: 
 
 
 def _optional_enum(
-    raw: dict[str, Any], field: str, allowed: tuple[str, ...], *, path: str
+    raw: JsonRecord, field: str, allowed: tuple[str, ...], *, path: str
 ) -> str | None:
     """Read an optional closed-vocabulary field.  Absent stays absent."""
     if field not in raw or raw[field] in (None, ""):
@@ -146,7 +152,7 @@ def _optional_enum(
 
 
 def _optional_number(
-    raw: dict[str, Any],
+    raw: JsonRecord,
     field: str,
     *,
     path: str,
@@ -174,7 +180,7 @@ def _optional_number(
     return number
 
 
-def _optional_text(raw: dict[str, Any], field: str, *, path: str) -> str | None:
+def _optional_text(raw: JsonRecord, field: str, *, path: str) -> str | None:
     if field not in raw or raw[field] in (None, ""):
         return None
     text = str(raw[field]).strip()
@@ -183,7 +189,7 @@ def _optional_text(raw: dict[str, Any], field: str, *, path: str) -> str | None:
     return text
 
 
-def _normalise_crop(raw: Any, *, path: str) -> dict[str, float]:
+def _normalise_crop(raw: JsonValue, *, path: str) -> dict[str, float]:
     if not isinstance(raw, dict):
         _fail("crop_invalid", "crop 必须是对象", path)
     missing = [key for key in CROP_KEYS if key not in raw]
@@ -212,7 +218,7 @@ def _normalise_crop(raw: Any, *, path: str) -> dict[str, float]:
     return crop
 
 
-def _normalise_transform(raw: Any, *, path: str) -> dict[str, Any]:
+def _normalise_transform(raw: JsonValue, *, path: str) -> dict[str, float | list[float] | str]:
     """Normalise the optional geometry/motion block (scale, position, crop, Ken Burns)."""
     if not isinstance(raw, dict):
         _fail("transform_invalid", "transform 必须是对象", path)
@@ -231,7 +237,7 @@ def _normalise_transform(raw: Any, *, path: str) -> dict[str, Any]:
     return transform
 
 
-def _normalise_music_track(raw: Any, *, index: int) -> dict[str, Any]:
+def _normalise_music_track(raw: JsonValue, *, index: int) -> JsonRecord:
     path = f"music[{index}]"
     if not isinstance(raw, dict):
         _fail("music_invalid", "音乐轨必须是对象", path)
@@ -267,7 +273,7 @@ def _normalise_music_track(raw: Any, *, index: int) -> dict[str, Any]:
     return track
 
 
-def normalise_duck_regions(raw: Any, *, path: str) -> list[dict[str, float]]:
+def normalise_duck_regions(raw: JsonValue, *, path: str) -> list[dict[str, float]]:
     if not isinstance(raw, list):
         _fail("audio_duck_invalid", "压低区间必须是数组", path)
     regions = []
@@ -290,7 +296,7 @@ def normalise_duck_regions(raw: Any, *, path: str) -> list[dict[str, float]]:
     return regions
 
 
-def _normalise_audio_bed(raw: Any, *, index: int) -> dict[str, Any]:
+def _normalise_audio_bed(raw: JsonValue, *, index: int) -> JsonRecord:
     path = f"audio_beds[{index}]"
     if not isinstance(raw, dict) or not isinstance(raw.get("source"), str) or not raw["source"].strip():
         _fail("audio_bed_invalid", "铺底声必须指定 source", path)
@@ -311,7 +317,7 @@ def _normalise_audio_bed(raw: Any, *, index: int) -> dict[str, Any]:
     return bed
 
 
-def validate_audio_layout(clips: list[dict[str, Any]], extras: dict[str, Any], *, new_audio: bool) -> None:
+def validate_audio_layout(clips: list[EDLClip], extras: JsonRecord, *, new_audio: bool) -> None:
     """Check authored timing without reading local media; source tails need preflight."""
     duration = max(parse_time_range(c["time_range"])[1] for c in clips)
     primary = [c for c in clips if clip_layer(c) == "primary"]
@@ -358,7 +364,7 @@ def validate_audio_layout(clips: list[dict[str, Any]], extras: dict[str, Any], *
                     _fail("audio_duck_invalid", "压低区间及过渡必须位于这首歌内", path)
 
 
-def normalise_clip(raw: Any, *, index: int, allow_empty_caption: bool = False) -> dict[str, Any]:
+def normalise_clip(raw: JsonValue, *, index: int, allow_empty_caption: bool = False) -> EDLClip:
     path = f"clips[{index}]"
     if not isinstance(raw, dict):
         _fail("edl_clip_format", "片段必须是对象", path)
@@ -470,12 +476,12 @@ def normalise_clip(raw: Any, *, index: int, allow_empty_caption: bool = False) -
     return normalised
 
 
-def clip_layer(clip: dict[str, Any]) -> str:
+def clip_layer(clip: EDLClip) -> str:
     """The composition layer a clip sits on.  Absent means the primary track."""
     return str(clip.get("layer") or DEFAULT_CLIP_LAYER)
 
 
-def layers_used(edl: dict[str, Any]) -> list[str]:
+def layers_used(edl: EDLDocument) -> list[str]:
     """Distinct composition layers present in an EDL, in stack order.
 
     A v1 document always returns ["primary"].
@@ -484,7 +490,7 @@ def layers_used(edl: dict[str, Any]) -> list[str]:
     return [layer for layer in CLIP_LAYERS if layer in present]
 
 
-def require_flat_timeline(edl: dict[str, Any], *, backend: str) -> None:
+def require_flat_timeline(edl: EDLDocument, *, backend: str) -> None:
     """Guard for backends that can only render one video track.
 
     Flattening a layered cut onto a single track silently produces the wrong
@@ -503,7 +509,7 @@ def require_flat_timeline(edl: dict[str, Any], *, backend: str) -> None:
 
 
 
-def _normalise_provenance(raw: dict[str, Any]) -> dict[str, Any]:
+def _normalise_provenance(raw: JsonRecord) -> JsonRecord:
     value = raw["provenance"]
     required = ("kind", "planner", "planner_version", "preset_id", "input_digest")
     allowed = (*required, "preset_name")
@@ -524,11 +530,11 @@ def _normalise_provenance(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def normalise_edl(
-    raw: Any,
+    raw: JsonValue,
     *,
     generation_model: str | None = None,
     generation_reasoning: str | None = None,
-) -> dict[str, Any]:
+) -> EDLDocument:
     if not isinstance(raw, dict):
         _fail("invalid_json_root", "EDL 根节点必须是对象")
     clips_raw = raw.get("clips")
@@ -635,7 +641,7 @@ def load_and_normalise(
     *,
     generation_model: str | None = None,
     generation_reasoning: str | None = None,
-) -> dict[str, Any]:
+) -> EDLDocument:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -649,7 +655,7 @@ def load_and_normalise(
     )
 
 
-def write_edl(path: Path, data: dict[str, Any]) -> None:
+def write_edl(path: Path, data: EDLDocument) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

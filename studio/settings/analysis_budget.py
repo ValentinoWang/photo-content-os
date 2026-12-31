@@ -8,6 +8,16 @@ import threading
 from pathlib import Path
 from typing import Any, Mapping
 from scripts.media import write_json_atomic
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import TypedDict
+
+    class BudgetState(TypedDict):
+        revision: int
+        schema_version: str
+        budget: dict[str, int | float]
+
 
 _PATH_LOCKS_GUARD = threading.Lock()
 _PATH_LOCKS: dict[Path, threading.RLock] = {}
@@ -77,10 +87,10 @@ class AnalysisBudgetStore:
         self.path = self.settings_dir / FILE_NAME
         self._lock = _path_lock(self.path)
 
-    def _initial(self) -> dict[str, Any]:
+    def _initial(self) -> BudgetState:
         return {"schema_version": SCHEMA_VERSION, "revision": 1, "budget": dict(DEFAULT_BUDGET)}
 
-    def _validate_state(self, value: object) -> dict[str, Any]:
+    def _validate_state(self, value: object) -> BudgetState:
         if not isinstance(value, dict) or set(value) != {"schema_version", "revision", "budget"}:
             raise AnalysisBudgetError("analysis_budget_state_invalid", "分析预算存储格式无效")
         if value["schema_version"] != SCHEMA_VERSION:
@@ -99,7 +109,7 @@ class AnalysisBudgetStore:
         except OSError as exc:
             raise AnalysisBudgetError("analysis_budget_unavailable", "分析预算无法保存") from exc
 
-    def load(self) -> dict[str, Any]:
+    def load(self) -> BudgetState:
         with self._lock:
             if not self.path.exists():
                 return self._initial()
@@ -111,7 +121,7 @@ class AnalysisBudgetStore:
                 raise AnalysisBudgetError("analysis_budget_state_invalid", "分析预算存储无法读取") from exc
             return self._validate_state(value)
 
-    def update(self, budget: object, *, expected_revision: int) -> dict[str, Any]:
+    def update(self, budget: object, *, expected_revision: int) -> BudgetState:
         if isinstance(expected_revision, bool) or not isinstance(expected_revision, int) or expected_revision < 1:
             raise AnalysisBudgetError("revision_invalid", "expectedRevision 必须是正整数")
         normalized = validate_budget(budget)
@@ -119,7 +129,7 @@ class AnalysisBudgetStore:
             current = self.load()
             if current["revision"] != expected_revision:
                 raise AnalysisBudgetError("revision_conflict", "分析预算已被更新，请刷新后重试")
-            updated = {
+            updated: BudgetState = {
                 "schema_version": SCHEMA_VERSION,
                 "revision": expected_revision + 1,
                 "budget": normalized,

@@ -1,5 +1,11 @@
 """Per-media cloud transcription backed by speech_job receipts."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
 
 import logging
 import math
@@ -21,11 +27,11 @@ _RECEIPT_MODE = 0o600
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
-def _receipts_dir(app: Any) -> Path:
+def _receipts_dir(app: StudioApplication) -> Path:
     return Path(app.store.state_dir) / "speech-asr"
 
 
-def _lookup_usage_sha256(context: Mapping[str, Any], item: Mapping[str, Any]) -> str | None:
+def _lookup_usage_sha256(context: Mapping[str, JsonValue], item: Mapping[str, JsonValue]) -> str | None:
     root = context.get("root")
     if root is None:
         return None
@@ -50,11 +56,11 @@ def _lookup_usage_sha256(context: Mapping[str, Any], item: Mapping[str, Any]) ->
 
 
 def _build_take(
-    context: Mapping[str, Any],
+    context: Mapping[str, JsonValue],
     media_id: str,
     *,
     no: int = 1,
-) -> dict[str, Any]:
+) -> JsonRecord:
     if not isinstance(media_id, str) or not _MEDIA_ID_RE.fullmatch(media_id):
         raise speech_job.SpeechJobError("sound_failed", "invalid media id")
     src = Path(context["sources_by_media"][media_id])
@@ -104,7 +110,7 @@ class CloudTranscriber:
 
     def __init__(
         self,
-        app: Any,
+        app: StudioApplication,
         *,
         receipts_dir: Path | None = None,
         ack_double: bool = False,
@@ -119,7 +125,7 @@ class CloudTranscriber:
 
     def run(
         self,
-        context: Mapping[str, Any],
+        context: Mapping[str, JsonValue],
         media_ids: Sequence[str],
         cancelled: Callable[[], bool],
     ) -> None:

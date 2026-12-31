@@ -5,6 +5,12 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import ManifestItem
+    from scripts.json_types import JsonRecord
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -33,7 +39,7 @@ class KeyframeError(RuntimeError):
     pass
 
 
-def _load_plan(path: Path | None) -> dict[str, dict[str, Any]]:
+def _load_plan(path: Path | None) -> dict[str, JsonRecord]:
     if path is None or not path.exists():
         return {}
     try:
@@ -94,7 +100,7 @@ def _run_ffmpeg(source: Path, output: Path, timestamp: float, *, max_edge: int) 
 
 def extract_for_item(
     project: Path,
-    item: dict[str, Any],
+    item: ManifestItem,
     *,
     output_root: Path,
     image_budget: int,

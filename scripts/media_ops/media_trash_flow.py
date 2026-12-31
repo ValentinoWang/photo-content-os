@@ -5,6 +5,10 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -187,7 +191,7 @@ class MacOSSystemTrashBackend:
             raise MediaTrashFlowError("system_trash_failed", "system trash returned no receipt")
         return value
 
-    def _load_registry(self) -> dict[str, Path]:
+    def _load_registry(self) -> JsonRecord:
         if self.registry_path is None or not self.registry_path.exists():
             return {}
         try:
@@ -361,7 +365,7 @@ def _validate_relative_path(value: object) -> str:
     return value
 
 
-def _candidate_number(candidate: Mapping[str, Any]) -> str:
+def _candidate_number(candidate: Mapping[str, JsonValue]) -> str:
     number = candidate.get("candidate_number")
     alias = candidate.get("candidate_id")
     if number is None:
@@ -373,7 +377,7 @@ def _candidate_number(candidate: Mapping[str, Any]) -> str:
     return number
 
 
-def _candidate_evidence(candidate: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+def _candidate_evidence(candidate: Mapping[str, JsonValue]) -> tuple[str, JsonRecord]:
     if not isinstance(candidate, Mapping):
         _fail("invalid_candidate", "candidate must be an object")
     required = ("media_id", "relative_path", "sha256", "image_health", "image_readable")
@@ -416,7 +420,7 @@ def _is_sequence(value: object) -> bool:
     return isinstance(value, Sequence) and not isinstance(value, (str, bytes))
 
 
-def _validate_confirmation(confirmation: object) -> list[tuple[str, dict[str, Any]]]:
+def _validate_confirmation(confirmation: object) -> list[tuple[str, JsonRecord]]:
     if not isinstance(confirmation, Mapping):
         _fail("invalid_confirmation", "confirmation must be an object")
     if confirmation.get("state") != CONFIRMED_STATE or confirmation.get("status") != CONFIRMED_STATE:
@@ -493,7 +497,7 @@ def _pending_record(
     operation_time: str,
     code: str,
     location_id: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     return {
         "status": "pending",
         "failure_code": code,
@@ -537,12 +541,12 @@ class MediaTrashFlow:
 
     def trash_confirmed_candidates(
         self,
-        confirmation: Mapping[str, Any],
+        confirmation: Mapping[str, JsonValue],
         *,
         operator: str,
         second_confirmation: bool,
         operation_time: str | datetime | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         """Move only a complete B2 confirmation through a recoverable backend."""
 
         _validate_backend(self.backend)
@@ -679,11 +683,11 @@ class MediaTrashFlow:
 
     def restore_receipt(
         self,
-        receipt: Mapping[str, Any],
+        receipt: Mapping[str, JsonValue],
         *,
         operator: str | None = None,
         operation_time: str | datetime | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         """Restore one successful receipt and prove the restored content."""
 
         _validate_backend(self.backend)
@@ -795,13 +799,13 @@ class MediaTrashFlow:
 
     def _restore_pending(
         self,
-        receipt: Mapping[str, Any],
+        receipt: Mapping[str, JsonValue],
         *,
         number: str,
         operator: str,
         operation_time: str,
         code: str,
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         pending = dict(receipt)
         pending["status"] = "pending"
         pending["restore_result"] = {
@@ -816,7 +820,7 @@ class MediaTrashFlow:
 
 
 def trash_confirmed_candidates(
-    confirmation: Mapping[str, Any],
+    confirmation: Mapping[str, JsonValue],
     *,
     work_root: str | Path,
     backend: TrashBackend | object | None = None,
@@ -827,7 +831,7 @@ def trash_confirmed_candidates(
     clock: Callable[[], datetime] | None = None,
     platform_name: str | None = None,
     system_trash_registry_path: str | Path | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Convenience entry point for one isolated trash-flow operation."""
 
     flow = MediaTrashFlow(

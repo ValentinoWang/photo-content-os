@@ -3,8 +3,14 @@
 
 from __future__ import annotations
 
+
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -53,7 +59,7 @@ def parse_captured_at(value: object) -> datetime | None:
     return parsed if len(value) >= 16 else None
 
 
-def item_captured_at(item: dict[str, Any]) -> datetime | None:
+def item_captured_at(item: JsonRecord) -> datetime | None:
     # Keep each camera's own clock for grouping, including a date without a zone.
     for key in ("captured_at", "captured_local", "DateTimeOriginal", "com.apple.quicktime.creationdate"):
         value = item.get(key)
@@ -74,7 +80,7 @@ def local_clock(value: datetime) -> datetime:
     return value.replace(tzinfo=None)
 
 
-def item_gps(item: dict[str, Any]) -> tuple[float, float] | None:
+def item_gps(item: JsonRecord) -> tuple[float, float] | None:
     latitude = item.get("gps_latitude")
     longitude = item.get("gps_longitude")
     if not isinstance(latitude, (int, float)) or not isinstance(longitude, (int, float)):
@@ -86,7 +92,7 @@ def item_gps(item: dict[str, Any]) -> tuple[float, float] | None:
     return float(latitude), float(longitude)
 
 
-def live_group_key(item: dict[str, Any]) -> str | None:
+def live_group_key(item: JsonRecord) -> str | None:
     if item.get("group_id"):
         return item["group_id"]
     if item.get("live_group_id") or item.get("content_identifier"):
@@ -111,7 +117,7 @@ def haversine_meters(left: tuple[float, float], right: tuple[float, float]) -> f
     return 2 * earth_radius_meters * math.asin(math.sqrt(value))
 
 
-def source_composition(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def source_composition(items: list[JsonRecord]) -> list[JsonRecord]:
     counts: dict[str, int] = {}
     for item in items:
         source = item.get("source_type")
@@ -120,8 +126,8 @@ def source_composition(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{"source_type": name, "count": counts[name]} for name in sorted(counts)]
 
 
-def build_units(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    grouped: dict[str, list[dict[str, Any]]] = {}
+def build_units(items: list[JsonRecord]) -> list[JsonRecord]:
+    grouped: dict[str, list[JsonRecord]] = {}
     raw = {Path(i["relative_path"]).with_suffix("").as_posix().casefold()
            for i in items if i.get("relative_path") and Path(i["relative_path"]).suffix.lower() in RAW360_SUFFIXES}
     for item in items:
@@ -133,7 +139,7 @@ def build_units(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         key = live_group_key(item) or (f"raw:{stem}" if stem in raw else f"media:{media_id}")
         grouped.setdefault(key, []).append(item)
 
-    units: list[dict[str, Any]] = []
+    units: list[JsonRecord] = []
     for key in sorted(grouped):
         members = sorted(grouped[key], key=lambda item: (item.get("part", 0), str(item["media_id"])))
         captured = [value for value in (item_captured_at(item) for item in members) if value is not None]
@@ -157,12 +163,12 @@ def build_units(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def plan_batches(
-    manifest: dict[str, Any],
+    manifest: JsonRecord,
     *,
     manifest_sha256: str,
     time_gap_seconds: int = DEFAULT_TIME_GAP_SECONDS,
     distance_meters: float = DEFAULT_DISTANCE_METERS,
-) -> dict[str, Any]:
+) -> JsonRecord:
     if not isinstance(manifest.get("items"), list):
         raise BatchPlanError("manifest items must be an array")
     if not isinstance(manifest.get("manifest_version"), int) or manifest["manifest_version"] < 1:
@@ -176,9 +182,9 @@ def plan_batches(
         (unit for unit in units if not unit["pending_reasons"]),
         key=lambda unit: (local_clock(unit["captured_at"]), unit["unit_id"]),
     )
-    batches: list[dict[str, Any]] = []
-    current: list[dict[str, Any]] = []
-    previous: dict[str, Any] | None = None
+    batches: list[JsonRecord] = []
+    current: list[JsonRecord] = []
+    previous: JsonRecord | None = None
 
     last_gps = None
     for unit in eligible_units:
@@ -228,7 +234,7 @@ def plan_batches(
     return plan
 
 
-def make_batch(sequence: int, units: list[dict[str, Any]]) -> dict[str, Any]:
+def make_batch(sequence: int, units: list[JsonRecord]) -> JsonRecord:
     items = [item for unit in units for item in unit["items"]]
     return {
         "batch_id": f"event-{sequence:03d}",
@@ -241,7 +247,7 @@ def make_batch(sequence: int, units: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def read_manifest(path: Path) -> tuple[dict[str, Any], str]:
+def read_manifest(path: Path) -> tuple[JsonRecord, str]:
     try:
         raw = path.read_bytes()
         manifest = json.loads(raw)

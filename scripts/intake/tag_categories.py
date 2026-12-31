@@ -7,6 +7,19 @@ under ``asset_library_index._locked`` using atomic writes. Human tags and explic
 """
 from __future__ import annotations
 
+from typing import Protocol
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
+
+class TextModel(Protocol):
+    def __call__(self, prompt: str, scope: str, text: str) -> JsonValue: ...
+
+
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -47,7 +60,7 @@ MAX_CATEGORIES = 64
 MAX_TERMS_PER_CATEGORY = 64
 MAX_JOURNAL_ENTRIES = 200
 
-BUILTIN_CATEGORIES: tuple[dict[str, Any], ...] = (
+BUILTIN_CATEGORIES: tuple[JsonRecord, ...] = (
     {"id": "what", "name": "拍的什么", "terms": [], "builtin": True},
     {"id": "use", "name": "能用在哪", "terms": [], "builtin": True},
     {"id": "quality", "name": "画质", "terms": [], "builtin": True},
@@ -72,7 +85,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def _state_dir(app: Any) -> Path:
+def _state_dir(app: StudioApplication) -> Path:
     raw = getattr(app, "state_dir", None)
     if raw is None:
         store = getattr(app, "store", None)
@@ -83,7 +96,7 @@ def _state_dir(app: Any) -> Path:
     return Path(raw)
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     raw = getattr(app, "asset_index_path", None)
     if raw is not None:
         return Path(raw)
@@ -94,23 +107,23 @@ def _index_path(app: Any) -> Path:
     return Path(local_media_root()) / asset_library_index.INDEX_NAME
 
 
-def _categories_path(app: Any) -> Path:
+def _categories_path(app: StudioApplication) -> Path:
     return _state_dir(app) / CATEGORIES_FILENAME
 
 
-def _save_journal_path(app: Any) -> Path:
+def _save_journal_path(app: StudioApplication) -> Path:
     return _state_dir(app) / SAVE_JOURNAL_FILENAME
 
 
-def _fill_progress_path(app: Any) -> Path:
+def _fill_progress_path(app: StudioApplication) -> Path:
     return _state_dir(app) / FILL_PROGRESS_FILENAME
 
 
-def _add_keys_path(app: Any) -> Path:
+def _add_keys_path(app: StudioApplication) -> Path:
     return _state_dir(app) / ADD_KEYS_FILENAME
 
 
-def _default_categories_doc() -> dict[str, Any]:
+def _default_categories_doc() -> JsonRecord:
     return {
         "schema": 1,
         "revision": 0,
@@ -118,7 +131,7 @@ def _default_categories_doc() -> dict[str, Any]:
     }
 
 
-def _validate_categories_doc(data: Any) -> dict[str, Any]:
+def _validate_categories_doc(data: JsonValue) -> JsonRecord:
     if not isinstance(data, dict):
         raise TagCategoryError(503, "tags_unreadable", "标签类别读不到，原来的标签没有动。")
     if data.get("schema") != 1:
@@ -130,7 +143,7 @@ def _validate_categories_doc(data: Any) -> dict[str, Any]:
     if not isinstance(raw_cats, list):
         raise TagCategoryError(503, "tags_unreadable", "标签类别读不到，原来的标签没有动。")
 
-    cleaned: list[dict[str, Any]] = []
+    cleaned: list[JsonRecord] = []
     seen_ids: set[str] = set()
     seen_names: set[str] = set()
     for item in raw_cats:
@@ -173,7 +186,7 @@ def _validate_categories_doc(data: Any) -> dict[str, Any]:
     return {"schema": 1, "revision": rev, "categories": ordered}
 
 
-def _read_categories(app: Any) -> dict[str, Any]:
+def _read_categories(app: StudioApplication) -> JsonRecord:
     path = _categories_path(app)
     if not path.exists():
         return _default_categories_doc()
@@ -186,12 +199,12 @@ def _read_categories(app: Any) -> dict[str, Any]:
     return _validate_categories_doc(data)
 
 
-def _write_categories(app: Any, doc: dict[str, Any]) -> None:
+def _write_categories(app: StudioApplication, doc: JsonRecord) -> None:
     path = _categories_path(app)
     write_json_atomic(path, doc, random_temp=True, fsync=True, allow_nan=False)
 
 
-def _read_json_dict(path: Path, *, default: dict[str, Any]) -> dict[str, Any]:
+def _read_json_dict(path: Path, *, default: JsonRecord) -> JsonRecord:
     if not path.exists():
         return deepcopy(default)
     if path.is_symlink() or not path.is_file():
@@ -205,13 +218,13 @@ def _read_json_dict(path: Path, *, default: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def _trim_dict_tail(mapping: dict[str, Any], limit: int = MAX_JOURNAL_ENTRIES) -> dict[str, Any]:
+def _trim_dict_tail(mapping: JsonRecord, limit: int = MAX_JOURNAL_ENTRIES) -> JsonRecord:
     if len(mapping) <= limit:
         return mapping
     return dict(list(mapping.items())[-limit:])
 
 
-def _asset_revision(asset: dict[str, Any], latest: dict[str, Any] | None = None) -> int:
+def _asset_revision(asset: JsonRecord, latest: JsonRecord | None = None) -> int:
     """Stable per-asset integer revision so unrelated index writes do not conflict."""
     ver = latest if latest is not None else (asset["versions"][-1] if asset.get("versions") else {})
     payload = {
@@ -225,7 +238,7 @@ def _asset_revision(asset: dict[str, Any], latest: dict[str, Any] | None = None)
     return int(stable_json_hash(payload)[:12], 16)
 
 
-def _load_index_or_empty(app: Any) -> tuple[Path, dict[str, Any]]:
+def _load_index_or_empty(app: StudioApplication) -> tuple[Path, JsonRecord]:
     idx_path = _index_path(app)
     if not idx_path.exists():
         return idx_path, asset_library_index.empty_index()
@@ -235,7 +248,7 @@ def _load_index_or_empty(app: Any) -> tuple[Path, dict[str, Any]]:
         raise TagCategoryError(503, "tags_unreadable", "素材索引读不到，原来的标签没有动。") from exc
 
 
-def _read_index_strict(idx_path: Path) -> dict[str, Any]:
+def _read_index_strict(idx_path: Path) -> JsonRecord:
     if not idx_path.exists():
         raise TagCategoryError(404, "asset_not_found", "没找到这份素材。")
     try:
@@ -258,11 +271,11 @@ def _use_terms_set(synonyms: dict[str, tuple[str, ...]]) -> set[str]:
     return text_search._use_terms(synonyms)
 
 
-def _cat_is_readonly(cat: dict[str, Any]) -> bool:
+def _cat_is_readonly(cat: JsonRecord) -> bool:
     return cat.get("id") in READ_ONLY_CATEGORY_IDS
 
 
-def _resolve_category(cats_doc: dict[str, Any], raw_cat: str) -> dict[str, Any] | None:
+def _resolve_category(cats_doc: JsonRecord, raw_cat: str) -> JsonRecord | None:
     if not isinstance(raw_cat, str):
         return None
     needle = raw_cat.strip()
@@ -280,7 +293,7 @@ def _resolve_category(cats_doc: dict[str, Any], raw_cat: str) -> dict[str, Any] 
 def _map_tag_category_id(
     raw_category: str,
     value: str,
-    cats_doc: dict[str, Any],
+    cats_doc: JsonRecord,
     use_terms: set[str],
 ) -> str:
     cat_clean = (raw_category or "free").strip()
@@ -292,7 +305,7 @@ def _map_tag_category_id(
     return "what"
 
 
-def _normalize_source(raw_source: Any) -> str:
+def _normalize_source(raw_source: JsonValue) -> str:
     if isinstance(raw_source, str) and raw_source in ("human", "ai", "program"):
         return raw_source
     if raw_source in ("manual", "legacy"):
@@ -300,7 +313,7 @@ def _normalize_source(raw_source: Any) -> str:
     return "ai"
 
 
-def _validate_label_text(value: Any, *, field_name: str = "标签") -> str:
+def _validate_label_text(value: JsonValue, *, field_name: str = "标签") -> str:
     if not isinstance(value, str):
         raise TagCategoryError(422, "invalid_label", f"{field_name}不能为空，也不能超过 {MAX_LABEL_LEN} 个字。")
     cleaned = value.strip()
@@ -311,20 +324,20 @@ def _validate_label_text(value: Any, *, field_name: str = "标签") -> str:
     return cleaned
 
 
-def _collect_tag_edits(asset: dict[str, Any], latest: dict[str, Any]) -> list[dict[str, Any]]:
-    edits: list[Any] = []
+def _collect_tag_edits(asset: JsonRecord, latest: JsonRecord) -> list[JsonRecord]:
+    edits: list[JsonValue] = []
     if isinstance(asset.get("tagEdits"), list):
         edits.extend(asset["tagEdits"])
     if isinstance(latest.get("tagEdits"), list):
         edits.extend(latest["tagEdits"])
-    out: list[dict[str, Any]] = []
+    out: list[JsonRecord] = []
     for item in edits:
         if isinstance(item, dict) and isinstance(item.get("value"), str) and item.get("action") in ("add", "remove"):
             out.append(dict(item))
     return out
 
 
-def _removed_values(edits: list[dict[str, Any]], *, category_id: str | None = None, cats_doc: dict[str, Any] | None = None) -> set[str]:
+def _removed_values(edits: list[JsonRecord], *, category_id: str | None = None, cats_doc: JsonRecord | None = None) -> set[str]:
     removed: set[str] = set()
     for edit in edits:
         val = edit["value"].strip()
@@ -341,7 +354,7 @@ def _removed_values(edits: list[dict[str, Any]], *, category_id: str | None = No
     return removed
 
 
-def _asset_text_corpus(asset: dict[str, Any], latest: dict[str, Any]) -> str:
+def _asset_text_corpus(asset: JsonRecord, latest: JsonRecord) -> str:
     parts: list[str] = []
     for field in (asset.get("title"), latest.get("facts"), latest.get("story"), latest.get("fit")):
         if isinstance(field, str) and field.strip():
@@ -362,7 +375,7 @@ def _asset_text_corpus(asset: dict[str, Any], latest: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def _quality_note(asset: dict[str, Any], latest: dict[str, Any], quality_tags: list[dict[str, str]]) -> str:
+def _quality_note(asset: JsonRecord, latest: JsonRecord, quality_tags: list[dict[str, str]]) -> str:
     found: list[str] = []
     segs = [s for s in (latest.get("segments") or []) if isinstance(s, dict)]
     if segs:
@@ -404,11 +417,11 @@ def _quality_note(asset: dict[str, Any], latest: dict[str, Any], quality_tags: l
 
 
 def _build_rows(
-    asset: dict[str, Any],
-    latest: dict[str, Any],
-    cats_doc: dict[str, Any],
+    asset: JsonRecord,
+    latest: JsonRecord,
+    cats_doc: JsonRecord,
     use_terms: set[str],
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     grouped: dict[str, list[dict[str, str]]] = {cat["id"]: [] for cat in cats_doc["categories"]}
     seen_per_cat: dict[str, set[str]] = {cat["id"]: set() for cat in cats_doc["categories"]}
 
@@ -438,7 +451,7 @@ def _build_rows(
         seen_per_cat[cat_id].add(val_clean)
         grouped[cat_id].append({"value": val_clean, "source": src})
 
-    rows: list[dict[str, Any]] = []
+    rows: list[JsonRecord] = []
     for cat in cats_doc["categories"]:
         cid = cat["id"]
         tags = grouped[cid]
@@ -465,16 +478,16 @@ def _make_category_id(name: str, existing_ids: set[str]) -> str:
 
 
 def _write_asset_version_tags(
-    index: dict[str, Any],
-    asset: dict[str, Any],
+    index: JsonRecord,
+    asset: JsonRecord,
     new_tags: list[dict[str, str]],
     *,
-    tag_edits: list[dict[str, Any]] | None = None,
+    tag_edits: list[JsonRecord] | None = None,
     facts: str | None = None,
     facts_by: str | None = None,
     clear_facts_by: bool = False,
     public_status: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     versions = deepcopy(asset["versions"])
     latest = versions[-1]
     latest["tags"] = new_tags
@@ -484,7 +497,7 @@ def _write_asset_version_tags(
         latest.pop("factsBy", None)
     elif facts_by is not None:
         latest["factsBy"] = facts_by
-    payload: dict[str, Any] = {
+    payload: JsonRecord = {
         **asset,
         "versions": versions,
         "tags": asset_library_index.normalize_values(t["value"] for t in new_tags),
@@ -510,9 +523,9 @@ def _term_matches_text(term: str, corpus_norm: str, synonyms: dict[str, tuple[st
 
 
 def _apply_tag_additions_once(
-    index: dict[str, Any],
+    index: JsonRecord,
     additions_by_id: dict[str, list[dict[str, str]]],
-) -> tuple[dict[str, Any], int]:
+) -> tuple[JsonRecord, int]:
     """Apply tag additions to many assets and rebuild/validate the index only once."""
     if not additions_by_id:
         return index, 0
@@ -537,9 +550,9 @@ def _apply_tag_additions_once(
 
 
 def _match_category_in_index(
-    app: Any,
-    category: dict[str, Any],
-    cats_doc: dict[str, Any],
+    app: StudioApplication,
+    category: JsonRecord,
+    cats_doc: JsonRecord,
 ) -> tuple[int, int]:
     """Scan existing asset text for ``category['terms']`` and write ``source: 'program'``.
 
@@ -650,7 +663,7 @@ def _match_category_in_index(
     return filled, unknown
 
 
-def list_categories(app: Any) -> dict[str, Any]:
+def list_categories(app: StudioApplication) -> JsonRecord:
     """Return all tag categories (builtin + custom) with per-category asset counts."""
     cats_doc = _read_categories(app)
     _, index = _load_index_or_empty(app)
@@ -693,7 +706,7 @@ def list_categories(app: Any) -> dict[str, Any]:
     return {"categories": categories_out, "revision": int(cats_doc["revision"])}
 
 
-def show_asset_tags(app: Any, asset_id: str) -> dict[str, Any]:
+def show_asset_tags(app: StudioApplication, asset_id: str) -> JsonRecord:
     """Read live tag rows for one asset directly from the index."""
     if not isinstance(asset_id, str) or not asset_id.strip():
         raise TagCategoryError(404, "asset_not_found", "没找到这份素材。")
@@ -718,12 +731,12 @@ def show_asset_tags(app: Any, asset_id: str) -> dict[str, Any]:
 
 
 def add_category(
-    app: Any,
+    app: StudioApplication,
     name: str,
     terms: list[str] | tuple[str, ...],
     *,
     key: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Create a tag category (or merge into existing same-name one) and backfill text."""
     cat_name = _validate_label_text(name, field_name="类别名")
     if not isinstance(terms, (list, tuple)):
@@ -734,7 +747,7 @@ def add_category(
 
     cat_path = _categories_path(app)
     keys_path = _add_keys_path(app)
-    target_cat: dict[str, Any]
+    target_cat: JsonRecord
     new_rev: int
 
     with _locked(cat_path):
@@ -792,15 +805,15 @@ def add_category(
 
 
 def edit_labels(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
     *,
     version: int | None = None,
     expected_revision: int | None = None,
-    changes: list[dict[str, Any]] | None = None,
+    changes: list[JsonRecord] | None = None,
     facts: str | None = None,
     key: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Apply human label/facts edits atomically, recording source='human' and tagEdits."""
     if not isinstance(asset_id, str) or not asset_id.strip():
         raise TagCategoryError(404, "asset_not_found", "没找到这份素材。")
@@ -903,7 +916,7 @@ def edit_labels(
                 if cid == "public" and val in _PUBLIC_STATUS_VALUES:
                     new_public = val
             else:
-                kept: list[dict[str, Any]] = []
+                kept: list[JsonRecord] = []
                 for tag in working_tags:
                     if not isinstance(tag, dict):
                         continue
@@ -976,8 +989,8 @@ def edit_labels(
 
 
 def _restore_tags_snapshot(
-    app: Any,
-    snapshot: dict[str, Any],
+    app: StudioApplication,
+    snapshot: JsonRecord,
     *,
     expected_revision: int | None = None,
 ) -> int:
@@ -1007,14 +1020,14 @@ def _restore_tags_snapshot(
         return _asset_revision(restored_asset, restored_asset["versions"][-1])
 
 
-def _get_undo_snapshot(app: Any, undo_token: str) -> dict[str, Any] | None:
+def _get_undo_snapshot(app: StudioApplication, undo_token: str) -> JsonRecord | None:
     journal = _read_json_dict(_save_journal_path(app), default={"keys": {}, "undo": {}})
     undo_map = journal.get("undo") if isinstance(journal.get("undo"), dict) else {}
     snap = undo_map.get(undo_token)
     return deepcopy(snap) if isinstance(snap, dict) else None
 
 
-def _told_target_for_asset(app: Any, asset_id: str) -> dict[str, Any]:
+def _told_target_for_asset(app: StudioApplication, asset_id: str) -> JsonRecord:
     """Build a fresh live told_sentence target for ``library/<assetId>``."""
     info = show_asset_tags(app, asset_id)
     flat_tags: list[str] = []
@@ -1052,7 +1065,7 @@ def _told_target_for_asset(app: Any, asset_id: str) -> dict[str, Any]:
     }
 
 
-def _apply_told_tags(app: Any, asset_id: str, applied: list[dict[str, Any]], *, expected_revision: int) -> tuple[int, dict[str, Any]]:
+def _apply_told_tags(app: StudioApplication, asset_id: str, applied: list[JsonRecord], *, expected_revision: int) -> tuple[int, JsonRecord]:
     """Apply confirmed told_sentence tag edits via ``edit_labels``."""
     info = show_asset_tags(app, asset_id)
     cats_doc = _read_categories(app)
@@ -1095,7 +1108,7 @@ def _apply_told_tags(app: Any, asset_id: str, applied: list[dict[str, Any]], *, 
     return int(saved["revision"]), snap
 
 
-def _guess_category_for_term(term: str, cats_doc: dict[str, Any], use_terms: set[str]) -> str:
+def _guess_category_for_term(term: str, cats_doc: JsonRecord, use_terms: set[str]) -> str:
     clean = term.strip()
     for cat in cats_doc["categories"]:
         if _cat_is_readonly(cat):
@@ -1107,11 +1120,11 @@ def _guess_category_for_term(term: str, cats_doc: dict[str, Any], use_terms: set
     return "what"
 
 
-def _progress_bucket_key(cat: dict[str, Any]) -> str:
+def _progress_bucket_key(cat: JsonRecord) -> str:
     return stable_json_hash([cat["id"], sorted(cat.get("terms") or [])])
 
 
-def _pending_for_fill(app: Any, category_id: str) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], set[str], int]:
+def _pending_for_fill(app: StudioApplication, category_id: str) -> tuple[JsonRecord, JsonRecord, list[JsonRecord], set[str], int]:
     cats_doc = _read_categories(app)
     cat = _resolve_category(cats_doc, category_id)
     if cat is None:
@@ -1128,7 +1141,7 @@ def _pending_for_fill(app: Any, category_id: str) -> tuple[dict[str, Any], dict[
         if isinstance(x, str)
     )
 
-    pending: list[dict[str, Any]] = []
+    pending: list[JsonRecord] = []
     unknown_total = 0
     for asset in index.get("assets") or []:
         versions = asset.get("versions") or []
@@ -1157,7 +1170,7 @@ def _pending_for_fill(app: Any, category_id: str) -> tuple[dict[str, Any], dict[
     return cats_doc, cat, pending, done_ids, unknown_total
 
 
-def _text_model_via(model: Any) -> str:
+def _text_model_via(model: TextModel) -> str:
     for attr in ("via", "label", "name"):
         val = getattr(model, attr, None)
         if isinstance(val, str) and val.strip():
@@ -1169,16 +1182,16 @@ def _load_fill_prompt() -> str:
     return PROMPT_TEMPLATE_PATH.read_text(encoding="utf-8")
 
 
-def _invoke_text_model(model: Any, prompt: str, cat_name: str) -> Any:
+def _invoke_text_model(model: TextModel, prompt: str, cat_name: str) -> JsonValue:
     try:
         return model(prompt=prompt, scope="tags.fill", text=cat_name)
     except TypeError:
         return model(prompt, "tags.fill", cat_name)
 
 
-def _parse_fill_response(raw: Any) -> list[dict[str, Any]] | None:
+def _parse_fill_response(raw: JsonValue) -> list[JsonRecord] | None:
     """Parse model output strictly; return None when shape is not the agreed contract."""
-    payload: Any = raw
+    payload: JsonValue = raw
     if isinstance(raw, str):
         cleaned = raw.strip()
         fence = _FENCE_RE.match(cleaned)
@@ -1193,7 +1206,7 @@ def _parse_fill_response(raw: Any) -> list[dict[str, Any]] | None:
     items = payload.get("items")
     if not isinstance(items, list):
         return None
-    parsed: list[dict[str, Any]] = []
+    parsed: list[JsonRecord] = []
     for item in items:
         if not isinstance(item, dict):
             return None
@@ -1203,7 +1216,7 @@ def _parse_fill_response(raw: Any) -> list[dict[str, Any]] | None:
     return parsed
 
 
-def _quote_fill(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
+def _quote_fill(app: StudioApplication, value: JsonRecord) -> JsonRecord | None:
     _, cat, pending, _, _ = _pending_for_fill(app, value.get("categoryId", ""))
     if not pending:
         return None
@@ -1224,12 +1237,12 @@ def _quote_fill(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def fill_category(
-    app: Any,
+    app: StudioApplication,
     category_id: str,
     *,
     key: str | None = None,
-    model: Callable[..., Any] | None = None,
-) -> dict[str, Any]:
+    model: Callable[..., JsonValue] | None = None,
+) -> JsonRecord:
     """Backfill unknown assets in batches of 40 with quote-grounded AI labels."""
     cats_doc, cat, pending, done_ids, unknown_total = _pending_for_fill(app, category_id)
     if not pending:
@@ -1355,7 +1368,7 @@ def fill_category(
     }
 
 
-def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = getattr(ctx, "app", ctx)
     try:
         if op == "tags.list":
@@ -1385,7 +1398,7 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, An
         return 503, {"ok": False, "error": {"code": "tags_unreadable", "message": "标签没读到，原来的标签没有动。"}}
 
 
-def _handle_fill(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_fill(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = getattr(ctx, "app", ctx)
     try:
         data = fill_category(app, value["categoryId"], key=value.get("key"))
@@ -1410,7 +1423,7 @@ def footage_bindings():
     key_prop = {"type": "string", "minLength": 1, "maxLength": 200}
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

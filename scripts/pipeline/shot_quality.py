@@ -3,6 +3,25 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from typing import TypedDict
+
+    class FrameMetrics(TypedDict):
+        blur_variance: float
+        whole_frame_variance: float
+        tile_variances: list[float]
+        overexposed_fraction: float
+        underexposed_fraction: float
+
+
+    class MotionMetrics(TypedDict):
+        samples: list[JsonRecord]
+        shake_high_frequency: float | None
+        tracking_fraction: float
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -68,7 +87,7 @@ def read_photo(path: Path):
 
 
 @_timed_stage
-def read_frame(path: Path, timestamp: float, config: dict):
+def read_frame(path: Path, timestamp: float, config: dict[str, float]):
     result = _run_measured([
         'ffmpeg', '-v', 'error', '-threads', '1', '-ss', str(timestamp), '-i', str(path),
         '-frames:v', '1', '-vf',
@@ -81,7 +100,7 @@ def read_frame(path: Path, timestamp: float, config: dict):
     return frame
 
 
-def frame_metrics(frame, config: dict) -> dict:
+def frame_metrics(frame, config: dict[str, float]) -> FrameMetrics:
     height, width = frame.shape[:2]
     scale = config['measurement_max_edge'] / max(height, width)
     # All blur measurements use the same long edge, including small synthetic fixtures.
@@ -99,7 +118,7 @@ def frame_metrics(frame, config: dict) -> dict:
 
 
 @_timed_stage
-def motion_series(proxy: Path, config: dict) -> dict:
+def motion_series(proxy: Path, config: dict[str, float]) -> MotionMetrics:
     cap = cv2.VideoCapture(str(proxy))
     frames = []
     decoded_bytes = 0
@@ -116,7 +135,7 @@ def motion_series(proxy: Path, config: dict) -> dict:
     return motion_metrics(frames, config['motion_fps'], config)
 
 
-def motion_metrics(frames: list, fps: float, config: dict) -> dict:
+def motion_metrics(frames: list, fps: float, config: dict[str, float]) -> MotionMetrics:
     if len(frames) < 3:
         return {'samples': [], 'shake_high_frequency': None, 'tracking_fraction': 0.0}
     gray = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) if f.ndim == 3 else f for f in frames]
@@ -161,7 +180,7 @@ def motion_metrics(frames: list, fps: float, config: dict) -> dict:
     return {'samples': samples, 'shake_high_frequency': shake, 'tracking_fraction': fraction}
 
 
-def split_long_scene(start: float, end: float, flow: list[tuple[float,float]], config: dict):
+def split_long_scene(start: float, end: float, flow: list[tuple[float,float]], config: dict[str, float]):
     if end-start <= config['long_scene_sec']:
         return [(start,end)]
     segments = []

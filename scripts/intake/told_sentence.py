@@ -11,6 +11,13 @@ All writes use ``scripts.atomic_write.write_json_atomic`` and target plan metada
 only. Raw media files on disk are never touched.
 """
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 import argparse
 from copy import deepcopy
@@ -200,13 +207,13 @@ def _pick_option(options: list[str], spoken: str) -> str | None:
     return None
 
 
-def _same_value(a: Any, b: Any) -> bool:
+def _same_value(a: JsonValue, b: JsonValue) -> bool:
     if isinstance(a, list) and isinstance(b, list):
         return a == b
     return str(a if a is not None else "").strip() == str(b if b is not None else "").strip()
 
 
-def _store_root(state_dir: Path | str | None = None, ctx: Any = None) -> Path:
+def _store_root(state_dir: Path | str | None = None, ctx: RequestContext | None = None) -> Path:
     if state_dir is not None:
         return Path(state_dir)
     if ctx is not None:
@@ -246,7 +253,7 @@ def _name_plan_path(plan_id: str) -> Path | None:
     return _cache("names-" + plan_id + ".json")
 
 
-def _read_json(path: Path) -> dict[str, Any] | None:
+def _read_json(path: Path) -> JsonRecord | None:
     if not path.exists():
         return None
     if path.is_symlink() or not path.is_file():
@@ -260,9 +267,9 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     return data
 
 
-def _adapt_name_plan(plan_id: str, plan: dict[str, Any], scope: str) -> dict[str, Any]:
+def _adapt_name_plan(plan_id: str, plan: JsonRecord, scope: str) -> JsonRecord:
     """Read-only projection of an F02 names-<plan_id>.json into told_sentence shape."""
-    fields: dict[str, Any] = {}
+    fields: JsonRecord = {}
     by_map: dict[str, str] = {}
     if scope == "ask":
         for idx, entry in enumerate(plan.get("names", []), start=1):
@@ -340,11 +347,11 @@ def _adapt_name_plan(plan_id: str, plan: dict[str, Any], scope: str) -> dict[str
 
 def save_target(
     target_ref: str,
-    data: dict[str, Any],
+    data: JsonRecord,
     *,
     state_dir: Path | str | None = None,
-    ctx: Any = None,
-) -> dict[str, Any]:
+    ctx: RequestContext | None = None,
+) -> JsonRecord:
     """Persist a told_sentence target plan atomically (used by studio/tests)."""
     ref = _validate_target_ref(target_ref)
     root = _store_root(state_dir, ctx)
@@ -366,7 +373,7 @@ def _desk_has_state(plan_id: str) -> bool:
     return (staging_root() / f"desk-state-{plan_id}.json").is_file()
 
 
-def _try_load_desk_target(ref: str, canonical_scope: str, ctx: Any) -> dict[str, Any] | None:
+def _try_load_desk_target(ref: str, canonical_scope: str, ctx: RequestContext | None) -> JsonRecord | None:
     """Resolve ask/put/one targets from the live inbox desk, and library/* tags from the index."""
     from types import SimpleNamespace
     if canonical_scope == "tags" and ref.startswith("library/"):
@@ -401,8 +408,8 @@ def load_target(
     *,
     scope: str = "ask",
     state_dir: Path | str | None = None,
-    ctx: Any = None,
-) -> dict[str, Any] | None:
+    ctx: RequestContext | None = None,
+) -> JsonRecord | None:
     """Read target state without writing anything."""
     ref = _validate_target_ref(target_ref)
     canonical = normalize_scope(scope)
@@ -423,7 +430,7 @@ def load_target(
     return None
 
 
-def _default_month(target: dict[str, Any]) -> int | None:
+def _default_month(target: JsonRecord) -> int | None:
     month = target.get("month")
     if isinstance(month, int) and 1 <= month <= 12:
         return month
@@ -433,9 +440,9 @@ def _default_month(target: dict[str, Any]) -> int | None:
     return None
 
 
-def _infer_field_map(target: dict[str, Any], scope: str) -> dict[str, dict[str, Any]]:
+def _infer_field_map(target: JsonRecord, scope: str) -> dict[str, JsonRecord]:
     raw_fields = target.get("fields") or {}
-    out: dict[str, dict[str, Any]] = {}
+    out: dict[str, JsonRecord] = {}
     for key, val in raw_fields.items():
         if isinstance(val, dict):
             entry = dict(val)
@@ -473,11 +480,11 @@ def _infer_field_map(target: dict[str, Any], scope: str) -> dict[str, dict[str, 
 
 
 def _find_date_field(
-    fields: dict[str, dict[str, Any]],
+    fields: dict[str, JsonRecord],
     month: int | None,
     day: int,
     default_month: int | None,
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     effective_month = month if month is not None else default_month
     for field in fields.values():
         f_day = field.get("day")
@@ -505,7 +512,7 @@ def _find_date_field(
     return None
 
 
-def _find_ref_field(fields: dict[str, dict[str, Any]], ref_word: str) -> dict[str, Any] | None:
+def _find_ref_field(fields: dict[str, JsonRecord], ref_word: str) -> JsonRecord | None:
     ref_type = _REF_TYPE_MAP.get(ref_word)
     for field in fields.values():
         if ref_type and field.get("refType") == ref_type:
@@ -520,7 +527,7 @@ def _find_ref_field(fields: dict[str, dict[str, Any]], ref_word: str) -> dict[st
     return None
 
 
-def _find_num_field(fields: dict[str, dict[str, Any]], no: int) -> dict[str, Any] | None:
+def _find_num_field(fields: dict[str, JsonRecord], no: int) -> JsonRecord | None:
     key = str(no)
     if key in fields:
         return fields[key]
@@ -530,9 +537,9 @@ def _find_num_field(fields: dict[str, dict[str, Any]], no: int) -> dict[str, Any
     return None
 
 
-def _match_batch(clause: str, batches: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str]:
+def _match_batch(clause: str, batches: list[JsonRecord]) -> tuple[JsonRecord | None, str]:
     """Locate a target batch inside a put clause and return (batch, remainder)."""
-    candidates: list[tuple[int, dict[str, Any], re.Match[str]]] = []
+    candidates: list[tuple[int, JsonRecord, re.Match[str]]] = []
     for batch in batches:
         tokens: list[str] = []
         if batch.get("label"):
@@ -563,9 +570,9 @@ def _match_batch(clause: str, batches: list[dict[str, Any]]) -> tuple[dict[str, 
 
 def _parse_ask_clause(
     clause: str,
-    fields: dict[str, dict[str, Any]],
+    fields: dict[str, JsonRecord],
     default_month: int | None,
-) -> tuple[dict[str, Any] | None, str | None]:
+) -> tuple[JsonRecord | None, str | None]:
     if _REST_OK_RE.match(clause):
         return {"rest": "按虚线那个来"}, None
 
@@ -608,11 +615,11 @@ def _parse_ask_clause(
 
 def _parse_put_clause(
     clause: str,
-    batches: list[dict[str, Any]],
-    options: dict[str, Any],
-    now_fn: Callable[[str], Any],
-    last_batch: dict[str, Any] | None,
-) -> tuple[dict[str, Any] | None, str | None, dict[str, Any] | None, bool]:
+    batches: list[JsonRecord],
+    options: JsonRecord,
+    now_fn: Callable[[str], JsonValue],
+    last_batch: JsonRecord | None,
+) -> tuple[JsonRecord | None, str | None, JsonRecord | None, bool]:
     """Return (updates, miss, new_last_batch, needs_fallback)."""
     batch, remainder = _match_batch(clause, batches)
     if batch is None:
@@ -668,10 +675,10 @@ def _apply_tag_op(current_tags: list[str], op_word: str, items_raw: str) -> list
 
 def _parse_one_clause(
     clause: str,
-    fields: dict[str, dict[str, Any]],
-    options: dict[str, Any],
-    now_fn: Callable[[str], Any],
-) -> tuple[dict[str, Any] | None, str | None]:
+    fields: dict[str, JsonRecord],
+    options: JsonRecord,
+    now_fn: Callable[[str], JsonValue],
+) -> tuple[JsonRecord | None, str | None]:
     m_scene = _ONE_SCENE_RE.match(clause)
     if m_scene:
         scene_opts = list(fields.get("scene", {}).get("options") or options.get("scenes") or [])
@@ -710,9 +717,9 @@ def _parse_one_clause(
 
 def _parse_tags_clause(
     clause: str,
-    options: dict[str, Any],
-    now_fn: Callable[[str], Any],
-) -> tuple[dict[str, Any] | None, str | None]:
+    options: JsonRecord,
+    now_fn: Callable[[str], JsonValue],
+) -> tuple[JsonRecord | None, str | None]:
     m_tag = _TAG_OP_RE.match(clause)
     current = now_fn("tags")
     base_tags = list(current) if isinstance(current, list) else []
@@ -734,9 +741,9 @@ def _load_prompt_template() -> str:
 def _build_model_prompt(
     scope: str,
     text: str,
-    fields: dict[str, dict[str, Any]],
-    options: dict[str, Any],
-    batches: list[dict[str, Any]],
+    fields: dict[str, JsonRecord],
+    options: JsonRecord,
+    batches: list[JsonRecord],
 ) -> str:
     safe_fields = [
         {"key": k, "name": f.get("name", k), "kind": f.get("kind"), "value": f.get("value")}
@@ -764,13 +771,13 @@ def _build_model_prompt(
 
 
 def _call_text_model(
-    model: Callable[..., Any],
+    model: Callable[..., JsonValue],
     scope: str,
     text: str,
-    fields: dict[str, dict[str, Any]],
-    options: dict[str, Any],
-    batches: list[dict[str, Any]],
-) -> tuple[dict[str, Any] | None, list[str], str]:
+    fields: dict[str, JsonRecord],
+    options: JsonRecord,
+    batches: list[JsonRecord],
+) -> tuple[JsonRecord | None, list[str], str]:
     """Call an injected text model with safe prompt data only. Never raises."""
     prompt = _build_model_prompt(scope, text, fields, options, batches)
     try:
@@ -791,7 +798,7 @@ def _call_text_model(
         return None, [], "error"
     if not isinstance(payload, dict):
         return None, [], "error"
-    updates: dict[str, Any] = {}
+    updates: JsonRecord = {}
     allowed_keys = set(fields.keys()) | ({"rest"} if scope == "ask" else set())
     for item in payload.get("fields") or []:
         if not isinstance(item, dict):
@@ -819,12 +826,12 @@ def hear_sentence(
     text: str,
     revision: int | None = None,
     *,
-    target: dict[str, Any] | None = None,
-    text_model: Callable[..., Any] | None = None,
+    target: JsonRecord | None = None,
+    text_model: Callable[..., JsonValue] | None = None,
     allow_model: bool = False,
     state_dir: Path | str | None = None,
-    ctx: Any = None,
-) -> dict[str, Any]:
+    ctx: RequestContext | None = None,
+) -> JsonRecord:
     """Parse a spoken sentence into a read-only preview form. Zero disk writes."""
     canonical = normalize_scope(scope)
     ref = _validate_target_ref(target_ref)
@@ -849,17 +856,17 @@ def hear_sentence(
     batches = list(loaded.get("batches") or [])
     default_month = _default_month(loaded)
 
-    next_values: dict[str, Any] = {}
-    value_meta: dict[str, dict[str, Any]] = {}
-    conflicts: list[dict[str, Any]] = []
+    next_values: JsonRecord = {}
+    value_meta: dict[str, JsonRecord] = {}
+    conflicts: list[JsonRecord] = []
     unheard: list[str] = []
     leftover: list[tuple[int, str, tuple[int, int]]] = []
     matched_spans: list[list[int]] = []
     memo_parts: list[str] = []
-    last_batch: dict[str, Any] | None = None
+    last_batch: JsonRecord | None = None
     memo_batch_keys: dict[int, str] = {}
 
-    def now_fn(key: str) -> Any:
+    def now_fn(key: str) -> JsonValue:
         if key in next_values:
             return next_values[key]
         if key in fields:
@@ -867,7 +874,7 @@ def hear_sentence(
         return ""
 
     for idx, (clause, start, end) in enumerate(clauses):
-        updates: dict[str, Any] | None = None
+        updates: JsonRecord | None = None
         miss: str | None = None
         needs_fallback = False
 
@@ -971,7 +978,7 @@ def hear_sentence(
         next_values["memo"] = joined
         value_meta.setdefault("memo", {"order": len(clauses), "source": "local", "clause": "，".join(memo_parts), "span": list(leftover[0][2]), "isFallbackMemo": True})
 
-    out_fields: list[dict[str, Any]] = []
+    out_fields: list[JsonRecord] = []
     for key, new_val in next_values.items():
         if key == "rest":
             out_fields.append({
@@ -1004,7 +1011,7 @@ def hear_sentence(
             "span": value_meta.get(key, {}).get("span"),
         })
 
-    result: dict[str, Any] = {
+    result: JsonRecord = {
         "scope": canonical,
         "targetRef": ref,
         "fields": out_fields,
@@ -1031,11 +1038,11 @@ def hear_sentence(
 def _apply_to_linked_name_plan(
     plan_id: str,
     scope: str,
-    updates: list[dict[str, Any]],
+    updates: list[JsonRecord],
     *,
     expected_revision: int | None = None,
-    undo_snapshot: dict[str, Any] | None = None,
-    ctx: Any = None,
+    undo_snapshot: JsonRecord | None = None,
+    ctx: RequestContext | None = None,
 ) -> int | None:
     name_path = _name_plan_path(plan_id)
     if name_path is None:
@@ -1054,9 +1061,9 @@ def _apply_to_linked_name_plan(
     place_arg: str | None = None
     note_arg: str | None = None
     scene_arg: str | None = None
-    manual_edits: list[dict[str, Any]] = []
+    manual_edits: list[JsonRecord] = []
     has_rest = False
-    rest_value: Any = None
+    rest_value: JsonValue = None
     tags_override: list[str] | None = None
 
     for item in updates:
@@ -1159,14 +1166,14 @@ def _apply_to_linked_name_plan(
 def apply_sentence(
     scope: str,
     target_ref: str,
-    fields: list[dict[str, Any]],
+    fields: list[JsonRecord],
     expected_revision: int | None = None,
     *,
     revision: int | None = None,
     key: str | None = None,
     state_dir: Path | str | None = None,
-    ctx: Any = None,
-) -> dict[str, Any]:
+    ctx: RequestContext | None = None,
+) -> JsonRecord:
     """Commit confirmed fields atomically, marking every changed field by='human'."""
     canonical = normalize_scope(scope)
     ref = _validate_target_ref(target_ref)
@@ -1182,7 +1189,7 @@ def apply_sentence(
     with _locked(target_path):
         saved = None
         linked_plan_id: str | None = None
-        linked_snapshot: dict[str, Any] | None = None
+        linked_snapshot: JsonRecord | None = None
         desk_backed = False
         library_asset_id: str | None = None
         if canonical == "tags" and ref.startswith("library/"):
@@ -1222,7 +1229,7 @@ def apply_sentence(
         field_map = _infer_field_map(saved, canonical)
         saved_fields = deepcopy(saved.get("fields") or {})
         by_map = deepcopy(saved.get("by") or {})
-        applied: list[dict[str, Any]] = []
+        applied: list[JsonRecord] = []
 
         for item in fields:
             if not isinstance(item, dict) or not isinstance(item.get("key"), str):
@@ -1343,8 +1350,8 @@ def undo_sentence(
     undo_token: str,
     *,
     state_dir: Path | str | None = None,
-    ctx: Any = None,
-) -> dict[str, Any]:
+    ctx: RequestContext | None = None,
+) -> JsonRecord:
     """Revert one confirmed apply_sentence transaction back to its exact prior state."""
     root = _store_root(state_dir, ctx)
     upath = _undo_path(root, undo_token)
@@ -1428,7 +1435,7 @@ def undo_sentence(
         }
 
 
-def _handle_op(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_op(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "footage.tell":
             data = hear_sentence(
@@ -1462,7 +1469,7 @@ def _handle_op(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str,
         return 503, {"ok": False, "error": {"code": "tell_unavailable", "message": "暂时没读懂这句话，原来的内容没有动。"}}
 
 
-def _quote_tell(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
+def _quote_tell(app: StudioApplication, value: JsonRecord) -> JsonRecord | None:
     if not value.get("allowModel"):
         return None
     from types import SimpleNamespace
@@ -1509,7 +1516,7 @@ def _quote_tell(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _handle_tell(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_tell(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     return _handle_op(ctx, op, value)
 
 
@@ -1524,7 +1531,7 @@ def footage_bindings():
     integer = {"type": "integer", "minimum": 0}
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def success(*names: str) -> dict[str, Any]:
+    def success(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

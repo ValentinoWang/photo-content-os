@@ -3,6 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Literal, Protocol, TypedDict, runtime_checkable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 
 class BackendError(ValueError):
@@ -48,15 +52,15 @@ class EditBackend(Protocol):
     def probe(self) -> Probe: ...
 
     def render(self, *, source: Path, suggestions_path: Path, output_dir: Path,
-               subtitles: Path | None = None, animations: list[dict] | None = None,
+               subtitles: Path | None = None, animations: list[JsonRecord] | None = None,
                project_id: str = "spoken-test", project_revision: int = 1,
-               timeout_seconds: float = 300) -> dict: ...
+               timeout_seconds: float = 300) -> JsonRecord: ...
 
-    def open_for_refine(self, *, project_dir: Path) -> dict:
+    def open_for_refine(self, *, project_dir: Path) -> JsonRecord:
         """Return a local session descriptor; unsupported adapters raise BackendError."""
         ...
 
-    def read_back(self, *, project_dir: Path) -> dict:
+    def read_back(self, *, project_dir: Path) -> JsonRecord:
         """Return {time_map, render_kwargs} from the actual edited project.
 
         render_kwargs matches render's keyword arguments, excluding output_dir.

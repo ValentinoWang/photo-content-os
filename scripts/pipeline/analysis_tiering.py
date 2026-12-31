@@ -9,6 +9,19 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import ManifestDocument, ManifestItem
+    from scripts.json_types import JsonRecord
+    from typing import TypedDict
+
+    class AnalysisPlan(TypedDict, total=False):
+        schema_version: str
+        items: list[JsonRecord]
+        budget: dict[str, float]
+        generated_at: str
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -184,7 +197,7 @@ def evenly_spaced_indexes(total: int, count: int) -> list[int]:
     return list(dict.fromkeys(indexes))
 
 
-def _quality_score(item: dict[str, Any]) -> tuple[int, float, int, str]:
+def _quality_score(item: ManifestItem) -> tuple[int, float, int, str]:
     eligible = int(bool(item.get("analysis_eligible")))
     duration = float(item.get("duration_sec") or 0)
     pixels = int(item.get("width") or 0) * int(item.get("height") or 0)
@@ -192,7 +205,7 @@ def _quality_score(item: dict[str, Any]) -> tuple[int, float, int, str]:
 
 
 def plan_manifest(
-    manifest: dict[str, Any],
+    manifest: ManifestDocument,
     *,
     model: str,
     prompt_version: str,
@@ -263,7 +276,7 @@ def plan_manifest(
     return plans
 
 
-def load_analysis_tiering_schema() -> dict[str, Any]:
+def load_analysis_tiering_schema() -> JsonRecord:
     """Load the checked-in schema and reject drift from the runtime contract."""
 
     try:
@@ -331,7 +344,7 @@ def _validate_plan(plan: object, budget: TierBudget, *, seen_media_ids: set[str]
     return normalized_audio
 
 
-def validate_analysis_tiering_document(value: object) -> dict[str, Any]:
+def validate_analysis_tiering_document(value: object) -> AnalysisPlan:
     """Validate one serialized planner document against the checked-in contract."""
 
     load_analysis_tiering_schema()
@@ -360,7 +373,7 @@ def validate_analysis_tiering_document(value: object) -> dict[str, Any]:
     return dict(value)
 
 
-def analysis_tiering_document(plans: Sequence[AssetPlan], budget: TierBudget) -> dict[str, Any]:
+def analysis_tiering_document(plans: Sequence[AssetPlan], budget: TierBudget) -> AnalysisPlan:
     if not isinstance(budget, TierBudget):
         raise TieringValidationError("budget_invalid", "budget must be a TierBudget")
     document = {
@@ -383,7 +396,7 @@ def cache_hit(cache_root: Path, cache_key: str) -> Path | None:
     return path if path.is_file() else None
 
 
-def write_cache(cache_root: Path, cache_key: str, payload: dict[str, Any]) -> Path:
+def write_cache(cache_root: Path, cache_key: str, payload: AnalysisPlan) -> Path:
     digest = cache_key.removeprefix("sha256:")
     path = cache_root / digest[:2] / f"{digest}.json"
     path.parent.mkdir(parents=True, exist_ok=True)

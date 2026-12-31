@@ -4,6 +4,18 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import TranscriptDocument, WordTiming
+    from scripts.json_types import JsonValue
+    from typing import Literal, TypedDict
+
+    class CaptionExport(TypedDict):
+        status: Literal["ok"]
+        cue_count: int
+        output: str
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -49,7 +61,7 @@ class TranscriptSrtError(ValueError):
     pass
 
 
-def _finite_time(value: Any, label: str) -> float:
+def _finite_time(value: JsonValue, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
         raise TranscriptSrtError(f"{label}_invalid")
     return float(value)
@@ -121,7 +133,7 @@ def _joins_caption_connector(unit: str, token: str) -> bool:
 
 
 def split_words_to_caption_cues(
-    words: list[dict[str, Any]], *,
+    words: list[WordTiming], *,
     source_text: str | None = None,
     max_width: float = 14.0,
     pause_seconds: float = DEFAULT_PAUSE_SECONDS,
@@ -242,7 +254,7 @@ def _join_tokens(tokens: list[str]) -> str:
     return _CJK_SPACE.sub("", "".join(parts)).strip()
 
 
-def _cues_from_words(words: list[dict[str, Any]], *, max_chars: int, pause_seconds: float) -> list[tuple[float, float, str]]:
+def _cues_from_words(words: list[WordTiming], *, max_chars: int, pause_seconds: float) -> list[tuple[float, float, str]]:
     cues: list[tuple[float, float, str]] = []
     group_tokens: list[str] = []
     group_start = 0.0
@@ -285,7 +297,7 @@ def _cues_from_words(words: list[dict[str, Any]], *, max_chars: int, pause_secon
 
 
 def transcript_to_cues(
-    document: dict[str, Any],
+    document: TranscriptDocument,
     *,
     max_chars: int = DEFAULT_MAX_CHARS,
     pause_seconds: float = DEFAULT_PAUSE_SECONDS,
@@ -346,7 +358,7 @@ def convert_transcript_to_srt(
     *,
     max_chars: int = DEFAULT_MAX_CHARS,
     pause_seconds: float = DEFAULT_PAUSE_SECONDS,
-) -> dict[str, Any]:
+) -> CaptionExport:
     source = transcript_path.expanduser().resolve(strict=True)
     destination = output_path.expanduser().resolve()
     if destination == source:

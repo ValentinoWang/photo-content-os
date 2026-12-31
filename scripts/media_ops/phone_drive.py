@@ -20,6 +20,11 @@ import subprocess
 import threading
 import time
 from typing import Any, Callable, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Literal
+    from scripts.json_types import JsonRecord
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +64,7 @@ class PhoneDriveStopped(PhoneDriveError):
 class ConfigResult:
     """Result of reading `<state_dir>/phone-drive.json`."""
 
-    state: str  # "absent" | "ok" | "broken"
+    state: Literal['absent', 'ok', 'broken']  # "absent" | "ok" | "broken"
     command: tuple[str, ...] | None
     message: str
 
@@ -97,7 +102,7 @@ def _validate_path_arg(raw: str, *, must_be_executable: bool) -> bool:
     return stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)
 
 
-def _validate_command(raw_command: Any) -> tuple[str, ...] | None:
+def _validate_command(raw_command: str | Sequence[str] | None) -> tuple[str, ...] | None:
     if not isinstance(raw_command, list) or not (1 <= len(raw_command) <= MAX_COMMAND_PARTS):
         return None
     parts: list[str] = []
@@ -225,7 +230,7 @@ def _run_json_command(
     stop_event: threading.Event | None = None,
     on_process: Callable[[subprocess.Popen[bytes] | None], None] | None = None,
     grace_seconds: float | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     if stop_event is not None and stop_event.is_set():
         raise PhoneDriveStopped()
 
@@ -349,7 +354,7 @@ def _run_json_command(
     return parsed
 
 
-def _is_nonneg_int(value: Any) -> bool:
+def _is_nonneg_int(value: int | float | str | None) -> bool:
     return type(value) is int and value >= 0
 
 
@@ -360,7 +365,7 @@ def list_files(
     stop_event: threading.Event | None = None,
     on_process: Callable[[subprocess.Popen[bytes] | None], None] | None = None,
     grace_seconds: float | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Run `CMD files ls --json` and validate quota and file entries."""
     effective_timeout = LS_TIMEOUT_SECONDS if timeout is None else float(timeout)
     data = _run_json_command(
@@ -421,7 +426,7 @@ def upload_file(
     stop_event: threading.Event | None = None,
     on_process: Callable[[subprocess.Popen[bytes] | None], None] | None = None,
     grace_seconds: float | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Run `CMD files upload <abs_path> --name <cloud_name> --json` and validate receipt."""
     abs_path = Path(file_path).resolve()
     size = int(file_size) if file_size is not None else abs_path.stat().st_size

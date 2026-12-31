@@ -13,6 +13,17 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from typing import TypedDict
+
+    class Rulebook(TypedDict, total=False):
+        version: str
+        tiers: list[dict[str, str]]
+        groups: list[JsonRecord]
+
 
 RULES_PATH = Path(__file__).with_name("rules.json")
 BY = {"user": "你定的", "doc": "你以前写的", "ai": "AI 补的"}
@@ -53,7 +64,7 @@ section{margin-top:36px}h2{display:flex;justify-content:space-between;align-item
 """
 
 
-def load_rulebook(rules_path: Path | None = None) -> dict[str, Any]:
+def load_rulebook(rules_path: Path | None = None) -> Rulebook:
     path = Path(rules_path) if rules_path is not None else RULES_PATH
     if path.is_symlink() or not path.is_file():
         raise FileNotFoundError(path)
@@ -74,12 +85,12 @@ def load_rulebook(rules_path: Path | None = None) -> dict[str, Any]:
     return book
 
 
-def rulebook_version(book: Mapping[str, Any] | None = None, *, rules_path: Path | None = None) -> str:
+def rulebook_version(book: Rulebook | None = None, *, rules_path: Path | None = None) -> str:
     loaded = book if book is not None else load_rulebook(rules_path)
     return f"r{loaded['edition']}"
 
 
-def _is_for_ai(rule: Mapping[str, Any]) -> bool:
+def _is_for_ai(rule: JsonRecord) -> bool:
     return rule.get("forAI", True) is not False
 
 
@@ -87,7 +98,7 @@ def valid_rule_ids(
     kind: str | None = None,
     *,
     for_ai_only: bool = True,
-    book: Mapping[str, Any] | None = None,
+    book: Rulebook | None = None,
     rules_path: Path | None = None,
 ) -> frozenset[str]:
     loaded = book if book is not None else load_rulebook(rules_path)
@@ -107,14 +118,14 @@ def valid_rule_ids(
     return frozenset(ids)
 
 
-def _format_tiers_section(book: Mapping[str, Any]) -> list[str]:
+def _format_tiers_section(book: Rulebook) -> list[str]:
     lines = ["四档定义与去处："]
     for t in book["tiers"]:
         lines.append(f"- `{t['name']}`：{t['how']}。去处：{t['to']}。")
     return lines
 
 
-def _format_rules_section(book: Mapping[str, Any], kind: str) -> list[str]:
+def _format_rules_section(book: Rulebook, kind: str) -> list[str]:
     allowed = set(PROMPT_GROUPS_BY_KIND[kind])
     lines = ["适用规矩（每条带编号，判断时必须遵守并在 `rule` 里写出主要规矩编号）："]
     for g in book["groups"]:
@@ -270,7 +281,7 @@ def render_html(
     rules_path: Path | None = None,
     notes_path: Path | None = None,
     token_css: str | None = None,
-) -> tuple[str, dict[str, Any]]:
+) -> tuple[str, JsonRecord]:
     book = load_rulebook(rules_path)
     notes = _load_notes(notes_path) if notes_path is not None else None
     esc = html.escape
@@ -278,7 +289,7 @@ def render_html(
     rules = [r for g in book["groups"] for r in g["rules"]]
     user = sum(r["by"] == "user" for r in rules)
 
-    def _rule_html(r: Mapping[str, Any]) -> str:
+    def _rule_html(r: JsonRecord) -> str:
         stamp = f'<span class="tier {r["tier"]} ty-body">{tier_map[r["tier"]]}</span>' if r.get("tier") else ""
         head_inner = (
             f'<span class="no ty-body">{r["id"]}</span><span class="m">'

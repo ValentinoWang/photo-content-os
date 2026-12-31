@@ -17,6 +17,10 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
 if str(SCRIPT_DIR) not in sys.path:
@@ -84,7 +88,7 @@ class _RuntimeUnavailable(RunnerError):
     """The selected runtime cannot start. Never retry with a different backend."""
 
 
-def task_identity(task: dict[str, Any]) -> dict[str, Any]:
+def task_identity(task: JsonRecord) -> JsonRecord:
     """Return the immutable identity that every Mac result must echo.
 
     Cloud verifies this tuple before accepting any evidence.  Keeping it in one
@@ -133,11 +137,11 @@ class RunnerConfig:
         return self.vault_root / CAPABILITIES
 
 
-def load_yaml(path: Path) -> dict[str, Any]:
+def load_yaml(path: Path) -> JsonRecord:
     return read_yaml_mapping(path, error=RunnerError)
 
 
-def write_yaml(path: Path, data: dict[str, Any]) -> None:
+def write_yaml(path: Path, data: JsonRecord) -> None:
     write_yaml_atomic(path, data)
 
 
@@ -197,7 +201,7 @@ def otio_kdenlive_python() -> str:
 
 
 def write_execution_blocked_result(
-    path: Path, task: dict[str, Any], reason: str, *, blocked_reason: str = "execution_contract_failed",
+    path: Path, task: JsonRecord, reason: str, *, blocked_reason: str = "execution_contract_failed",
 ) -> None:
     result = {
         "spec_version": CONTENT_OS_SPEC_VERSION,
@@ -232,7 +236,7 @@ def task_files(config: RunnerConfig) -> list[Path]:
     return sorted(config.task_inbox.glob("*.yaml"))
 
 
-def result_path_for(config: RunnerConfig, task_path: Path, task: dict[str, Any]) -> Path:
+def result_path_for(config: RunnerConfig, task_path: Path, task: JsonRecord) -> Path:
     name = task_path.name
     if name.startswith("task_"):
         result_name = "result_" + name[len("task_") :]
@@ -266,7 +270,7 @@ def resolve_task_ref(config: RunnerConfig, ref: str) -> Path:
     return matches[0]
 
 
-def validate_required_actions(task: dict[str, Any], canonical_actions: list[str]) -> None:
+def validate_required_actions(task: JsonRecord, canonical_actions: list[str]) -> None:
     task_type = str(task.get("task_type", ""))
     required = REQUIRED_ACTIONS.get(task_type)
     if required is None:
@@ -279,7 +283,7 @@ def validate_required_actions(task: dict[str, Any], canonical_actions: list[str]
         raise RunnerError(f"task has disallowed actions for {task_type}: {', '.join(unexpected)}")
 
 
-def validate_or_block(config: RunnerConfig, task_path: Path) -> tuple[dict[str, Any], Path, list[str]]:
+def validate_or_block(config: RunnerConfig, task_path: Path) -> tuple[JsonRecord, Path, list[str]]:
     try:
         task = load_validator_yaml(task_path)
     except ValidationError as exc:
@@ -304,21 +308,21 @@ def validate_or_block(config: RunnerConfig, task_path: Path) -> tuple[dict[str, 
     return task, result_path, canonical_actions
 
 
-def expected_output(config: RunnerConfig, task: dict[str, Any], filename: str) -> Path:
+def expected_output(config: RunnerConfig, task: JsonRecord, filename: str) -> Path:
     for raw in task.get("expected_outputs") or []:
         if Path(str(raw)).name == filename:
             return vault_abs(config, str(raw))
     raise RunnerError(f"expected output not declared: {filename}")
 
 
-def input_path(config: RunnerConfig, task: dict[str, Any], key: str) -> Path:
+def input_path(config: RunnerConfig, task: JsonRecord, key: str) -> Path:
     inputs = task.get("inputs")
     if not isinstance(inputs, dict) or key not in inputs:
         raise RunnerError(f"missing task input: {key}")
     return vault_abs(config, str(inputs[key]))
 
 
-def input_file_path(config: RunnerConfig, task: dict[str, Any], key: str) -> Path:
+def input_file_path(config: RunnerConfig, task: JsonRecord, key: str) -> Path:
     inputs = task.get("inputs")
     if not isinstance(inputs, dict) or key not in inputs:
         raise RunnerError(f"missing task input: {key}")
@@ -329,7 +333,7 @@ def input_file_path(config: RunnerConfig, task: dict[str, Any], key: str) -> Pat
     return (config.vault_root / path).resolve()
 
 
-def optional_input_file_path(config: RunnerConfig, task: dict[str, Any], key: str) -> Path | None:
+def optional_input_file_path(config: RunnerConfig, task: JsonRecord, key: str) -> Path | None:
     inputs = task.get("inputs")
     if not isinstance(inputs, dict) or key not in inputs:
         return None
@@ -342,7 +346,7 @@ def optional_input_file_path(config: RunnerConfig, task: dict[str, Any], key: st
     return (config.vault_root / path).resolve()
 
 
-def optional_input_file_list(config: RunnerConfig, task: dict[str, Any], key: str) -> list[Path]:
+def optional_input_file_list(config: RunnerConfig, task: JsonRecord, key: str) -> list[Path]:
     inputs = task.get("inputs")
     if not isinstance(inputs, dict):
         return []
@@ -360,7 +364,7 @@ def optional_input_file_list(config: RunnerConfig, task: dict[str, Any], key: st
     return paths
 
 
-def output_review_bgm_review_dir(config: RunnerConfig, task: dict[str, Any]) -> Path | None:
+def output_review_bgm_review_dir(config: RunnerConfig, task: JsonRecord) -> Path | None:
     """Resolve an optional BGM review directory without accepting a stale path."""
 
     inputs = task.get("inputs")
@@ -376,7 +380,7 @@ def output_review_bgm_review_dir(config: RunnerConfig, task: dict[str, Any]) -> 
     return resolved
 
 
-def project_package_dir(config: RunnerConfig, task: dict[str, Any]) -> Path:
+def project_package_dir(config: RunnerConfig, task: JsonRecord) -> Path:
     project_id = str(task.get("project_id") or "").strip()
     if not project_id:
         raise RunnerError("task.project_id is required")
@@ -386,14 +390,14 @@ def project_package_dir(config: RunnerConfig, task: dict[str, Any]) -> Path:
     return path
 
 
-def project_standard_file(config: RunnerConfig, task: dict[str, Any], filename: str) -> Path:
+def project_standard_file(config: RunnerConfig, task: JsonRecord, filename: str) -> Path:
     path = project_package_dir(config, task) / filename
     if not path.exists() or path.stat().st_size == 0:
         raise RunnerError(f"required project package file missing or empty: {path}")
     return path
 
 
-def content_os_link_input(config: RunnerConfig, task: dict[str, Any]) -> Path | None:
+def content_os_link_input(config: RunnerConfig, task: JsonRecord) -> Path | None:
     inputs = task.get("inputs")
     if not isinstance(inputs, dict):
         return None
@@ -404,7 +408,7 @@ def content_os_link_input(config: RunnerConfig, task: dict[str, Any]) -> Path | 
     return path.resolve() if path.is_absolute() else (config.vault_root / path).resolve()
 
 
-def validate_content_os_link(config: RunnerConfig, task: dict[str, Any], project_dir: Path) -> Path | None:
+def validate_content_os_link(config: RunnerConfig, task: JsonRecord, project_dir: Path) -> Path | None:
     path = content_os_link_input(config, task)
     if path is None:
         return None
@@ -467,7 +471,7 @@ def find_project_by_id(config: RunnerConfig, project_id: str) -> Path:
     return unique[0]
 
 
-def local_project_path(config: RunnerConfig, task: dict[str, Any]) -> Path:
+def local_project_path(config: RunnerConfig, task: JsonRecord) -> Path:
     inputs = task.get("inputs")
     if not isinstance(inputs, dict):
         raise RunnerError("task.inputs must be a mapping")
@@ -496,7 +500,7 @@ def require_json(path: Path) -> None:
         raise RunnerError(f"JSON root must be an object: {path}")
 
 
-def write_local_assets(path: Path, task: dict[str, Any], project_dir: Path, edl_path: Path) -> None:
+def write_local_assets(path: Path, task: JsonRecord, project_dir: Path, edl_path: Path) -> None:
     candidates: list[dict[str, str]] = []
     if edl_path.exists():
         with edl_path.open("r", encoding="utf-8") as handle:
@@ -605,7 +609,7 @@ def _check_entries(task_type: str) -> None:
                 raise OSError("任务程序为空。")
 
 
-def runner_checks() -> list[dict[str, str | None]]:
+def runner_checks() -> list[JsonRecord]:
     """Project the six entry checks for Studio without running any editing action."""
     labels = {
         "local_material_match": "匹配素材",
@@ -642,7 +646,7 @@ def run_runtime_check(skip: bool, task_type: str) -> None:
     run_command(command)
 
 
-def _preflight(task: dict[str, Any], skip_runtime_check: bool) -> None:
+def _preflight(task: JsonRecord, skip_runtime_check: bool) -> None:
     kind = task["task_type"]
     if kind == "revise_local_edit_artifacts":
         # A revision must pass the same gate as its already selected backend.
@@ -663,9 +667,9 @@ def _preflight(task: dict[str, Any], skip_runtime_check: bool) -> None:
 
 def local_material_match_result(
     config: RunnerConfig,
-    task: dict[str, Any],
+    task: JsonRecord,
     result_path: Path,
-    tools_used: dict[str, str],
+    tools_used: JsonRecord,
     project_dir: Path,
     content_os_link: Path | None,
 ) -> None:
@@ -727,7 +731,7 @@ def local_material_match_result(
 
 def run_local_material_match(
     config: RunnerConfig,
-    task: dict[str, Any],
+    task: JsonRecord,
     result_path: Path,
     execute: bool,
     skip_analyze: bool,
@@ -817,9 +821,9 @@ def run_local_material_match(
 
 def ai_edit_log_result(
     config: RunnerConfig,
-    task: dict[str, Any],
+    task: JsonRecord,
     result_path: Path,
-    tools_used: dict[str, str],
+    tools_used: JsonRecord,
 ) -> None:
     edit_log = expected_output(config, task, "07_edit_log.md")
     require_nonempty(edit_log)
@@ -859,7 +863,7 @@ def ai_edit_log_result(
     write_yaml(result_path, result)
 
 
-def output_review_expected_report(config: RunnerConfig, task: dict[str, Any]) -> Path:
+def output_review_expected_report(config: RunnerConfig, task: JsonRecord) -> Path:
     for raw in task.get("expected_outputs") or []:
         path = vault_abs(config, str(raw))
         if path.name.endswith("_output_review.md") or path.name == f"{task['project_id']}_output_review.md":
@@ -869,10 +873,10 @@ def output_review_expected_report(config: RunnerConfig, task: dict[str, Any]) ->
 
 def output_review_result(
     config: RunnerConfig,
-    task: dict[str, Any],
+    task: JsonRecord,
     result_path: Path,
     local_result_path: Path,
-    tools_used: dict[str, str],
+    tools_used: JsonRecord,
 ) -> None:
     summary = load_yaml(local_result_path)
     report = Path(str(summary.get("report_path", "")))
@@ -926,7 +930,7 @@ def output_review_result(
     write_yaml(result_path, result)
 
 
-def backend_source_files(config: RunnerConfig, task: dict[str, Any]) -> tuple[Path, Path]:
+def backend_source_files(config: RunnerConfig, task: JsonRecord) -> tuple[Path, Path]:
     """Resolve the two source artifacts shared by both editor backends."""
 
     project_dir = project_package_dir(config, task)
@@ -939,13 +943,13 @@ def backend_source_files(config: RunnerConfig, task: dict[str, Any]) -> tuple[Pa
     return edl, storyboard
 
 
-def backend_output_root(config: RunnerConfig, task: dict[str, Any]) -> Path:
+def backend_output_root(config: RunnerConfig, task: JsonRecord) -> Path:
     """Return the revision-scoped local handoff root without creating it."""
 
     return local_project_path(config, task) / "draft-project" / "edit-handoff"
 
 
-def write_confirmed_revision_basis(config: RunnerConfig, task: dict[str, Any]) -> Path | None:
+def write_confirmed_revision_basis(config: RunnerConfig, task: JsonRecord) -> Path | None:
     """Persist a confirmed request so its selected backend can verify the basis."""
 
     if task.get("task_type") != "revise_local_edit_artifacts":
@@ -992,7 +996,7 @@ def write_confirmed_revision_basis(config: RunnerConfig, task: dict[str, Any]) -
     return path
 
 
-def require_json_identity(path: Path, task: dict[str, Any], expected_doc_type: str) -> dict[str, Any]:
+def require_json_identity(path: Path, task: JsonRecord, expected_doc_type: str) -> JsonRecord:
     require_json(path)
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("spec_version") != CONTENT_OS_SPEC_VERSION:
@@ -1005,7 +1009,7 @@ def require_json_identity(path: Path, task: dict[str, Any], expected_doc_type: s
     return data
 
 
-def revision_invalidation(task: dict[str, Any]) -> dict[str, Any]:
+def revision_invalidation(task: JsonRecord) -> JsonRecord:
     """Describe, but never delete, artifacts superseded by a confirmed revision."""
 
     if task.get("task_type") != "revise_local_edit_artifacts":
@@ -1025,10 +1029,10 @@ def revision_invalidation(task: dict[str, Any]) -> dict[str, Any]:
 
 def write_handoff_pack_result(
     config: RunnerConfig,
-    task: dict[str, Any],
+    task: JsonRecord,
     result_path: Path,
     validation_path: Path,
-    tools_used: dict[str, str],
+    tools_used: JsonRecord,
 ) -> None:
     pack_dir = backend_output_root(config, task) / str(task["project_revision"])
     manifest = pack_dir / "manifest.json"
@@ -1083,7 +1087,7 @@ def write_handoff_pack_result(
 
 def run_edit_handoff_pack(
     config: RunnerConfig,
-    task: dict[str, Any],
+    task: JsonRecord,
     result_path: Path,
     execute: bool,
     revision_basis: Path | None = None,
@@ -1139,10 +1143,10 @@ def run_edit_handoff_pack(
 
 def write_otio_kdenlive_result(
     config: RunnerConfig,
-    task: dict[str, Any],
+    task: JsonRecord,
     result_path: Path,
     validation_path: Path,
-    tools_used: dict[str, str],
+    tools_used: JsonRecord,
 ) -> None:
     pack_dir = backend_output_root(config, task) / str(task["project_revision"])
     otio = pack_dir / "timeline.otio"
@@ -1183,7 +1187,7 @@ def write_otio_kdenlive_result(
 
 def run_otio_kdenlive_timeline(
     config: RunnerConfig,
-    task: dict[str, Any],
+    task: JsonRecord,
     result_path: Path,
     execute: bool,
     revision_basis: Path | None = None,
@@ -1268,7 +1272,7 @@ def run_otio_kdenlive_timeline(
 
 def run_revision_task(
     config: RunnerConfig,
-    task: dict[str, Any],
+    task: JsonRecord,
     result_path: Path,
     execute: bool,
 ) -> None:
@@ -1289,7 +1293,7 @@ def run_revision_task(
 
 def run_ai_edit_log(
     config: RunnerConfig,
-    task: dict[str, Any],
+    task: JsonRecord,
     result_path: Path,
     execute: bool,
     allow_replace_generated: bool,
@@ -1340,7 +1344,7 @@ def run_ai_edit_log(
 
 def run_output_review(
     config: RunnerConfig,
-    task: dict[str, Any],
+    task: JsonRecord,
     result_path: Path,
     execute: bool,
 ) -> None:

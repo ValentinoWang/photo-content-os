@@ -4,6 +4,21 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from typing import TypedDict
+
+    class AssetLookup(TypedDict):
+        by_id: dict[str, JsonRecord]
+        by_sha: dict[str, tuple[JsonRecord, JsonRecord]]
+
+
+    class ShotSnapshot(TypedDict):
+        shots: list[JsonRecord]
+        aliases: JsonRecord
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -57,7 +72,7 @@ else:
     )
 
 
-def load_config(path: Path | None) -> dict:
+def load_config(path: Path | None) -> JsonRecord:
     config = dict(DEFAULT_CONFIG)
     if path:
         value = json.loads(path.read_text(encoding='utf-8'))
@@ -146,7 +161,7 @@ _UNSET = object()
 _PREVIOUS_SHOTS_NAME = 'previous-shots.json'
 
 
-def _load_optional_json(path: Path) -> dict | None:
+def _load_optional_json(path: Path) -> JsonRecord | None:
     try:
         st = path.lstat()
     except FileNotFoundError:
@@ -207,7 +222,7 @@ def _merge_second_ranges(ranges) -> list[tuple[float, float]]:
     return merged
 
 
-def _usage_meta_by_path(usage: dict | None) -> dict[str, dict]:
+def _usage_meta_by_path(usage: JsonRecord | None) -> dict[str, JsonRecord]:
     if not usage:
         return {}
     meta: dict[str, dict] = {}
@@ -231,7 +246,7 @@ def _usage_meta_by_path(usage: dict | None) -> dict[str, dict]:
     return meta
 
 
-def _resolve_scene_name(relative: str, asset: dict | None = None) -> str:
+def _resolve_scene_name(relative: str, asset: JsonRecord | None = None) -> str:
     if isinstance(asset, dict):
         place = asset.get('place')
         if isinstance(place, str):
@@ -245,7 +260,7 @@ def _resolve_scene_name(relative: str, asset: dict | None = None) -> str:
     return Path(relative).parent.as_posix()
 
 
-def _load_asset_index_lookup(asset_index: Path | None) -> dict:
+def _load_asset_index_lookup(asset_index: Path | None) -> AssetLookup:
     if asset_index is None:
         return {'by_id': {}, 'by_sha': {}}
     index = asset_library_index.load_index(Path(asset_index))
@@ -265,7 +280,7 @@ def _load_asset_index_lookup(asset_index: Path | None) -> dict:
     return {'by_id': by_id, 'by_sha': by_sha}
 
 
-def _resolve_asset_and_version(asset_id: str | None, file_sha: str | None, lookup: dict) -> tuple[dict | None, dict | None]:
+def _resolve_asset_and_version(asset_id: str | None, file_sha: str | None, lookup: AssetLookup) -> tuple[JsonRecord | None, JsonRecord | None]:
     if asset_id and asset_id in lookup['by_id']:
         asset = lookup['by_id'][asset_id]
         version = next((v for v in (asset.get('versions') or []) if v.get('sha256') == file_sha), None) if file_sha else None
@@ -292,7 +307,7 @@ def _intersect_speech(speech_entries, start_sec, end_sec) -> tuple[bool, str] | 
     return (bool(joined), joined)
 
 
-def _time_diff_within_50ms(old_row: dict, new_row: dict) -> float | None:
+def _time_diff_within_50ms(old_row: JsonRecord, new_row: JsonRecord) -> float | None:
     if old_row.get('kind') != new_row.get('kind'):
         return None
     os_, oe = old_row.get('start_sec'), old_row.get('end_sec')
@@ -309,7 +324,7 @@ def _time_diff_within_50ms(old_row: dict, new_row: dict) -> float | None:
     return None
 
 
-def _previous_snapshot(doc: dict) -> dict:
+def _previous_snapshot(doc: ShotSnapshot) -> ShotSnapshot:
     return {
         'shots': [
             {
@@ -331,7 +346,7 @@ def _previous_snapshot(doc: dict) -> dict:
     }
 
 
-def _merge_previous_docs(saved_prev: dict | None, shots_doc: dict | None) -> dict | None:
+def _merge_previous_docs(saved_prev: ShotSnapshot | None, shots_doc: ShotSnapshot | None) -> ShotSnapshot | None:
     if not saved_prev and not shots_doc:
         return None
     shots_by_id: dict[str, dict] = {}
@@ -351,7 +366,7 @@ def _merge_previous_docs(saved_prev: dict | None, shots_doc: dict | None) -> dic
     return {'shots': list(shots_by_id.values()), 'aliases': aliases}
 
 
-def _compute_aliases(previous_doc: dict | None, current_doc: dict) -> dict[str, str]:
+def _compute_aliases(previous_doc: ShotSnapshot | None, current_doc: ShotSnapshot) -> dict[str, str]:
     if not previous_doc:
         return {}
     new_shots = [r for r in current_doc.get('shots') or [] if isinstance(r, dict) and isinstance(r.get('id'), str)]
@@ -545,7 +560,7 @@ def empty_row(identifier, kind, relative, start=None, end=None, *, asset_id=None
     }
 
 
-def apply_quality(row: dict, median: float | None, config: dict):
+def apply_quality(row: JsonRecord, median: float | None, config: JsonRecord):
     metrics=row['metrics']
     flags=row.setdefault('quality_flags',[])
     blur=metrics.get('blur_variance')
@@ -577,7 +592,7 @@ def apply_quality(row: dict, median: float | None, config: dict):
     row['quality_penalty']=len(row['quality_flags'])*config['quality_penalty_per_flag']
 
 
-def make_proxy(source: Path, output: Path, config: dict):
+def make_proxy(source: Path, output: Path, config: JsonRecord):
     result = _run_measured(['ffmpeg','-v','error','-y','-threads','1','-i',str(source),
                              '-an','-vf',f"fps={config['motion_fps']},scale={config['motion_width']}:-2",
                              '-c:v','libx264','-preset','ultrafast','-crf','24','-threads','1',str(output)],

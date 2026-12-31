@@ -19,6 +19,17 @@ from scripts.intake import asset_library_index, segment_actions, text_search
 from scripts.media import now_iso
 from studio.desk.policy import is_trusted_web
 
+from typing import TypeVar
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
+
+_T = TypeVar("_T")
+
 _log = logging.getLogger("intake.trip_text")
 
 _trip_id_re = re.compile(r"^[0-9a-f]{16}$")
@@ -53,7 +64,7 @@ class TripTextError(RuntimeError):
         self.message = message
 
 
-def _state_dir(app: Any) -> Path:
+def _state_dir(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     if store is not None and getattr(store, "state_dir", None) is not None:
         return Path(store.state_dir).expanduser().resolve()
@@ -63,25 +74,25 @@ def _state_dir(app: Any) -> Path:
     raise TripTextError(503, "trip_text_unreadable", "制作台状态目录读不到，先没有改动。")
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
     return _state_dir(app) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _trip_dir(app: Any) -> Path:
+def _trip_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / "trip-text"
 
 
-def _trip_state_path(app: Any, trip_id: str) -> Path:
+def _trip_state_path(app: StudioApplication, trip_id: str) -> Path:
     if not isinstance(trip_id, str) or not _trip_id_re.fullmatch(trip_id):
         raise TripTextError(404, "trip_missing", "没找到这一趟拍摄，请刷新后再试。")
     return _trip_dir(app) / f"{trip_id}.json"
 
 
 @contextmanager
-def _trip_lock(app: Any, trip_id: str):
+def _trip_lock(app: StudioApplication, trip_id: str):
     if not isinstance(trip_id, str) or not _trip_id_re.fullmatch(trip_id):
         raise TripTextError(404, "trip_missing", "没找到这一趟拍摄，请刷新后再试。")
     lock_dir = _trip_dir(app) / ".locks"
@@ -104,11 +115,11 @@ def _trip_lock(app: Any, trip_id: str):
         os.close(fd)
 
 
-def _empty_trip_state() -> dict[str, Any]:
+def _empty_trip_state() -> JsonRecord:
     return {"version": 1, "name": "", "picks": {}, "clips": {}, "edits": {}, "sent": None, "sending": None}
 
 
-def _validate_optional_sha64(raw: Any, *, allow_none: bool = True) -> str | None:
+def _validate_optional_sha64(raw: JsonValue, *, allow_none: bool = True) -> str | None:
     if raw is None:
         if allow_none:
             return None
@@ -121,7 +132,7 @@ def _validate_optional_sha64(raw: Any, *, allow_none: bool = True) -> str | None
     return clean
 
 
-def _validate_optional_identity(raw: Any, *, allow_none: bool = True) -> dict[str, str] | None:
+def _validate_optional_identity(raw: JsonValue, *, allow_none: bool = True) -> dict[str, str] | None:
     if raw is None:
         if allow_none:
             return None
@@ -137,7 +148,7 @@ def _validate_optional_identity(raw: Any, *, allow_none: bool = True) -> dict[st
     return out
 
 
-def _validate_sending_record(raw: Any) -> dict[str, Any] | None:
+def _validate_sending_record(raw: JsonValue) -> JsonRecord | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -188,7 +199,7 @@ def _validate_sending_record(raw: Any) -> dict[str, Any] | None:
     return out
 
 
-def _validate_sent_record(raw: Any) -> dict[str, Any] | None:
+def _validate_sent_record(raw: JsonValue) -> JsonRecord | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -280,7 +291,7 @@ def _validate_sent_record(raw: Any) -> dict[str, Any] | None:
     return out
 
 
-def _validate_trip_state(raw: Any) -> dict[str, Any]:
+def _validate_trip_state(raw: JsonValue) -> JsonRecord:
     if not isinstance(raw, dict):
         raise TripTextError(503, "trip_text_unreadable", "勾选记录读不到，先没有改动。")
     name = raw.get("name", "")
@@ -400,7 +411,7 @@ def _validate_trip_state(raw: Any) -> dict[str, Any]:
     return out
 
 
-def _read_trip_state_with_meta(app: Any, trip_id: str) -> tuple[dict[str, Any], bool]:
+def _read_trip_state_with_meta(app: StudioApplication, trip_id: str) -> tuple[JsonRecord, bool]:
     """Read trip state and preserve whether the state file existed on disk."""
     path = _trip_state_path(app, trip_id)
     try:
@@ -420,12 +431,12 @@ def _read_trip_state_with_meta(app: Any, trip_id: str) -> tuple[dict[str, Any], 
     return _validate_trip_state(parsed), True
 
 
-def _read_trip_state(app: Any, trip_id: str) -> dict[str, Any]:
+def _read_trip_state(app: StudioApplication, trip_id: str) -> JsonRecord:
     state, _ = _read_trip_state_with_meta(app, trip_id)
     return state
 
 
-def _write_trip_state(app: Any, trip_id: str, state: dict[str, Any]) -> None:
+def _write_trip_state(app: StudioApplication, trip_id: str, state: JsonRecord) -> None:
     path = _trip_state_path(app, trip_id)
     validated = _validate_trip_state(state)
     try:
@@ -447,7 +458,7 @@ def _write_trip_state(app: Any, trip_id: str, state: dict[str, Any]) -> None:
         raise TripTextError(503, "trip_text_unreadable", "勾选记录没有存下来，请再试一次。") from exc
 
 
-def _load_index(app: Any) -> dict[str, Any]:
+def _load_index(app: StudioApplication) -> JsonRecord:
     path = _index_path(app)
     try:
         return asset_library_index.load_index(path)
@@ -652,7 +663,7 @@ def _default_send_title(title: str, place: str, archive_dir: str, index_1based: 
     return candidate[:30]
 
 
-def _clean_text_limit(value: Any, *, max_len: int, allow_empty: bool = False) -> str:
+def _clean_text_limit(value: JsonValue, *, max_len: int, allow_empty: bool = False) -> str:
     if not isinstance(value, str):
         raise TripTextError(422, "invalid_text", "请填写文字内容。")
     clean = value.strip()
@@ -663,7 +674,7 @@ def _clean_text_limit(value: Any, *, max_len: int, allow_empty: bool = False) ->
     return clean
 
 
-def _group_trips(index: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _group_trips(index: JsonRecord) -> dict[str, JsonRecord]:
     """Collect visible clips and hidden counters per archiveDir using text_search primitives."""
     raw_rows = list(text_search._versions(index, None))
     entries = [(text_search._card(row), row) for row in raw_rows]
@@ -702,15 +713,15 @@ def _group_trips(index: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def _build_clip_rows(
-    card: dict[str, Any],
-    row: dict[str, Any],
+    card: JsonRecord,
+    row: JsonRecord,
     *,
-    picks: dict[str, dict[str, Any]],
-    keeps: dict[str, dict[str, Any]] | None = None,
-    edits: dict[str, dict[str, Any]],
+    picks: dict[str, JsonRecord],
+    keeps: dict[str, JsonRecord] | None = None,
+    edits: dict[str, JsonRecord],
     terms: dict[str, tuple[str, ...]],
     sent_rows: dict[str, str] | None = None,
-) -> tuple[list[dict[str, Any]], bool, bool, int, dict[str, dict[str, Any]]]:
+) -> tuple[list[JsonRecord], bool, bool, int, dict[str, JsonRecord]]:
     """Return (rows, has_visual, has_people, unreadable_count, row_meta_map)."""
     version = row.get("version")
     file_sha = row.get("sha256") or row.get("source_sha256")
@@ -897,11 +908,11 @@ def _build_clip_rows(
 
 
 def _assemble_trip(
-    group: dict[str, Any],
-    state: dict[str, Any],
+    group: JsonRecord,
+    state: JsonRecord,
     terms: dict[str, tuple[str, ...]],
     revision: int,
-) -> tuple[dict[str, Any], dict[str, dict[str, Any]], dict[tuple[str, int], dict[str, Any]]]:
+) -> tuple[JsonRecord, dict[str, JsonRecord], dict[tuple[str, int], JsonRecord]]:
     """Build full trip view, row_id index, and (assetId, version) index."""
     archive_dir = group["archiveDir"]
     trip_id = group["tripId"]
@@ -1061,14 +1072,14 @@ def _assemble_trip(
 
 
 def _select_from_view(
-    view: dict[str, Any],
-    group: dict[str, Any],
-    state: dict[str, Any],
+    view: JsonRecord,
+    group: JsonRecord,
+    state: JsonRecord,
     terms: dict[str, tuple[str, ...]],
     *,
     state_existed: bool,
     extra_skip_words: Sequence[str] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Compute rows to send and skipped rows with reasons from an assembled trip view (read-only)."""
     extra_words = _normalize_skip_words(extra_skip_words)
     picks = state.get("picks") or {}
@@ -1241,11 +1252,11 @@ def _select_from_view(
 
 
 def select_trip_rows(
-    app: Any,
+    app: StudioApplication,
     trip_id: str,
     *,
     extra_skip_words: Sequence[str] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Read-only selection of rows to send and skipped rows with reasons for a trip."""
     _trip_state_path(app, trip_id)
     extra_words = _normalize_skip_words(extra_skip_words)
@@ -1267,7 +1278,7 @@ def select_trip_rows(
     )
 
 
-def show_trip(app: Any, trip_id: str) -> dict[str, Any]:
+def show_trip(app: StudioApplication, trip_id: str) -> JsonRecord:
     _trip_state_path(app, trip_id)
     index = _load_index(app)
     groups = _group_trips(index)
@@ -1280,7 +1291,7 @@ def show_trip(app: Any, trip_id: str) -> dict[str, Any]:
     return view
 
 
-def mark_rows(app: Any, trip_id: str, rows_req: list[dict[str, Any]], on: bool) -> dict[str, Any]:
+def mark_rows(app: StudioApplication, trip_id: str, rows_req: list[JsonRecord], on: bool) -> JsonRecord:
     _trip_state_path(app, trip_id)
     if not isinstance(rows_req, list) or not (1 <= len(rows_req) <= 500) or type(on) is not bool:
         raise TripTextError(422, "invalid_parameters", "请检查勾选的行和状态。")
@@ -1326,7 +1337,7 @@ def mark_rows(app: Any, trip_id: str, rows_req: list[dict[str, Any]], on: bool) 
         return {"pickedRows": picked_rows, "stale": stale}
 
 
-def keep_row(app: Any, trip_id: str, row_id: str, digest: str, on: bool) -> dict[str, Any]:
+def keep_row(app: StudioApplication, trip_id: str, row_id: str, digest: str, on: bool) -> JsonRecord:
     """Add or remove a flagged row in state['keeps'] so auto/manual delivery includes or skips it."""
     _trip_state_path(app, trip_id)
     if not isinstance(row_id, str) or not row_id or not isinstance(digest, str) or not digest or type(on) is not bool:
@@ -1358,15 +1369,15 @@ def keep_row(app: Any, trip_id: str, row_id: str, digest: str, on: bool) -> dict
 
 
 def label_trip(
-    app: Any,
+    app: StudioApplication,
     *,
     trip_id: str | None = None,
-    name: Any = None,
+    name: JsonValue = None,
     asset_id: str | None = None,
     version: int | None = None,
-    title: Any = None,
-    who: Any = None,
-) -> dict[str, Any]:
+    title: JsonValue = None,
+    who: JsonValue = None,
+) -> JsonRecord:
     has_name = name is not None
     has_title = title is not None
     has_who = who is not None
@@ -1450,15 +1461,15 @@ def label_trip(
 
 
 def _update_index_row(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
     version: int,
     start_ms: int,
     end_ms: int,
     *,
     array_key: str,
-    transform: Callable[[dict[str, Any]], tuple[dict[str, Any] | None, Any]],
-) -> Any:
+    transform: Callable[[JsonRecord], tuple[JsonRecord | None, _T]],
+) -> _T:
     """Lock index, locate version and matching (startMs, endMs) row in array_key, transform, and write back."""
     idx_path = _index_path(app)
     with asset_library_index._locked(idx_path):
@@ -1511,7 +1522,7 @@ def _update_index_row(
 
 
 def _mutate_index_speech(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
     version: int,
     start_ms: int,
@@ -1524,7 +1535,7 @@ def _mutate_index_speech(
     fallback_prev_by: str | None = None,
 ) -> tuple[str, str | None]:
     """Update or restore one speech row via _update_index_row."""
-    def _transform(chosen: dict[str, Any]) -> tuple[dict[str, Any] | None, tuple[str, str | None]]:
+    def _transform(chosen: JsonRecord) -> tuple[JsonRecord | None, tuple[str, str | None]]:
         old_text = str(chosen.get("text") or "").strip()
         old_by = chosen.get("by") if isinstance(chosen.get("by"), str) else None
         if expected_digest is not None and _row_digest("speech", text=old_text) != expected_digest:
@@ -1561,7 +1572,7 @@ def _mutate_index_speech(
 
 
 def _restore_index_visual(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
     version: int,
     start_ms: int,
@@ -1570,7 +1581,7 @@ def _restore_index_visual(
     original_text: str,
     prev_by: str | None,
 ) -> None:
-    def _transform(chosen: dict[str, Any]) -> tuple[dict[str, Any], None]:
+    def _transform(chosen: JsonRecord) -> tuple[JsonRecord, None]:
         updated_seg = deepcopy(chosen)
         updated_seg["visual"] = original_text
         updated_seg.pop("original", None)
@@ -1587,14 +1598,14 @@ def _restore_index_visual(
 
 
 def fix_row(
-    app: Any,
+    app: StudioApplication,
     trip_id: str,
     row_id: str,
     digest: str,
-    text: Any,
+    text: JsonValue,
     *,
     is_agent: bool,
-) -> dict[str, Any]:
+) -> JsonRecord:
     _trip_state_path(app, trip_id)
     clean_text = _clean_text_limit(text, max_len=2000, allow_empty=False)
     terms = _load_terms()
@@ -1683,7 +1694,7 @@ def fix_row(
         return {"row": fresh_rows[row_id]["row"], "pickedRows": view["counts"]["pickedRows"]}
 
 
-def unfix_row(app: Any, trip_id: str, row_id: str) -> dict[str, Any]:
+def unfix_row(app: StudioApplication, trip_id: str, row_id: str) -> JsonRecord:
     _trip_state_path(app, trip_id)
     terms = _load_terms()
 
@@ -1747,7 +1758,7 @@ def unfix_row(app: Any, trip_id: str, row_id: str) -> dict[str, Any]:
         return {"row": fresh_rows[row_id]["row"], "pickedRows": fresh_view["counts"]["pickedRows"]}
 
 
-def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "trip_text.mark":
             return 200, {"ok": True, "data": mark_rows(ctx.app, value["tripId"], value["rows"], value["on"])}
@@ -1797,7 +1808,7 @@ def footage_bindings():
     }
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

@@ -1,5 +1,11 @@
 """Direct-video show, draft, open and film.save bindings (S06a)."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from studio.server import StudioApplication
+
 
 import json
 import re
@@ -92,7 +98,7 @@ def _map_film_error(exc: FilmStoreError) -> _DirectActionError:
     return _DirectActionError(exc.status, code, exc.message)
 
 
-def _require_project(app: Any, project_id: str) -> dict[str, Any]:
+def _require_project(app: StudioApplication, project_id: str) -> JsonRecord:
     if not isinstance(project_id, str) or not _SAFE_ID_RE.fullmatch(project_id):
         raise _DirectActionError(404, "project_not_found", "没找到这个作品。")
     try:
@@ -101,7 +107,7 @@ def _require_project(app: Any, project_id: str) -> dict[str, Any]:
         raise _map_store_error(exc) from exc
 
 
-def _read_draft_form(app: Any, project_id: str) -> dict[str, Any] | None:
+def _read_draft_form(app: StudioApplication, project_id: str) -> JsonRecord | None:
     """Read S05a's unsaved form file at <state_dir>/direct-drafts/<projectId>.json."""
     drafts_dir = Path(app.store.state_dir) / "direct-drafts"
     path = drafts_dir / f"{project_id}.json"
@@ -129,7 +135,7 @@ def _read_draft_form(app: Any, project_id: str) -> dict[str, Any] | None:
     return data
 
 
-def _film_state(app: Any, project_id: str, job: dict[str, Any] | None) -> dict[str, Any]:
+def _film_state(app: StudioApplication, project_id: str, job: JsonRecord | None) -> JsonRecord:
     output_ready = bool(job and (job.get("output") or {}).get("status") == "ready")
     output_digest = None
     output_missing = False
@@ -159,7 +165,7 @@ def _film_state(app: Any, project_id: str, job: dict[str, Any] | None) -> dict[s
     return {"saved": False, "versionId": None, "outputDigest": output_digest}
 
 
-def _handoff_identity_for_job(app: Any, project: dict[str, Any], job: dict[str, Any]) -> dict[str, Any] | None:
+def _handoff_identity_for_job(app: StudioApplication, project: JsonRecord, job: JsonRecord) -> JsonRecord | None:
     handoff = job.get("handoff")
     if not isinstance(handoff, dict):
         return None
@@ -176,7 +182,7 @@ def _handoff_identity_for_job(app: Any, project: dict[str, Any], job: dict[str, 
     }
 
 
-def _load_storyboard_shots(app: Any, project_id: str) -> tuple[int, list[dict[str, Any]]]:
+def _load_storyboard_shots(app: StudioApplication, project_id: str) -> tuple[int, list[JsonRecord]]:
     try:
         from studio.script_tables import storyboard as board_mod
     except ImportError as exc:
@@ -219,21 +225,21 @@ def _load_storyboard_shots(app: Any, project_id: str) -> tuple[int, list[dict[st
     return version, shots
 
 
-def _latest_job(app: Any, project_id: str) -> dict[str, Any] | None:
+def _latest_job(app: StudioApplication, project_id: str) -> JsonRecord | None:
     try:
         return app.direct_video.get(project_id, "latest")
     except DirectVideoError as exc:
         raise _map_direct_error(exc) from exc
 
 
-def _latest_raw_job(app: Any, project_id: str) -> dict[str, Any] | None:
+def _latest_raw_job(app: StudioApplication, project_id: str) -> JsonRecord | None:
     try:
         return app.direct_video.generator.latest(project_id)
     except DirectVideoError as exc:
         raise _map_direct_error(exc) from exc
 
 
-def _ensure_shot_idle(app: Any, project_id: str, job_id: str, shot_id: str) -> dict[str, Any]:
+def _ensure_shot_idle(app: StudioApplication, project_id: str, job_id: str, shot_id: str) -> JsonRecord:
     gen = app.direct_video.generator
     try:
         with gen.lock:
@@ -245,7 +251,7 @@ def _ensure_shot_idle(app: Any, project_id: str, job_id: str, shot_id: str) -> d
     return job
 
 
-def _ensure_job_idle(app: Any, project_id: str, job: dict[str, Any]) -> None:
+def _ensure_job_idle(app: StudioApplication, project_id: str, job: JsonRecord) -> None:
     gen = app.direct_video.generator
     job_id = job["jobId"]
     try:
@@ -264,7 +270,7 @@ def _ensure_job_idle(app: Any, project_id: str, job: dict[str, Any]) -> None:
         raise _DirectActionError(409, "job_busy", "这个任务正在忙，请等它停下来再试。")
 
 
-def _validate_instruction(instruction: Any) -> str:
+def _validate_instruction(instruction: str) -> str:
     if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > 200:
         raise _DirectActionError(422, "instruction_invalid", "请填写修改说明（最多 200 字）。")
     return instruction.strip()
@@ -288,7 +294,7 @@ def _shot_file_sha(path: Path, *, allowed_root: Path, required: bool, code: str,
         raise _DirectActionError(503, code, message) from exc
 
 
-def _shot_rewrite_digest(app: Any, project_id: str, job: dict[str, Any], shot_id: str, instruction: str) -> str:
+def _shot_rewrite_digest(app: StudioApplication, project_id: str, job: JsonRecord, shot_id: str, instruction: str) -> str:
     shots = job.get("shots") or []
     matched = next(((idx, row) for idx, row in enumerate(shots) if row.get("shotId") == shot_id), None)
     if matched is None:
@@ -384,7 +390,7 @@ def _shot_rewrite_digest(app: Any, project_id: str, job: dict[str, Any], shot_id
     ])
 
 
-def _quote_draft(app: Any, value: dict) -> dict | None:
+def _quote_draft(app: StudioApplication, value: JsonRecord) -> JsonRecord | None:
     project_id = value["projectId"]
     try:
         _require_project(app, project_id)
@@ -431,7 +437,7 @@ def _quote_draft(app: Any, value: dict) -> dict | None:
         raise DeskError(exc.status, exc.code, exc.message) from exc
 
 
-def _handle_show(ctx, op: str, value: dict):
+def _handle_show(ctx, op: str, value: JsonRecord):
     app = ctx.app
     project_id = value["projectId"]
     shot_id = value.get("shot")
@@ -452,7 +458,7 @@ def _handle_show(ctx, op: str, value: dict):
         return _failure(exc.status, exc.code, exc.message)
 
 
-def _handle_draft(ctx, op: str, value: dict):
+def _handle_draft(ctx, op: str, value: JsonRecord):
     app = ctx.app
     project_id = value["projectId"]
     try:
@@ -506,7 +512,7 @@ def _handle_draft(ctx, op: str, value: dict):
 _handle_draft.quote = _quote_draft  # type: ignore[attr-defined]
 
 
-def _handle_open(ctx, op: str, value: dict):
+def _handle_open(ctx, op: str, value: JsonRecord):
     project_id = value["projectId"]
     try:
         _require_project(ctx.app, project_id)
@@ -515,7 +521,7 @@ def _handle_open(ctx, op: str, value: dict):
     return 200, {"ok": True, "data": {"screen": "direct", "projectId": project_id}}
 
 
-def _handle_film_save(ctx, op: str, value: dict):
+def _handle_film_save(ctx, op: str, value: JsonRecord):
     app = ctx.app
     project_id = value["projectId"]
     job_id = value["jobId"]
@@ -580,7 +586,7 @@ def script_bindings():
         **{code: failure for code in ("400", "403", "404", "409", "422", "428", "500", "503")},
     }
 
-    def _params(fields: dict, required: list[str]) -> dict:
+    def _params(fields: JsonRecord, required: list[str]) -> JsonRecord:
         return {
             "type": "object",
             "additionalProperties": False,

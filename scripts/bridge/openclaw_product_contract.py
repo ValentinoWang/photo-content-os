@@ -5,6 +5,10 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -65,7 +69,7 @@ class Compatibility:
     upstream_commit: str
     reason: str | None
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> JsonRecord:
         return {
             "schema_version": "photo_content_os_openclaw_compatibility_v1",
             "available": self.available,
@@ -79,7 +83,7 @@ class Compatibility:
         }
 
 
-def load_snapshot() -> dict[str, Any]:
+def load_snapshot() -> JsonRecord:
     data = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ProductContractError("snapshot_invalid")
@@ -87,7 +91,7 @@ def load_snapshot() -> dict[str, Any]:
     return data
 
 
-def validate_snapshot(data: dict[str, Any]) -> None:
+def validate_snapshot(data: JsonRecord) -> None:
     """Validate the local upstream pin without pretending it is live HEAD."""
 
     if data.get("schema_version") != "photo_content_os_openclaw_bridge_v1":
@@ -122,7 +126,7 @@ def validate_snapshot(data: dict[str, Any]) -> None:
 
 
 
-def p1a_content_digest(section: dict[str, Any], api_schemas: dict[str, Any]) -> str:
+def p1a_content_digest(section: JsonRecord, api_schemas: JsonRecord) -> str:
     content = {"contract": section, "api_schemas": api_schemas}
     try:
         raw = json.dumps(
@@ -133,7 +137,7 @@ def p1a_content_digest(section: dict[str, Any], api_schemas: dict[str, Any]) -> 
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def require_p1a_snapshot(data: dict[str, Any]) -> dict[str, Any]:
+def require_p1a_snapshot(data: JsonRecord) -> JsonRecord:
     """Return the frozen first-project contract section after checking the pin."""
     if "p1a_first_project" not in data:
         raise ProductContractError("p1a_snapshot_missing")
@@ -229,12 +233,12 @@ def safe_workspace_ref(value: str) -> str:
 
 
 
-def video_digest(value: dict[str, Any]) -> str:
+def video_digest(value: JsonRecord) -> str:
     raw = json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
 
 
-def validate_video_handoff(payload: dict[str, Any], current_identity: dict[str, Any], *, expected_handoff_digest: str) -> dict[str, Any]:
+def validate_video_handoff(payload: JsonRecord, current_identity: JsonRecord, *, expected_handoff_digest: str) -> JsonRecord:
     """Check a locally delivered descriptor against an explicit, current binding.
 
     This does not authorize cloud execution or define a second job protocol.
@@ -295,7 +299,7 @@ def validate_video_handoff(payload: dict[str, Any], current_identity: dict[str, 
     return copy.deepcopy(payload)
 
 
-def _wheel_catalog(dist: metadata.Distribution) -> dict[str, Any]:
+def _wheel_catalog(dist: metadata.Distribution) -> JsonRecord:
     """Check the wheel's RECORD and import location before executing package code."""
     if dist.metadata.get("Name") != "mediapilot" or not dist.read_text("WHEEL"):
         raise ProductContractError("package_incompatible", "wheel_metadata_invalid")
@@ -334,7 +338,7 @@ def _wheel_catalog(dist: metadata.Distribution) -> dict[str, Any]:
     return catalog
 
 
-def _installed_catalog(wheel_metadata: metadata.Distribution | None = None) -> tuple[str | None, dict[str, Any] | None]:
+def _installed_catalog(wheel_metadata: metadata.Distribution | None = None) -> tuple[str | None, JsonRecord | None]:
     try:
         dist = wheel_metadata if wheel_metadata is not None else metadata.distribution("mediapilot")
     except metadata.PackageNotFoundError:
@@ -347,7 +351,7 @@ def _installed_catalog(wheel_metadata: metadata.Distribution | None = None) -> t
     return version, _wheel_catalog(dist)
 
 
-def _catalog_error(catalog: dict[str, Any], snapshot: dict[str, Any]) -> str | None:
+def _catalog_error(catalog: JsonRecord, snapshot: JsonRecord) -> str | None:
     expected = snapshot["catalog_digest"]
     if catalog.get("catalog_digest") != expected:
         return "catalog_digest_mismatch"

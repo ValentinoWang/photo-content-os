@@ -8,6 +8,27 @@ on disk under ``<state_dir>/archive-replicas/`` so dual module imports
 (``intake.*`` and ``scripts.intake.*``) and concurrent processes never race.
 """
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import TypedDict, Literal
+
+    class ReplicaStatus(TypedDict):
+        state: Literal["no_disk", "copying", "paused", "waiting", "no_space", "failed", "done"]
+        disk: JsonRecord | None
+        done: int
+        total: int
+        bytesDone: int
+        bytesTotal: int
+        currentTitle: str | None
+        failed: list[JsonRecord]
+        shortBytes: int
+        checkedAt: str
+
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 import errno
 import fcntl
@@ -105,7 +126,7 @@ def _is_disconnect(exc: OSError) -> bool:
     return exc.errno in _DISCONNECT_ERRNOS
 
 
-def _state_dir(app: Any) -> Path:
+def _state_dir(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     if store is not None and getattr(store, "state_dir", None) is not None:
         return Path(store.state_dir).expanduser().resolve()
@@ -115,43 +136,43 @@ def _state_dir(app: Any) -> Path:
     raise ReplicaError(503, "replica_unreadable", "制作台状态目录读不到，第二份先没动。")
 
 
-def _replica_dir(app: Any) -> Path:
+def _replica_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / "archive-replicas"
 
 
-def _sync_lock_path(app: Any) -> Path:
+def _sync_lock_path(app: StudioApplication) -> Path:
     return _replica_dir(app) / ".lock"
 
 
-def _watcher_lock_path(app: Any) -> Path:
+def _watcher_lock_path(app: StudioApplication) -> Path:
     return _replica_dir(app) / ".watcher.lock"
 
 
-def _state_file_path(app: Any) -> Path:
+def _state_file_path(app: StudioApplication) -> Path:
     return _replica_dir(app) / "state.json"
 
 
-def _ledger_path(app: Any, location_id: str) -> Path:
+def _ledger_path(app: StudioApplication, location_id: str) -> Path:
     if not isinstance(location_id, str) or not _SAFE_LOCATION_ID_RE.fullmatch(location_id):
         raise ReplicaError(503, "replica_unreadable", "外接盘编号不对，第二份账本读不到。")
     return _replica_dir(app) / f"{location_id}.json"
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
     return _state_dir(app) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _local_root(app: Any) -> Path:
+def _local_root(app: StudioApplication) -> Path:
     explicit = getattr(app, "media_root", None)
     if explicit is not None:
         return Path(explicit).expanduser().resolve(strict=False)
     return local_media_root().expanduser().resolve(strict=False)
 
 
-def _ensure_replica_dir(app: Any) -> Path:
+def _ensure_replica_dir(app: StudioApplication) -> Path:
     rdir = _replica_dir(app)
     try:
         rdir.mkdir(parents=True, exist_ok=True)
@@ -208,7 +229,7 @@ def _is_lock_busy(lock_path: Path) -> bool:
 
 
 @contextmanager
-def _state_control_lock(app: Any):
+def _state_control_lock(app: StudioApplication):
     lock_path = _replica_dir(app) / ".state.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -219,7 +240,7 @@ def _state_control_lock(app: Any):
         _release_flock(fd)
 
 
-def _default_state() -> dict[str, Any]:
+def _default_state() -> JsonRecord:
     return {
         "schema": STATE_SCHEMA_VERSION,
         "paused": False,
@@ -238,7 +259,7 @@ def _default_state() -> dict[str, Any]:
     }
 
 
-def _read_state(app: Any) -> dict[str, Any]:
+def _read_state(app: StudioApplication) -> JsonRecord:
     path = _state_file_path(app)
     try:
         if path.is_symlink():
@@ -261,7 +282,7 @@ def _read_state(app: Any) -> dict[str, Any]:
     return merged
 
 
-def _write_state(app: Any, state: Mapping[str, Any]) -> None:
+def _write_state(app: StudioApplication, state: Mapping[str, JsonValue]) -> None:
     _ensure_replica_dir(app)
     path = _state_file_path(app)
     payload = dict(state)
@@ -273,7 +294,7 @@ def _write_state(app: Any, state: Mapping[str, Any]) -> None:
         raise ReplicaError(503, "replica_unreadable", "第二份进度记录没能保存。") from exc
 
 
-def _update_state(app: Any, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+def _update_state(app: StudioApplication, mutator: Callable[[JsonRecord], None]) -> JsonRecord:
     with _state_control_lock(app):
         state = _read_state(app)
         mutator(state)
@@ -282,7 +303,7 @@ def _update_state(app: Any, mutator: Callable[[dict[str, Any]], None]) -> dict[s
         return state
 
 
-def _read_ledger(app: Any, location_id: str) -> dict[str, Any]:
+def _read_ledger(app: StudioApplication, location_id: str) -> JsonRecord:
     path = _ledger_path(app, location_id)
     try:
         if path.is_symlink():
@@ -310,7 +331,7 @@ def _read_ledger(app: Any, location_id: str) -> dict[str, Any]:
     return data
 
 
-def _write_ledger(app: Any, location_id: str, ledger: Mapping[str, Any]) -> None:
+def _write_ledger(app: StudioApplication, location_id: str, ledger: Mapping[str, JsonValue]) -> None:
     _ensure_replica_dir(app)
     path = _ledger_path(app, location_id)
     payload = {
@@ -325,7 +346,7 @@ def _write_ledger(app: Any, location_id: str, ledger: Mapping[str, Any]) -> None
         raise ReplicaError(503, "replica_unreadable", "第二份账本没能保存。") from exc
 
 
-def _load_locations(app: Any) -> dict[str, Any]:
+def _load_locations(app: StudioApplication) -> JsonRecord:
     try:
         return resolve_locations(app)
     except ArchiveLocationConfigError as exc:
@@ -334,7 +355,7 @@ def _load_locations(app: Any) -> dict[str, Any]:
         raise ReplicaError(503, "replica_unreadable", "外接盘位置读不到，第二份先没动。") from exc
 
 
-def _load_index(app: Any) -> dict[str, Any]:
+def _load_index(app: StudioApplication) -> JsonRecord:
     path = _index_path(app)
     try:
         return asset_library_index.load_index(path)
@@ -344,18 +365,18 @@ def _load_index(app: Any) -> dict[str, Any]:
         raise ReplicaError(503, "replica_unreadable", "素材索引读不到，第二份先没动。") from exc
 
 
-def _latest_version(asset: Mapping[str, Any]) -> Mapping[str, Any]:
+def _latest_version(asset: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
     versions = asset.get("versions")
     if isinstance(versions, list) and versions and isinstance(versions[-1], Mapping):
         return versions[-1]
     return {}
 
 
-def _asset_id(asset: Mapping[str, Any]) -> str:
+def _asset_id(asset: Mapping[str, JsonValue]) -> str:
     return str(asset.get("assetId") or asset.get("asset_id") or "").strip()
 
 
-def _asset_title(asset: Mapping[str, Any], rel_path: str) -> str:
+def _asset_title(asset: Mapping[str, JsonValue], rel_path: str) -> str:
     raw = str(asset.get("title") or "").strip()
     if raw:
         return raw
@@ -364,7 +385,7 @@ def _asset_title(asset: Mapping[str, Any], rel_path: str) -> str:
 
 def _is_external_location(
     loc_id: str,
-    locations_by_id: Mapping[str, Mapping[str, Any]],
+    locations_by_id: Mapping[str, Mapping[str, JsonValue]],
     local_volume_id: str,
 ) -> bool:
     if not loc_id or loc_id == "local":
@@ -455,7 +476,7 @@ def _file_sha256_streaming(
     return hasher.hexdigest()
 
 
-def _select_disk(loc_info: Mapping[str, Any], location_id: str | None = None) -> dict[str, Any] | None:
+def _select_disk(loc_info: Mapping[str, JsonValue], location_id: str | None = None) -> JsonRecord | None:
     locations = list(loc_info.get("locations") or [])
     if not locations:
         return None
@@ -474,9 +495,9 @@ def _select_disk(loc_info: Mapping[str, Any], location_id: str | None = None) ->
 
 
 def _collect_replica_plan(
-    index: Mapping[str, Any],
-    loc_info: Mapping[str, Any],
-) -> tuple[list[dict[str, Any]], int, int, int, int]:
+    index: Mapping[str, JsonValue],
+    loc_info: Mapping[str, JsonValue],
+) -> tuple[list[JsonRecord], int, int, int, int]:
     """Return ``(missing_items, missing_bytes, total_local, done_count, done_bytes)``.
 
     Matches ``studio.settings.second_copy.count_second_copy`` semantics:
@@ -488,7 +509,7 @@ def _collect_replica_plan(
     locations_by_id = {str(item.get("id") or ""): item for item in locations}
     local_volume_id = str((loc_info.get("local") or {}).get("volumeId") or "")
 
-    missing: list[dict[str, Any]] = []
+    missing: list[JsonRecord] = []
     missing_bytes = 0
     total_local = 0
     done_count = 0
@@ -502,7 +523,7 @@ def _collect_replica_plan(
             continue
         latest = _latest_version(asset)
         locs = latest.get("locations") or ()
-        local_original: Mapping[str, Any] | None = None
+        local_original: Mapping[str, JsonValue] | None = None
         has_valid_ext = False
 
         for loc in locs:
@@ -557,7 +578,7 @@ def _collect_replica_plan(
     return missing, missing_bytes, total_local, done_count, done_bytes
 
 
-def missing_replicas(app: Any) -> dict[str, Any]:
+def missing_replicas(app: StudioApplication) -> JsonRecord:
     """List verified local originals missing a different-volume external replica."""
     loc_info = _load_locations(app)
     index = _load_index(app)
@@ -579,7 +600,7 @@ def missing_replicas(app: Any) -> dict[str, Any]:
     }
 
 
-def _disk_summary(disk: Mapping[str, Any] | None) -> dict[str, Any] | None:
+def _disk_summary(disk: Mapping[str, JsonValue] | None) -> JsonRecord | None:
     if disk is None:
         return None
     return {
@@ -590,7 +611,7 @@ def _disk_summary(disk: Mapping[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-def _public_failed(entries: list[Mapping[str, Any]]) -> list[dict[str, str]]:
+def _public_failed(entries: list[Mapping[str, JsonValue]]) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     for entry in entries:
         if not isinstance(entry, Mapping):
@@ -604,7 +625,7 @@ def _public_failed(entries: list[Mapping[str, Any]]) -> list[dict[str, str]]:
     return out
 
 
-def _disk_is_still_online(app: Any, disk_root: Path) -> bool:
+def _disk_is_still_online(app: StudioApplication, disk_root: Path) -> bool:
     probe = getattr(app, "archive_volume_probe", None)
     online, _vid, _free = _probe_path_volume(disk_root, volume_probe=probe)
     return bool(online)
@@ -684,7 +705,7 @@ def _merge_manifest_bytes(
     if not isinstance(src_files, list) or not isinstance(dst_files, list):
         return None
 
-    def _key(row: Any) -> str | None:
+    def _key(row: JsonValue) -> str | None:
         if not isinstance(row, dict):
             return None
         aid = row.get("assetId") or row.get("asset_id")
@@ -695,7 +716,7 @@ def _merge_manifest_bytes(
             return f"path:{p}"
         return None
 
-    out_files: list[Any] = list(src_files)
+    out_files: list[JsonValue] = list(src_files)
     pos_by_key: dict[str, int] = {}
     for idx, row in enumerate(out_files):
         k = _key(row)
@@ -761,7 +782,7 @@ def _copy_manifest_sidecar(
     disk_root: Path,
     rel_path: str,
     *,
-    app: Any | None = None,
+    app: StudioApplication | None = None,
 ) -> None:
     """Bring along sibling archive_manifest.json when present without dropping ext-only rows."""
     if app is not None and not _disk_is_still_online(app, disk_root):
@@ -830,7 +851,7 @@ def _copy_manifest_sidecar(
 
 
 def _record_index_location(
-    app: Any,
+    app: StudioApplication,
     *,
     asset_id: str,
     location_id: str,
@@ -864,7 +885,7 @@ def _record_index_location(
             "verifiedAt": verified_at,
             "renamed": bool(renamed),
         }
-        updated_locations: list[dict[str, Any]] = []
+        updated_locations: list[JsonRecord] = []
         replaced = False
         for loc in locations:
             if loc.get("locationId") == location_id and loc.get("path") == rel_path:
@@ -881,7 +902,7 @@ def _record_index_location(
 
 
 def _apply_pending_rename_in_index(
-    app: Any,
+    app: StudioApplication,
     *,
     asset_id: str,
     location_id: str,
@@ -903,7 +924,7 @@ def _apply_pending_rename_in_index(
         if existing is None:
             return
         latest = existing["versions"][-1]
-        updated_locations: list[dict[str, Any]] = []
+        updated_locations: list[JsonRecord] = []
         touched = False
         for loc in latest.get("locations") or []:
             if not isinstance(loc, Mapping):
@@ -934,10 +955,10 @@ def _ledger_key(asset_id: str, rel_path: str) -> str:
 
 
 def _reconcile_pending_paths(
-    app: Any,
+    app: StudioApplication,
     location_id: str,
     disk_root: Path,
-    ledger: dict[str, Any],
+    ledger: JsonRecord,
     *,
     should_stop: Callable[[], bool] | None = None,
 ) -> list[dict[str, str]]:
@@ -945,7 +966,7 @@ def _reconcile_pending_paths(
     index = _load_index(app)
     failed: list[dict[str, str]] = []
     ledger_dirty = False
-    entries: dict[str, Any] = ledger["entries"]
+    entries: JsonRecord = ledger["entries"]
 
     for asset in index.get("assets") or ():
         if should_stop is not None and should_stop():
@@ -1096,7 +1117,7 @@ def _reconcile_pending_paths(
     return failed
 
 
-def _reconcile_undone_batches(app: Any, location_id: str, disk_root: Path, ledger: dict[str, Any]) -> None:
+def _reconcile_undone_batches(app: StudioApplication, location_id: str, disk_root: Path, ledger: JsonRecord) -> None:
     """Delete external replicas whose archive batch was undone, ONLY if in ledger and unchanged."""
     try:
         batches_root = archive_batch._store_root(app)
@@ -1150,7 +1171,7 @@ def _reconcile_undone_batches(app: Any, location_id: str, disk_root: Path, ledge
     if not newly_processed:
         return
 
-    entries: dict[str, Any] = ledger["entries"]
+    entries: JsonRecord = ledger["entries"]
     dirty = False
     disconnected = False
     for key in list(entries.keys()):
@@ -1207,7 +1228,7 @@ def _reconcile_undone_batches(app: Any, location_id: str, disk_root: Path, ledge
 
 
 def _copy_to_part_and_verify(
-    app: Any,
+    app: StudioApplication,
     *,
     source_path: Path,
     target_path: Path,
@@ -1295,14 +1316,14 @@ def _copy_to_part_and_verify(
 
 
 def _sync_replicas_locked(
-    app: Any,
+    app: StudioApplication,
     *,
     location_id: str | None = None,
     should_stop: Callable[[], bool] | None = None,
     skip_failed_keys: set[tuple[str, str, str]] | None = None,
     _after_write_hook: Callable[[str, Path], None] | None = None,
-    _per_item_hook: Callable[[int, Mapping[str, Any]], None] | None = None,
-) -> dict[str, Any]:
+    _per_item_hook: Callable[[int, Mapping[str, JsonValue]], None] | None = None,
+) -> JsonRecord:
     loc_info = _load_locations(app)
     disk = _select_disk(loc_info, location_id=location_id)
     if disk is None:
@@ -1354,7 +1375,7 @@ def _sync_replicas_locked(
         return {"state": "waiting", "copied": 0, "failed": [], "remaining": 0, "shortBytes": 0}
 
     ledger = _read_ledger(app, disk_id)
-    ledger_entries: dict[str, Any] = ledger["entries"]
+    ledger_entries: JsonRecord = ledger["entries"]
 
     # Step 1: apply any pendingPath renames from F07 and clean up undone batches.
     pending_failures = _reconcile_pending_paths(app, disk_id, disk_root, ledger, should_stop=should_stop)
@@ -1377,7 +1398,7 @@ def _sync_replicas_locked(
     local_root = _local_root(app)
     bytes_total = done_bytes + missing_bytes
     copied = 0
-    failed_entries: list[dict[str, Any]] = list(pending_failures)
+    failed_entries: list[JsonRecord] = list(pending_failures)
     stopped_paused = False
     stopped_offline = False
     short_bytes = 0
@@ -1697,14 +1718,14 @@ def _sync_replicas_locked(
 
 
 def sync_replicas(
-    app: Any,
+    app: StudioApplication,
     *,
     location_id: str | None = None,
     should_stop: Callable[[], bool] | None = None,
     _after_write_hook: Callable[[str, Path], None] | None = None,
-    _per_item_hook: Callable[[int, Mapping[str, Any]], None] | None = None,
+    _per_item_hook: Callable[[int, Mapping[str, JsonValue]], None] | None = None,
     _skip_failed_keys: set[tuple[str, str, str]] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Copy missing verified local originals to the registered external disk."""
     _ensure_replica_dir(app)
     fd = _try_acquire_flock(_sync_lock_path(app))
@@ -1732,7 +1753,7 @@ def sync_replicas(
         _release_flock(fd)
 
 
-def replica_status(app: Any) -> dict[str, Any]:
+def replica_status(app: StudioApplication) -> ReplicaStatus:
     """Return honest replica sync status without hiding unreadable state."""
     loc_info = _load_locations(app)
     index = _load_index(app)
@@ -1762,7 +1783,7 @@ def replica_status(app: Any) -> dict[str, Any]:
     short_bytes = int(saved.get("shortBytes") or 0)
 
     if busy:
-        state = "copying"
+        state: Literal["copying", "paused", "waiting", "no_space", "failed", "done"] = "copying"
         current_title = saved.get("currentTitle")
     elif saved.get("paused"):
         state = "paused"
@@ -1802,7 +1823,7 @@ def replica_status(app: Any) -> dict[str, Any]:
     }
 
 
-def stop_replicas(app: Any) -> dict[str, Any]:
+def stop_replicas(app: StudioApplication) -> ReplicaStatus:
     """Pause automatic replication cleanly between files."""
     _update_state(app, lambda s: s.update({
         "paused": True,
@@ -1813,12 +1834,12 @@ def stop_replicas(app: Any) -> dict[str, Any]:
     return replica_status(app)
 
 
-def start_replicas(app: Any, *, retry_failed: bool = False) -> dict[str, Any]:
+def start_replicas(app: StudioApplication, *, retry_failed: bool = False) -> ReplicaStatus:
     """Resume automatic replication and optionally clear previous failures."""
     if type(retry_failed) is not bool:
         raise ReplicaError(422, "invalid_parameters", "重试参数必须是布尔值。")
 
-    def _mutate(s: dict[str, Any]) -> None:
+    def _mutate(s: JsonRecord) -> None:
         s["paused"] = False
         s["shortBytes"] = 0
         s["wakeNonce"] = int(s.get("wakeNonce") or 0) + 1
@@ -1833,11 +1854,11 @@ def start_replicas(app: Any, *, retry_failed: bool = False) -> dict[str, Any]:
 
 
 def pick_archive_target(
-    app: Any,
+    app: StudioApplication,
     needed_bytes: int,
     *,
     local_needed_bytes: int | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Pick where a new archive batch fits: local (``None``) first, else online external disk."""
     need = max(0, int(needed_bytes))
     local_need = need if local_needed_bytes is None else max(0, int(local_needed_bytes))
@@ -1916,7 +1937,7 @@ def _dir_json_sig(directory: Path) -> tuple[tuple[str, int, int], ...]:
         return ()
 
 
-def _disk_sig_from_locations(loc_info: Mapping[str, Any] | None) -> tuple[Any, ...]:
+def _disk_sig_from_locations(loc_info: Mapping[str, JsonValue] | None) -> tuple[JsonValue, ...]:
     if not isinstance(loc_info, Mapping):
         return ()
     local_meta = loc_info.get("local") or {}
@@ -1932,7 +1953,7 @@ def _disk_sig_from_locations(loc_info: Mapping[str, Any] | None) -> tuple[Any, .
     return (bool(local_meta.get("online")), str(local_meta.get("volumeId") or ""), ext_items)
 
 
-def _rename_journals_sig(app: Any) -> tuple[tuple[str, int, int], ...]:
+def _rename_journals_sig(app: StudioApplication) -> tuple[tuple[str, int, int], ...]:
     try:
         return _dir_json_sig(_state_dir(app) / "archive-renames")
     except ReplicaError:
@@ -1940,9 +1961,9 @@ def _rename_journals_sig(app: Any) -> tuple[tuple[str, int, int], ...]:
 
 
 def _tick_signature(
-    app: Any,
-    loc_info: Mapping[str, Any] | None = None,
-) -> tuple[Any, ...]:
+    app: StudioApplication,
+    loc_info: Mapping[str, JsonValue] | None = None,
+) -> tuple[JsonValue, ...]:
     idx_sig = _stat_sig(_index_path(app))
     state_sig = _stat_sig(_state_file_path(app))
     try:
@@ -1958,10 +1979,10 @@ def _tick_signature(
 
 
 def _resume_unfinished_batches(
-    app: Any,
+    app: StudioApplication,
     *,
-    failed_resumes: dict[str, tuple[int, tuple[Any, ...]]] | None = None,
-    disk_sig: tuple[Any, ...] = (),
+    failed_resumes: dict[str, tuple[int, tuple[JsonValue, ...]]] | None = None,
+    disk_sig: tuple[JsonValue, ...] = (),
 ) -> bool:
     """Resume unfinished archive batches that are not locked.
 
@@ -2034,7 +2055,7 @@ def _resume_unfinished_batches(
     return had_busy
 
 
-def _skip_failed_set(state: Mapping[str, Any]) -> set[tuple[str, str, str]]:
+def _skip_failed_set(state: Mapping[str, JsonValue]) -> set[tuple[str, str, str]]:
     if state.get("retryFailed"):
         return set()
     out: set[tuple[str, str, str]] = set()
@@ -2049,7 +2070,7 @@ def _skip_failed_set(state: Mapping[str, Any]) -> set[tuple[str, str, str]]:
     return out
 
 
-def _watcher_poll_interval(app: Any) -> float:
+def _watcher_poll_interval(app: StudioApplication) -> float:
     raw = getattr(app, "replica_poll_interval", None)
     if isinstance(raw, (int, float)) and raw > 0:
         return float(raw)
@@ -2057,7 +2078,7 @@ def _watcher_poll_interval(app: Any) -> float:
 
 
 def _watcher_loop(
-    app: Any,
+    app: StudioApplication,
     lock_fd: int,
     state_dir: Path,
     stop_event: threading.Event | None = None,
@@ -2065,12 +2086,12 @@ def _watcher_loop(
     if stop_event is None:
         stop_event = threading.Event()
     try:
-        failed_resumes: dict[str, tuple[int, tuple[Any, ...]]] = {}
-        last_sig: tuple[Any, ...] | None = None
+        failed_resumes: dict[str, tuple[int, tuple[JsonValue, ...]]] = {}
+        last_sig: tuple[JsonValue, ...] | None = None
         last_state_sig = _stat_sig(_state_file_path(app))
         while not stop_event.is_set() and state_dir.exists():
             try:
-                loc_info: dict[str, Any] | None = _load_locations(app)
+                loc_info: JsonRecord | None = _load_locations(app)
             except ReplicaError as exc:
                 loc_info = None
                 loc_err: str | None = exc.code
@@ -2157,7 +2178,7 @@ def _watcher_loop(
                     _WATCHERS.pop(state_dir, None)
 
 
-def _has_pending_or_undo_work(app: Any, location_id: str, index: Mapping[str, Any]) -> bool:
+def _has_pending_or_undo_work(app: StudioApplication, location_id: str, index: Mapping[str, JsonValue]) -> bool:
     for asset in index.get("assets") or ():
         if not isinstance(asset, Mapping):
             continue
@@ -2184,7 +2205,7 @@ def _has_pending_or_undo_work(app: Any, location_id: str, index: Mapping[str, An
     return False
 
 
-def footage_boot(app: Any) -> None:
+def footage_boot(app: StudioApplication) -> None:
     """Start at most one background replica/archive-resume watcher per state_dir."""
     try:
         state_dir = _state_dir(app)
@@ -2214,7 +2235,7 @@ def footage_boot(app: Any) -> None:
         LOGGER.exception("archive_replica footage_boot failed")
 
 
-def stop_watcher(app: Any) -> None:
+def stop_watcher(app: StudioApplication) -> None:
     """Signal the background replica watcher for app's state_dir to stop and wait up to 2s."""
     state_dir = _state_dir(app)
     with _WATCHERS_LOCK:
@@ -2232,7 +2253,7 @@ def stop_watcher(app: Any) -> None:
                 _WATCHERS.pop(state_dir, None)
 
 
-def _handle_replica(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_replica(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "footage.replica.show":
             return 200, {"ok": True, "data": replica_status(ctx.app)}

@@ -1,5 +1,13 @@
 """Speech first-cut orchestration, desk actions, handoff watcher and crash recovery (S02b)."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Callable
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
@@ -231,7 +239,7 @@ def _classify_build_error(exc: BaseException) -> tuple[int, str, str, str, bool]
     return (500, "build_failed", "第一版没建出来，转写结果还在，不用再花钱", "点「再试一次」", True)
 
 
-def _all_takes_done(app: Any, ledger: Mapping[str, Any]) -> bool:
+def _all_takes_done(app: StudioApplication, ledger: Mapping[str, JsonValue]) -> bool:
     takes = ledger.get("takes") or []
     if not takes:
         return False
@@ -273,31 +281,31 @@ class SpeechError(RuntimeError):
         super().__init__(self.message)
 
 
-def _state_dir(app: Any) -> Path:
+def _state_dir(app: StudioApplication) -> Path:
     return Path(app.store.state_dir).expanduser().resolve()
 
 
-def _speech_root(app: Any) -> Path:
+def _speech_root(app: StudioApplication) -> Path:
     return _state_dir(app) / "speech"
 
 
-def _project_speech_dir(app: Any, project_id: str) -> Path:
+def _project_speech_dir(app: StudioApplication, project_id: str) -> Path:
     return _speech_root(app) / project_id
 
 
-def _ledger_path(app: Any, project_id: str, run_id: str) -> Path:
+def _ledger_path(app: StudioApplication, project_id: str, run_id: str) -> Path:
     return _project_speech_dir(app, project_id) / f"{run_id}.json"
 
 
-def _media_dir(app: Any, project_id: str, run_id: str) -> Path:
+def _media_dir(app: StudioApplication, project_id: str, run_id: str) -> Path:
     return _project_speech_dir(app, project_id) / run_id
 
 
-def _receipts_dir(app: Any) -> Path:
+def _receipts_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / "speech-asr"
 
 
-def _selection_root(app: Any) -> Path:
+def _selection_root(app: StudioApplication) -> Path:
     sel = getattr(app, "project_selection", None)
     if sel is not None and getattr(sel, "root", None) is not None:
         return Path(sel.root).expanduser().resolve()
@@ -305,7 +313,7 @@ def _selection_root(app: Any) -> Path:
     return Path(selection_root()).expanduser().resolve()
 
 
-def _project_lock(app: Any, project_id: str) -> threading.RLock:
+def _project_lock(app: StudioApplication, project_id: str) -> threading.RLock:
     key = (str(_state_dir(app)), project_id)
     with _GLOBAL_GUARD:
         lock = _PROJECT_LOCKS.get(key)
@@ -315,7 +323,7 @@ def _project_lock(app: Any, project_id: str) -> threading.RLock:
         return lock
 
 
-def _app_run_lock(app: Any) -> threading.Lock:
+def _app_run_lock(app: StudioApplication) -> threading.Lock:
     lock = getattr(app, "_speech_run_lock", None)
     if lock is None:
         with _GLOBAL_GUARD:
@@ -326,7 +334,7 @@ def _app_run_lock(app: Any) -> threading.Lock:
     return lock
 
 
-def _stop_event(app: Any, run_id: str) -> threading.Event:
+def _stop_event(app: StudioApplication, run_id: str) -> threading.Event:
     key = (str(_state_dir(app)), run_id)
     with _GLOBAL_GUARD:
         event = _STOP_EVENTS.get(key)
@@ -336,7 +344,7 @@ def _stop_event(app: Any, run_id: str) -> threading.Event:
         return event
 
 
-def _reset_stop_event(app: Any, run_id: str) -> threading.Event:
+def _reset_stop_event(app: StudioApplication, run_id: str) -> threading.Event:
     key = (str(_state_dir(app)), run_id)
     with _GLOBAL_GUARD:
         event = threading.Event()
@@ -344,49 +352,49 @@ def _reset_stop_event(app: Any, run_id: str) -> threading.Event:
         return event
 
 
-def _mark_run_active(app: Any, run_id: str) -> None:
+def _mark_run_active(app: StudioApplication, run_id: str) -> None:
     key = (str(_state_dir(app)), run_id)
     with _GLOBAL_GUARD:
         _ACTIVE_RUNS.add(key)
 
 
-def _unmark_run_active(app: Any, run_id: str) -> None:
+def _unmark_run_active(app: StudioApplication, run_id: str) -> None:
     key = (str(_state_dir(app)), run_id)
     with _GLOBAL_GUARD:
         _ACTIVE_RUNS.discard(key)
 
 
-def _is_run_active(app: Any, run_id: str) -> bool:
+def _is_run_active(app: StudioApplication, run_id: str) -> bool:
     key = (str(_state_dir(app)), run_id)
     with _GLOBAL_GUARD:
         return key in _ACTIVE_RUNS
 
 
-def _mark_run_waiting(app: Any, run_id: str) -> None:
+def _mark_run_waiting(app: StudioApplication, run_id: str) -> None:
     key = (str(_state_dir(app)), run_id)
     with _GLOBAL_GUARD:
         _WAITING_RUNS.add(key)
 
 
-def _unmark_run_waiting(app: Any, run_id: str) -> None:
+def _unmark_run_waiting(app: StudioApplication, run_id: str) -> None:
     key = (str(_state_dir(app)), run_id)
     with _GLOBAL_GUARD:
         _WAITING_RUNS.discard(key)
 
 
-def _is_run_waiting(app: Any, run_id: str) -> bool:
+def _is_run_waiting(app: StudioApplication, run_id: str) -> bool:
     key = (str(_state_dir(app)), run_id)
     with _GLOBAL_GUARD:
         return key in _WAITING_RUNS
 
 
-def _has_other_active_run(app: Any, run_id: str) -> bool:
+def _has_other_active_run(app: StudioApplication, run_id: str) -> bool:
     state_key = str(_state_dir(app))
     with _GLOBAL_GUARD:
         return any(sk == state_key and rid != run_id for sk, rid in _ACTIVE_RUNS)
 
 
-def _watcher_wake_event(app: Any) -> threading.Event:
+def _watcher_wake_event(app: StudioApplication) -> threading.Event:
     event = getattr(app, "_speech_watcher_wake", None)
     if event is None:
         with _GLOBAL_GUARD:
@@ -397,13 +405,13 @@ def _watcher_wake_event(app: Any) -> threading.Event:
     return event
 
 
-def _wake_watcher(app: Any) -> None:
+def _wake_watcher(app: StudioApplication) -> None:
     event = getattr(app, "_speech_watcher_wake", None)
     if event is not None:
         event.set()
 
 
-def _is_queued_for_auto_start(ledger: Mapping[str, Any]) -> bool:
+def _is_queued_for_auto_start(ledger: Mapping[str, JsonValue]) -> bool:
     return (
         bool(ledger.get("autoStartQueued"))
         and not ledger.get("stopRequested")
@@ -411,7 +419,7 @@ def _is_queued_for_auto_start(ledger: Mapping[str, Any]) -> bool:
     )
 
 
-def _list_queued_runs(app: Any) -> list[dict[str, Any]]:
+def _list_queued_runs(app: StudioApplication) -> list[JsonRecord]:
     root = _speech_root(app)
     try:
         project_dirs = sorted(p for p in root.iterdir() if p.is_dir())
@@ -432,7 +440,7 @@ def _list_queued_runs(app: Any) -> list[dict[str, Any]]:
     return queued
 
 
-def _compute_queue_info(app: Any, ledger: Mapping[str, Any]) -> dict[str, int] | None:
+def _compute_queue_info(app: StudioApplication, ledger: Mapping[str, JsonValue]) -> dict[str, int] | None:
     run_id = ledger["runId"]
     if _is_run_active(app, run_id):
         return None
@@ -458,7 +466,7 @@ def _compute_queue_info(app: Any, ledger: Mapping[str, Any]) -> dict[str, int] |
     return {"ahead": ahead}
 
 
-def _mutate_ledger(app: Any, project_id: str, run_id: str, mutator) -> dict[str, Any]:
+def _mutate_ledger(app: StudioApplication, project_id: str, run_id: str, mutator) -> JsonRecord:
     """Re-read the latest ledger under a brief lock, apply `mutator`, and write atomically."""
     with _project_lock(app, project_id):
         fresh = _load_run(app, project_id, run_id)
@@ -467,15 +475,15 @@ def _mutate_ledger(app: Any, project_id: str, run_id: str, mutator) -> dict[str,
         return fresh
 
 
-def _is_valid_project_id(project_id: Any) -> bool:
+def _is_valid_project_id(project_id: JsonValue) -> bool:
     return isinstance(project_id, str) and bool(_SAFE_PROJECT_RE.match(project_id))
 
 
-def _is_valid_run_id(run_id: Any) -> bool:
+def _is_valid_run_id(run_id: JsonValue) -> bool:
     return isinstance(run_id, str) and bool(_RUN_ID_RE.match(run_id))
 
 
-def _validate_project(app: Any, project_id: str) -> dict[str, Any]:
+def _validate_project(app: StudioApplication, project_id: str) -> JsonRecord:
     if not _is_valid_project_id(project_id):
         raise SpeechError(404, "project_not_found", "找不到这件作品")
     try:
@@ -486,7 +494,7 @@ def _validate_project(app: Any, project_id: str) -> dict[str, Any]:
         raise SpeechError(503, "speech_unreadable", "暂时读不到这件作品") from exc
 
 
-def _write_ledger(app: Any, ledger: dict[str, Any]) -> None:
+def _write_ledger(app: StudioApplication, ledger: JsonRecord) -> None:
     ledger["updatedAt"] = utc_now_iso()
     path = _ledger_path(app, ledger["projectId"], ledger["runId"])
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -505,7 +513,7 @@ def _write_ledger(app: Any, ledger: dict[str, Any]) -> None:
     )
 
 
-def _read_ledger_file(path: Path, expected_project_id: str | None = None) -> dict[str, Any]:
+def _read_ledger_file(path: Path, expected_project_id: str | None = None) -> JsonRecord:
     try:
         info = path.lstat()
     except FileNotFoundError as exc:
@@ -535,7 +543,7 @@ def _read_ledger_file(path: Path, expected_project_id: str | None = None) -> dic
     return data
 
 
-def _read_project_ledgers(app: Any, project_id: str) -> tuple[list[dict[str, Any]], list[str]]:
+def _read_project_ledgers(app: StudioApplication, project_id: str) -> tuple[list[JsonRecord], list[str]]:
     """Read valid ledgers for a project, skipping corrupt files and returning their names.
 
     Raises SpeechError(503, "speech_unreadable") only when the directory itself cannot be read.
@@ -580,18 +588,18 @@ def _read_project_ledgers(app: Any, project_id: str) -> tuple[list[dict[str, Any
     return ledgers, bad_files
 
 
-def _list_project_ledgers(app: Any, project_id: str) -> list[dict[str, Any]]:
+def _list_project_ledgers(app: StudioApplication, project_id: str) -> list[JsonRecord]:
     ledgers, _bad_files = _read_project_ledgers(app, project_id)
     return ledgers
 
 
-def _load_run(app: Any, project_id: str, run_id: str) -> dict[str, Any]:
+def _load_run(app: StudioApplication, project_id: str, run_id: str) -> JsonRecord:
     if not _is_valid_project_id(project_id) or not _is_valid_run_id(run_id):
         raise SpeechError(404, "speech_not_found", "找不到这次口播")
     return _read_ledger_file(_ledger_path(app, project_id, run_id), expected_project_id=project_id)
 
 
-def _is_stale_script_empty_ledger(app: Any, ledger: Mapping[str, Any]) -> bool:
+def _is_stale_script_empty_ledger(app: StudioApplication, ledger: Mapping[str, JsonValue]) -> bool:
     """True for legacy broken desk ledgers created with script_empty, no version, and no receipts."""
     if ledger.get("line") != "desk":
         return False
@@ -622,18 +630,18 @@ def _is_stale_script_empty_ledger(app: Any, ledger: Mapping[str, Any]) -> bool:
     return True
 
 
-def _latest_run_with_status(app: Any, project_id: str) -> tuple[dict[str, Any] | None, list[str]]:
+def _latest_run_with_status(app: StudioApplication, project_id: str) -> tuple[JsonRecord | None, list[str]]:
     raw_ledgers, bad_files = _read_project_ledgers(app, project_id)
     ledgers = [item for item in raw_ledgers if not _is_stale_script_empty_ledger(app, item)]
     return (ledgers[-1] if ledgers else None), bad_files
 
 
-def _latest_run(app: Any, project_id: str) -> dict[str, Any] | None:
+def _latest_run(app: StudioApplication, project_id: str) -> JsonRecord | None:
     ledger, _bad_files = _latest_run_with_status(app, project_id)
     return ledger
 
 
-def _run_dir_for(ledger: Mapping[str, Any]) -> Path | None:
+def _run_dir_for(ledger: Mapping[str, JsonValue]) -> Path | None:
     if ledger.get("line") != "desk":
         return None
     workspace = ledger.get("workspace")
@@ -650,13 +658,13 @@ def _has_marker(run_dir: Path | None, names: Sequence[str]) -> bool:
     return any((run_dir / name).exists() or (run_dir / name).is_symlink() for name in names)
 
 
-def _is_refining(ledger: Mapping[str, Any]) -> bool:
+def _is_refining(ledger: Mapping[str, JsonValue]) -> bool:
     if ledger.get("refining"):
         return True
     return _has_marker(_run_dir_for(ledger), _REFINE_MARKERS)
 
 
-def _desk_gate_write(app: Any, ledger: Mapping[str, Any], *, state: str, steps: list[dict[str, Any]]) -> None:
+def _desk_gate_write(app: StudioApplication, ledger: Mapping[str, JsonValue], *, state: str, steps: list[JsonRecord]) -> None:
     if ledger.get("line") != "desk" or not ledger.get("jobId"):
         return
     try:
@@ -665,7 +673,7 @@ def _desk_gate_write(app: Any, ledger: Mapping[str, Any], *, state: str, steps: 
         LOGGER.warning("写首版门状态失败 %s: %s", ledger.get("jobId"), exc)
 
 
-def _read_script_snapshot(app: Any, project_id: str) -> dict[str, Any]:
+def _read_script_snapshot(app: StudioApplication, project_id: str) -> JsonRecord:
     try:
         sheet = script_service.read_sheet(app, project_id, "script")
     except script_service.ScriptSheetError as exc:
@@ -692,18 +700,18 @@ def _read_script_snapshot(app: Any, project_id: str) -> dict[str, Any]:
     return {"version": version, "segments": segments}
 
 
-def _require_nonempty_script(snapshot: Mapping[str, Any]) -> None:
+def _require_nonempty_script(snapshot: Mapping[str, JsonValue]) -> None:
     if not (snapshot.get("segments") or []):
         raise SpeechError(422, "script_empty", "这件作品还没有口播稿，先去写稿子")
 
 
-def _script_text_from_snapshot(snapshot: Mapping[str, Any] | None) -> str:
+def _script_text_from_snapshot(snapshot: Mapping[str, JsonValue] | None) -> str:
     if not snapshot:
         return ""
     return "\n".join(str(seg.get("text") or "").strip() for seg in snapshot.get("segments") or [] if str(seg.get("text") or "").strip())
 
 
-def _diff_script(snapshot: Mapping[str, Any] | None, current: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _diff_script(snapshot: Mapping[str, JsonValue] | None, current: Mapping[str, JsonValue]) -> list[JsonRecord]:
     old_segs = list((snapshot or {}).get("segments") or [])
     new_segs = list(current.get("segments") or [])
     old_by_id = {str(s["id"]): (idx, s) for idx, s in enumerate(old_segs, 1)}
@@ -818,7 +826,7 @@ def _resolve_fps(path: Path) -> float:
     raise BatchError("frame_rate_unreadable")
 
 
-def _build_delivery_spec(takes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def _build_delivery_spec(takes: Sequence[Mapping[str, JsonValue]]) -> JsonRecord:
     if not takes or not takes[0].get("path"):
         raise BatchError("frame_rate_unreadable")
     first_path = Path(takes[0]["path"])
@@ -834,7 +842,7 @@ def _build_delivery_spec(takes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _editor_info(app: Any, project_id: str, editor_id: str | None = None) -> dict[str, Any]:
+def _editor_info(app: StudioApplication, project_id: str, editor_id: str | None = None) -> JsonRecord:
     if not editor_id:
         try:
             choice = app.video_editor_choice(project_id)
@@ -876,7 +884,7 @@ def _is_handoff_expired(delivered_at: str | None, event_path: Path) -> bool:
     return (time.time() - ts) > _SEVEN_DAYS_SECONDS
 
 
-def _desk_take_clip_seconds(full_sec: float | None, start_ms: Any, end_ms: Any) -> float | None:
+def _desk_take_clip_seconds(full_sec: float | None, start_ms: JsonValue, end_ms: JsonValue) -> float | None:
     if full_sec is None or isinstance(full_sec, bool) or not math.isfinite(full_sec) or full_sec <= 0.0:
         return None
     if start_ms is not None or end_ms is not None:
@@ -886,11 +894,11 @@ def _desk_take_clip_seconds(full_sec: float | None, start_ms: Any, end_ms: Any) 
     return round(full_sec, 3)
 
 
-def _has_positive_seconds(value: Any) -> bool:
+def _has_positive_seconds(value: JsonValue) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0.0
 
 
-def _require_billable_durations(takes: Sequence[Mapping[str, Any]], bill_keys: Sequence[str]) -> None:
+def _require_billable_durations(takes: Sequence[Mapping[str, JsonValue]], bill_keys: Sequence[str]) -> None:
     wanted = set(bill_keys)
     for idx, take in enumerate(takes, 1):
         tkey = take.get("takeKey") or speech_job.take_key(take)
@@ -908,7 +916,7 @@ def _require_billable_durations(takes: Sequence[Mapping[str, Any]], bill_keys: S
             )
 
 
-def _refresh_local_missing_durations(takes: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def _refresh_local_missing_durations(takes: Sequence[Mapping[str, JsonValue]]) -> list[JsonRecord]:
     refreshed: list[dict[str, Any]] = []
     for take in takes:
         if _has_positive_seconds(take.get("seconds")):
@@ -923,7 +931,7 @@ def _refresh_local_missing_durations(takes: Sequence[Mapping[str, Any]]) -> list
     return refreshed
 
 
-def _resolve_desk_takes(project_root: Path, raw_takes: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], SpeechError | None]:
+def _resolve_desk_takes(project_root: Path, raw_takes: Sequence[Mapping[str, JsonValue]]) -> tuple[list[JsonRecord], SpeechError | None]:
     resolved_root = project_root.resolve()
     takes: list[dict[str, Any]] = []
     first_err: SpeechError | None = None
@@ -1012,7 +1020,7 @@ def _resolve_desk_takes(project_root: Path, raw_takes: Sequence[Mapping[str, Any
     return takes, first_err
 
 
-def _recheck_desk_takes(ledger: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _recheck_desk_takes(ledger: Mapping[str, JsonValue]) -> list[JsonRecord]:
     """Re-verify desk takes before retry/quote; raises SpeechError with take_no on failure."""
     project_root = Path(ledger["projectDir"]).resolve()
     refreshed: list[dict[str, Any]] = []
@@ -1061,7 +1069,7 @@ def _recheck_desk_takes(ledger: Mapping[str, Any]) -> list[dict[str, Any]]:
     return refreshed
 
 
-def _resolve_local_takes(app: Any, project_id: str, raw_takes: Sequence[Mapping[str, Any]]) -> tuple[Path, list[dict[str, Any]]]:
+def _resolve_local_takes(app: StudioApplication, project_id: str, raw_takes: Sequence[Mapping[str, JsonValue]]) -> tuple[Path, list[JsonRecord]]:
     try:
         project_dir = app.store.local_workspace_path(project_id).resolve()
     except ProjectStoreError as exc:
@@ -1123,7 +1131,7 @@ def _resolve_local_takes(app: Any, project_id: str, raw_takes: Sequence[Mapping[
     return project_dir, takes
 
 
-def _list_candidates(app: Any, project_id: str) -> list[dict[str, Any]]:
+def _list_candidates(app: StudioApplication, project_id: str) -> list[JsonRecord]:
     try:
         project_dir = app.store.local_workspace_path(project_id).resolve()
     except ProjectStoreError:
@@ -1158,19 +1166,19 @@ def _new_ledger(
     *,
     project_id: str,
     line: str,
-    takes: list[dict[str, Any]],
+    takes: list[JsonRecord],
     editor: str,
     project_dir: Path,
     media_root: Path,
-    script_snapshot: dict[str, Any],
+    script_snapshot: JsonRecord,
     job_id: str | None = None,
     request_id: str | None = None,
-    binding: dict[str, Any] | None = None,
+    binding: JsonRecord | None = None,
     workspace: Path | None = None,
     delivered_at: str | None = None,
     desk_expired: bool = False,
     state: str = "idle",
-) -> dict[str, Any]:
+) -> JsonRecord:
     now = utc_now_iso()
     return {
         "schema": LEDGER_SCHEMA,
@@ -1237,7 +1245,7 @@ def _quote_digest(
     return stable_json_hash(payload)
 
 
-def _cap_for_keys(takes: Sequence[Mapping[str, Any]], keys: Sequence[str]) -> tuple[float, int, float]:
+def _cap_for_keys(takes: Sequence[Mapping[str, JsonValue]], keys: Sequence[str]) -> tuple[float, int, float]:
     wanted = set(keys)
     seen: set[str] = set()
     total_sec = 0.0
@@ -1251,7 +1259,7 @@ def _cap_for_keys(takes: Sequence[Mapping[str, Any]], keys: Sequence[str]) -> tu
     return speech_job._cap_yuan(total_sec), minutes, total_sec
 
 
-def _write_non_concat_suggest(app: Any, ledger: dict[str, Any]) -> None:
+def _write_non_concat_suggest(app: StudioApplication, ledger: JsonRecord) -> None:
     run_dir = _run_dir_for(ledger)
     if run_dir is not None:
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -1283,7 +1291,7 @@ def _write_non_concat_suggest(app: Any, ledger: dict[str, Any]) -> None:
     _write_ledger(app, ledger)
 
 
-def _sync_ask_from_store(app: Any, ledger: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+def _sync_ask_from_store(app: StudioApplication, ledger: JsonRecord) -> tuple[str, JsonRecord | None]:
     ask_info = ledger.get("ask")
     if not isinstance(ask_info, dict) or not ask_info.get("askId"):
         return ledger.get("state") or "idle", None
@@ -1325,7 +1333,7 @@ def _sync_ask_from_store(app: Any, ledger: dict[str, Any]) -> tuple[str, dict[st
     return ledger.get("state") or "asking", None
 
 
-def _take_states_view(app: Any, ledger: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _take_states_view(app: StudioApplication, ledger: Mapping[str, JsonValue]) -> list[JsonRecord]:
     rdir = _receipts_dir(app)
     rows: list[dict[str, Any]] = []
     for t in ledger.get("takes") or []:
@@ -1366,7 +1374,7 @@ def _take_states_view(app: Any, ledger: Mapping[str, Any]) -> list[dict[str, Any
     return rows
 
 
-def _fmt_taipei_hhmm(raw_iso: Any) -> str | None:
+def _fmt_taipei_hhmm(raw_iso: JsonValue) -> str | None:
     if not isinstance(raw_iso, str) or not raw_iso.strip():
         return None
     try:
@@ -1434,7 +1442,7 @@ def _schedule_thumb_job(src: Path, dest: Path) -> None:
     threading.Thread(target=worker, name="speech-thumb", daemon=True).start()
 
 
-def _resolve_step_images(app: Any, project_id: str, ledger: Mapping[str, Any], *, schedule: bool = True) -> dict[str, str | None]:
+def _resolve_step_images(app: StudioApplication, project_id: str, ledger: Mapping[str, JsonValue], *, schedule: bool = True) -> dict[str, str | None]:
     run_id = ledger.get("runId")
     if not isinstance(run_id, str) or not _is_valid_run_id(run_id):
         return {"sent": None, "received": None, "refine": None}
@@ -1480,7 +1488,7 @@ def _resolve_step_images(app: Any, project_id: str, ledger: Mapping[str, Any], *
 _RECEIVING_LOCK = threading.Lock()
 
 
-def _receiving_map(app: Any) -> dict[tuple[str, str], dict[str, Any]]:
+def _receiving_map(app: StudioApplication) -> dict[tuple[str, str], JsonRecord]:
     table = getattr(app, "_speech_receiving", None)
     if not isinstance(table, dict):
         table = {}
@@ -1488,7 +1496,7 @@ def _receiving_map(app: Any) -> dict[tuple[str, str], dict[str, Any]]:
     return table
 
 
-def get_receiving(app: Any, project_id: str, run_id: str | None) -> dict[str, Any] | None:
+def get_receiving(app: StudioApplication, project_id: str, run_id: str | None) -> JsonRecord | None:
     if not project_id or not run_id:
         return None
     with _RECEIVING_LOCK:
@@ -1496,7 +1504,7 @@ def get_receiving(app: Any, project_id: str, run_id: str | None) -> dict[str, An
         return dict(entry) if isinstance(entry, dict) else None
 
 
-def _acquire_receiving(app: Any, project_id: str, run_id: str) -> bool:
+def _acquire_receiving(app: StudioApplication, project_id: str, run_id: str) -> bool:
     with _RECEIVING_LOCK:
         table = _receiving_map(app)
         key = (project_id, run_id)
@@ -1506,18 +1514,18 @@ def _acquire_receiving(app: Any, project_id: str, run_id: str) -> bool:
         return True
 
 
-def _set_receiving(app: Any, project_id: str, run_id: str, *, stage: str, percent: int) -> None:
+def _set_receiving(app: StudioApplication, project_id: str, run_id: str, *, stage: str, percent: int) -> None:
     clamped = max(0, min(100, int(percent)))
     with _RECEIVING_LOCK:
         _receiving_map(app)[(project_id, run_id)] = {"stage": stage, "percent": clamped}
 
 
-def _clear_receiving(app: Any, project_id: str, run_id: str) -> None:
+def _clear_receiving(app: StudioApplication, project_id: str, run_id: str) -> None:
     with _RECEIVING_LOCK:
         _receiving_map(app).pop((project_id, run_id), None)
 
 
-def _run_project_root_for(ledger: Mapping[str, Any]) -> Path | None:
+def _run_project_root_for(ledger: Mapping[str, JsonValue]) -> Path | None:
     if ledger.get("line") == "desk":
         run_dir = _run_dir_for(ledger)
         return run_dir.resolve() if run_dir is not None else None
@@ -1528,7 +1536,7 @@ def _run_project_root_for(ledger: Mapping[str, Any]) -> Path | None:
     return None
 
 
-def _failed_film_reason(record: Mapping[str, Any]) -> str:
+def _failed_film_reason(record: Mapping[str, JsonValue]) -> str:
     for item in record.get("checks") or []:
         if isinstance(item, Mapping) and item.get("status") == "fail":
             detail = str(item.get("detail") or item.get("title") or "").strip()
@@ -1537,7 +1545,7 @@ def _failed_film_reason(record: Mapping[str, Any]) -> str:
     return "检查没通过"
 
 
-def _films_info(app: Any, project_id: str, ledger: Mapping[str, Any] | None) -> dict[str, Any]:
+def _films_info(app: StudioApplication, project_id: str, ledger: Mapping[str, JsonValue] | None) -> JsonRecord:
     if ledger is None:
         return {"count": 0, "lastVersionId": None, "seconds": None, "lastState": None}
     try:
@@ -1630,16 +1638,16 @@ def _films_info(app: Any, project_id: str, ledger: Mapping[str, Any] | None) -> 
 
 
 def _steps_view(
-    ledger: Mapping[str, Any],
+    ledger: Mapping[str, JsonValue],
     effective_state: str,
     *,
     line: str,
     script_ver: int,
     refining: bool,
     step_images: Mapping[str, str | None] | None = None,
-    films: Mapping[str, Any] | None = None,
-    deliver: Mapping[str, Any] | None = None,
-) -> list[dict[str, Any]]:
+    films: Mapping[str, JsonValue] | None = None,
+    deliver: Mapping[str, JsonValue] | None = None,
+) -> list[JsonRecord]:
     imgs = step_images or {}
     is_empty = effective_state == "empty"
     has_first = bool(ledger.get("first")) and not is_empty
@@ -1709,7 +1717,7 @@ def _steps_view(
     ]
 
 
-def _double_charge_info(takes_view: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+def _double_charge_info(takes_view: Sequence[Mapping[str, JsonValue]]) -> JsonRecord | None:
     unknowns = [t for t in takes_view if t.get("state") == "unknown"]
     if not unknowns:
         return None
@@ -1726,12 +1734,12 @@ def _double_charge_info(takes_view: Sequence[Mapping[str, Any]]) -> dict[str, An
 
 
 def _build_show_payload(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    ledger: dict[str, Any] | None,
+    ledger: JsonRecord | None,
     *,
     unreadable_runs: int = 0,
-) -> dict[str, Any]:
+) -> JsonRecord:
     project = _validate_project(app, project_id)
     script_unreadable = False
     if ledger is None:
@@ -1909,12 +1917,12 @@ def _build_show_payload(
     return payload
 
 
-def _update_progress(app: Any, ledger: dict[str, Any], *, step: str, done: int, total: int, seconds: float = 0.0,
-                     report_progress=None, take_updates: dict[int, dict[str, Any]] | None = None) -> None:
+def _update_progress(app: StudioApplication, ledger: JsonRecord, *, step: str, done: int, total: int, seconds: float = 0.0,
+                     report_progress=None, take_updates: dict[int, JsonRecord] | None = None) -> None:
     progress = {"step": step, "done": done, "total": total, "seconds": round(float(seconds), 1)}
     ledger["progress"] = progress
 
-    def apply(fresh: dict[str, Any]) -> None:
+    def apply(fresh: JsonRecord) -> None:
         fresh["progress"] = progress
         if take_updates:
             for idx, patch in take_updates.items():
@@ -1945,7 +1953,7 @@ def _update_progress(app: Any, ledger: dict[str, Any], *, step: str, done: int, 
 _DELETE = object()
 
 
-def _is_stopped(app: Any, run_id: str, exec_ctx: dict[str, Any] | None, *, project_id: str | None = None) -> bool:
+def _is_stopped(app: StudioApplication, run_id: str, exec_ctx: JsonRecord | None, *, project_id: str | None = None) -> bool:
     if _stop_event(app, run_id).is_set():
         return True
     if exec_ctx and callable(exec_ctx.get("should_stop")) and exec_ctx["should_stop"]():
@@ -1960,11 +1968,11 @@ def _is_stopped(app: Any, run_id: str, exec_ctx: dict[str, Any] | None, *, proje
     return False
 
 
-def _take_key_of(take: Mapping[str, Any]) -> str:
+def _take_key_of(take: Mapping[str, JsonValue]) -> str:
     return take.get("takeKey") or speech_job.take_key(take)
 
 
-def _approved_keys_of(ledger: Mapping[str, Any] | None) -> set[str]:
+def _approved_keys_of(ledger: Mapping[str, JsonValue] | None) -> set[str]:
     if not isinstance(ledger, Mapping):
         return set()
     approved = ledger.get("approved")
@@ -1973,7 +1981,7 @@ def _approved_keys_of(ledger: Mapping[str, Any] | None) -> set[str]:
     return {str(k) for k in (approved.get("keys") or []) if isinstance(k, str) and k}
 
 
-def _charged_retry_approved(approved: Mapping[str, Any] | None, key: str, token: str | None) -> bool:
+def _charged_retry_approved(approved: Mapping[str, JsonValue] | None, key: str, token: str | None) -> bool:
     if not isinstance(approved, Mapping) or not token:
         return False
     tokens = approved.get("chargedRetryTokens")
@@ -1983,7 +1991,7 @@ def _charged_retry_approved(approved: Mapping[str, Any] | None, key: str, token:
     return key not in used and tokens.get(key) == token
 
 
-def _reask_tokens_for(q: Mapping[str, Any], bill_keys: Sequence[str]) -> dict[str, str]:
+def _reask_tokens_for(q: Mapping[str, JsonValue], bill_keys: Sequence[str]) -> dict[str, str]:
     raw_tokens = q.get("reaskTokens")
     if not isinstance(raw_tokens, Mapping):
         return {}
@@ -1991,7 +1999,7 @@ def _reask_tokens_for(q: Mapping[str, Any], bill_keys: Sequence[str]) -> dict[st
     return {str(k): str(v) for k, v in raw_tokens.items() if k in wanted and isinstance(v, str) and v}
 
 
-def _charged_retry_note(takes: Sequence[Mapping[str, Any]], reask_keys: Sequence[str]) -> str:
+def _charged_retry_note(takes: Sequence[Mapping[str, JsonValue]], reask_keys: Sequence[str]) -> str:
     wanted = set(reask_keys)
     take_nos: list[int] = []
     for t in takes:
@@ -2003,11 +2011,11 @@ def _charged_retry_note(takes: Sequence[Mapping[str, Any]], reask_keys: Sequence
     return f"{seg}转过一次，不能用，再转一次可能多花 {cap:.2f} 元"
 
 
-def _consume_charged_retry(app: Any, project_id: str, run_id: str, tkey: str, token: str) -> bool:
+def _consume_charged_retry(app: StudioApplication, project_id: str, run_id: str, tkey: str, token: str) -> bool:
     """Persistently consume one take's charged-failed retry approval BEFORE calling submit."""
     consumed = {"ok": False}
 
-    def apply(fresh: dict[str, Any]) -> None:
+    def apply(fresh: JsonRecord) -> None:
         approved = fresh.get("approved")
         if not isinstance(approved, dict):
             return
@@ -2029,8 +2037,8 @@ def _consume_charged_retry(app: Any, project_id: str, run_id: str, tkey: str, to
 
 
 def _unapproved_keys(
-    ledger: Mapping[str, Any] | None,
-    q: Mapping[str, Any],
+    ledger: Mapping[str, JsonValue] | None,
+    q: Mapping[str, JsonValue],
     *,
     ack_double: bool,
 ) -> tuple[list[str], list[str]]:
@@ -2051,7 +2059,7 @@ def _unapproved_keys(
     return list(dict.fromkeys(bill_keys)), list(dict.fromkeys(unknown_keys))
 
 
-def _approved_allows_unknown(approved: Mapping[str, Any] | None, keys: Sequence[str]) -> bool:
+def _approved_allows_unknown(approved: Mapping[str, JsonValue] | None, keys: Sequence[str]) -> bool:
     if not isinstance(approved, Mapping) or not approved.get("ackDouble"):
         return False
     allowed_raw = approved.get("ackDoubleKeys")
@@ -2063,11 +2071,11 @@ def _approved_allows_unknown(approved: Mapping[str, Any] | None, keys: Sequence[
     return all((k in allowed_set and k not in used_set) for k in keys)
 
 
-def _consume_ack_double(app: Any, project_id: str, run_id: str, tkey: str) -> bool:
+def _consume_ack_double(app: StudioApplication, project_id: str, run_id: str, tkey: str) -> bool:
     """Persistently consume one take's double-charge acknowledgment BEFORE calling submit."""
     consumed = {"ok": False}
 
-    def apply(fresh: dict[str, Any]) -> None:
+    def apply(fresh: JsonRecord) -> None:
         approved = fresh.get("approved")
         if not isinstance(approved, dict) or not approved.get("ackDouble"):
             return
@@ -2092,7 +2100,7 @@ def _consume_ack_double(app: Any, project_id: str, run_id: str, tkey: str) -> bo
     return consumed["ok"]
 
 
-def _clear_pending_fields(ledger: dict[str, Any]) -> None:
+def _clear_pending_fields(ledger: JsonRecord) -> None:
     ledger["pendingDecisions"] = None
     ledger["pendingRetakeBindings"] = None
     ledger["pendingScriptSnapshot"] = None
@@ -2134,7 +2142,7 @@ def _restore_sound_file(mdir: Path, new_version: int, prev_version: int) -> None
             pass
 
 
-def _snapshot_export_ticket_ids(app: Any) -> set[str] | None:
+def _snapshot_export_ticket_ids(app: StudioApplication) -> set[str] | None:
     try:
         return {p.stem for p in export_ticket._iter_ticket_paths(app)}
     except (OSError, ExportTicketError):
@@ -2143,7 +2151,7 @@ def _snapshot_export_ticket_ids(app: Any) -> set[str] | None:
         return None
 
 
-def _revoke_uncommitted_export_ticket(app: Any, project_id: str, export_id: str | None) -> bool:
+def _revoke_uncommitted_export_ticket(app: StudioApplication, project_id: str, export_id: str | None) -> bool:
     if not isinstance(export_id, str) or not export_ticket._EXPORT_ID_RE.match(export_id):
         return False
     try:
@@ -2175,7 +2183,7 @@ def _revoke_uncommitted_export_ticket(app: Any, project_id: str, export_id: str 
 
 
 def _cleanup_half_written_export_tickets(
-    app: Any,
+    app: StudioApplication,
     *,
     project_id: str,
     project_dir: Path,
@@ -2218,7 +2226,7 @@ def _cleanup_half_written_export_tickets(
     return removed
 
 
-def _cleanup_uncommitted_media(app: Any, project_id: str, run_id: str, new_version: int, prev_version: int) -> None:
+def _cleanup_uncommitted_media(app: StudioApplication, project_id: str, run_id: str, new_version: int, prev_version: int) -> None:
     mdir = _media_dir(app, project_id, run_id)
     shutil.rmtree(mdir / f".stage-v{new_version}", ignore_errors=True)
     if new_version > prev_version:
@@ -2231,7 +2239,7 @@ def _cleanup_uncommitted_media(app: Any, project_id: str, run_id: str, new_versi
     _restore_sound_file(mdir, new_version, prev_version)
 
 
-def _recover_build_swap(app: Any, ledger: dict[str, Any]) -> None:
+def _recover_build_swap(app: StudioApplication, ledger: JsonRecord) -> None:
     """Restore previous editor directory and clear pending rebuild state if a prior build crashed."""
     swap = ledger.get("buildSwap")
     if not isinstance(swap, dict):
@@ -2261,7 +2269,7 @@ def _recover_build_swap(app: Any, ledger: dict[str, Any]) -> None:
         prev_v = prev_ver if isinstance(prev_ver, int) and not isinstance(prev_ver, bool) else 0
         _cleanup_uncommitted_media(app, ledger["projectId"], ledger["runId"], swap_ver, prev_v)
 
-    def apply(fresh: dict[str, Any]) -> None:
+    def apply(fresh: JsonRecord) -> None:
         fresh["buildSwap"] = None
         fresh["pendingVersion"] = None
         _clear_pending_fields(fresh)
@@ -2275,7 +2283,7 @@ def _recover_build_swap(app: Any, ledger: dict[str, Any]) -> None:
     ledger["version"] = fresh["version"]
 
 
-def _prepare_all_sounds(app: Any, ledger: dict[str, Any], *, exec_ctx: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+def _prepare_all_sounds(app: StudioApplication, ledger: JsonRecord, *, exec_ctx: JsonRecord | None = None) -> list[JsonRecord]:
     run_id = ledger["runId"]
     project_id = ledger["projectId"]
     sound_dir = _media_dir(app, project_id, run_id) / "asr-sound"
@@ -2283,7 +2291,7 @@ def _prepare_all_sounds(app: Any, ledger: dict[str, Any], *, exec_ctx: dict[str,
     total = len(ledger["takes"])
     report = exec_ctx.get("report_progress") if exec_ctx else None
 
-    def start_sound(fresh: dict[str, Any]) -> None:
+    def start_sound(fresh: JsonRecord) -> None:
         fresh["state"] = "sound"
         fresh["fail"] = None
 
@@ -2309,7 +2317,7 @@ def _prepare_all_sounds(app: Any, ledger: dict[str, Any], *, exec_ctx: dict[str,
             snd = speech_job.prepare_sound(take, sound_dir, should_stop=_stop_check)
         except speech_job.SpeechJobError as exc:
             if exc.code == "stopped":
-                def mark_stop(fresh: dict[str, Any], i: int = idx - 1) -> None:
+                def mark_stop(fresh: JsonRecord, i: int = idx - 1) -> None:
                     if 0 <= i < len(fresh["takes"]) and fresh["takes"][i].get("state") == "sound":
                         fresh["takes"][i]["state"] = "todo"
                 _mutate_ledger(app, project_id, run_id, mark_stop)
@@ -2325,7 +2333,7 @@ def _prepare_all_sounds(app: Any, ledger: dict[str, Any], *, exec_ctx: dict[str,
                 "canRetry": True,
                 "mayDoubleCharge": False,
             }
-            def mark_fail(fresh: dict[str, Any], i: int = idx - 1, code: str = exc.code, fi: dict[str, Any] = fail_info) -> None:
+            def mark_fail(fresh: JsonRecord, i: int = idx - 1, code: str = exc.code, fi: JsonRecord = fail_info) -> None:
                 if 0 <= i < len(fresh["takes"]):
                     fresh["takes"][i]["state"] = "failed"
                     fresh["takes"][i]["error"] = code
@@ -2348,7 +2356,7 @@ def _prepare_all_sounds(app: Any, ledger: dict[str, Any], *, exec_ctx: dict[str,
     return sounds
 
 
-def _ensure_sounds_for_takes(app: Any, ledger: dict[str, Any], *, exec_ctx: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+def _ensure_sounds_for_takes(app: StudioApplication, ledger: JsonRecord, *, exec_ctx: JsonRecord | None = None) -> list[JsonRecord]:
     run_id = ledger["runId"]
     project_id = ledger["projectId"]
     sound_dir = _media_dir(app, project_id, run_id) / "asr-sound"
@@ -2378,7 +2386,7 @@ def _ensure_sounds_for_takes(app: Any, ledger: dict[str, Any], *, exec_ctx: dict
                 "canRetry": True,
                 "mayDoubleCharge": False,
             }
-            def mark_fail(fresh: dict[str, Any], i: int = idx, code: str = exc.code, fi: dict[str, Any] = fail_info) -> None:
+            def mark_fail(fresh: JsonRecord, i: int = idx, code: str = exc.code, fi: JsonRecord = fail_info) -> None:
                 if 0 <= i < len(fresh["takes"]):
                     fresh["takes"][i]["state"] = "failed"
                     fresh["takes"][i]["error"] = code
@@ -2393,7 +2401,7 @@ def _ensure_sounds_for_takes(app: Any, ledger: dict[str, Any], *, exec_ctx: dict
         take["soundPath"] = snd["path"]
         take["seconds"] = snd["seconds"]
 
-        def save_sound(fresh: dict[str, Any], i: int = idx, s: dict[str, Any] = snd) -> None:
+        def save_sound(fresh: JsonRecord, i: int = idx, s: JsonRecord = snd) -> None:
             if 0 <= i < len(fresh["takes"]):
                 fresh["takes"][i]["soundPath"] = s["path"]
                 fresh["takes"][i]["seconds"] = s["seconds"]
@@ -2404,8 +2412,8 @@ def _ensure_sounds_for_takes(app: Any, ledger: dict[str, Any], *, exec_ctx: dict
 
 
 def _propose_approval(
-    app: Any,
-    ledger: dict[str, Any],
+    app: StudioApplication,
+    ledger: JsonRecord,
     *,
     bill_keys: list[str],
     ack_double: bool = False,
@@ -2444,7 +2452,7 @@ def _propose_approval(
     if note:
         ask_payload["note"] = note
 
-    def apply(fresh: dict[str, Any]) -> None:
+    def apply(fresh: JsonRecord) -> None:
         fresh["state"] = "asking"
         fresh["ask"] = ask_payload
         fresh["fail"] = None
@@ -2459,8 +2467,8 @@ def _propose_approval(
     return False
 
 
-def _transcribe_all(app: Any, ledger: dict[str, Any], sounds: list[dict[str, Any]], *,
-                    exec_ctx: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _transcribe_all(app: StudioApplication, ledger: JsonRecord, sounds: list[JsonRecord], *,
+                    exec_ctx: JsonRecord | None = None) -> tuple[list[JsonRecord], list[JsonRecord]]:
     run_id = ledger["runId"]
     project_id = ledger["projectId"]
     rdir = _receipts_dir(app)
@@ -2468,7 +2476,7 @@ def _transcribe_all(app: Any, ledger: dict[str, Any], sounds: list[dict[str, Any
     report = exec_ctx.get("report_progress") if exec_ctx else None
     total = len(ledger["takes"])
 
-    def start_words(fresh: dict[str, Any]) -> None:
+    def start_words(fresh: JsonRecord) -> None:
         fresh["state"] = "words"
         fresh["fail"] = None
 
@@ -2513,7 +2521,7 @@ def _transcribe_all(app: Any, ledger: dict[str, Any], sounds: list[dict[str, Any
                     "canRetry": True,
                     "mayDoubleCharge": True,
                 }
-                def mark_reask(fresh: dict[str, Any], i: int = idx - 1, fi: dict[str, Any] = fail_info_r) -> None:
+                def mark_reask(fresh: JsonRecord, i: int = idx - 1, fi: JsonRecord = fail_info_r) -> None:
                     if 0 <= i < len(fresh["takes"]):
                         fresh["takes"][i]["state"] = "failed"
                         fresh["takes"][i]["error"] = "word_timing_missing"
@@ -2526,7 +2534,7 @@ def _transcribe_all(app: Any, ledger: dict[str, Any], sounds: list[dict[str, Any
             # Consume this take's single-use double-charge approval BEFORE calling transcribe_take/submit.
             if not _consume_ack_double(app, project_id, run_id, tkey):
                 reason_u, next_u = _fail_reason_for("charge_unknown", take_no=take["no"])
-                def mark_unknown(fresh: dict[str, Any], i: int = idx - 1, no: int = take["no"],
+                def mark_unknown(fresh: JsonRecord, i: int = idx - 1, no: int = take["no"],
                                  ru: str = reason_u, nu: str = next_u) -> None:
                     if 0 <= i < len(fresh["takes"]):
                         fresh["takes"][i]["state"] = "unknown"
@@ -2565,7 +2573,7 @@ def _transcribe_all(app: Any, ledger: dict[str, Any], sounds: list[dict[str, Any
                 if exc.code == "still_running":
                     # Provider is still transcribing or polling dropped; retry without re-submitting.
                     take["state"] = "submitted"
-                    def mark_submitted(fresh: dict[str, Any], i: int = idx - 1) -> None:
+                    def mark_submitted(fresh: JsonRecord, i: int = idx - 1) -> None:
                         if 0 <= i < len(fresh["takes"]):
                             fresh["takes"][i]["state"] = "submitted"
                     _mutate_ledger(app, project_id, run_id, mark_submitted)
@@ -2587,7 +2595,7 @@ def _transcribe_all(app: Any, ledger: dict[str, Any], sounds: list[dict[str, Any
                         "canRetry": True,
                         "mayDoubleCharge": True,
                     }
-                    def mark_u(fresh: dict[str, Any], i: int = idx - 1, fi: dict[str, Any] = fail_info) -> None:
+                    def mark_u(fresh: JsonRecord, i: int = idx - 1, fi: JsonRecord = fail_info) -> None:
                         if 0 <= i < len(fresh["takes"]):
                             fresh["takes"][i]["state"] = "unknown"
                         fresh["fail"] = fi
@@ -2596,7 +2604,7 @@ def _transcribe_all(app: Any, ledger: dict[str, Any], sounds: list[dict[str, Any
                     ledger["fail"] = fail_info
                     raise SpeechError(409, "charge_unknown", reason_u, take_no=take["no"]) from exc
                 if exc.code == "not_approved":
-                    def mark_todo(fresh: dict[str, Any], i: int = idx - 1) -> None:
+                    def mark_todo(fresh: JsonRecord, i: int = idx - 1) -> None:
                         if 0 <= i < len(fresh["takes"]):
                             fresh["takes"][i]["state"] = "todo"
                     _mutate_ledger(app, project_id, run_id, mark_todo)
@@ -2618,7 +2626,7 @@ def _transcribe_all(app: Any, ledger: dict[str, Any], sounds: list[dict[str, Any
                     "canRetry": True,
                     "mayDoubleCharge": may_double,
                 }
-                def mark_f(fresh: dict[str, Any], i: int = idx - 1, code: str = exc.code, fi: dict[str, Any] = fail_info) -> None:
+                def mark_f(fresh: JsonRecord, i: int = idx - 1, code: str = exc.code, fi: JsonRecord = fail_info) -> None:
                     if 0 <= i < len(fresh["takes"]):
                         fresh["takes"][i]["state"] = "failed"
                         fresh["takes"][i]["error"] = code
@@ -2655,7 +2663,7 @@ def _transcribe_all(app: Any, ledger: dict[str, Any], sounds: list[dict[str, Any
     return spoken_takes, spoken_transcripts
 
 
-def _load_done_transcripts(app: Any, ledger: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _load_done_transcripts(app: StudioApplication, ledger: JsonRecord) -> tuple[list[JsonRecord], list[JsonRecord]]:
     rdir = _receipts_dir(app)
     spoken_takes: list[dict[str, Any]] = []
     spoken_transcripts: list[dict[str, Any]] = []
@@ -2677,12 +2685,12 @@ def _load_done_transcripts(app: Any, ledger: dict[str, Any]) -> tuple[list[dict[
 
 
 def _build_first_version(
-    app: Any,
-    ledger: dict[str, Any],
-    spoken_takes: list[dict[str, Any]],
-    spoken_transcripts: list[dict[str, Any]],
+    app: StudioApplication,
+    ledger: JsonRecord,
+    spoken_takes: list[JsonRecord],
+    spoken_transcripts: list[JsonRecord],
     *,
-    exec_ctx: dict[str, Any] | None = None,
+    exec_ctx: JsonRecord | None = None,
 ) -> None:
     run_id = ledger["runId"]
     project_id = ledger["projectId"]
@@ -2715,7 +2723,7 @@ def _build_first_version(
     prev_version = int(ledger.get("version") or 0)
     new_version = int(ledger.get("pendingVersion") or (prev_version + 1))
 
-    def begin_build(fresh: dict[str, Any]) -> None:
+    def begin_build(fresh: JsonRecord) -> None:
         fresh["state"] = "building"
         fresh["pendingVersion"] = new_version
         fresh["fail"] = None
@@ -2901,7 +2909,7 @@ def _build_first_version(
             raise SpeechError(409, "stopped", "已停下")
 
         if issued_export_id is not None and isinstance(ledger.get("buildSwap"), Mapping):
-            def attach_swap_ticket(fresh: dict[str, Any], eid: str = issued_export_id) -> None:
+            def attach_swap_ticket(fresh: JsonRecord, eid: str = issued_export_id) -> None:
                 cur_swap = fresh.get("buildSwap")
                 if isinstance(cur_swap, dict):
                     cur_swap["exportId"] = eid
@@ -2921,7 +2929,7 @@ def _build_first_version(
             os.replace(sound_src, sound_dst)
         shutil.rmtree(stage_media_dir, ignore_errors=True)
 
-        def commit_ready(fresh: dict[str, Any]) -> None:
+        def commit_ready(fresh: JsonRecord) -> None:
             if fresh.get("stopRequested") or _stop_event(app, run_id).is_set():
                 stopped_after_export["yes"] = True
                 return
@@ -2973,7 +2981,7 @@ def _build_first_version(
             else:
                 status, code, reason, next_action, can_retry = _classify_build_error(exc)
             if code == "stopped":
-                def finish_stop(fresh: dict[str, Any]) -> None:
+                def finish_stop(fresh: JsonRecord) -> None:
                     fresh["buildSwap"] = None
                     fresh["pendingVersion"] = None
                     _clear_pending_fields(fresh)
@@ -2995,7 +3003,7 @@ def _build_first_version(
                 "canRetry": can_retry,
                 "mayDoubleCharge": False,
             }
-            def finish_fail(fresh: dict[str, Any]) -> None:
+            def finish_fail(fresh: JsonRecord) -> None:
                 fresh["buildSwap"] = None
                 fresh["pendingVersion"] = None
                 _clear_pending_fields(fresh)
@@ -3011,7 +3019,7 @@ def _build_first_version(
     if stopped_after_export["yes"]:
         # Restore previous editor directory FIRST, then clear buildSwap so a crash stays recoverable.
         _restore_backup()
-        def finish_stop_after_export(fresh: dict[str, Any]) -> None:
+        def finish_stop_after_export(fresh: JsonRecord) -> None:
             fresh["buildSwap"] = None
             fresh["pendingVersion"] = None
             _clear_pending_fields(fresh)
@@ -3033,11 +3041,11 @@ def _build_first_version(
 
 
 def _execute_pipeline(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     run_id: str,
     *,
-    exec_ctx: dict[str, Any] | None = None,
+    exec_ctx: JsonRecord | None = None,
     build_only: bool = False,
     from_watcher: bool = False,
 ) -> None:
@@ -3053,7 +3061,7 @@ def _execute_pipeline(
         while True:
             if _is_stopped(app, run_id, exec_ctx, project_id=project_id):
                 _unmark_run_waiting(app, run_id)
-                def finish_queued_stop(fresh: dict[str, Any]) -> None:
+                def finish_queued_stop(fresh: JsonRecord) -> None:
                     fresh["state"] = "stopped"
                     fresh["autoStartQueued"] = False
                     fresh["queuedAt"] = None
@@ -3145,7 +3153,7 @@ def _execute_pipeline(
                 _require_nonempty_script(snap)
                 script_text = _script_text_from_snapshot(snap)
 
-                def save_script(fresh: dict[str, Any]) -> None:
+                def save_script(fresh: JsonRecord) -> None:
                     fresh["scriptSnapshot"] = snap
                     fresh["scriptText"] = script_text
 
@@ -3197,7 +3205,7 @@ def _execute_pipeline(
                     "canRetry": True,
                     "mayDoubleCharge": True,
                 }
-                def mark_unknowns(fresh: dict[str, Any]) -> None:
+                def mark_unknowns(fresh: JsonRecord) -> None:
                     for t in fresh["takes"]:
                         if _take_key_of(t) in unknown_set:
                             t["state"] = "unknown"
@@ -3224,7 +3232,7 @@ def _execute_pipeline(
             _build_first_version(app, ledger, spoken_takes, spoken_transcripts, exec_ctx=exec_ctx)
         except SpeechError as exc:
             if exc.code == "stopped":
-                def finish_stopped(fresh: dict[str, Any]) -> None:
+                def finish_stopped(fresh: JsonRecord) -> None:
                     fresh["state"] = "stopped"
                     fresh["pendingVersion"] = None
                     _clear_pending_fields(fresh)
@@ -3234,7 +3242,7 @@ def _execute_pipeline(
                 return
             if exc.code == "approval_required":
                 return
-            def finish_err(fresh: dict[str, Any]) -> dict[str, Any]:
+            def finish_err(fresh: JsonRecord) -> JsonRecord:
                 failed_step = fresh.get("state") or ledger.get("state") or "failed"
                 fresh["state"] = "failed"
                 fresh["pendingVersion"] = None
@@ -3266,7 +3274,7 @@ def _execute_pipeline(
             )
             LOGGER.error("口播处理出错 project=%s run=%s err=%s\n%s",
                          project_id, run_id, type(exc).__name__, safe_tb)
-            def finish_unhandled(fresh: dict[str, Any]) -> None:
+            def finish_unhandled(fresh: JsonRecord) -> None:
                 failed_step = fresh.get("state") or ledger.get("state") or "failed"
                 fresh["state"] = "failed"
                 fresh["pendingVersion"] = None
@@ -3297,7 +3305,7 @@ def _execute_pipeline(
         _wake_watcher(app)
 
 
-def _spawn_pipeline(app: Any, project_id: str, run_id: str, *, build_only: bool = False, from_watcher: bool = False) -> threading.Thread:
+def _spawn_pipeline(app: StudioApplication, project_id: str, run_id: str, *, build_only: bool = False, from_watcher: bool = False) -> threading.Thread:
     t = threading.Thread(
         target=_execute_pipeline,
         args=(app, project_id, run_id),
@@ -3310,15 +3318,15 @@ def _spawn_pipeline(app: Any, project_id: str, run_id: str, *, build_only: bool 
 
 
 def _classify_handoff_line(
-    app: Any,
+    app: StudioApplication,
     *,
     project_id: str,
     job_id: str,
-    run_record: Mapping[str, Any] | None,
+    run_record: Mapping[str, JsonValue] | None,
     workspace: Path | None,
     project_dir: Path,
     run_dir: Path | None,
-) -> tuple[str, dict[str, Any] | None]:
+) -> tuple[str, JsonRecord | None]:
     """Classify a desk handoff as ``('spoken', snapshot_or_None)``, ``('skip', None)``, or ``('wait', None)``."""
     if _has_marker(run_dir, _DIRECT_DELIVER_MARKERS):
         return "skip", None
@@ -3374,7 +3382,7 @@ def _classify_handoff_line(
     return "spoken", snapshot
 
 
-def _create_desk_run_from_event(app: Any, event_path: Path) -> tuple[dict[str, Any], bool] | None:
+def _create_desk_run_from_event(app: StudioApplication, event_path: Path) -> tuple[JsonRecord, bool] | None:
     """Create a desk speech ledger for a new spoken handoff event. Returns (ledger, auto_start)."""
     try:
         info = event_path.lstat()
@@ -3550,7 +3558,7 @@ def _create_desk_run_from_event(app: Any, event_path: Path) -> tuple[dict[str, A
         return ledger, auto_start
 
 
-def scan_handoffs(app: Any, *, sync: bool = False) -> list[str]:
+def scan_handoffs(app: StudioApplication, *, sync: bool = False) -> list[str]:
     """Scan handoffs/ once, create missing speech ledgers, and start at most one queued run."""
     handoffs_dir = _selection_root(app) / "handoffs"
     paths: list[Path] = []
@@ -3591,7 +3599,7 @@ def scan_handoffs(app: Any, *, sync: bool = False) -> list[str]:
     return created
 
 
-def watch_handoffs(app: Any) -> threading.Thread | None:
+def watch_handoffs(app: StudioApplication) -> threading.Thread | None:
     """Start the background handoff watcher once per application."""
     if not hasattr(app, "store"):
         return None
@@ -3619,14 +3627,14 @@ def watch_handoffs(app: Any) -> threading.Thread | None:
         return thread
 
 
-def stop_watcher(app: Any) -> None:
+def stop_watcher(app: StudioApplication) -> None:
     event = getattr(app, "_speech_watcher_stop", None)
     if event is not None:
         event.set()
     _wake_watcher(app)
 
 
-def resume_runs(app: Any) -> list[str]:
+def resume_runs(app: StudioApplication) -> list[str]:
     """Resume approved or non-paid interrupted speech runs on startup."""
     root = _speech_root(app)
     try:
@@ -3660,7 +3668,7 @@ def resume_runs(app: Any) -> list[str]:
                 except DeskError:
                     continue
                 if rec["state"] in {"charge_unknown", "completed"}:
-                    def promote_ask(fresh: dict[str, Any], aid: str = ask_id) -> None:
+                    def promote_ask(fresh: JsonRecord, aid: str = ask_id) -> None:
                         existing_app = fresh.get("approved") or {}
                         if existing_app.get("askId") != aid:
                             a_info = fresh.get("ask") or {}
@@ -3714,7 +3722,7 @@ def resume_runs(app: Any) -> list[str]:
                             "canRetry": True,
                             "mayDoubleCharge": False,
                         }
-                        def finish_crashed_rebuild(fresh: dict[str, Any], fi: dict[str, Any] = fail_info) -> None:
+                        def finish_crashed_rebuild(fresh: JsonRecord, fi: JsonRecord = fail_info) -> None:
                             fresh["state"] = "failed"
                             fresh["fail"] = fi
                             fresh["progress"] = None
@@ -3746,7 +3754,7 @@ def resume_runs(app: Any) -> list[str]:
     return [rid for _, rid, _ in to_resume]
 
 
-def media_file(app: Any, project_id: str, run_id: str, filename: str, *, version: int | None = None) -> tuple[Path, str]:
+def media_file(app: StudioApplication, project_id: str, run_id: str, filename: str, *, version: int | None = None) -> tuple[Path, str]:
     """Resolve one preview/sound/thumb file strictly scoped to project_id and run_id."""
     allowed = {"first.mp4", "sound.m4a", "thumb-first-take.jpg", "thumb-last-take.jpg", "thumb-first.jpg"}
     if filename not in allowed:
@@ -3782,7 +3790,7 @@ def media_file(app: Any, project_id: str, run_id: str, filename: str, *, version
     return target, content_type
 
 
-def _resolve_start_context(app: Any, value: Mapping[str, Any]) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str, Path, Path]:
+def _resolve_start_context(app: StudioApplication, value: Mapping[str, JsonValue]) -> tuple[JsonRecord | None, list[JsonRecord], str, Path, Path]:
     project_id = value["projectId"]
     _validate_project(app, project_id)
     run_id = value.get("runId")
@@ -3803,7 +3811,7 @@ def _resolve_start_context(app: Any, value: Mapping[str, Any]) -> tuple[dict[str
     return None, takes, choice, project_dir, media_root
 
 
-def _quote_start(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
+def _quote_start(app: StudioApplication, value: JsonRecord) -> JsonRecord | None:
     try:
         ledger, takes, editor, _project_dir, _media_root = _resolve_start_context(app, value)
         if ledger is not None and ledger.get("line") == "desk":
@@ -3860,8 +3868,8 @@ def _quote_start(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _apply_exec_ask(
-    ledger: dict[str, Any],
-    exec_ctx: dict[str, Any],
+    ledger: JsonRecord,
+    exec_ctx: JsonRecord,
     *,
     ack_double_charge: bool,
     bill_keys: list[str],
@@ -3881,7 +3889,7 @@ def _apply_exec_ask(
         }
 
 
-def _build_first_supports_retake_bindings(fn: Any) -> bool:
+def _build_first_supports_retake_bindings(fn: Callable[..., JsonRecord]) -> bool:
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
@@ -3891,7 +3899,7 @@ def _build_first_supports_retake_bindings(fn: Any) -> bool:
     )
 
 
-def _allowed_cut_actions(row: Mapping[str, Any]) -> frozenset[str]:
+def _allowed_cut_actions(row: Mapping[str, JsonValue]) -> frozenset[str]:
     kind = str(row.get("kind") or "")
     if kind in _READONLY_CUT_KINDS:
         return frozenset()
@@ -3921,7 +3929,7 @@ def _allowed_cut_actions(row: Mapping[str, Any]) -> frozenset[str]:
     return frozenset()
 
 
-def _allowed_actions_by_cut_id(ledger: Mapping[str, Any]) -> dict[str, frozenset[str]]:
+def _allowed_actions_by_cut_id(ledger: Mapping[str, JsonValue]) -> dict[str, frozenset[str]]:
     allowed_by_id: dict[str, frozenset[str]] = {}
     for source in (ledger.get("cuts") or (), ledger.get("listen") or ()):
         if not isinstance(source, Sequence) or isinstance(source, (str, bytes)):
@@ -3939,10 +3947,10 @@ def _allowed_actions_by_cut_id(ledger: Mapping[str, Any]) -> dict[str, frozenset
 
 
 def _retake_binding_for_cut(
-    ledger: Mapping[str, Any],
+    ledger: Mapping[str, JsonValue],
     cid: str,
-    row: Mapping[str, Any] | None,
-) -> dict[str, Any] | None:
+    row: Mapping[str, JsonValue] | None,
+) -> JsonRecord | None:
     existing = ledger.get("retakeBindings")
     if isinstance(existing, Mapping):
         bound = existing.get(cid)
@@ -3990,7 +3998,7 @@ def _failure(status: int, code: str, message: str):
     return status, {"ok": False, "error": {"code": code, "message": message}}
 
 
-def _handle(ctx: Any, op: str, value: dict[str, Any]):
+def _handle(ctx: RequestContext, op: str, value: JsonRecord):
     app = ctx.app
     project_id = value["projectId"]
     try:

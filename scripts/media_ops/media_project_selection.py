@@ -13,6 +13,10 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -70,7 +74,7 @@ _HANDOFF_LINES = frozenset({"spoken", "teaching", "direct"})
 ConfirmationProvider = Callable[[Mapping[str, Any]], "Mapping[str, Any] | None"]
 
 
-def default_confirmation_provider(request: Mapping[str, Any]) -> None:
+def default_confirmation_provider(request: Mapping[str, JsonValue]) -> None:
     """Keep requests pending when a caller supplies no confirmation provider.
 
     A provider answers with one explicit local confirmation:
@@ -80,12 +84,12 @@ def default_confirmation_provider(request: Mapping[str, Any]) -> None:
     return None
 
 
-def _write_json(path: Path, value: Any) -> None:
+def _write_json(path: Path, value: JsonValue) -> None:
     write_json_atomic(path, value, ensure_ascii=True, sort_keys=True, allow_nan=False, indent=None,
                       random_temp=True, fsync=True, cleanup="error")
 
 
-def _read_json(path: Path) -> Any:
+def _read_json(path: Path) -> JsonValue:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -170,7 +174,7 @@ def read_agent_capability(root: Path | None = None) -> tuple[str, str | None]:
     return ("supported" if supports else "unsupported"), version
 
 
-def _expires_at(request: Mapping[str, Any]) -> datetime:
+def _expires_at(request: Mapping[str, JsonValue]) -> datetime:
     try:
         expires = datetime.fromisoformat(request["expires_at"].replace("Z", "+00:00"))
         if expires.tzinfo is None:
@@ -194,7 +198,7 @@ def _selection_path(root: Path, directory: str, request_id: str) -> Path:
     return root / directory / (request_id + ".json")
 
 
-def _read_selection_json(path: Path) -> Any:
+def _read_selection_json(path: Path) -> JsonValue:
     # A missing file is expected before a decision. A file containing JSON null is corrupt.
     try:
         with path.open(encoding="utf-8") as source:
@@ -211,7 +215,7 @@ class StudioConfirmationStore:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
 
-    def _read_pending(self, path: Path) -> Any:
+    def _read_pending(self, path: Path) -> JsonValue:
         item = _read_selection_json(path)
         if item is _MISSING:
             return item
@@ -229,7 +233,7 @@ class StudioConfirmationStore:
         return _selection_path(self.root, "confirmations", request_id)
 
     @staticmethod
-    def _valid_decision(decision: Any) -> bool:
+    def _valid_decision(decision: JsonValue) -> bool:
         if not isinstance(decision, dict) or decision.get("confirmed") is not True:
             return False
         keys = decision.keys() - {"selectionRevision", "projectRevision", "expectedBinding", "editor", "takes"}
@@ -244,13 +248,13 @@ class StudioConfirmationStore:
                     and isinstance(title, str) and 0 < len(title.strip()) <= 120)
         return False
 
-    def _read_decision(self, request_id: str) -> Any:
+    def _read_decision(self, request_id: str) -> JsonValue:
         decision = _read_selection_json(self._decision_path(request_id))
         if decision is not _MISSING and not self._valid_decision(decision):
             raise SelectionError("video_selection_store_invalid")
         return decision
 
-    def provider(self, request: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    def provider(self, request: Mapping[str, JsonValue]) -> Mapping[str, JsonValue] | None:
         request_id = request["request_id"]
         path = _selection_path(self.root, "pending", request_id)
         with _selection_lock(self.root, ".confirmation.lock"):
@@ -262,10 +266,10 @@ class StudioConfirmationStore:
             decision = self._read_decision(request_id)
             return None if decision is _MISSING else decision
 
-    def list_pending(self) -> list[dict[str, Any]]:
+    def list_pending(self) -> list[JsonRecord]:
         return self._cards(pending_only=True)
 
-    def list_cards(self) -> list[dict[str, Any]]:
+    def list_cards(self) -> list[JsonRecord]:
         """History for the desk. The original HTTP inbox still lists actionable requests only."""
         return self._cards(pending_only=False)
 
@@ -314,7 +318,7 @@ class StudioConfirmationStore:
         # Every request has the same TTL, so expiry and submission sort alike.
         return sorted(items, key=lambda item: datetime.fromisoformat(item["expiresAt"]), reverse=True)
 
-    def submit(self, request_id: str, decision: dict[str, Any]) -> None:
+    def submit(self, request_id: str, decision: JsonRecord) -> None:
         path = _selection_path(self.root, "pending", request_id)
         with _selection_lock(self.root, ".confirmation.lock"):
             request = self._read_pending(path)
@@ -331,7 +335,7 @@ class StudioConfirmationStore:
             if previous is _MISSING:
                 _write_json(self._decision_path(request_id), decision)
 
-    def project_source(self, project_id: str) -> dict[str, int] | None:
+    def project_source(self, project_id: str) -> JsonRecord | None:
         try:
             paths = sorted((self.root / "requests").iterdir())
         except FileNotFoundError:
@@ -387,13 +391,13 @@ class StudioSelectionPort:
     def _request_path(self, request_id: str) -> Path:
         return _selection_path(self.root, "requests", request_id)
 
-    def _project(self, project_id: str) -> dict[str, Any]:
+    def _project(self, project_id: str) -> JsonRecord:
         try:
             return self.store.get_project(project_id)
         except ProjectStoreError as exc:
             raise SelectionError("video_identity_stale") from exc
 
-    def _create_project(self, request_id: str, title: Any) -> dict[str, Any]:
+    def _create_project(self, request_id: str, title: JsonValue) -> JsonRecord:
         if not isinstance(title, str) or not title.strip():
             raise SelectionError("invalid_request")
         folder = self.media / "p1a-projects" / request_id
@@ -492,7 +496,7 @@ class StudioSelectionPort:
                 "device_id": self.device_id, "project_id": project["id"], "project_revision": project["revision"],
                 "selection_mode": decision["selection_mode"], "confirmed_at": confirmed_at.isoformat()}
 
-    def select_project(self, request: Mapping[str, Any]) -> Mapping[str, Any]:
+    def select_project(self, request: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
         if (not isinstance(request, Mapping) or request.keys() - {"expectedBinding"} != _REQUEST_FIELDS
                 or any(type(request[k]) is not int or request[k] < 1 for k in ("revision", "expected_work_revision"))):
             raise SelectionError("invalid_request")
@@ -522,7 +526,7 @@ class StudioSelectionPort:
             _write_json(path, {"request": dict(request), "selection": selection, "frozen": frozen})
             return {"status": "confirmed", "local_selection": selection}
 
-    def _checked_input(self, descriptor: Mapping[str, Any], input_ref: str) -> tuple[str, Mapping[str, Any]]:
+    def _checked_input(self, descriptor: Mapping[str, JsonValue], input_ref: str) -> tuple[str, Mapping[str, JsonValue]]:
         try:
             identity, mx = descriptor["identity"], descriptor["mxHandoff"]
             mx_identity = mx["identity"]
@@ -543,7 +547,7 @@ class StudioSelectionPort:
             raise SelectionError("invalid_request") from exc
         return job_id, mx
 
-    def stage_handoff(self, descriptor: Mapping[str, Any], input_ref: str, local_selection: Mapping[str, Any]) -> Mapping[str, Any]:
+    def stage_handoff(self, descriptor: Mapping[str, JsonValue], input_ref: str, local_selection: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
         with _selection_lock(self.root, ".selection.lock"):
             result, event = self._stage(descriptor, input_ref, local_selection)
         if event and self.on_handoff:
@@ -627,7 +631,7 @@ class StudioSelectionPort:
             _write_json(event_path, event)
         return {key: record[key] for key in _RUN_BINDING_FIELDS}, event if prior is _MISSING else None
 
-    def _refine_run(self, identity: Mapping[str, Any]):
+    def _refine_run(self, identity: Mapping[str, JsonValue]):
         if not isinstance(identity, Mapping) or identity.get("device_id") != self.device_id:
             raise SelectionError("video_identity_stale")
         job = identity.get("job_id")
@@ -662,7 +666,7 @@ class StudioSelectionPort:
         if gate is None or gate["state"] != "release":
             raise FirstCutPending(gate["state"] if gate else "waiting_first_cut")
 
-    def refine_status(self, job_identity: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    def refine_status(self, job_identity: Mapping[str, JsonValue]) -> Mapping[str, JsonValue] | None:
         _record_agent_capability(self.root)
         try:
             run = self._refine_run(job_identity)
@@ -684,7 +688,7 @@ class StudioSelectionPort:
             RemoteError = import_module("mediapilot.remote_client").RemoteError
             raise RemoteError(getattr(exc, "code", "video_refine_evidence_rejected")) from exc
 
-    def read_refined_candidate(self, job_identity: Mapping[str, Any], version_id=None) -> Mapping[str, Any] | None:
+    def read_refined_candidate(self, job_identity: Mapping[str, JsonValue], version_id=None) -> Mapping[str, JsonValue] | None:
         _record_agent_capability(self.root)
         try:
             run = self._refine_run(job_identity)
@@ -903,7 +907,7 @@ class RefineRun:
             return {**payload, **wire}
 
 
-def resolve_run_binding(run_binding: Mapping[str, Any], *, store, device_id: str, media_root: Path | None = None) -> dict[str, Any]:
+def resolve_run_binding(run_binding: Mapping[str, JsonValue], *, store, device_id: str, media_root: Path | None = None) -> JsonRecord:
     """Binding for ``PhotoNodeRegistry``, read from the delivered record of exactly this job."""
     media = local_media_root(media_root)
     record = read_run_record(selection_root(media), run_binding.get("job_id") if isinstance(run_binding, Mapping) else None)

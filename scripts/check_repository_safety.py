@@ -14,6 +14,11 @@ from pathlib import Path
 
 from media import ANALYSIS_DIR
 from runtime_paths import repository_root as _repository_root
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 
 if __package__:
     from .constants import (
@@ -202,7 +207,7 @@ def local_path_lines(snapshot: dict[str, bytes]) -> dict[str, dict[str, int]]:
     return result
 
 
-def load_policy(snapshot: dict[str, bytes], path: str, key: str) -> dict:
+def load_policy(snapshot: dict[str, bytes], path: str, key: str) -> JsonRecord:
     try:
         value = json.loads(snapshot[path])
         if value['schema_version'] != 1 or not isinstance(value[key], dict):
@@ -215,7 +220,7 @@ def load_policy(snapshot: dict[str, bytes], path: str, key: str) -> dict:
         raise ValueError(f'{path}: 安全清单缺失或格式无效；从 Git 恢复清单后重跑检查') from exc
 
 
-def baseline_subset(current: dict, previous: dict) -> bool:
+def baseline_subset(current: dict[str, dict[str, int]], previous: dict[str, dict[str, int]]) -> bool:
     return all(path in previous and all(digest in previous[path] and count <= previous[path][digest]
                for digest, count in lines.items()) for path, lines in current.items())
 

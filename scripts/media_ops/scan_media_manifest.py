@@ -5,6 +5,10 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -65,7 +69,7 @@ else:
 
 
 
-def issue(severity: str, code: str, message: str, action: str) -> dict[str, str]:
+def issue(severity: str, code: str, message: str, action: str) -> JsonRecord:
     return {"severity": severity, "code": code, "message": message, "action": action}
 
 
@@ -80,7 +84,7 @@ def measured_resolution_flag(width: object, height: object) -> str | None:
     return "hd_720p_or_better"
 
 
-def assess_decision(item: dict[str, object]) -> None:
+def assess_decision(item: JsonRecord) -> None:
     text = f"{item['filename']} {item['relative_path']}"
     resolution_flag = measured_resolution_flag(item.get("width"), item.get("height"))
     quality_flags: list[str] = []
@@ -185,7 +189,7 @@ def _unpack(package: Path, progress=None) -> list[Path]:
         return paths
 
 
-def _groups(items: list[dict]) -> None:
+def _groups(items: list[JsonRecord]) -> None:
     siblings = defaultdict(list)
     live = defaultdict(list)
     chapters = defaultdict(list)
@@ -244,7 +248,7 @@ def _groups(items: list[dict]) -> None:
                 row.update(group_id="recording:" + media_id(str(parent / (prefix + number))), part=part)
 
 
-def _restore(items: list[dict], previous: dict) -> None:
+def _restore(items: list[JsonRecord], previous: JsonRecord) -> None:
     prior = previous.get("items", [])
     by_path = {row["relative_path"]: row for row in prior}
     by_hash = defaultdict(list)
@@ -366,7 +370,7 @@ def _read_source(project, path, rel, source, signature, observer):
     return [_read_member(project, rel, path, source, signature, None, progress)]
 
 
-def scan_folder(folder: Path, *, previous: dict | None = None, source: str | None = None, observer=None) -> dict:
+def scan_folder(folder: Path, *, previous: JsonRecord | None = None, source: str | None = None, observer=None) -> JsonRecord:
     """Scan a resolved directory. Only LIVP derivatives may be written, under local staging."""
     project = project_path(str(folder))
     inbox = source is not None
@@ -456,7 +460,7 @@ def scan_folder(folder: Path, *, previous: dict | None = None, source: str | Non
     }
 
 
-def scan_project(project_dir: str) -> dict[str, object]:
+def scan_project(project_dir: str) -> JsonRecord:
     project = project_path(project_dir)
     try:
         previous = load_manifest(project)

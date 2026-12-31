@@ -3,6 +3,27 @@
 
 from __future__ import annotations
 
+from typing import Protocol
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Mapping
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
+
+class DiskUsage(Protocol):
+    total: int
+    used: int
+    free: int
+
+
+class WorkspaceStore(Protocol):
+    def _load(self) -> JsonValue: ...
+    def _find(self, data: JsonValue, project_id: str) -> Mapping[str, JsonValue]: ...
+
+
 import sys as _sys
 from pathlib import Path as _Path
 
@@ -55,7 +76,7 @@ class TakeAssetsError(RuntimeError):
         self.message = message
 
 
-def _state_root(app: Any) -> Path:
+def _state_root(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     state_dir = getattr(store, "state_dir", None)
     if state_dir is None:
@@ -63,7 +84,7 @@ def _state_root(app: Any) -> Path:
     return Path(state_dir) / "take-assets"
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
@@ -74,34 +95,34 @@ def _index_path(app: Any) -> Path:
     return Path(state_dir) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _journal_path(app: Any, key: str) -> Path:
+def _journal_path(app: StudioApplication, key: str) -> Path:
     key_hash = stable_json_hash(key)[:24]
     return _state_root(app) / "journals" / f"take-{key_hash}.json"
 
 
-def _receipt_path(app: Any, receipt_id: str) -> Path:
+def _receipt_path(app: StudioApplication, receipt_id: str) -> Path:
     if not isinstance(receipt_id, str) or not _SAFE_ID_RE.fullmatch(receipt_id):
         raise TakeAssetsError(422, "invalid_request", "放入记录编号无效。")
     return _state_root(app) / "receipts" / f"{receipt_id}.json"
 
 
-def _undo_path(app: Any, receipt_id: str) -> Path:
+def _undo_path(app: StudioApplication, receipt_id: str) -> Path:
     if not isinstance(receipt_id, str) or not _SAFE_ID_RE.fullmatch(receipt_id):
         raise TakeAssetsError(422, "invalid_request", "放入记录编号无效。")
     return _state_root(app) / "undos" / f"{receipt_id}.json"
 
 
-def _created_work_path(app: Any, project_id: str) -> Path:
+def _created_work_path(app: StudioApplication, project_id: str) -> Path:
     if not isinstance(project_id, str) or not _SAFE_ID_RE.fullmatch(project_id):
         raise TakeAssetsError(422, "invalid_request", "作品编号无效。")
     return _state_root(app) / "created-works" / f"{project_id}.json"
 
 
-def _receipt_digest(data: dict[str, Any]) -> str:
+def _receipt_digest(data: JsonRecord) -> str:
     return stable_json_hash({k: v for k, v in data.items() if k != "digest"})
 
 
-def _resolve_media_root(app: Any) -> Path:
+def _resolve_media_root(app: StudioApplication) -> Path:
     explicit = getattr(app, "media_root", None)
     root = Path(explicit).expanduser() if explicit is not None else local_media_root()
     if _is_external_volume_missing(root):
@@ -130,11 +151,11 @@ def _is_disconnect(exc: OSError) -> bool:
     return exc.errno in _DISCONNECT_ERRNOS
 
 
-def _save_json(path: Path, data: dict[str, Any], *, mode: int | None = None) -> None:
+def _save_json(path: Path, data: JsonRecord, *, mode: int | None = None) -> None:
     write_json_atomic(path, data, random_temp=True, fsync=True, cleanup="error", allow_nan=False, mode=mode)
 
 
-def _read_json_strict(path: Path, *, error_code: str, error_message: str) -> dict[str, Any]:
+def _read_json_strict(path: Path, *, error_code: str, error_message: str) -> JsonRecord:
     try:
         st = path.lstat()
     except FileNotFoundError:
@@ -152,7 +173,7 @@ def _read_json_strict(path: Path, *, error_code: str, error_message: str) -> dic
     return data
 
 
-def _load_receipt(app: Any, receipt_id: str) -> dict[str, Any]:
+def _load_receipt(app: StudioApplication, receipt_id: str) -> JsonRecord:
     path = _receipt_path(app, receipt_id)
     try:
         data = _read_json_strict(path, error_code="receipt_unreadable", error_message="这次放入记录读不到，先没动。")
@@ -163,7 +184,7 @@ def _load_receipt(app: Any, receipt_id: str) -> dict[str, Any]:
     return data
 
 
-def _save_immutable_receipt(path: Path, receipt: dict[str, Any]) -> None:
+def _save_immutable_receipt(path: Path, receipt: JsonRecord) -> None:
     if path.exists():
         existing = _read_json_strict(path, error_code="receipt_unreadable", error_message="这次放入记录读不到，先没动。")
         if existing.get("digest") != receipt.get("digest"):
@@ -172,7 +193,7 @@ def _save_immutable_receipt(path: Path, receipt: dict[str, Any]) -> None:
     _save_json(path, receipt, mode=0o444)
 
 
-def _normalize_ranges(raw_ranges: Any) -> list[dict[str, int]]:
+def _normalize_ranges(raw_ranges: JsonValue) -> list[dict[str, int]]:
     if raw_ranges is None:
         return []
     if not isinstance(raw_ranges, list):
@@ -211,7 +232,7 @@ def _merge_ranges(existing: list[dict[str, int]], incoming: list[dict[str, int]]
     return merged, added
 
 
-def _normalize_items(raw_items: Any) -> list[dict[str, Any]]:
+def _normalize_items(raw_items: JsonValue) -> list[JsonRecord]:
     if not isinstance(raw_items, list) or not raw_items:
         raise TakeAssetsError(422, "invalid_request", "请先选择要放进作品的素材。")
     order: list[str] = []
@@ -232,13 +253,13 @@ def _normalize_items(raw_items: Any) -> list[dict[str, Any]]:
     return [{"assetId": aid, "ranges": grouped[aid]} for aid in order]
 
 
-def _validate_key(key: Any) -> str:
+def _validate_key(key: JsonValue) -> str:
     if not isinstance(key, str) or not key.strip() or len(key) > 200:
         raise TakeAssetsError(422, "invalid_request", "缺少有效的操作编号。")
     return key.strip()
 
 
-def _validate_title(title: Any) -> str:
+def _validate_title(title: JsonValue) -> str:
     if not isinstance(title, str) or not title.strip():
         raise TakeAssetsError(422, "invalid_request", "请先给作品起个名字。")
     clean = title.strip()
@@ -247,9 +268,9 @@ def _validate_title(title: Any) -> str:
     return clean
 
 
-def _snapshot_workspace_state(workspace: Path) -> dict[str, dict[str, Any]]:
+def _snapshot_workspace_state(workspace: Path) -> dict[str, JsonRecord]:
     """Record the exact regular files and placeholder hashes present right after creation."""
-    files: dict[str, dict[str, Any]] = {}
+    files: dict[str, JsonRecord] = {}
     root = workspace.resolve()
     for current, dirs, names in os.walk(root):
         dirs.sort()
@@ -287,7 +308,7 @@ def _build_project_dir(media_root: Path, title: str, project_id: str) -> Path:
     raise TakeAssetsError(409, "workspace_offline", "没有腾出可用的新作品目录。")
 
 
-def _create_workspace_for_project(app: Any, project_id: str, title: str, revision: int | None) -> Path:
+def _create_workspace_for_project(app: StudioApplication, project_id: str, title: str, revision: int | None) -> Path:
     media_root = _resolve_media_root(app)
     projects_root = project_bootstrap.project_workspace_root(media_root)
     project_dir = _build_project_dir(media_root, title, project_id)
@@ -300,7 +321,7 @@ def _create_workspace_for_project(app: Any, project_id: str, title: str, revisio
         manifest = project_dir / "project-manifest.json"
         if not manifest.exists():
             _save_json(manifest, {"title": title, "directory": project_dir.name})
-        connect_kwargs: dict[str, Any] = {}
+        connect_kwargs: JsonRecord = {}
         if revision is not None:
             connect_kwargs["expected_revision"] = revision
         app.store.connect_workspace(project_id, str(project_dir), **connect_kwargs)
@@ -313,7 +334,7 @@ def _create_workspace_for_project(app: Any, project_id: str, title: str, revisio
     return project_dir.resolve()
 
 
-def _raw_workspace_path(store: Any, project_id: str) -> Path | None:
+def _raw_workspace_path(store: WorkspaceStore | None, project_id: str) -> Path | None:
     loader = getattr(store, "_load", None)
     finder = getattr(store, "_find", None)
     if callable(loader) and callable(finder):
@@ -332,14 +353,14 @@ def _raw_workspace_path(store: Any, project_id: str) -> Path | None:
     return None
 
 
-def _workspace_offline_error(store: Any, project_id: str) -> TakeAssetsError:
+def _workspace_offline_error(store: WorkspaceStore | None, project_id: str) -> TakeAssetsError:
     raw = _raw_workspace_path(store, project_id)
     if raw is not None and _is_external_volume_missing(raw):
         return TakeAssetsError(409, "workspace_offline", "作品所在的盘没插上，先插回再操作。")
     return TakeAssetsError(409, "workspace_offline", "作品素材目录现在找不到，先检查后再操作。")
 
 
-def _get_project(app: Any, project_id: str) -> dict[str, Any]:
+def _get_project(app: StudioApplication, project_id: str) -> JsonRecord:
     store = getattr(app, "store", None)
     if store is None:
         raise TakeAssetsError(503, "state_unavailable", "暂时无法读取作品列表。")
@@ -364,7 +385,7 @@ def _get_project(app: Any, project_id: str) -> dict[str, Any]:
     raise TakeAssetsError(404, "project_not_found", "找不到这件作品。")
 
 
-def _resolve_workspace(app: Any, project: dict[str, Any], *, create_if_missing: bool) -> Path:
+def _resolve_workspace(app: StudioApplication, project: JsonRecord, *, create_if_missing: bool) -> Path:
     store = app.store
     project_id = str(project["id"])
     title = str(project.get("title") or project.get("name") or "未命名作品")
@@ -408,7 +429,7 @@ def _resolve_workspace(app: Any, project: dict[str, Any], *, create_if_missing: 
     return workspace.resolve(strict=True)
 
 
-def _resolve_location_root(app: Any, location_id: str | None, local_root: Path) -> tuple[Path | None, str]:
+def _resolve_location_root(app: StudioApplication, location_id: str | None, local_root: Path) -> tuple[Path | None, str]:
     """Return ``(root_path_or_none, status)`` where status is ``online`` or ``unplugged``."""
     if not location_id or location_id == "local":
         if _is_external_volume_missing(local_root) or not local_root.is_dir():
@@ -446,11 +467,11 @@ def _resolve_location_root(app: Any, location_id: str | None, local_root: Path) 
 
 
 def _locate_verified_source(
-    app: Any,
-    asset: dict[str, Any],
+    app: StudioApplication,
+    asset: JsonRecord,
     local_root: Path,
     *,
-    index: dict[str, Any] | None = None,
+    index: JsonRecord | None = None,
 ) -> tuple[Path, str, str, int]:
     """Find a readable, hash-verified archived or local copy of ``asset``.
 
@@ -462,7 +483,7 @@ def _locate_verified_source(
     locations = list(latest.get("locations") or [])
 
     # Prefer archived original first, then local/other verified backups.
-    def _sort_key(loc: dict[str, Any]) -> tuple[int, int]:
+    def _sort_key(loc: JsonRecord) -> tuple[int, int]:
         kind = str(loc.get("kind") or "")
         loc_id = str(loc.get("locationId") or "")
         is_original = 0 if kind == "original" else 1
@@ -589,7 +610,7 @@ def _target_rel_path(canonical_rel: str, asset_id: str, workspace: Path, expecte
     return rel, False
 
 
-def _load_index_strict(app: Any) -> tuple[Path, dict[str, Any]]:
+def _load_index_strict(app: StudioApplication) -> tuple[Path, JsonRecord]:
     idx_path = _index_path(app)
     try:
         return idx_path, asset_library_index.load_index(idx_path)
@@ -617,7 +638,7 @@ def _verify_copied_file(source: Path, dest: Path, expected_sha: str, expected_si
         raise TakeAssetsError(503, "verify_failed", "放进作品后核对指纹没通过，先停在这里。")
 
 
-def _check_space(dest_dir: Path, needed_bytes: int, disk_usage_fn: Callable[[Path], Any] | None) -> None:
+def _check_space(dest_dir: Path, needed_bytes: int, disk_usage_fn: Callable[[Path], DiskUsage] | None) -> None:
     if needed_bytes <= 0:
         return
     probe = dest_dir
@@ -664,13 +685,13 @@ def _remove_empty_parents(start: Path, stop_at: Path) -> None:
 
 
 @contextmanager
-def _state_lock(app: Any):
+def _state_lock(app: StudioApplication):
     lock_target = _state_root(app) / ".lock"
     with asset_library_index._locked(lock_target):
         yield
 
 
-def new_work(app: Any, title: str) -> dict[str, str]:
+def new_work(app: StudioApplication, title: str) -> dict[str, str]:
     """Create a new work with its initialized local workspace folder."""
     clean_title = _validate_title(title)
     store = getattr(app, "store", None)
@@ -695,7 +716,7 @@ def new_work(app: Any, title: str) -> dict[str, str]:
     return {"id": project_id, "title": clean_title}
 
 
-def _check_new_work_untouched(app: Any, project_id: str, workspace: Path, baseline: dict[str, Any] | None) -> bool:
+def _check_new_work_untouched(app: StudioApplication, project_id: str, workspace: Path, baseline: JsonRecord | None) -> bool:
     if not isinstance(baseline, dict):
         return False
     try:
@@ -718,13 +739,13 @@ def _check_new_work_untouched(app: Any, project_id: str, workspace: Path, baseli
 
 
 def _update_index_added(
-    app: Any,
+    app: StudioApplication,
     *,
     project_id: str,
     title: str,
     receipt_id: str,
     added_at: str,
-    entries: list[dict[str, Any]],
+    entries: list[JsonRecord],
 ) -> int:
     idx_path = _index_path(app)
     with asset_library_index._locked(idx_path):
@@ -766,7 +787,7 @@ def _update_index_added(
         return int(working["revision"])
 
 
-def _remove_index_added(app: Any, *, project_id: str, receipt_id: str) -> None:
+def _remove_index_added(app: StudioApplication, *, project_id: str, receipt_id: str) -> None:
     idx_path = _index_path(app)
     with asset_library_index._locked(idx_path):
         try:
@@ -798,17 +819,17 @@ def _remove_index_added(app: Any, *, project_id: str, receipt_id: str) -> None:
 
 
 def _check_work_items_in_use(
-    app: Any,
+    app: StudioApplication,
     workspace: Path,
     project_id: str,
-    receipt_items: list[dict[str, Any]],
+    receipt_items: list[JsonRecord],
 ) -> None:
     """Block undo if any asset from this receipt is referenced by shots, EDL, or usage.used."""
     if not receipt_items:
         return
-    by_rel: dict[str, dict[str, Any]] = {}
-    by_id: dict[str, dict[str, Any]] = {}
-    by_sha: dict[str, dict[str, Any]] = {}
+    by_rel: dict[str, JsonRecord] = {}
+    by_id: dict[str, JsonRecord] = {}
+    by_sha: dict[str, JsonRecord] = {}
     for item in receipt_items:
         rel = item["path"]
         aid = item["assetId"]
@@ -819,7 +840,7 @@ def _check_work_items_in_use(
 
     used_labels: list[str] = []
 
-    def _mark(item: dict[str, Any]) -> None:
+    def _mark(item: JsonRecord) -> None:
         name = Path(item["path"]).name
         if name not in used_labels:
             used_labels.append(name)
@@ -850,7 +871,7 @@ def _check_work_items_in_use(
         shots = shots_doc.get("shots")
         if not isinstance(shots, list):
             raise TakeAssetsError(503, "usage_unreadable", "作品挑镜头记录读不到，先没动。")
-        decisions_shots: dict[str, Any] = {}
+        decisions_shots: JsonRecord = {}
         decisions_path = workspace / _DECISIONS_DOC
         if decisions_path.exists() or decisions_path.is_symlink():
             dec_doc = _read_json_strict(decisions_path, error_code="usage_unreadable", error_message="作品镜头决定读不到，先没动。")
@@ -900,13 +921,13 @@ def _check_work_items_in_use(
 
 
 def _execute_take(
-    app: Any,
-    journal: dict[str, Any],
+    app: StudioApplication,
+    journal: JsonRecord,
     journal_file: Path,
     *,
     _after_copy_hook: Callable[[str, Path], None] | None = None,
-    _disk_usage: Callable[[Path], Any] | None = None,
-) -> dict[str, Any]:
+    _disk_usage: Callable[[Path], DiskUsage] | None = None,
+) -> JsonRecord:
     project_id = journal["project_id"]
     title = journal["title"]
     receipt_id = journal["receipt_id"]
@@ -914,10 +935,10 @@ def _execute_take(
     if _is_external_volume_missing(workspace) or not workspace.is_dir():
         raise TakeAssetsError(409, "workspace_offline", "作品素材目录现在找不到，先插回后再接着放。")
 
-    completed: dict[str, dict[str, Any]] = dict(journal.get("completed") or {})
-    skipped: list[dict[str, Any]] = list(journal.get("skipped") or [])
+    completed: dict[str, JsonRecord] = dict(journal.get("completed") or {})
+    skipped: list[JsonRecord] = list(journal.get("skipped") or [])
     skipped_ids = {s["assetId"] for s in skipped}
-    planned_items: list[dict[str, Any]] = list(journal.get("planned_items") or [])
+    planned_items: list[JsonRecord] = list(journal.get("planned_items") or [])
 
     for entry in planned_items:
         aid = entry["asset_id"]
@@ -981,7 +1002,7 @@ def _execute_take(
                 raise TakeAssetsError(503, "take_failed", "放进作品时没成功，归档的原片没有动。") from exc
             _verify_copied_file(src, dest, entry["sha256"], entry["size"])
 
-        comp_entry: dict[str, Any] = {
+        comp_entry: JsonRecord = {
             "assetId": aid,
             "path": entry["rel_path"],
             "bytes": entry["size"],
@@ -1000,7 +1021,7 @@ def _execute_take(
     # Update ai-analysis/material-usage.json idempotently by receipt_id.
     added_at = journal["added_at"]
     existed_before, usage_doc = project_usage.load_material_usage(workspace)
-    items_by_id: dict[str, dict[str, Any]] = {item["assetId"]: item for item in usage_doc["items"]}
+    items_by_id: dict[str, JsonRecord] = {item["assetId"]: item for item in usage_doc["items"]}
     added_ranges_by_asset: dict[str, list[dict[str, int]]] = dict(journal.get("added_ranges_by_asset") or {})
     usage_changed = False
 
@@ -1106,7 +1127,7 @@ def _execute_take(
     return deepcopy(result)
 
 
-def _is_receipt_undone(app: Any, receipt_id: str | None) -> bool:
+def _is_receipt_undone(app: StudioApplication, receipt_id: str | None) -> bool:
     if not isinstance(receipt_id, str) or not _SAFE_ID_RE.fullmatch(receipt_id):
         return False
     undo_file = _undo_path(app, receipt_id)
@@ -1117,15 +1138,15 @@ def _is_receipt_undone(app: Any, receipt_id: str | None) -> bool:
 
 
 def take_assets(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    items: list[dict[str, Any]],
+    items: list[JsonRecord],
     *,
     key: str,
     ask_id: str | None = None,
     _after_copy_hook: Callable[[str, Path], None] | None = None,
-    _disk_usage: Callable[[Path], Any] | None = None,
-) -> dict[str, Any]:
+    _disk_usage: Callable[[Path], DiskUsage] | None = None,
+) -> JsonRecord:
     """Place archived/local assets into a work's unclassified directory idempotently."""
     clean_key = _validate_key(key)
     if not isinstance(project_id, str) or not project_id.strip():
@@ -1170,7 +1191,7 @@ def take_assets(
 
         # Read asset index strictly and verify every source we need to copy.
         _, index = _load_index_strict(app)
-        planned_items: list[dict[str, Any]] = []
+        planned_items: list[JsonRecord] = []
         for req in normalized_items:
             req_id = req["assetId"]
             asset = asset_library_index.get_asset(index, req_id)
@@ -1203,7 +1224,7 @@ def take_assets(
             else:
                 rel_path, preexisting = _target_rel_path(canonical_rel, canonical_id, workspace, verified_sha, occupied)
             occupied.add(rel_path.casefold())
-            planned_item: dict[str, Any] = {
+            planned_item: JsonRecord = {
                 "asset_id": canonical_id,
                 "action": "copy",
                 "source_path": str(src_path),
@@ -1218,7 +1239,7 @@ def take_assets(
 
         # Detect if this work was freshly created by new_work and untouched.
         created_work = False
-        created_work_baseline: dict[str, Any] | None = None
+        created_work_baseline: JsonRecord | None = None
         marker_path = _created_work_path(app, clean_pid)
         if marker_path.is_file() and not existed_before:
             try:
@@ -1272,12 +1293,12 @@ def take_assets(
 def _plan_and_delete_copies(
     workspace: Path,
     inbox_root: Path,
-    copies: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
-    removed: list[dict[str, Any]] = []
-    kept: list[dict[str, Any]] = []
+    copies: list[JsonRecord],
+) -> tuple[list[JsonRecord], list[JsonRecord], set[str]]:
+    removed: list[JsonRecord] = []
+    kept: list[JsonRecord] = []
     kept_ids: set[str] = set()
-    to_delete: list[tuple[dict[str, Any], Path]] = []
+    to_delete: list[tuple[JsonRecord, Path]] = []
 
     for copy_item in copies:
         rel = str(copy_item["path"])
@@ -1323,13 +1344,13 @@ def _remove_usage_entries(
     workspace: Path,
     receipt_id: str,
     usage_existed: bool,
-    usage_doc: dict[str, Any],
+    usage_doc: JsonRecord,
     *,
     added_ranges_map: dict[str, list[dict[str, int]]],
     kept_ids: set[str],
     usage_existed_before: bool,
-) -> list[dict[str, Any]]:
-    new_items: list[dict[str, Any]] = []
+) -> list[JsonRecord]:
+    new_items: list[JsonRecord] = []
     usage_changed = False
     for item in usage_doc["items"]:
         aid = item["assetId"]
@@ -1362,13 +1383,13 @@ def _remove_usage_entries(
 
 
 def _finish_created_work_cleanup(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    baseline: dict[str, Any] | None = None,
+    baseline: JsonRecord | None = None,
 ) -> str | None:
     """Finish cleaning up a created work after a crash between delete_projects, rmtree, and dismiss."""
     marker_path = _created_work_path(app, project_id)
-    marker: dict[str, Any] | None = None
+    marker: JsonRecord | None = None
     if marker_path.is_file():
         try:
             marker = _read_json_strict(marker_path, error_code="state_unavailable", error_message="读取作品标记失败。")
@@ -1418,10 +1439,10 @@ def _finish_created_work_cleanup(
 
 
 def _maybe_remove_created_work(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     workspace: Path,
-    baseline: dict[str, Any] | None,
+    baseline: JsonRecord | None,
 ) -> str | None:
     if not _check_new_work_untouched(app, project_id, workspace, baseline):
         return None
@@ -1441,7 +1462,7 @@ def _maybe_remove_created_work(
     _save_json(marker_path, marker_to_save)
 
     store = app.store
-    deleted_rev: Any = None
+    deleted_rev: JsonValue = None
     if hasattr(store, "delete_projects"):
         current_rev = project.get("revision")
         deleted = store.delete_projects(
@@ -1463,7 +1484,7 @@ def _maybe_remove_created_work(
     return project_id
 
 
-def _remove_created_work_if_untouched(app: Any, project_id: str) -> str | None:
+def _remove_created_work_if_untouched(app: StudioApplication, project_id: str) -> str | None:
     if not isinstance(project_id, str) or not _SAFE_ID_RE.fullmatch(project_id):
         return None
     with _state_lock(app):
@@ -1484,10 +1505,10 @@ def _remove_created_work_if_untouched(app: Any, project_id: str) -> str | None:
         return _maybe_remove_created_work(app, project_id, workspace, baseline)
 
 
-def _copies_to_cancel(workspace: Path, journal: dict[str, Any]) -> list[dict[str, Any]]:
+def _copies_to_cancel(workspace: Path, journal: JsonRecord) -> list[JsonRecord]:
     """Return completed copies plus any planned non-preexisting copy already on disk matching size & sha256."""
     inbox_root = (workspace / PROJECT_INBOX_DIR).resolve()
-    result: list[dict[str, Any]] = []
+    result: list[JsonRecord] = []
     seen_ids: set[str] = set()
     for c in (journal.get("completed") or {}).values():
         if isinstance(c, dict) and c.get("assetId") and c.get("path") and c.get("sha256"):
@@ -1523,7 +1544,7 @@ def _copies_to_cancel(workspace: Path, journal: dict[str, Any]) -> list[dict[str
     return result
 
 
-def _check_take_undo_allowed(app: Any, *, receipt_id: str | None = None, key: str | None = None) -> None:
+def _check_take_undo_allowed(app: StudioApplication, *, receipt_id: str | None = None, key: str | None = None) -> None:
     """Read-only preflight check: raise 409 in_use before deleting any files across a multi-album undo."""
     if receipt_id:
         if not isinstance(receipt_id, str) or not _SAFE_ID_RE.fullmatch(receipt_id):
@@ -1567,7 +1588,7 @@ def _check_take_undo_allowed(app: Any, *, receipt_id: str | None = None, key: st
         _check_work_items_in_use(app, workspace, project_id, check_items)
 
 
-def cancel_take(app: Any, key: str) -> dict[str, Any]:
+def cancel_take(app: StudioApplication, key: str) -> JsonRecord:
     """Cancel an interrupted take by journal key, removing only fingerprint-verified copies."""
     clean_key = _validate_key(key)
     delegate_receipt_id: str | None = None
@@ -1680,7 +1701,7 @@ def cancel_take(app: Any, key: str) -> dict[str, Any]:
     }
 
 
-def undo_take(app: Any, receipt_id: str) -> dict[str, Any]:
+def undo_take(app: StudioApplication, receipt_id: str) -> JsonRecord:
     """Safely withdraw files, manifest entries, and index records from one take receipt."""
     if not isinstance(receipt_id, str) or not _SAFE_ID_RE.fullmatch(receipt_id):
         raise TakeAssetsError(422, "invalid_request", "放入记录编号无效。")
@@ -1784,7 +1805,7 @@ def undo_take(app: Any, receipt_id: str) -> dict[str, Any]:
         }
 
 
-def _handle_take(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_take(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "footage.take":
             data = take_assets(
@@ -1819,7 +1840,7 @@ def footage_bindings():
     revision = {"type": ["integer", "string"]}
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

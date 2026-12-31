@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
@@ -31,6 +36,7 @@ from atomic_write import write_json_atomic
 from intake import footage_probe, footage_tiers, photos_album_pull, plan_inbox_batches
 from media import path_inside, stable_json_hash
 from runtime_paths import local_media_root
+
 
 BATCH_SCHEMA_VERSION = 1
 DECISION_SCHEMA_VERSION = 1
@@ -178,7 +184,7 @@ def _normalize_iso_bound(raw: str, *, is_end: bool) -> tuple[str | None, datetim
     return text, dt
 
 
-def _parse_datetime(raw: Any) -> datetime | None:
+def _parse_datetime(raw: JsonValue) -> datetime | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     text = raw.strip()
@@ -195,7 +201,7 @@ _UTC8 = timezone(timedelta(hours=8))
 
 
 def archive_stem_for_item(
-    item: Mapping[str, Any],
+    item: Mapping[str, JsonValue],
     *,
     existing: Sequence[str] | None = None,
     burst: str | None = None,
@@ -231,7 +237,7 @@ def archive_stem_for_item(
     return rename_media_file._allocate(counts, base, burst=burst, group_numbers=group_numbers)
 
 
-def _safe_preview_path(batch_dir: Path, filename: Any, *, allow_part: bool = False) -> Path | None:
+def _safe_preview_path(batch_dir: Path, filename: JsonValue, *, allow_part: bool = False) -> Path | None:
     pattern = _CLEANABLE_PREVIEW_RE if allow_part else _PREVIEW_FILENAME_RE
     if not isinstance(filename, str) or not pattern.fullmatch(filename):
         return None
@@ -245,12 +251,12 @@ def _safe_preview_path(batch_dir: Path, filename: Any, *, allow_part: bool = Fal
     return candidate
 
 
-def is_folder_local_id(value: Any) -> bool:
+def is_folder_local_id(value: JsonValue) -> bool:
     """Return True when value is a local-folder content-addressed identifier."""
     return isinstance(value, str) and bool(_FOLDER_ID_RE.fullmatch(value))
 
 
-def batch_source_kind(batch: Mapping[str, Any] | None) -> str:
+def batch_source_kind(batch: Mapping[str, JsonValue] | None) -> str:
     """Return normalized sourceKind for a batch payload (legacy batches default to icloud_photos)."""
     if not isinstance(batch, Mapping):
         return SOURCE_KIND_ICLOUD
@@ -260,7 +266,7 @@ def batch_source_kind(batch: Mapping[str, Any] | None) -> str:
     return SOURCE_KIND_ICLOUD
 
 
-def _load_batch_file(batch_dir: Path) -> tuple[dict[str, Any] | None, str | None]:
+def _load_batch_file(batch_dir: Path) -> tuple[JsonRecord | None, str | None]:
     batch_path = batch_dir / "batch.json"
     if batch_path.is_symlink():
         return None, "batch_unreadable"
@@ -294,7 +300,7 @@ def _load_batch_file(batch_dir: Path) -> tuple[dict[str, Any] | None, str | None
     return data, None
 
 
-def _decision_fingerprint(row: Mapping[str, Any]) -> str:
+def _decision_fingerprint(row: Mapping[str, JsonValue]) -> str:
     return stable_json_hash({k: row[k] for k in (
         "submissionId", "localIdentifier", "modificationDate", "modelName", "suggestedTier",
         "suggestedReason", "humanTier", "overrideReason", "reviewMode",
@@ -308,13 +314,13 @@ def _valid_phone_fields(row):
 
 @dataclass
 class _History:
-    latest: dict[str, dict[str, Any]] = field(default_factory=dict)
+    latest: dict[str, JsonRecord] = field(default_factory=dict)
     submissions: dict[str, tuple[Path, str, str]] = field(default_factory=dict)
     sequence: int = 0
     count: int = 0
 
 
-def _read_history(batch_dir: Path, batch: Mapping[str, Any]) -> _History | None:
+def _read_history(batch_dir: Path, batch: Mapping[str, JsonValue]) -> _History | None:
     directory = batch_dir / "decisions"
     history = _History()
     items = {item["localIdentifier"]: item for item in batch["items"]}
@@ -365,7 +371,7 @@ def _read_history(batch_dir: Path, batch: Mapping[str, Any]) -> _History | None:
     return history
 
 
-def model_eligible_items(batch_or_items: Mapping[str, Any] | Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def model_eligible_items(batch_or_items: Mapping[str, JsonValue] | Sequence[Mapping[str, JsonValue]]) -> list[JsonRecord]:
     """Return only batch items explicitly marked modelAllowed=True."""
     raw_items = batch_or_items.get("items", []) if isinstance(batch_or_items, Mapping) else batch_or_items
     if not isinstance(raw_items, Sequence) or isinstance(raw_items, (str, bytes)):
@@ -374,9 +380,9 @@ def model_eligible_items(batch_or_items: Mapping[str, Any] | Sequence[Mapping[st
 
 
 def _select_trip_items(
-    batch: Mapping[str, Any],
+    batch: Mapping[str, JsonValue],
     trip_id: str,
-) -> tuple[list[dict[str, Any]], int, int]:
+) -> tuple[list[JsonRecord], int, int]:
     """Return (eligible_items, excluded_album_count, album_unreadable_count) for one trip.
 
     Single source of truth shared by phone_pack and apply_batch so excluded-album and
@@ -442,14 +448,14 @@ def _stable_trip_id(asset_ids: Sequence[str]) -> str:
     return f"trip-{digest}"
 
 
-def _trip_start_sort_key(trip: Mapping[str, Any]) -> tuple[datetime, list[str]]:
+def _trip_start_sort_key(trip: Mapping[str, JsonValue]) -> tuple[datetime, list[str]]:
     dt = _parse_datetime(trip.get("captured_at_start"))
     if dt is None:
         dt = datetime.min.replace(tzinfo=timezone.utc)
     return (dt, sorted(str(aid) for aid in trip.get("asset_ids", [])))
 
 
-def _plan_raw_trips(normal_items: Sequence[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+def _plan_raw_trips(normal_items: Sequence[JsonRecord]) -> tuple[list[JsonRecord], list[str]]:
     """Run plan_inbox_batches.plan_batches on non-screenshots without merging."""
     if not normal_items:
         return [], []
@@ -511,7 +517,7 @@ def _plan_raw_trips(normal_items: Sequence[dict[str, Any]]) -> tuple[list[dict[s
     return raw_dated_trips, undated_ids
 
 
-def _combine_trip_segments(segments: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def _combine_trip_segments(segments: Sequence[Mapping[str, JsonValue]]) -> JsonRecord:
     asset_ids: list[str] = []
     start_best: tuple[datetime, str] | None = None
     end_best: tuple[datetime, str] | None = None
@@ -534,10 +540,10 @@ def _combine_trip_segments(segments: Sequence[Mapping[str, Any]]) -> dict[str, A
 
 
 def _group_trips(
-    raw_items: Sequence[dict[str, Any]],
+    raw_items: Sequence[JsonRecord],
     *,
     source_kind: str = SOURCE_KIND_ICLOUD,
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
+) -> tuple[list[JsonRecord], dict[str, str]]:
     """Reuse plan_inbox_batches.plan_batches and merge small consecutive trips; screenshots stay out of all trips.
 
     For local_folder batches, all non-screenshot items in the batch form a single trip ordered chronologically.
@@ -627,7 +633,7 @@ def _group_trips(
     return trips, trip_by_asset
 
 
-def _has_similarity_facts(opinion: Any) -> bool:
+def _has_similarity_facts(opinion: JsonValue) -> bool:
     if not isinstance(opinion, Mapping):
         return False
     eyes = opinion.get("eyes")
@@ -641,7 +647,7 @@ def _has_similarity_facts(opinion: Any) -> bool:
     )
 
 
-def _is_model_hard_defect(item: Mapping[str, Any], opinion: Mapping[str, Any] | None) -> bool:
+def _is_model_hard_defect(item: Mapping[str, JsonValue], opinion: Mapping[str, JsonValue] | None) -> bool:
     """True when model opinion confirms a hard defect (flaw field first, reason keywords as supplement)."""
     if not isinstance(opinion, Mapping):
         return False
@@ -670,7 +676,7 @@ def _is_model_hard_defect(item: Mapping[str, Any], opinion: Mapping[str, Any] | 
     return any(tok in op_reason for tok in _MODEL_DEFECT_KEYWORDS)
 
 
-def _has_hard_defect(item: Mapping[str, Any], opinion: Mapping[str, Any] | None) -> bool:
+def _has_hard_defect(item: Mapping[str, JsonValue], opinion: Mapping[str, JsonValue] | None) -> bool:
     """True for local machine hard defects or confirmed model hard defects (flaw first)."""
     if item.get("reasonCode") in _HARD_DEFECT_REASON_CODES and _tier_is_cut(item.get("suggestedTier")):
         return True
@@ -681,7 +687,7 @@ def _has_hard_defect(item: Mapping[str, Any], opinion: Mapping[str, Any] | None)
     return False
 
 
-def _has_alternative_dependent_defect(item: Mapping[str, Any], opinion: Mapping[str, Any] | None) -> bool:
+def _has_alternative_dependent_defect(item: Mapping[str, JsonValue], opinion: Mapping[str, JsonValue] | None) -> bool:
     """True when item has 闭眼 or 没拍到人."""
     if item.get("flaw") in _ALTERNATIVE_DEPENDENT_FLAWS:
         return True
@@ -693,7 +699,7 @@ def _has_alternative_dependent_defect(item: Mapping[str, Any], opinion: Mapping[
     return False
 
 
-def _is_qualified_alternative(item: Mapping[str, Any], opinion: Mapping[str, Any] | None) -> bool:
+def _is_qualified_alternative(item: Mapping[str, JsonValue], opinion: Mapping[str, JsonValue] | None) -> bool:
     """True when item is healthy enough to serve as a qualified alternative for a sibling."""
     if item.get("previewOk") is False:
         return False
@@ -706,7 +712,7 @@ def _is_qualified_alternative(item: Mapping[str, Any], opinion: Mapping[str, Any
     return True
 
 
-def resolve_similarity_group(members: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+def resolve_similarity_group(members: Sequence[Mapping[str, JsonValue]]) -> dict[str, JsonRecord]:
     """Pure decision function for one similarity group using model-reported facts and scores.
 
     Ruling 4:
@@ -741,16 +747,16 @@ def resolve_similarity_group(members: Sequence[Mapping[str, Any]]) -> dict[str, 
         action_key = str(m["action"]).strip().upper()
         by_action.setdefault(action_key, []).append(m)
 
-    def _m_closed(m: Mapping[str, Any]) -> bool:
+    def _m_closed(m: Mapping[str, JsonValue]) -> bool:
         return m.get("eyes") == "有人闭眼" or str(m.get("flaw") or "") == "闭眼"
 
-    def _m_no_person(m: Mapping[str, Any]) -> bool:
+    def _m_no_person(m: Mapping[str, JsonValue]) -> bool:
         return str(m.get("flaw") or "") == "没拍到人"
 
-    def _m_hard_defect(m: Mapping[str, Any]) -> bool:
+    def _m_hard_defect(m: Mapping[str, JsonValue]) -> bool:
         return bool(m.get("hard_defect", False)) or str(m.get("flaw") or "") in _HARD_MODEL_FLAWS
 
-    def _m_qualified(m: Mapping[str, Any]) -> bool:
+    def _m_qualified(m: Mapping[str, JsonValue]) -> bool:
         return (
             not _m_closed(m)
             and not _m_no_person(m)
@@ -758,7 +764,7 @@ def resolve_similarity_group(members: Sequence[Mapping[str, Any]]) -> dict[str, 
             and not _tier_is_cut(m.get("tier"))
         )
 
-    def _rank_key(m: Mapping[str, Any]) -> tuple[int, int, int, float, int, float, int]:
+    def _rank_key(m: Mapping[str, JsonValue]) -> tuple[int, int, int, float, int, float, int]:
         is_defective = 0 if _m_qualified(m) else 1
         is_closed = 1 if _m_closed(m) else 0
         tier_rank = _TIER_RANK_FOR_SIMILARITY.get(str(m.get("tier") or ""), 2)
@@ -857,8 +863,8 @@ def resolve_similarity_group(members: Sequence[Mapping[str, Any]]) -> dict[str, 
 
 
 def find_similarity_groups(
-    items: Sequence[Mapping[str, Any]],
-    probes_by_id: Mapping[str, Mapping[str, Any]],
+    items: Sequence[Mapping[str, JsonValue]],
+    probes_by_id: Mapping[str, Mapping[str, JsonValue]],
 ) -> list[list[str]]:
     """Find disjoint candidate similarity/duplicate/burst groups (size >= 2) in item order."""
     by_id = {str(it["localIdentifier"]): it for it in items}
@@ -951,13 +957,13 @@ def find_similarity_groups(
 
 def _compute_similarity_group_decisions(
     group: Sequence[str],
-    by_id: Mapping[str, Mapping[str, Any]],
-    probes_by_id: Mapping[str, Mapping[str, Any]],
+    by_id: Mapping[str, Mapping[str, JsonValue]],
+    probes_by_id: Mapping[str, Mapping[str, JsonValue]],
     order_idx: Mapping[str, int],
-    model_opinions: Mapping[str, Mapping[str, Any]],
+    model_opinions: Mapping[str, Mapping[str, JsonValue]],
     *,
     opinions_are_pre_merge: bool = False,
-) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+) -> tuple[dict[str, JsonRecord], dict[str, str]]:
     """Build similarity-group inputs and run resolve_similarity_group (shared by triage & viewing)."""
     def _sharpness(lid: str) -> float:
         p = probes_by_id.get(lid, {})
@@ -1036,7 +1042,7 @@ def _compute_similarity_group_decisions(
     return resolve_similarity_group(sim_members), base_tier_by_id
 
 
-def _normalize_recheck_opinion(opinion: Mapping[str, Any]) -> dict[str, Any]:
+def _normalize_recheck_opinion(opinion: Mapping[str, JsonValue]) -> JsonRecord:
     """Enforce two-pass consistency on a single model opinion without touching local hard defects."""
     op = dict(opinion)
     first = op.get("firstPass")
@@ -1090,7 +1096,7 @@ def _load_made_album_names() -> frozenset[str]:
     return frozenset()
 
 
-def _apply_prior_labels(items: list[dict[str, Any]], *, is_four_tier: bool) -> None:
+def _apply_prior_labels(items: list[JsonRecord], *, is_four_tier: bool) -> None:
     """Ruling 5: favorite -> at least 完美/特别好 ('你收藏过'); madeAlbum -> at least 不错/可能有用."""
     tier_best = TIER4_BEST if is_four_tier else footage_tiers.TIER_BEST
     for item in items:
@@ -1133,10 +1139,10 @@ def _apply_prior_labels(items: list[dict[str, Any]], *, is_four_tier: bool) -> N
 
 
 def _ensure_group_keeps_one(
-    items: list[dict[str, Any]],
-    probes_by_id: Mapping[str, dict[str, Any]],
+    items: list[JsonRecord],
+    probes_by_id: Mapping[str, JsonRecord],
     *,
-    model_opinions: Mapping[str, Mapping[str, Any]] | None = None,
+    model_opinions: Mapping[str, Mapping[str, JsonValue]] | None = None,
     is_four_tier: bool = False,
 ) -> None:
     """Resolve similarity/duplicate groups using Ruling 4 when model facts are present; keep local fallback."""
@@ -1327,10 +1333,10 @@ def _ensure_group_keeps_one(
 
 
 def _guard_four_tier_duplicate_cuts(
-    items: list[dict[str, Any]],
-    probes_by_id: Mapping[str, dict[str, Any]],
+    items: list[JsonRecord],
+    probes_by_id: Mapping[str, JsonRecord],
     *,
-    model_opinions: Mapping[str, Mapping[str, Any]] | None = None,
+    model_opinions: Mapping[str, Mapping[str, JsonValue]] | None = None,
     similarity_groups: Sequence[Sequence[str]] | None = None,
 ) -> None:
     """Four-tier safety net for AI '删3' (duplicate) cuts before the final prior-label pass.
@@ -1359,7 +1365,7 @@ def _guard_four_tier_duplicate_cuts(
             ):
                 resolved_groups.add(tuple(group))
 
-    def _opinion_for(lid: str) -> Mapping[str, Any] | None:
+    def _opinion_for(lid: str) -> Mapping[str, JsonValue] | None:
         it = by_id[lid]
         if not model_opinions or it.get("modelAllowed", True) is not True:
             return None
@@ -1440,7 +1446,7 @@ def _guard_four_tier_duplicate_cuts(
         keeper["detail"] = "相似组全被判删除，先保留无毛病里分最高的一张。"
 
 
-def _load_model_opinions_file(path: Path) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
+def _load_model_opinions_file(path: Path) -> tuple[dict[str, JsonRecord] | None, str | None]:
     if path.is_symlink() or not path.is_file():
         return None, "model_opinions_unreadable"
     try:
@@ -1457,7 +1463,7 @@ def _load_model_opinions_file(path: Path) -> tuple[dict[str, dict[str, Any]] | N
     return opinions, None
 
 
-def _load_raw_items_file(batch_dir: Path) -> tuple[list[dict[str, Any]] | None, str | None]:
+def _load_raw_items_file(batch_dir: Path) -> tuple[list[JsonRecord] | None, str | None]:
     raw_path = batch_dir / "raw-items.json"
     if raw_path.is_symlink():
         return None, "raw_items_unreadable"
@@ -1512,7 +1518,7 @@ def _load_viewing_model_name(batch_dir: Path) -> tuple[str | None, str | None]:
 
 
 def _compute_truncation_plan(
-    all_raw_items: Sequence[dict[str, Any]],
+    all_raw_items: Sequence[JsonRecord],
     *,
     truncated: bool,
     since_dt: datetime | None = None,
@@ -1554,7 +1560,7 @@ def _compute_truncation_plan(
     return None, last_creation_date, last_creation_date
 
 
-def _clean_picture(value: Any, forbidden_ids: set[str], excluded_albums: set[str]) -> str:
+def _clean_picture(value: JsonValue, forbidden_ids: set[str], excluded_albums: set[str]) -> str:
     # phone_pack imports photos_triage for its reason labels.
     from intake import phone_pack
 
@@ -1565,7 +1571,7 @@ def _clean_picture(value: Any, forbidden_ids: set[str], excluded_albums: set[str
     ) or ""
 
 
-def _judge_metadata(batch_dir: Path, opinions: Mapping[str, Any]) -> tuple[str, str, str]:
+def _judge_metadata(batch_dir: Path, opinions: Mapping[str, JsonValue]) -> tuple[str, str, str]:
     viewing = batch_dir / "viewing"
     run_path = viewing / "run.json"
     map_path = viewing / "id-map.json"
@@ -1590,7 +1596,7 @@ def _judge_metadata(batch_dir: Path, opinions: Mapping[str, Any]) -> tuple[str, 
         raise ValueError("无法核对判图记录") from exc
 
 
-def is_four_tier_batch(batch: Mapping[str, Any] | None) -> bool:
+def is_four_tier_batch(batch: Mapping[str, JsonValue] | None) -> bool:
     if not isinstance(batch, Mapping):
         return False
     pv = batch.get("judgePromptVersion")
@@ -1603,7 +1609,7 @@ def is_four_tier_batch(batch: Mapping[str, Any] | None) -> bool:
 
 
 def _opinions_are_four_tier(
-    opinions: Mapping[str, Mapping[str, Any]] | None,
+    opinions: Mapping[str, Mapping[str, JsonValue]] | None,
     prompt_version: str = "",
 ) -> bool:
     if isinstance(prompt_version, str) and prompt_version.startswith("r") and prompt_version[1:].isdigit():
@@ -1616,15 +1622,15 @@ def _opinions_are_four_tier(
     )
 
 
-def _tier_is_cut(tier: Any) -> bool:
+def _tier_is_cut(tier: JsonValue) -> bool:
     return tier in (footage_tiers.TIER_CUT, TIER4_CUT)
 
 
-def _tier_is_best(tier: Any) -> bool:
+def _tier_is_best(tier: JsonValue) -> bool:
     return tier in (footage_tiers.TIER_BEST, TIER4_BEST)
 
 
-def _map_opinion_to_three_tier(opinion: Mapping[str, Any]) -> dict[str, Any]:
+def _map_opinion_to_three_tier(opinion: Mapping[str, JsonValue]) -> JsonRecord:
     mapped = dict(opinion)
     tier = mapped.get("tier")
     if tier in TIER4_TO_DESK_TIER:
@@ -1641,9 +1647,9 @@ def _build_batch_payload(
     limit: int,
     exclude_albums: Sequence[str],
     excluded_count: int,
-    valid_raw_items: Sequence[dict[str, Any]],
+    valid_raw_items: Sequence[JsonRecord],
     batch_dir: Path,
-    model_opinions: Mapping[str, Mapping[str, Any]] | None = None,
+    model_opinions: Mapping[str, Mapping[str, JsonValue]] | None = None,
     model_name: str | None = None,
     prompt_version: str = "",
     previews_cleaned_at: str | None = None,
@@ -1654,7 +1660,7 @@ def _build_batch_payload(
     source_kind: str = SOURCE_KIND_ICLOUD,
     batch_title: str | None = None,
     unreadable_count: int = 0,
-) -> tuple[dict[str, Any], dict[str, int]]:
+) -> tuple[JsonRecord, dict[str, int]]:
     """Compute trips, preview probes, tiers, and final batch.json payload from raw items + previews + opinions."""
     if source_kind not in VALID_SOURCE_KINDS:
         raise ValueError(f"unsupported source_kind: {source_kind}")
@@ -1740,7 +1746,7 @@ def _build_batch_payload(
         if not is_screenshot:
             tier_inputs.append(t_item)
 
-    def _preview_probe_fn(path: Path, media_type: str) -> dict[str, Any]:
+    def _preview_probe_fn(path: Path, media_type: str) -> JsonRecord:
         raw = meta_by_path.get(path.resolve(), {})
         lid = str(raw.get("localIdentifier") or "")
         probe = footage_probe._probe_image_file(path)
@@ -2083,7 +2089,7 @@ def scan_library(
     limit: int = DEFAULT_SCAN_LIMIT,
     exclude_albums: Sequence[str] = (),
     exclude_local_ids: Collection[str] | None = None,
-    model_opinions: Mapping[str, Mapping[str, Any]] | None = None,
+    model_opinions: Mapping[str, Mapping[str, JsonValue]] | None = None,
     model_name: str | None = None,
     floor_bytes: int = photos_album_pull.DEFAULT_FLOOR_BYTES,
     media_root: str | Path | None = None,
@@ -2092,7 +2098,7 @@ def scan_library(
     free_bytes_fn: Callable[[Path], int | None] = photos_album_pull.disk_free_bytes,
     now_fn: Callable[[], datetime] = _now_local,
     batch_id: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         return {"ok": False, "code": "invalid_argument", "message": "--limit 必须是大于 0 的整数。"}
     if not isinstance(floor_bytes, int) or isinstance(floor_bytes, bool) or floor_bytes < 0:
@@ -2445,7 +2451,7 @@ def apply_opinions(
     model_name: str | None = None,
     opinions_path: Path | None = None,
     media_root: str | Path | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Recompute batch.json from saved raw-items.json, existing previews, and viewing/opinions.json without touching Photos."""
     if not _validate_batch_id(batch_id):
         return {"ok": False, "code": "invalid_argument", "message": "批次编号格式无效。"}
@@ -2668,8 +2674,8 @@ def apply_opinions(
 
 
 def _extract_decisions_envelope(
-    decisions: Mapping[str, Any] | str | Path,
-) -> tuple[str | None, str | None, list[Mapping[str, Any]] | None, str | None]:
+    decisions: Mapping[str, JsonValue] | str | Path,
+) -> tuple[str | None, str | None, list[Mapping[str, JsonValue]] | None, str | None]:
     """Parse strict decision envelope: {batchId, submissionId (32-hex), decisions: [...]}."""
     if isinstance(decisions, (str, Path)):
         path = Path(decisions)
@@ -2707,11 +2713,11 @@ def _extract_decisions_envelope(
 
 def record_decisions(
     batch_id: str,
-    decisions: Mapping[str, Any] | str | Path,
+    decisions: Mapping[str, JsonValue] | str | Path,
     *,
     media_root: str | Path | None = None,
     now_fn: Callable[[], datetime] = _now_local,
-) -> dict[str, Any]:
+) -> JsonRecord:
     batch_dir = _resolve_batch_dir(batch_id, media_root)
     if batch_dir is None:
         return {"ok": False, "code": "invalid_argument", "message": "批次编号格式无效。"}
@@ -2938,7 +2944,7 @@ def record_decisions(
         }
 
 
-def _empty_stats_bucket() -> dict[str, Any]:
+def _empty_stats_bucket() -> JsonRecord:
     return {
         "unknown_shown_count": 0,
         "decided_count": 0,
@@ -2949,7 +2955,7 @@ def _empty_stats_bucket() -> dict[str, Any]:
     }
 
 
-def _add_to_stats(bucket: dict[str, Any], rec: Mapping[str, Any]) -> None:
+def _add_to_stats(bucket: JsonRecord, rec: Mapping[str, JsonValue]) -> None:
     bucket["decided_count"] += 1
     if "shownTier" not in rec:
         bucket["unknown_shown_count"] += 1
@@ -2968,7 +2974,7 @@ def report_batch(
     batch_id: str,
     *,
     media_root: str | Path | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     batch_dir = _resolve_batch_dir(batch_id, media_root)
     if batch_dir is None:
         return {"ok": False, "code": "invalid_argument", "message": "批次编号格式无效。"}
@@ -3030,7 +3036,7 @@ def report_batch(
     }
 
 
-def _cut_write_error(lock_path: Path) -> dict[str, Any] | None:
+def _cut_write_error(lock_path: Path) -> JsonRecord | None:
     try:
         with photos_album_pull.acquire_file_lock(lock_path) as available:
             if available:
@@ -3043,12 +3049,12 @@ def _cut_write_error(lock_path: Path) -> dict[str, Any] | None:
 
 def add_assets_to_album(
     album: str,
-    items: Sequence[Mapping[str, Any]],
+    items: Sequence[Mapping[str, JsonValue]],
     *,
     media_root: str | Path | None = None,
     build_root: Path | None = None,
     launcher: photos_album_pull.HelperLauncher | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     if album not in ALLOWED_WRITE_ALBUMS:
         return {
             "ok": False,
@@ -3133,7 +3139,7 @@ def apply_batch(
     build_root: Path | None = None,
     launcher: photos_album_pull.HelperLauncher | None = None,
     now_fn: Callable[[], datetime] = _now_local,
-) -> dict[str, Any]:
+) -> JsonRecord:
     if not confirm:
         return {
             "ok": False,
@@ -3300,7 +3306,7 @@ def apply_batch(
         best_album = footage_tiers.TIER_BEST
         cut_album = footage_tiers.TIER_CUT
 
-        def _process_album(album_name: str, targets: list[dict[str, Any]]) -> dict[str, Any] | None:
+        def _process_album(album_name: str, targets: list[JsonRecord]) -> JsonRecord | None:
             nonlocal total_added, total_skipped, total_skipped_existing, total_skipped_modified, total_not_found
             nonlocal cut_blocked_existing_count, cut_expected_count
 
@@ -3565,7 +3571,7 @@ def clean_batch(
     *,
     media_root: str | Path | None = None,
     now_fn: Callable[[], datetime] = _now_local,
-) -> dict[str, Any]:
+) -> JsonRecord:
     batch_dir = _resolve_batch_dir(batch_id, media_root)
     if batch_dir is None:
         return {"ok": False, "code": "invalid_argument", "message": "批次编号格式无效。"}

@@ -3,6 +3,21 @@
 
 from __future__ import annotations
 
+from typing import Protocol
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
+
+class DiskUsage(Protocol):
+    total: int
+    used: int
+    free: int
+
+
 import sys as _sys
 from pathlib import Path as _Path
 
@@ -28,7 +43,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from atomic_write import write_bytes_atomic, write_json_atomic
 from intake import asset_library_index, clone_copy, project_usage
@@ -101,7 +116,7 @@ def _is_disconnect(exc: OSError) -> bool:
     return exc.errno in _DISCONNECT_ERRNOS
 
 
-def _store_root(app: Any) -> Path:
+def _store_root(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     state_dir = getattr(store, "state_dir", None)
     if state_dir is None:
@@ -109,7 +124,7 @@ def _store_root(app: Any) -> Path:
     return Path(state_dir) / "archive-batches"
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
@@ -120,30 +135,30 @@ def _index_path(app: Any) -> Path:
     return Path(state_dir) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _receipt_path(app: Any, receipt_id: str) -> Path:
+def _receipt_path(app: StudioApplication, receipt_id: str) -> Path:
     if not isinstance(receipt_id, str) or not _SAFE_ID_RE.fullmatch(receipt_id):
         raise ArchiveBatchError(422, "invalid_receipt_id", "归档回执编号无效。")
     return _store_root(app) / "receipts" / f"{receipt_id}.json"
 
 
-def _undo_path(app: Any, receipt_id: str) -> Path:
+def _undo_path(app: StudioApplication, receipt_id: str) -> Path:
     if not isinstance(receipt_id, str) or not _SAFE_ID_RE.fullmatch(receipt_id):
         raise ArchiveBatchError(422, "invalid_receipt_id", "归档回执编号无效。")
     return _store_root(app) / "undos" / f"{receipt_id}.json"
 
 
-def _journal_path(app: Any, batch_id: str) -> Path:
+def _journal_path(app: StudioApplication, batch_id: str) -> Path:
     if not isinstance(batch_id, str) or not _SAFE_ID_RE.fullmatch(batch_id):
         raise ArchiveBatchError(422, "invalid_batch_id", "批次编号无效。")
     return _store_root(app) / "journals" / f"{batch_id}.json"
 
 
-def _batch_lock_path(app: Any, batch_id: str) -> Path:
+def _batch_lock_path(app: StudioApplication, batch_id: str) -> Path:
     return _journal_path(app, batch_id).with_suffix(".lock")
 
 
 @contextmanager
-def _batch_locked(app: Any, batch_id: str, *, wait_seconds: float = 0.0):
+def _batch_locked(app: StudioApplication, batch_id: str, *, wait_seconds: float = 0.0):
     """Hold a per-batch flock under ``journals/<batch_id>.lock``.
 
     When ``wait_seconds > 0``, polls briefly for a concurrent background worker
@@ -200,7 +215,7 @@ def _clean_orphan_staging_parts(staging_dir: Path) -> int:
     return removed
 
 
-def _receipt_digest(data: dict[str, Any]) -> str:
+def _receipt_digest(data: JsonRecord) -> str:
     return stable_json_hash({k: v for k, v in data.items() if k != "digest"})
 
 
@@ -237,7 +252,7 @@ def _check_volume(root: Path, *, allow_create: bool = False) -> Path:
 
 
 def _resolve_target_root(
-    app: Any,
+    app: StudioApplication,
     *,
     location_id: str | None,
     target_root: Path | None,
@@ -281,7 +296,7 @@ def _resolve_target_root(
     raise ArchiveBatchError(503, "disk_disconnected", "登记的归档盘没接上，请插回后再试。")
 
 
-def _check_space(path: Path, needed_bytes: int, disk_usage_fn: Callable[[Path], Any] | None) -> None:
+def _check_space(path: Path, needed_bytes: int, disk_usage_fn: Callable[[Path], DiskUsage] | None) -> None:
     if needed_bytes <= 0:
         return
     probe = path
@@ -306,7 +321,7 @@ def _safe_rel_part(raw: str, fallback: str) -> str:
 
 
 def _archive_subdir(
-    plan_entries: list[dict[str, Any]],
+    plan_entries: list[JsonRecord],
     batch_id: str,
     batch_note_place: str,
     *,
@@ -335,7 +350,7 @@ def _archive_subdir(
     return f"{base_rel}_{batch_id[:8]}"
 
 
-def _entry_rel_path(entry: dict[str, Any], *, rename: bool) -> str:
+def _entry_rel_path(entry: JsonRecord, *, rename: bool) -> str:
     """Compute target path relative to the batch published directory."""
     original = str(entry.get("original") or "").strip()
     planned = str(entry.get("name") or "").strip()
@@ -352,7 +367,7 @@ def _entry_rel_path(entry: dict[str, Any], *, rename: bool) -> str:
     return filename
 
 
-def _read_plan_and_scan(plan_id: str, app: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+def _read_plan_and_scan(plan_id: str, app: StudioApplication) -> tuple[JsonRecord, JsonRecord]:
     if not isinstance(plan_id, str) or not _SHA256_RE.fullmatch(plan_id):
         raise ArchiveBatchError(422, "invalid_plan_id", "计划编号无效。")
     plan_loader = getattr(app, "plan_loader", None)
@@ -385,14 +400,14 @@ def _make_batch_id(plan_id: str, batch_revision: int, members: list[str], rename
 
 def _prepare_items(
     *,
-    plan: dict[str, Any],
-    scan: dict[str, Any],
+    plan: JsonRecord,
+    scan: JsonRecord,
     batch_revision: int,
     members: list[str] | tuple[str, ...],
     rename: bool,
     local_root: Path,
     kept_ids: set[str] | frozenset[str] | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[JsonRecord], list[JsonRecord]]:
     if not isinstance(members, (list, tuple)):
         raise ArchiveBatchError(422, "member_mismatch", "素材列表格式不正确。")
     if len(members) == 0:
@@ -420,8 +435,8 @@ def _prepare_items(
     story_map = plan.get("story") or {}
     fit_map = plan.get("fit") or {}
 
-    items: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
+    items: list[JsonRecord] = []
+    skipped: list[JsonRecord] = []
     used_rel_paths: set[str] = set()
 
     for asset_id in members:
@@ -533,7 +548,7 @@ def _copy_and_verify_one(
     *,
     expected_sha256: str,
     chunk_size: int,
-    disk_usage_fn: Callable[[Path], Any] | None,
+    disk_usage_fn: Callable[[Path], DiskUsage] | None,
     copy_hook: Callable[[str, Path], None] | None = None,
     asset_id: str = "",
 ) -> tuple[int, str]:
@@ -615,7 +630,7 @@ def _copy_and_verify_one(
         raise ArchiveBatchError(503, "copy_failed", "复制没有完成，已清掉半截文件。") from exc
 
 
-def _generate_thumbnail(item: dict[str, Any], source: Path, out_path: Path) -> bool:
+def _generate_thumbnail(item: JsonRecord, source: Path, out_path: Path) -> bool:
     """Create a <=256KB offline JPEG thumbnail compatible with studio.routes.footage._thumbnail."""
     if item["media_type"] == "metadata":
         return False
@@ -651,7 +666,7 @@ def _generate_thumbnail(item: dict[str, Any], source: Path, out_path: Path) -> b
     return True
 
 
-def _generate_proxy_sample(item: dict[str, Any], source: Path, out_path: Path) -> bool:
+def _generate_proxy_sample(item: JsonRecord, source: Path, out_path: Path) -> bool:
     """Generate a smaller clear sample for older '特别好' items exceeding the local cap."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -691,12 +706,12 @@ def _generate_proxy_sample(item: dict[str, Any], source: Path, out_path: Path) -
     return False
 
 
-def _save_journal(path: Path, state: dict[str, Any]) -> None:
+def _save_journal(path: Path, state: JsonRecord) -> None:
     state["updated_at"] = now_iso()
     write_json_atomic(path, state, random_temp=True, fsync=True, cleanup="error", allow_nan=False)
 
 
-def _save_immutable_receipt(path: Path, receipt: dict[str, Any]) -> None:
+def _save_immutable_receipt(path: Path, receipt: JsonRecord) -> None:
     if path.exists():
         existing = _load_immutable_receipt(path)
         if existing["digest"] != receipt["digest"]:
@@ -705,7 +720,7 @@ def _save_immutable_receipt(path: Path, receipt: dict[str, Any]) -> None:
     write_json_atomic(path, receipt, random_temp=True, fsync=True, cleanup="error", allow_nan=False, mode=0o444)
 
 
-def _load_immutable_receipt(path: Path) -> dict[str, Any]:
+def _load_immutable_receipt(path: Path) -> JsonRecord:
     try:
         if path.is_symlink():
             raise ArchiveBatchError(503, "receipt_unreadable", "归档回执文件异常。")
@@ -842,7 +857,7 @@ def _is_dataless_placeholder(path: Path) -> bool:
 
 
 def _probe_result(
-    status: str,
+    status: Literal["ok", "retry", "unreadable"],
     *,
     reason: str = "",
     width: int | None = None,
@@ -850,7 +865,7 @@ def _probe_result(
     orientation: str | None = None,
     duration_ms: int | None = None,
     captured_at: str = "",
-) -> dict[str, Any]:
+) -> JsonRecord:
     return {
         "status": status,
         "reason": reason,
@@ -862,7 +877,7 @@ def _probe_result(
     }
 
 
-def _probe_media_facts(path: Path, media_type: str | None = None) -> dict[str, Any]:
+def _probe_media_facts(path: Path, media_type: str | None = None) -> JsonRecord:
     """Read only file headers and distinguish ok / unreadable / retry outcomes."""
     kind = _infer_media_kind(path, media_type)
     if kind is None:
@@ -974,11 +989,11 @@ def _probe_media_facts(path: Path, media_type: str | None = None) -> dict[str, A
 
 
 def _resolve_item_facts(
-    plan_entry: dict[str, Any],
-    scan_row: dict[str, Any],
+    plan_entry: JsonRecord,
+    scan_row: JsonRecord,
     source_path: Path,
     media_type: str,
-) -> dict[str, Any]:
+) -> JsonRecord:
     kind = _infer_media_kind(source_path, media_type)
     duration_ms = None
     if kind == "video":
@@ -1035,15 +1050,15 @@ def _resolve_item_facts(
 def _merged_tags_for_rearchive(
     incoming_values: list[str],
     incoming_source: str,
-    existing: dict[str, Any] | None,
+    existing: JsonRecord | None,
 ) -> list[dict[str, str]]:
-    old_latest: dict[str, Any] = {}
+    old_latest: JsonRecord = {}
     if isinstance(existing, dict):
         versions = existing.get("versions")
         if isinstance(versions, list) and versions and isinstance(versions[-1], dict):
             old_latest = versions[-1]
     old_tags = old_latest.get("tags") if isinstance(old_latest.get("tags"), list) else []
-    edits: list[Any] = []
+    edits: list[JsonValue] = []
     if isinstance(existing, dict) and isinstance(existing.get("tagEdits"), list):
         edits.extend(existing["tagEdits"])
     if isinstance(old_latest.get("tagEdits"), list):
@@ -1091,18 +1106,18 @@ def _merged_tags_for_rearchive(
 
 
 def _update_index_for_batch(
-    app: Any,
+    app: StudioApplication,
     *,
     batch_id: str,
     published_rel: str,
-    items: list[dict[str, Any]],
+    items: list[JsonRecord],
     copied_sizes: dict[str, int],
     thumb_refs: dict[str, str],
-    local_copies: dict[str, dict[str, Any]],
+    local_copies: dict[str, JsonRecord],
     location_id: str | None,
     batch_note_text: str,
     rename: bool,
-) -> tuple[int, int, list[dict[str, Any]]]:
+) -> tuple[int, int, list[JsonRecord]]:
     idx_path = _index_path(app)
     with asset_library_index._locked(idx_path):
         try:
@@ -1111,7 +1126,7 @@ def _update_index_for_batch(
         except FileNotFoundError:
             index = asset_library_index.empty_index()
         prev_rev = index["revision"]
-        changes: list[dict[str, Any]] = []
+        changes: list[JsonRecord] = []
         working = deepcopy(index)
         source_label = f"batch:{batch_id}"
 
@@ -1163,7 +1178,7 @@ def _update_index_for_batch(
             if height is None and existing is not None:
                 height = existing.get("height")
             orientation = item.get("orientation") or (existing.get("orientation") if existing else "") or ""
-            old_latest: dict[str, Any] = {}
+            old_latest: JsonRecord = {}
             if isinstance(existing, dict):
                 old_versions = existing.get("versions")
                 if isinstance(old_versions, list) and old_versions and isinstance(old_versions[-1], dict):
@@ -1187,7 +1202,7 @@ def _update_index_for_batch(
                 tier_by_value = item.get("tier_by") or "metadata"
                 tier_reason_value = item["tier_reason"] or None
 
-            asset_payload: dict[str, Any] = {
+            asset_payload: JsonRecord = {
                 "asset_id": asset_id,
                 "title": item["archived"],
                 "category": category,
@@ -1260,18 +1275,18 @@ def _update_index_for_batch(
 
 
 def _execute_journal(
-    journal: dict[str, Any],
+    journal: JsonRecord,
     *,
-    app: Any,
+    app: StudioApplication,
     target_root: Path | None = None,
     local_root: Path | None = None,
     best_cap_bytes: int = DEFAULT_LOCAL_BEST_CAP_BYTES,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     _copy_hook: Callable[[str, Path], None] | None = None,
     _publish_hook: Callable[[Path, Path], None] | None = None,
-    _disk_usage: Callable[[Path], Any] | None = None,
-    _thumb_generator: Callable[[dict[str, Any], Path, Path], bool] | None = None,
-) -> dict[str, Any]:
+    _disk_usage: Callable[[Path], DiskUsage] | None = None,
+    _thumb_generator: Callable[[JsonRecord, Path, Path], bool] | None = None,
+) -> JsonRecord:
     with _batch_locked(app, journal["batch_id"]):
         journal_file = _journal_path(app, journal["batch_id"])
         if journal_file.exists() and not journal_file.is_symlink():
@@ -1296,18 +1311,18 @@ def _execute_journal(
 
 
 def _execute_journal_unlocked(
-    journal: dict[str, Any],
+    journal: JsonRecord,
     *,
-    app: Any,
+    app: StudioApplication,
     target_root: Path | None = None,
     local_root: Path | None = None,
     best_cap_bytes: int = DEFAULT_LOCAL_BEST_CAP_BYTES,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     _copy_hook: Callable[[str, Path], None] | None = None,
     _publish_hook: Callable[[Path, Path], None] | None = None,
-    _disk_usage: Callable[[Path], Any] | None = None,
-    _thumb_generator: Callable[[dict[str, Any], Path, Path], bool] | None = None,
-) -> dict[str, Any]:
+    _disk_usage: Callable[[Path], DiskUsage] | None = None,
+    _thumb_generator: Callable[[JsonRecord, Path, Path], bool] | None = None,
+) -> JsonRecord:
     journal_file = _journal_path(app, journal["batch_id"])
     resolved_local = _check_volume(local_root or local_media_root(), allow_create=True)
     receipt_file = _receipt_path(app, journal["receipt_id"])
@@ -1328,8 +1343,8 @@ def _execute_journal_unlocked(
     staging_rel = journal["staging_rel"]
     published_dir = resolved_target / published_rel
     staging_dir = resolved_target / staging_rel
-    items: list[dict[str, Any]] = journal["items"]
-    completed: dict[str, dict[str, Any]] = journal.setdefault("completed", {})
+    items: list[JsonRecord] = journal["items"]
+    completed: dict[str, JsonRecord] = journal.setdefault("completed", {})
     idx_dir = _index_path(app).parent
     thumb_fn = _thumb_generator or _generate_thumbnail
 
@@ -1385,7 +1400,7 @@ def _execute_journal_unlocked(
             _save_journal(journal_file, journal)
 
         # Tier rule: keep most recent "特别好" originals locally up to cap when target is external.
-        local_copies: dict[str, dict[str, Any]] = journal.setdefault("local_copies", {})
+        local_copies: dict[str, JsonRecord] = journal.setdefault("local_copies", {})
         if is_external:
             best_items = sorted(
                 (it for it in items if it.get("tier") == "特别好"),
@@ -1639,7 +1654,7 @@ def _execute_journal_unlocked(
         1 for item in local_files_list if item["transfer_mode"] != "cloned"
     )
 
-    receipt: dict[str, Any] = {
+    receipt: JsonRecord = {
         "schema_version": RECEIPT_SCHEMA_VERSION,
         "receipt_id": journal["receipt_id"],
         "batch_id": journal["batch_id"],
@@ -1677,11 +1692,11 @@ def _execute_journal_unlocked(
 
 
 def _public_result(
-    receipt: dict[str, Any],
+    receipt: JsonRecord,
     *,
     resumed: bool = False,
     skipped_existing: list[str] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     return {
         "receiptId": receipt["receipt_id"],
         "batchId": receipt["batch_id"],
@@ -1706,7 +1721,7 @@ def archive_batch(
     plan_id: str,
     batch_revision: int,
     members: list[str] | tuple[str, ...],
-    app: Any,
+    app: StudioApplication,
     location_id: str | None = None,
     key: str = "",
     ask_id: str | None = None,
@@ -1722,9 +1737,9 @@ def archive_batch(
     lock_wait_seconds: float = 0.0,
     _copy_hook: Callable[[str, Path], None] | None = None,
     _publish_hook: Callable[[Path, Path], None] | None = None,
-    _disk_usage: Callable[[Path], Any] | None = None,
-    _thumb_generator: Callable[[dict[str, Any], Path, Path], bool] | None = None,
-) -> dict[str, Any]:
+    _disk_usage: Callable[[Path], DiskUsage] | None = None,
+    _thumb_generator: Callable[[JsonRecord, Path, Path], bool] | None = None,
+) -> JsonRecord:
     """Archive one planned batch via copy -> read-back SHA-256 -> atomic publish."""
     if type(rename) is not bool:
         raise ArchiveBatchError(422, "invalid_rename_mode", "改名选项必须是布尔值。")
@@ -1836,16 +1851,16 @@ def archive_batch(
 def resume_archive(
     batch_id: str,
     *,
-    app: Any,
+    app: StudioApplication,
     target_root: Path | None = None,
     local_root: Path | None = None,
     best_cap_bytes: int = DEFAULT_LOCAL_BEST_CAP_BYTES,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     _copy_hook: Callable[[str, Path], None] | None = None,
     _publish_hook: Callable[[Path, Path], None] | None = None,
-    _disk_usage: Callable[[Path], Any] | None = None,
-    _thumb_generator: Callable[[dict[str, Any], Path, Path], bool] | None = None,
-) -> dict[str, Any]:
+    _disk_usage: Callable[[Path], DiskUsage] | None = None,
+    _thumb_generator: Callable[[JsonRecord, Path, Path], bool] | None = None,
+) -> JsonRecord:
     """Resume an interrupted batch archive without rewriting verified files."""
     journal_file = _journal_path(app, batch_id)
     try:
@@ -1870,7 +1885,7 @@ def resume_archive(
     )
 
 
-def _check_not_in_use(receipt: dict[str, Any], index: dict[str, Any], app: Any) -> None:
+def _check_not_in_use(receipt: JsonRecord, index: JsonRecord, app: StudioApplication) -> None:
     asset_ids = {item["asset_id"] for item in receipt.get("copied_files") or []}
     for item in receipt.get("local_files") or []:
         if item.get("asset_id"):
@@ -1883,7 +1898,7 @@ def _check_not_in_use(receipt: dict[str, Any], index: dict[str, Any], app: Any) 
         raise ArchiveBatchError(409, "in_use", "这批素材已经被作品剪辑工程占用，不能撤回。")
 
 
-def _save_undo_state(undo_file: Path, undo_state: dict[str, Any]) -> None:
+def _save_undo_state(undo_file: Path, undo_state: JsonRecord) -> None:
     undo_state["updated_at"] = now_iso()
     write_json_atomic(undo_file, undo_state, random_temp=True, fsync=True, cleanup="error", allow_nan=False)
 
@@ -1910,14 +1925,14 @@ def _anchor_missing(source_path: Path, source_anchor: object) -> bool:
 
 
 def _verify_undo_sources(
-    receipt: dict[str, Any],
+    receipt: JsonRecord,
     undo_file: Path,
-    undo_state: dict[str, Any],
+    undo_state: JsonRecord,
     *,
     verify_hook: Callable[[str, Path], None] | None = None,
 ) -> None:
     """Confirm every original source file still exists with matching size and SHA-256."""
-    verified_sources: dict[str, dict[str, Any]] = undo_state.setdefault("verified_sources", {})
+    verified_sources: dict[str, JsonRecord] = undo_state.setdefault("verified_sources", {})
     gone_count = 0
     checked_keys: set[str] = set()
     entries = list(receipt.get("copied_files") or [])
@@ -2003,13 +2018,13 @@ def _verify_one_target_copy(
     cache_key: str,
     expected_size: int | None,
     expected_sha: str,
-    phase: str,
+    phase: Literal["started", "index_reverted", "undone"],
     undo_file: Path,
-    undo_state: dict[str, Any],
+    undo_state: JsonRecord,
     error_message: str,
     verify_hook: Callable[[str, Path], None] | None = None,
 ) -> None:
-    verified_archives: dict[str, dict[str, Any]] = undo_state.setdefault("verified_archives", {})
+    verified_archives: dict[str, JsonRecord] = undo_state.setdefault("verified_archives", {})
     try:
         st = file_path.lstat()
     except FileNotFoundError:
@@ -2055,9 +2070,9 @@ def _verify_one_target_copy(
 
 
 def _verify_undo_targets(
-    receipt: dict[str, Any],
+    receipt: JsonRecord,
     undo_file: Path,
-    undo_state: dict[str, Any],
+    undo_state: JsonRecord,
     *,
     verify_hook: Callable[[str, Path], None] | None = None,
 ) -> tuple[Path, Path, Path, Path]:
@@ -2117,11 +2132,11 @@ def _verify_undo_targets(
 def undo_archive_batch(
     receipt_id: str,
     *,
-    app: Any,
+    app: StudioApplication,
     key: str,
     _unlink_hook: Callable[[Path], None] | None = None,
     _verify_hook: Callable[[str, Path], None] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Undo a published archive batch using its immutable receipt.
 
     Verifies every original source file and archived copy before touching the
@@ -2146,10 +2161,10 @@ def undo_archive_batch(
 def cancel_or_undo_batch(
     batch_id: str,
     *,
-    app: Any,
+    app: StudioApplication,
     key: str,
     lock_wait_seconds: float = 5.0,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Cancel an unpublished archive batch or undo a published/switched one under lock.
 
     Waits up to ``lock_wait_seconds`` for an active background worker to release the
@@ -2309,12 +2324,12 @@ def cancel_or_undo_batch(
 def _undo_archive_batch_unlocked(
     receipt_id: str,
     *,
-    receipt: dict[str, Any],
-    app: Any,
+    receipt: JsonRecord,
+    app: StudioApplication,
     key: str,
     _unlink_hook: Callable[[Path], None] | None = None,
     _verify_hook: Callable[[str, Path], None] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     undo_file = _undo_path(app, receipt_id)
 
     try:
@@ -2503,7 +2518,7 @@ def _undo_archive_batch_unlocked(
     }
 
 
-def _handle_archive(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_archive(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "footage.archive.undo":
             data = undo_archive_batch(value["receiptId"], app=ctx.app, key=value["key"])
@@ -2537,7 +2552,7 @@ def _handle_archive(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict
         return 503, {"ok": False, "error": {"code": "archive_failed", "message": "归档暂时没有完成，原片没有动。"}}
 
 
-def _collect_rename_asset_ids(record: Any) -> set[str]:
+def _collect_rename_asset_ids(record: JsonValue) -> set[str]:
     found: set[str] = set()
     if isinstance(record, dict):
         for key in ("assetId", "asset_id"):
@@ -2555,7 +2570,7 @@ def _collect_rename_asset_ids(record: Any) -> set[str]:
     return found
 
 
-def _batch_has_renamed_asset(receipt: dict[str, Any], app: Any) -> bool:
+def _batch_has_renamed_asset(receipt: JsonRecord, app: StudioApplication) -> bool:
     copied = [item for item in (receipt.get("copied_files") or []) if isinstance(item, dict)]
     expected_by_id = {
         str(item["asset_id"]): (str(item.get("relative_path") or ""), str(item.get("sha256") or ""))
@@ -2609,15 +2624,15 @@ def _batch_has_renamed_asset(receipt: dict[str, Any], app: Any) -> bool:
     return False
 
 
-def _backfill_lock_path(app: Any) -> Path:
+def _backfill_lock_path(app: StudioApplication) -> Path:
     return _store_root(app) / "backfill.lock"
 
 
-def _backfill_progress_path(app: Any) -> Path:
+def _backfill_progress_path(app: StudioApplication) -> Path:
     return _store_root(app) / "backfill-progress.json"
 
 
-def _backfill_candidate_roots(app: Any, idx_path: Path) -> list[Path]:
+def _backfill_candidate_roots(app: StudioApplication, idx_path: Path) -> list[Path]:
     roots: list[Path] = []
     seen: set[Path] = set()
 
@@ -2670,7 +2685,7 @@ def _backfill_candidate_roots(app: Any, idx_path: Path) -> list[Path]:
     return roots
 
 
-def _resolve_backfill_file(asset: dict[str, Any], roots: list[Path]) -> Path | None:
+def _resolve_backfill_file(asset: JsonRecord, roots: list[Path]) -> Path | None:
     versions = asset.get("versions") if isinstance(asset.get("versions"), list) else []
     latest = versions[-1] if versions and isinstance(versions[-1], dict) else {}
     rel_candidates: list[str] = []
@@ -2700,7 +2715,7 @@ def _resolve_backfill_file(asset: dict[str, Any], roots: list[Path]) -> Path | N
     return None
 
 
-def _asset_needs_backfill(asset: dict[str, Any]) -> str | None:
+def _asset_needs_backfill(asset: JsonRecord) -> str | None:
     kind = _infer_media_kind(Path(str(asset.get("source_relative_path") or "")), str(asset.get("category") or ""))
     if kind not in ("video", "photo"):
         return None
@@ -2712,7 +2727,7 @@ def _asset_needs_backfill(asset: dict[str, Any]) -> str | None:
     return None
 
 
-def _load_backfill_progress(path: Path) -> dict[str, Any] | None:
+def _load_backfill_progress(path: Path) -> JsonRecord | None:
     if not path.exists():
         return {"schema_version": 1, "done": {}}
     try:
@@ -2729,8 +2744,8 @@ def _load_backfill_progress(path: Path) -> dict[str, Any] | None:
 def _flush_backfill_batch(
     idx_path: Path,
     progress_path: Path,
-    progress: dict[str, Any],
-    pending_updates: list[tuple[str, str, str, dict[str, Any]]],
+    progress: JsonRecord,
+    pending_updates: list[tuple[str, str, str, JsonRecord]],
     pending_done: dict[str, dict[str, str]],
 ) -> bool:
     """Merge pending metadata into the index in a single write, then persist done."""
@@ -2751,7 +2766,7 @@ def _flush_backfill_batch(
                     # Asset was removed or modified mid-backfill; leave it untouched and retry later.
                     skipped_keys.add(f"{aid}:{sha}")
                     continue
-                patch: dict[str, Any] = {}
+                patch: JsonRecord = {}
                 if not (isinstance(current.get("orientation"), str) and current["orientation"] in _ORIENTATION_LABELS):
                     if probed["orientation"] is not None:
                         patch["orientation"] = probed["orientation"]
@@ -2780,7 +2795,7 @@ def _flush_backfill_batch(
                 asset_library_index._write(idx_path, rebuilt)
 
     # Record done ONLY after the index write succeeded.
-    done: dict[str, Any] = progress["done"]
+    done: JsonRecord = progress["done"]
     wrote_done = False
     for key, info in pending_done.items():
         if key in skipped_keys:
@@ -2794,7 +2809,7 @@ def _flush_backfill_batch(
     return True
 
 
-def _run_backfill_worker(app: Any, lock_fd: int) -> None:
+def _run_backfill_worker(app: StudioApplication, lock_fd: int) -> None:
     try:
         idx_path = _index_path(app)
         if not idx_path.is_file():
@@ -2803,11 +2818,11 @@ def _run_backfill_worker(app: Any, lock_fd: int) -> None:
         progress = _load_backfill_progress(progress_path)
         if progress is None:
             return
-        done: dict[str, Any] = progress["done"]
+        done: JsonRecord = progress["done"]
         index = asset_library_index.load_index(idx_path)
         roots = _backfill_candidate_roots(app, idx_path)
 
-        candidates: list[tuple[str, str, str, dict[str, Any]]] = []
+        candidates: list[tuple[str, str, str, JsonRecord]] = []
         for asset in index.get("assets") or []:
             if not isinstance(asset, dict):
                 continue
@@ -2823,7 +2838,7 @@ def _run_backfill_worker(app: Any, lock_fd: int) -> None:
                 continue
             candidates.append((aid, sha, kind, asset))
 
-        pending_updates: list[tuple[str, str, str, dict[str, Any]]] = []
+        pending_updates: list[tuple[str, str, str, JsonRecord]] = []
         pending_done: dict[str, dict[str, str]] = {}
         last_probe = 0.0
         last_flush = time.monotonic()
@@ -2891,7 +2906,7 @@ def _run_backfill_worker(app: Any, lock_fd: int) -> None:
             pass
 
 
-def footage_boot(app: Any) -> None:
+def footage_boot(app: StudioApplication) -> None:
     """Start at most one background metadata backfill worker per state_dir (<=5 files/sec)."""
     lock_fd: int | None = None
     try:

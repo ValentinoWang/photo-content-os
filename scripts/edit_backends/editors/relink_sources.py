@@ -23,6 +23,11 @@ from pipeline.shot_segments import _EXCLUDED_DIR_NAMES as _SHOT_EXCLUDED_DIRS, c
 
 from ..interface import BackendError
 from . import concat_adapter, kdenlive_adapter, kdenlive_readback
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Mapping, Sequence
+    from scripts.json_types import JsonRecord, JsonValue
 
 _CONCAT_EDITORS = frozenset({"concat"})
 _KDENLIVE_EDITORS = frozenset({"kdenlive", "otio_kdenlive"})
@@ -34,7 +39,7 @@ _MAX_BACKUPS = 3
 class RelinkError(RuntimeError):
     """Structured error for source checks, relinking, and reopen verification."""
 
-    def __init__(self, status: int, code: str, message: str, *, details: dict[str, Any] | None = None) -> None:
+    def __init__(self, status: int, code: str, message: str, *, details: JsonRecord | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
@@ -81,7 +86,7 @@ def _ensure_workspace_readable(workspace: Path) -> Path:
     return ws.resolve()
 
 
-def _load_usage_strict(workspace: Path) -> tuple[bool, dict[str, Any]]:
+def _load_usage_strict(workspace: Path) -> tuple[bool, JsonRecord]:
     try:
         return project_usage.load_material_usage(workspace)
     except project_usage.UsageUnreadable as exc:
@@ -127,7 +132,7 @@ def _stat_and_hash(path: Path) -> tuple[str, str]:
         raise RelinkError(503, "project_unreadable", "素材文件读不到，先没动") from exc
 
 
-def _usage_lookup(workspace: Path, usage_doc: dict[str, Any]) -> tuple[dict[Path, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+def _usage_lookup(workspace: Path, usage_doc: JsonRecord) -> tuple[JsonRecord, JsonRecord]:
     by_path: dict[Path, dict[str, Any]] = {}
     by_name: dict[str, list[dict[str, Any]]] = {}
     for item in usage_doc.get("items") or []:
@@ -142,8 +147,8 @@ def _usage_lookup(workspace: Path, usage_doc: dict[str, Any]) -> tuple[dict[Path
 
 def _search_moved_sources(
     workspace: Path,
-    need_search: list[tuple[dict[str, Any], str | None, str, int | None]],
-) -> dict[tuple[str, int | None], list[Path]]:
+    need_search: list[tuple[JsonRecord, str | None, str, int | None]],
+) -> JsonRecord:
     """Find moved files using shot_segments' size-grouped scan and cached SHA-256."""
     results: dict[tuple[str, int | None], list[Path]] = {}
     if not need_search:
@@ -170,7 +175,7 @@ def _search_moved_sources(
     return results
 
 
-def _concat_manifest_hashes(project_dir: Path, receipt: dict[str, Any]) -> dict[Path, str]:
+def _concat_manifest_hashes(project_dir: Path, receipt: JsonRecord) -> JsonRecord:
     hashes: dict[Path, str] = {}
     manifest_raw = receipt.get("manifest")
     candidates = [project_dir / "candidate.mp4.manifest.json"]
@@ -190,7 +195,7 @@ def _concat_manifest_hashes(project_dir: Path, receipt: dict[str, Any]) -> dict[
     return hashes
 
 
-def _concat_receipt_sources(receipt: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[Path, dict[str, Any]]]:
+def _concat_receipt_sources(receipt: JsonRecord) -> tuple[JsonRecord, JsonRecord]:
     by_id: dict[str, dict[str, Any]] = {}
     by_path: dict[Path, dict[str, Any]] = {}
     raw = receipt.get("sources")
@@ -216,7 +221,7 @@ def _concat_receipt_sources(receipt: dict[str, Any]) -> tuple[dict[str, dict[str
     return by_id, by_path
 
 
-def _has_complete_sources(raw: Any) -> bool:
+def _has_complete_sources(raw: Mapping[str, JsonValue] | Sequence[JsonValue] | None) -> bool:
     if not isinstance(raw, list) or not raw:
         return False
     for entry in raw:
@@ -233,7 +238,7 @@ def _has_complete_sources(raw: Any) -> bool:
     return True
 
 
-def _concat_companion_paths(outer_dir: Path, receipt: dict[str, Any]) -> list[Path]:
+def _concat_companion_paths(outer_dir: Path, receipt: JsonRecord) -> list[Path]:
     candidates = [outer_dir / concat_adapter._RECEIPT]
     manifest_raw = receipt.get("manifest")
     if isinstance(manifest_raw, str) and manifest_raw:
@@ -281,7 +286,7 @@ def _restore_and_verify_companions(snapshots: list[tuple[Path, bytes]]) -> None:
 
 
 def _update_concat_companions(outer_dir: Path, receipt_path: Path, companion_paths: list[Path],
-                              relink_plan: list[dict[str, Any]]) -> None:
+                              relink_plan: list[JsonRecord]) -> None:
     by_media = {str(item["media"]): str(Path(item["to"]).expanduser().resolve()) for item in relink_plan}
     by_from: dict[str, str] = {}
     for item in relink_plan:
@@ -289,7 +294,7 @@ def _update_concat_companions(outer_dir: Path, receipt_path: Path, companion_pat
         new_p = str(Path(item["to"]).expanduser().resolve())
         by_from[old_p] = new_p
 
-    def _remap(value: Any) -> str | None:
+    def _remap(value: str | None) -> str | None:
         if not isinstance(value, str) or not value:
             return None
         try:
@@ -355,7 +360,7 @@ def _update_concat_companions(outer_dir: Path, receipt_path: Path, companion_pat
             write_json_atomic(path, doc, ensure_ascii=False, indent=2, fsync=True, cleanup="error")
 
 
-def _read_concat_references(project_dir: Path, workspace: Path) -> tuple[Path, dict[str, Any], list[dict[str, Any]]]:
+def _read_concat_references(project_dir: Path, workspace: Path) -> tuple[Path, JsonRecord, list[JsonRecord]]:
     try:
         project, receipt = concat_adapter._owned_project(project_dir)
     except BackendError as exc:
@@ -405,7 +410,7 @@ def _read_concat_references(project_dir: Path, workspace: Path) -> tuple[Path, d
     return project, state, refs
 
 
-def remember_sources(project_dir: Path, *, editor: str, workspace: Path) -> dict[str, Any]:
+def remember_sources(project_dir: Path, *, editor: str, workspace: Path) -> JsonRecord:
     """Backfill receipt ``sources`` fingerprints for an older Concat project if all media exist.
 
     Returns immediately (<1ms) when valid ``sources`` already exist in the receipt.
@@ -464,7 +469,7 @@ def remember_sources(project_dir: Path, *, editor: str, workspace: Path) -> dict
     return {"updated": True, "reason": "recorded", "count": len(recorded)}
 
 
-def _read_kdenlive_references(project_dir: Path) -> tuple[Path, dict[str, Any], list[dict[str, Any]]]:
+def _read_kdenlive_references(project_dir: Path) -> tuple[Path, JsonRecord, list[JsonRecord]]:
     directory = Path(project_dir).expanduser().resolve()
     try:
         info = kdenlive_readback.read_project(directory, verify_inputs=False)
@@ -494,9 +499,9 @@ def _read_kdenlive_references(project_dir: Path) -> tuple[Path, dict[str, Any], 
 
 
 def _expected_identity(
-    ref: dict[str, Any],
-    by_path: dict[Path, dict[str, Any]],
-    by_name: dict[str, list[dict[str, Any]]],
+    ref: JsonRecord,
+    by_path: JsonRecord,
+    by_name: JsonRecord,
 ) -> tuple[str | None, str | None, int | None]:
     resolved = Path(ref["path"]).expanduser().resolve()
     sha = ref.get("sha256")
@@ -517,7 +522,7 @@ def _expected_identity(
     return asset_id, sha, size
 
 
-def check_sources(project_dir: Path, *, editor: str, workspace: Path, deep: bool = False) -> dict[str, Any]:
+def check_sources(project_dir: Path, *, editor: str, workspace: Path, deep: bool = False) -> JsonRecord:
     """Verify every media source referenced by the project.
 
     When ``deep=False`` (default), files present with matching recorded size are
@@ -781,7 +786,7 @@ def _restore_and_verify(backup: Path, target_dir: Path) -> None:
         )
 
 
-def _normalize_moves(moves: Any, refs: list[dict[str, Any]], check: dict[str, Any]) -> list[dict[str, Any]]:
+def _normalize_moves(moves: Mapping[str, JsonValue] | Sequence[JsonValue] | None, refs: list[JsonRecord], check: JsonRecord) -> list[JsonRecord]:
     by_media = {r["media"]: r for r in refs}
     by_path = {str(Path(r["path"]).resolve()): r for r in refs}
     normalized: list[dict[str, Any]] = []
@@ -843,7 +848,7 @@ def _normalize_moves(moves: Any, refs: list[dict[str, Any]], check: dict[str, An
     return normalized
 
 
-def _apply_kdenlive_relink(project_dir: Path, relink_plan: list[dict[str, Any]]) -> None:
+def _apply_kdenlive_relink(project_dir: Path, relink_plan: list[JsonRecord]) -> None:
     import xml.etree.ElementTree as ET
 
     mapping = {str(Path(item["from"]).resolve()): str(Path(item["to"]).resolve()) for item in relink_plan}
@@ -885,7 +890,7 @@ def _apply_kdenlive_relink(project_dir: Path, relink_plan: list[dict[str, Any]])
             write_json_atomic(plan_path, plan, ensure_ascii=False, indent=2, fsync=True, cleanup="error")
 
 
-def relink(project_dir: Path, *, editor: str, workspace: Path, moves: Any = None) -> dict[str, Any]:
+def relink(project_dir: Path, *, editor: str, workspace: Path, moves: Mapping[str, JsonValue] | Sequence[JsonValue] | None = None) -> JsonRecord:
     """Safely backup, relink moved sources, re-verify, and rollback on any failure."""
     kind = _normalize_editor(editor)
     ws = _ensure_workspace_readable(workspace)
@@ -1032,7 +1037,7 @@ def _frames_match(a: bytes, b: bytes, *, width: int = 320, height: int = 240) ->
     return (mad <= 4.0 and changed_ratio <= 0.002), round(mad, 4)
 
 
-def _measure_audio_loudness(video: Path, start: float, duration: float) -> dict[str, float | None]:
+def _measure_audio_loudness(video: Path, start: float, duration: float) -> JsonRecord:
     res = subprocess.run([
         "ffmpeg", "-nostdin", "-v", "info",
         "-ss", f"{max(0.0, start):.6f}", "-t", f"{max(0.001, duration):.6f}",
@@ -1056,7 +1061,7 @@ def _has_audio_stream(video: Path) -> bool:
         return False
 
 
-def _actual_clips_for_proof(project_dir: Path, editor: str, workspace: Path) -> tuple[float, list[dict[str, Any]]]:
+def _actual_clips_for_proof(project_dir: Path, editor: str, workspace: Path) -> tuple[float, list[JsonRecord]]:
     if editor == "concat":
         _, state, _ = _read_concat_references(project_dir, workspace)
         fps = float(state["project"]["fps"])
@@ -1099,7 +1104,7 @@ def _actual_clips_for_proof(project_dir: Path, editor: str, workspace: Path) -> 
     return fps, clips
 
 
-def prove_reopen(project_dir: Path, *, editor: str, workspace: Path, baseline: dict[str, Any] | None) -> dict[str, Any]:
+def prove_reopen(project_dir: Path, *, editor: str, workspace: Path, baseline: JsonRecord | None) -> JsonRecord:
     """Verify per-clip hash, in/out frames, head/mid/tail frames, and audio loudness."""
     if not isinstance(baseline, dict) or not baseline.get("clips"):
         return {"verified": False, "clips": [], "reason": "baseline_missing"}

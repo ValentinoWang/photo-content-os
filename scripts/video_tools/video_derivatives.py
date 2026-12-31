@@ -3,6 +3,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -20,7 +25,7 @@ from bridge.openclaw_product_contract import ProductContractError
 from video_render.multi_shot import load_manifest, render_shots, sha256, write_json
 
 
-def code_bytes(value: dict) -> bytes:
+def code_bytes(value: JsonRecord) -> bytes:
     if not isinstance(value, dict) or set(value) != {'language', 'code', 'contentDigest'} or value['language'] != 'html':
         raise ProductContractError('photo_render_code_rejected')
     code = value['code']
@@ -32,7 +37,7 @@ def code_bytes(value: dict) -> bytes:
     return data
 
 
-def inspect_jpeg(path: Path) -> dict:
+def inspect_jpeg(path: Path) -> dict[str, int]:
     from video_tools.video_candidate import ffmpeg
     try:
         if not 0 < path.stat().st_size <= 200000 or not path.read_bytes().startswith(b'\xff\xd8\xff'):
@@ -51,7 +56,7 @@ def inspect_jpeg(path: Path) -> dict:
         raise ProductContractError('video_jpeg_rejected') from exc
 
 
-def jpeg_frame(source: Path, output: Path) -> dict:
+def jpeg_frame(source: Path, output: Path) -> dict[str, int]:
     from video_tools.video_candidate import ffmpeg
     from edit_backends.editors.kdenlive_render import probe_media
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -67,7 +72,7 @@ def jpeg_frame(source: Path, output: Path) -> dict:
     raise ProductContractError('video_jpeg_rejected')
 
 
-def confirmed_manifest(manifest_path: Path, descriptor: dict, workspace: Path, output: Path, *, teaching=False, narration_path: Path | None = None, previous_manifest: Path | None = None) -> Path:
+def confirmed_manifest(manifest_path: Path, descriptor: JsonRecord, workspace: Path, output: Path, *, teaching=False, narration_path: Path | None = None, previous_manifest: Path | None = None) -> Path:
     """Keep unchanged asset paths stable so their verified caches remain reusable."""
     manifest = load_manifest(manifest_path)
     previous = json.loads(previous_manifest.read_text()) if previous_manifest is not None else {}
@@ -189,7 +194,7 @@ def clone_render_cache(source: Path, destination: Path) -> None:
     write_json(status, state)
 
 
-def teaching_overlays(native: dict, descriptor: dict, source: Path) -> list[dict]:
+def teaching_overlays(native: JsonRecord, descriptor: JsonRecord, source: Path) -> list[JsonRecord]:
     from edit_backends.editors.kdenlive_render import probe_media
     video = next(s for s in probe_media(source)['streams'] if s.get('codec_type') == 'video')
     width, height = video['width'], video['height']
@@ -216,7 +221,7 @@ def teaching_overlays(native: dict, descriptor: dict, source: Path) -> list[dict
     return overlays
 
 
-def create_shot_image(*, task: dict, source: Path | None, manifest_path: Path | None, output: Path) -> dict:
+def create_shot_image(*, task: JsonRecord, source: Path | None, manifest_path: Path | None, output: Path) -> dict[str, str]:
     from video_tools.video_candidate import ffmpeg
     from edit_backends.editors.kdenlive_render import probe_media
     output.mkdir(parents=True, exist_ok=True)

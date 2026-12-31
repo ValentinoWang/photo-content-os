@@ -5,6 +5,47 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from typing import NotRequired, TypedDict
+
+    class MediaCandidate(TypedDict):
+        path: str
+        duration: float
+        source_duration_sec: float
+        is_raw360: bool
+        media_duration_sec: NotRequired[float]
+        speed: NotRequired[float]
+
+
+    class DraftClip(TypedDict, total=False):
+        source_file: str
+        source_start_sec: float
+        source_duration_sec: float
+        timeline_start_sec: float
+        timeline_duration_sec: float
+        duration_sec: float
+        speed: float
+        text: str
+        volume: float
+
+
+    class DraftTrack(TypedDict):
+        track_id: str
+        type: str
+        clips: list[DraftClip]
+
+
+    class ProjectPlan(TypedDict):
+        source_edl: str
+        local_project_path: str
+        tracks: list[DraftTrack]
+        target: JsonRecord
+        bgm: JsonRecord
+        constraints: dict[str, bool]
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -45,25 +86,25 @@ class ContractError(Exception):
     """Raised when a roughcut pipeline input violates the strict contract."""
 
 
-def load_json(path: Path) -> dict[str, Any]:
+def load_json(path: Path) -> JsonRecord:
     return read_json_object(path, error=ContractError)
 
 
-def write_json(path: Path, data: dict[str, Any]) -> None:
+def write_json(path: Path, data: JsonRecord) -> None:
     write_json_atomic(path, data, atomic=False)
 
 
-def load_yaml(path: Path) -> dict[str, Any]:
+def load_yaml(path: Path) -> JsonRecord:
     return read_yaml_mapping(path, error=ContractError, root_label="object")
 
 
-def write_yaml(path: Path, data: dict[str, Any]) -> None:
+def write_yaml(path: Path, data: JsonRecord) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with atomic_write_stream(path, encoding="utf-8") as handle:
         yaml.safe_dump(data, handle, allow_unicode=True, sort_keys=False)
 
 
-def track_by_id(plan: dict[str, Any], track_id: str) -> dict[str, Any]:
+def track_by_id(plan: ProjectPlan, track_id: str) -> DraftTrack:
     """Look up one track by id (L-16). Baseline: create_jianying_roughcut_draft.py's
     version, which is byte-identical to create_native_import_pack.py's -- the only
     difference from 25/27's inline track lookup (folded into count_plan_clips below) is
@@ -77,7 +118,7 @@ def track_by_id(plan: dict[str, Any], track_id: str) -> dict[str, Any]:
     raise ContractError(f"track not found in plan: {track_id}")
 
 
-def count_plan_clips(plan: dict[str, Any], track_id: str) -> int:
+def count_plan_clips(plan: ProjectPlan, track_id: str) -> int:
     """One-line wrapper around track_by_id (L-16): 25/27's near-identical
     count_plan_clips did its own track lookup instead of sharing track_by_id's;
     both raised the identical "track not found in plan" message on a miss, so
@@ -187,11 +228,11 @@ def raw360_proxy_path(path: Path) -> Path:
 
 def resolve_media_candidate(
     local_project_path: Path,
-    candidates: list[Any],
+    candidates: list[str | Path],
     required_duration: float,
     *,
     allow_raw360_proxy: bool = False,
-) -> dict[str, Any]:
+) -> MediaCandidate:
     checked: list[dict[str, Any]] = []
     skipped_raw360: list[str] = []
     for candidate in candidates:

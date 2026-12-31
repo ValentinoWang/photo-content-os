@@ -17,6 +17,21 @@ from jsonschema import Draft202012Validator, ValidationError
 from music_library.cache import read_json, write_json
 from music_library.errors import MusicError
 from runtime_paths import local_media_root
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import TypedDict
+
+    class BeatMap(TypedDict):
+        track_id: str
+        title: str
+        duration_seconds: float
+        beats: list[float]
+        downbeats: list[float]
+        beat_energy: list[float]
+        sections: list[dict[str, str | float]]
+        registry_version: int | str
+
 
 ROOT = Path(__file__).resolve().parents[1]
 LOGGER = logging.getLogger(__name__)
@@ -150,7 +165,7 @@ def _check_beat_map_shape(beat_map):
         raise ValueError('sections must join without gaps')
 
 
-def load_beat_map(track_id: str, *, media_root: Path | None = None) -> dict:
+def load_beat_map(track_id: str, *, media_root: Path | None = None) -> BeatMap:
     """Read the complete R226 beat contract without writing or starting analysis."""
     if not isinstance(track_id, str) or not re.fullmatch(r'[a-f0-9]{64}', track_id):
         raise BeatMapUnavailable('unknown_track', track_id)

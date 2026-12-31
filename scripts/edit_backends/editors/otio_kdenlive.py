@@ -21,6 +21,27 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Mapping, MutableMapping, Protocol
+    from types import ModuleType
+    from scripts.json_types import JsonRecord, JsonValue
+
+    class OTIOItem(Protocol):
+        metadata: MutableMapping[str, JsonValue]
+        name: str
+
+    class OTIOMarker(Protocol):
+        name: str
+
+    class OTIOTrack(OTIOItem, Protocol):
+        markers: list[OTIOMarker]
+
+        def append(self, item: OTIOItem) -> None: ...
+
+    class OTIOTimeline(OTIOItem, Protocol):
+        tracks: list[OTIOTrack]
 
 _SCRIPTS_DIR = Path(__file__).resolve().parents[2]
 # Shared modules import scripts/constants.py by its top-level name.
@@ -103,11 +124,11 @@ class TimelineTrack:
         return base if self.lane == 1 else f"{base} {self.lane}"
 
 
-def read_json(path: Path) -> dict[str, Any]:
+def read_json(path: Path) -> JsonRecord:
     return read_json_object(path, error=ContractError)
 
 
-def write_json(path: Path, data: dict[str, Any]) -> None:
+def write_json(path: Path, data: JsonRecord) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
@@ -117,7 +138,7 @@ def revision_basis_descriptor(
     *,
     project_id: str,
     project_revision: int,
-) -> dict[str, str]:
+) -> JsonRecord:
     """Return a hash-bound, identity-checked confirmed revision request."""
 
     resolved = path.expanduser().resolve()
@@ -146,7 +167,7 @@ def revision_basis_descriptor(
     }
 
 
-def write_result(path: Path | None, data: dict[str, Any]) -> None:
+def write_result(path: Path | None, data: JsonRecord) -> None:
     if path is not None:
         write_json(path, data)
     print(json.dumps(data, ensure_ascii=False))
@@ -173,7 +194,7 @@ def candidate_resource(candidate: str) -> str:
     return "file://" + quote(candidate, safe="/%:@+,-._~()")
 
 
-def load_edl(edl_path: Path, project_id: str, project_revision: int) -> tuple[dict[str, Any], list[TimelineClip]]:
+def load_edl(edl_path: Path, project_id: str, project_revision: int) -> tuple[JsonRecord, list[TimelineClip]]:
     edl = read_json(edl_path)
     if edl.get("doc_type") != "edit_decision_list":
         raise ContractError("EDL doc_type must be edit_decision_list")
@@ -268,7 +289,7 @@ def clips_by_layer(clips: list[TimelineClip]) -> list[TimelineTrack]:
     return grouped
 
 
-def require_otio() -> Any:
+def require_otio() -> ModuleType:
     try:
         import opentimelineio as otio
     except ImportError as exc:
@@ -292,7 +313,7 @@ def clip_frame_range(clip: TimelineClip) -> tuple[int, int]:
     return start_frame, end_frame
 
 
-def plain_metadata(value: Any) -> dict[str, Any]:
+def plain_metadata(value: Mapping[str, JsonValue]) -> JsonRecord:
     """OTIO keeps metadata in AnyDictionary, which is mapping-like not dict."""
     try:
         return {str(key): value[key] for key in value}
@@ -301,11 +322,11 @@ def plain_metadata(value: Any) -> dict[str, Any]:
 
 
 def make_otio_track(
-    otio: Any,
+    otio: ModuleType,
     project_id: str,
     project_revision: int,
     timeline_track: TimelineTrack,
-) -> Any:
+) -> OTIOTrack:
     """Build one non-overlapping physical track in composition order."""
     track = otio.schema.Track(
         name=timeline_track.name, kind=otio.schema.TrackKind.Video
@@ -367,16 +388,16 @@ def make_otio_track(
 
 
 def make_otio_timeline(
-    otio: Any,
+    otio: ModuleType,
     project_id: str,
     project_revision: int,
-    edl: dict[str, Any],
+    edl: JsonRecord,
     clips: list[TimelineClip],
-    revision_basis: dict[str, str] | None,
+    revision_basis: JsonRecord | None,
     *,
-    audio_plan: dict[str, Any] | None = None,
-    audio_sources: dict[str, str] | None = None,
-) -> Any:
+    audio_plan: JsonRecord | None = None,
+    audio_sources: JsonRecord | None = None,
+) -> JsonValue:
     grouped = clips_by_layer(clips)
     timeline = otio.schema.Timeline(name=f"{project_id}_r{project_revision}")
     for timeline_track in grouped:
@@ -436,7 +457,7 @@ def plain_data(value):
     return value
 
 
-def prepare_edl_audio(edl: dict[str, Any], media_root: Path | None = None):
+def prepare_edl_audio(edl: JsonRecord, media_root: Path | None = None):
     """Resolve explicitly selected sources, then consume the frozen compiler."""
     try:
         normalized = normalise_edl(edl)
@@ -464,7 +485,7 @@ def prepare_edl_audio(edl: dict[str, Any], media_root: Path | None = None):
     return normalized, clips, plan
 
 
-def audio_level_keyframes(sound: dict[str, Any], duration_frames: int) -> str:
+def audio_level_keyframes(sound: JsonRecord, duration_frames: int) -> str:
     """MLT volume ramps from the previous frame's amplitude to this frame's.
 
     Sampling the frozen envelope at frame ends compensates that one-frame
@@ -486,8 +507,8 @@ def timeline_manifest(
     project_revision: int,
     clips: list[TimelineClip],
     otio_path: Path,
-    revision_basis: dict[str, str] | None,
-) -> dict[str, Any]:
+    revision_basis: JsonRecord | None,
+) -> JsonRecord:
     physical_tracks = clips_by_layer(clips)
     lane_by_clip = {
         id(clip): timeline_track.lane
@@ -532,7 +553,7 @@ def timeline_manifest(
     return manifest
 
 
-def write_handoff_readme(path: Path, manifest: dict[str, Any]) -> None:
+def write_handoff_readme(path: Path, manifest: JsonRecord) -> None:
     lines = [
         "# 可编辑时间线交接",
         "",
@@ -790,7 +811,7 @@ def wrap_kdenlive_document(root, sequence, playlist_ids, project_id, revision, t
     ET.SubElement(master, "track", {"producer": sequence_id, "in": "0", "out": str(total - 1)})
 
 
-def write_kdenlive_project(path: Path, otio_data: Any, project_id: str, project_revision: int, *, width: int = 1080, height: int = 1920) -> int:
+def write_kdenlive_project(path: Path, otio_data: JsonValue, project_id: str, project_revision: int, *, width: int = 1080, height: int = 1920) -> int:
     if width <= 0 or height <= 0:
         raise ContractError("timeline dimensions must be positive")
     root = ET.Element("mlt", {"LC_NUMERIC": "C", "version": "7.39.0", "producer": "main_bin", "title": f"{project_id}_r{project_revision}"})

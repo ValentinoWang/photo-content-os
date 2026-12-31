@@ -3,6 +3,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -274,7 +279,7 @@ def _caption_font():
     _reject()
 
 
-def _bit_depth(stream: dict) -> int | None:
+def _bit_depth(stream: JsonRecord) -> int | None:
     fmt = stream.get('pix_fmt') or ''
     match = re.search(r'(?:p|p0|p2|p4|gray)(9|10|12|14|16)(?:le|be)?$', fmt)
     if match:
@@ -285,14 +290,14 @@ def _bit_depth(stream: dict) -> int | None:
     return int(raw) if raw.isdecimal() and int(raw) > 0 else None
 
 
-def _requires_hdr(stream: dict) -> bool:
+def _requires_hdr(stream: JsonRecord) -> bool:
     return (stream.get('color_transfer') in HDR_TRANSFERS
             or stream.get('color_primaries') == 'bt2020'
             or stream.get('color_space') in ('bt2020nc', 'bt2020c')
             or (_bit_depth(stream) or 0) >= 10)
 
 
-def _caption_encoding(stream: dict, sdr: bool) -> tuple[list[str], list[str], str | None]:
+def _caption_encoding(stream: JsonRecord, sdr: bool) -> tuple[list[str], list[str], str | None]:
     if not _requires_hdr(stream):
         if _bit_depth(stream) is None:
             raise ProductContractError('photo_subtitle_bit_depth_unreadable')

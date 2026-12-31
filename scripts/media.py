@@ -25,6 +25,43 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 import yaml
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import ManifestDocument, ManifestItem
+    from scripts.json_types import JsonRecord, JsonValue
+    from typing import Literal, Mapping, TypedDict
+
+    from typing import SupportsFloat
+
+
+    ExifNumber = SupportsFloat | str | bytes | bytearray | tuple[int, int] | list[int]
+
+
+    class ExifLocation(TypedDict):
+        state: Literal["unknown", "present"]
+        latitude: float | None
+        longitude: float | None
+        altitude: float | None
+        horizontal_accuracy: float | None
+
+
+    class Capture(TypedDict, total=False):
+        captured_at: str | None
+        captured_local: str | None
+        timeSource: str
+        software: str | None
+        content_identifier: str | None
+
+
+    class ImageFacts(Capture):
+        width: int | None
+        height: int | None
+        image_readable: bool
+        image_health: str
+        image_health_reason: str | None
+        exif_location: ExifLocation
+
 
 if __package__:
     from .constants import (
@@ -287,7 +324,7 @@ def run_text(cmd: list[str]) -> str:
     return result.stdout.strip()
 
 
-def ffprobe_json(path: Path) -> dict[str, Any]:
+def ffprobe_json(path: Path) -> JsonRecord:
     output = run_text(
         [
             "ffprobe",
@@ -412,7 +449,7 @@ def media_identity(path: Path, source: str, priorId: str | None = None, *, progr
     return {"source": source, "assetId": priorId or uuid.uuid4().hex, "sha256": digest}
 
 
-def stable_json_hash(value: Any) -> str:
+def stable_json_hash(value: JsonValue) -> str:
     payload = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
@@ -472,17 +509,17 @@ def safe_project_file(project: Path, raw: object, *, must_be_file: bool = True) 
 # Directory-wide glob patterns shared by writers (04/05) and prune helpers.
 
 
-def item_prompt_path(prompt_dir: Path, item: dict[str, Any]) -> Path:
+def item_prompt_path(prompt_dir: Path, item: ManifestItem) -> Path:
     """Canonical per-item prompt file path, as written by generate_ai_prompt.py."""
     return prompt_dir / f"asset-{item['media_id']}-{directory_slug(Path(str(item['relative_path'])).stem, 'clip')}-prompt.md"
 
 
-def item_summary_path(summary_dir: Path, item: dict[str, Any]) -> Path:
+def item_summary_path(summary_dir: Path, item: ManifestItem) -> Path:
     """Canonical per-item summary file path, as written by write_content_summary.py."""
     return summary_dir / f"asset-{item['media_id']}-{directory_slug(Path(str(item['relative_path'])).stem, 'clip')}.summary.md"
 
 
-def find_item_summary(summaries_dir: Path, item: dict[str, Any]) -> Path | None:
+def find_item_summary(summaries_dir: Path, item: ManifestItem) -> Path | None:
     """Find summaries by stable media ID, or by their portable stem if ID is absent."""
     media_id_value = str(item.get("media_id") or item.get("id") or "")
     stem = Path(str(item.get("relative_path", ""))).stem
@@ -619,7 +656,7 @@ def media_dimensions_for_image(path: Path) -> tuple[int | None, int | None]:
     return width, height
 
 
-def _unknown_exif_location() -> dict[str, Any]:
+def _unknown_exif_location() -> ExifLocation:
     return {
         "state": "unknown",
         "latitude": None,
@@ -629,7 +666,7 @@ def _unknown_exif_location() -> dict[str, Any]:
     }
 
 
-def _finite_float(value: Any) -> float | None:
+def _finite_float(value: ExifNumber | None) -> float | None:
     try:
         if isinstance(value, (bytes, bytearray)):
             value = value.decode("ascii")
@@ -642,7 +679,7 @@ def _finite_float(value: Any) -> float | None:
     return result if math.isfinite(result) else None
 
 
-def _gps_ref(value: Any) -> str | None:
+def _gps_ref(value: str | bytes | None) -> str | None:
     if isinstance(value, (bytes, bytearray)):
         try:
             value = value.decode("ascii")
@@ -653,7 +690,7 @@ def _gps_ref(value: Any) -> str | None:
     return value.strip().upper()
 
 
-def _gps_coordinate(value: Any, reference: Any, limit: float) -> float | None:
+def _gps_coordinate(value: Sequence[ExifNumber] | None, reference: str | bytes | None, limit: float) -> float | None:
     if not isinstance(value, (tuple, list)) or len(value) != 3:
         return None
     degrees = _finite_float(value[0])
@@ -674,7 +711,7 @@ def _gps_coordinate(value: Any, reference: Any, limit: float) -> float | None:
     return coordinate
 
 
-def _exif_location(image: Any) -> dict[str, Any]:
+def _exif_location(image: Image.Image) -> ExifLocation:
     try:
         exif = image.getexif()
         gps = exif.get_ifd(34853)
@@ -729,12 +766,12 @@ def _identifier(value: object) -> str | None:
     return None
 
 
-def _capture_fields(value: datetime, source: str) -> dict:
+def _capture_fields(value: datetime, source: str) -> Capture:
     return {"captured_at": value.isoformat() if value.tzinfo else None,
             "captured_local": value.replace(tzinfo=None).isoformat(), "timeSource": source}
 
 
-def _exif_capture(exif: Any) -> dict:
+def _exif_capture(exif: Image.Exif | Mapping[int, str | int | bytes]) -> Capture:
     facts = {}
     try:
         label = exif.get(305)
@@ -754,7 +791,7 @@ def _exif_capture(exif: Any) -> dict:
     return facts
 
 
-def _heif_facts(path: Path) -> dict:
+def _heif_facts(path: Path) -> Capture:
     """Read a contiguous embedded EXIF block even without a HEIF pixel decoder."""
     if path.suffix.lower() not in {".heic", ".heif"}:
         return {}
@@ -778,9 +815,9 @@ def _image_probe_result(
     *,
     width: int | None = None,
     height: int | None = None,
-    exif_location: dict[str, Any] | None = None,
-    facts: dict | None = None,
-) -> dict[str, Any]:
+    exif_location: ExifLocation | None = None,
+    facts: Capture | None = None,
+) -> ImageFacts:
     return {
         "width": width,
         "height": height,
@@ -796,7 +833,7 @@ def _image_probe_result(
     }
 
 
-def image_info_for_image(path: Path) -> dict[str, Any]:
+def image_info_for_image(path: Path) -> ImageFacts:
     """Probe a still image without allowing a bad file to abort the scan.
 
     Pillow verifies supported formats and reads GPS, capture time and software. `sips`
@@ -924,7 +961,7 @@ def is_raw360_path(path_or_text: Path | str) -> bool:
     return any(token in folded for token in RAW360_PATH_TOKENS)
 
 
-def is_raw360_item(item: dict[str, Any]) -> bool:
+def is_raw360_item(item: ManifestItem) -> bool:
     """Return True when a media-manifest item denotes raw 360 material.
 
     Any of the following is sufficient:
@@ -949,7 +986,7 @@ def is_raw360_item(item: dict[str, Any]) -> bool:
     return bool(relative_path) and is_raw360_path(relative_path)
 
 
-def load_manifest(project: Path) -> dict[str, Any]:
+def load_manifest(project: Path) -> ManifestDocument:
     path = manifest_path(project)
     if not path.exists():
         raise FileNotFoundError(f"manifest not found, run scan_media_manifest.py first: {path}")
@@ -985,7 +1022,7 @@ def read_yaml_mapping(
     error: Callable[[str], Exception],
     label: str = "YAML file",
     root_label: str = "mapping",
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Read `path` as YAML and require its root to be a mapping.
 
     Baseline: enqueue_openclaw_queue_job.py's load_yaml -- the only one
@@ -1013,7 +1050,7 @@ def read_json_object(
     *,
     error: Callable[[str], Exception],
     label: str = "JSON file",
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Read `path` as JSON and require its root to be an object.
 
     Catches both OSError and json.JSONDecodeError (edit_backends/
@@ -1058,7 +1095,7 @@ except ModuleNotFoundError as exc:
 
 def write_yaml_atomic(
     path: Path,
-    data: Any,
+    data: JsonValue,
     *,
     sort_keys: bool = False,
     hidden_temp: bool = False,
@@ -1073,7 +1110,7 @@ def write_yaml_atomic(
     ), binary=False, hidden_temp=hidden_temp)
 
 
-def save_manifest(project: Path, data: dict[str, Any]) -> None:
+def save_manifest(project: Path, data: ManifestDocument) -> None:
     path = manifest_path(project)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -1081,7 +1118,7 @@ def save_manifest(project: Path, data: dict[str, Any]) -> None:
     temporary.replace(path)
 
 
-def eligible_item(item: dict[str, Any], include_derived: bool = False) -> bool:
+def eligible_item(item: ManifestItem, include_derived: bool = False) -> bool:
     if include_derived:
         return item.get("media_type") in {"video", "image"}
     return bool(item.get("analysis_eligible")) and item.get("media_type") in {"video", "image"}

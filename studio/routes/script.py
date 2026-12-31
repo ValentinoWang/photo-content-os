@@ -1,6 +1,7 @@
 """One Studio registrar for the script, storyboard and edit-plan line."""
 from __future__ import annotations
 
+
 from importlib import import_module
 from importlib.util import find_spec
 
@@ -10,6 +11,11 @@ from studio.desk.registry import Registry
 from studio.desk.sessions import DeskError
 from studio.script_sheet import service
 from studio.script_sheet.constants import EXTENSION_MODULES, PAGES, REF_KINDS
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 
 
 def _extensions():
@@ -38,7 +44,7 @@ def _actor(ctx) -> str:
     return "user" if who == "local" else who
 
 
-def _handle(ctx, op: str, value: dict):
+def _handle(ctx, op: str, value: JsonRecord):
     app = ctx.app
     project_id = value["projectId"]
     actor = _actor(ctx)

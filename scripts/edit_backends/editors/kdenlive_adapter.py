@@ -7,6 +7,10 @@ import subprocess
 
 from . import kdenlive_render
 from ..interface import BackendError, CloseResult, Description, Probe
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 
 def project_open(project_dir: Path) -> bool | None:
@@ -90,9 +94,9 @@ class Backend:
         return result
 
     def render(self, *, source: Path, suggestions_path: Path, output_dir: Path,
-               subtitles: Path | None = None, animations: list[dict] | None = None,
+               subtitles: Path | None = None, animations: list[JsonRecord] | None = None,
                project_id: str = "spoken-test", project_revision: int = 1,
-               timeout_seconds: float = 300) -> dict:
+               timeout_seconds: float = 300) -> JsonRecord:
         output_dir = output_dir.expanduser().resolve()
         # Never overwrite another run's receipt, including on preflight failure.
         if output_dir.exists():
@@ -118,11 +122,11 @@ class Backend:
             raise BackendError(str(exc)) from exc
 
     def generate_from_edl(self, *, edl_path: Path, output_dir: Path, media_root: Path | None = None,
-                          project_id: str, project_revision: int) -> dict:
+                          project_id: str, project_revision: int) -> JsonRecord:
         return kdenlive_render.generate_from_edl(edl_path=edl_path, output_dir=output_dir, media_root=media_root,
                                                  project_id=project_id, project_revision=project_revision)
 
-    def open_for_refine(self, *, project_dir: Path) -> dict:
+    def open_for_refine(self, *, project_dir: Path) -> JsonRecord:
         import json
         project=project_dir.resolve()/'timeline.kdenlive'
         receipt=project_dir.resolve()/'render-result.json'
@@ -137,7 +141,7 @@ class Backend:
             self._started.add(self._application.pid)
         return {'editor_backend':'otio_kdenlive','opened':True,'local_only':True}
 
-    def read_back(self, *, project_dir: Path) -> dict:
+    def read_back(self, *, project_dir: Path) -> JsonRecord:
         from .kdenlive_readback import read_project
         result=read_project(project_dir)
         self._readback={**result,'directory':project_dir.resolve()}

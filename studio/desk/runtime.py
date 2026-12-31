@@ -16,6 +16,18 @@ from studio.desk.bindings import freeze_selection
 from studio.desk.policy import browser, denied, is_trusted_web, legacy_approval_kind, needs_approval, requester
 from studio.desk.sessions import DeskError, _locked
 from studio.project_store import ProjectStoreError
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Callable, TypedDict
+
+    class ExecutionContext(TypedDict):
+        job_id: str
+        ask_id: str | None
+        execution_id: str
+        report_progress: Callable[..., None]
+        should_stop: Callable[[], bool]
+
 
 _EXECUTION: ContextVar[dict | None] = ContextVar("desk_execution", default=None)
 _QUOTE_DIGEST: ContextVar[str | None] = ContextVar("desk_quote_digest", default=None)
@@ -32,7 +44,7 @@ def current_quote_digest() -> str | None:
     return _QUOTE_DIGEST.get()
 
 
-def current_execution() -> dict | None:
+def current_execution() -> ExecutionContext | None:
     return _EXECUTION.get()
 
 

@@ -23,6 +23,10 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 # Shared modules import scripts/constants.py by its top-level name.
@@ -90,11 +94,11 @@ class HandoffError(Exception):
         self.message = message
 
 
-def write_json(path: Path, data: dict[str, Any]) -> None:
+def write_json(path: Path, data: JsonRecord) -> None:
     write_json_atomic(path, data, sort_keys=True)
 
 
-def read_json_object(path: Path, *, label: str) -> dict[str, Any]:
+def read_json_object(path: Path, *, label: str) -> JsonRecord:
     if not path.is_file():
         raise HandoffError("input_missing", f"{label}文件不存在：{path}")
     try:
@@ -106,7 +110,7 @@ def read_json_object(path: Path, *, label: str) -> dict[str, Any]:
     return data
 
 
-def parse_seconds(value: Any, *, field: str) -> float:
+def parse_seconds(value: JsonValue, *, field: str) -> float:
     """Validate a seconds value using the shared edl_contract.parse_seconds.
 
     Delegates to the canonical implementation so timing validation (including
@@ -121,7 +125,7 @@ def parse_seconds(value: Any, *, field: str) -> float:
         raise HandoffError(exc.code, f"{field}: {exc.message}") from exc
 
 
-def parse_project_revision(value: Any) -> int:
+def parse_project_revision(value: JsonValue) -> int:
     """Project revision is an increasing positive integer across all v0.2 parts."""
     if isinstance(value, bool):
         raise HandoffError("revision_invalid", "项目版本必须是正整数")
@@ -134,7 +138,7 @@ def parse_project_revision(value: Any) -> int:
     return revision
 
 
-def parse_time_range(value: Any) -> tuple[float, float]:
+def parse_time_range(value: JsonValue) -> tuple[float, float]:
     try:
         return _canonical_parse_time_range(value, path="time_range")
     except EDLContractError as exc:
@@ -229,7 +233,7 @@ def material_policy(materials_path: Path | None) -> tuple[set[Path], Path | None
 
 
 def choose_source(
-    clip: dict[str, Any],
+    clip: JsonRecord,
     *,
     edl_path: Path,
     local_project_path: Path | None,
@@ -282,12 +286,12 @@ def choose_source(
 
 
 def normalise_timeline(
-    edl: dict[str, Any],
+    edl: JsonRecord,
     edl_path: Path,
     *,
     materials_allowed: set[Path],
     materials_root: Path | None,
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> tuple[list[JsonRecord], list[str]]:
     clips = edl.get("clips")
     if not isinstance(clips, list) or not clips:
         raise HandoffError("edl_clips_missing", "EDL 必须有非空 clips 列表")
@@ -434,7 +438,7 @@ def normalise_timeline(
     return timeline, sorted(set(raw_sources))
 
 
-def input_descriptor(role: str, path: Path) -> dict[str, str]:
+def input_descriptor(role: str, path: Path) -> JsonRecord:
     return {"role": role, "path": str(path), "sha256": sha256_file(path)}
 
 
@@ -444,7 +448,7 @@ def revision_basis_descriptor(
     project_id: str,
     revision: int,
     editor_backend: str,
-) -> dict[str, str]:
+) -> JsonRecord:
     """Read a confirmed revision request before binding it to an immutable pack."""
 
     basis_path = path.expanduser().resolve()
@@ -474,7 +478,7 @@ def revision_basis_descriptor(
     }
 
 
-def write_clips_csv(path: Path, timeline: list[dict[str, Any]]) -> None:
+def write_clips_csv(path: Path, timeline: list[JsonRecord]) -> None:
     with atomic_write_stream(path, encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS)
         writer.writeheader()
@@ -482,7 +486,7 @@ def write_clips_csv(path: Path, timeline: list[dict[str, Any]]) -> None:
             writer.writerow({field: csv_value(clip, field) for field in CSV_FIELDS})
 
 
-def csv_value(clip: dict[str, Any], field: str) -> str:
+def csv_value(clip: JsonRecord, field: str) -> str:
     if field not in clip:
         return ""
     if field in AUDIO_CSV_FIELDS:
@@ -490,8 +494,8 @@ def csv_value(clip: dict[str, Any], field: str) -> str:
     return str(clip[field])
 
 
-def handoff_audio(edl: dict[str, Any], timeline: list[dict[str, Any]], edl_path: Path,
-                  *, materials_allowed: set[Path], materials_root: Path | None) -> dict[str, Any] | None:
+def handoff_audio(edl: JsonRecord, timeline: list[JsonRecord], edl_path: Path,
+                  *, materials_allowed: set[Path], materials_root: Path | None) -> JsonRecord | None:
     if not audio_operations(edl) and not any("volume" in c for c in edl["clips"]):
         return None
     try:
@@ -525,7 +529,7 @@ def handoff_audio(edl: dict[str, Any], timeline: list[dict[str, Any]], edl_path:
             "audio_sources": [{"source": source, "sha256": sha256_file(Path(source)), **info[source]} for source in sorted(sources)]}
 
 
-def audio_handoff_text(timeline: list[dict[str, Any]], audio: dict[str, Any] | None) -> str:
+def audio_handoff_text(timeline: list[JsonRecord], audio: JsonRecord | None) -> str:
     if audio is None:
         return ""
     lines = ["\n## 声音处理（时间码为影片秒数）", "", "ChatCut：这项声音处理尚未核实；以下为精剪交接做法。"]
@@ -553,7 +557,7 @@ def audio_handoff_text(timeline: list[dict[str, Any]], audio: dict[str, Any] | N
     return "\n".join(lines) + "\n"
 
 
-def write_srt(path: Path, timeline: list[dict[str, Any]]) -> None:
+def write_srt(path: Path, timeline: list[JsonRecord]) -> None:
     if not any(clip["caption"] for clip in timeline):
         return
     lines: list[str] = []
@@ -569,7 +573,7 @@ def write_srt(path: Path, timeline: list[dict[str, Any]]) -> None:
     atomic_write_text(path, "\n".join(lines), encoding="utf-8")
 
 
-def handoff_provenance(edl: dict[str, Any]) -> dict[str, Any] | None:
+def handoff_provenance(edl: JsonRecord) -> JsonRecord | None:
     if "provenance" not in edl:
         return None
     try:
@@ -578,7 +582,7 @@ def handoff_provenance(edl: dict[str, Any]) -> dict[str, Any] | None:
         raise HandoffError(exc.code, f"来源声明无效：{exc.message}") from exc
 
 
-def write_handoff_note(path: Path, *, project_id: str, revision: int, timeline: list[dict[str, Any]], audio: dict[str, Any] | None = None, provenance: dict[str, Any] | None = None) -> None:
+def write_handoff_note(path: Path, *, project_id: str, revision: int, timeline: list[JsonRecord], audio: JsonRecord | None = None, provenance: JsonRecord | None = None) -> None:
     caption_instruction = ("使用 `captions.srt` 作为同一版字幕时间轴。" if any(clip["caption"] for clip in timeline)
                            else "这份粗剪没有字幕。")
     source_note = ""
@@ -616,7 +620,7 @@ def write_handoff_note(path: Path, *, project_id: str, revision: int, timeline: 
     )
 
 
-def write_preview_note(path: Path, *, timeline: list[dict[str, Any]]) -> None:
+def write_preview_note(path: Path, *, timeline: list[JsonRecord]) -> None:
     duration = float(timeline[-1]["timeline_end_sec"])
     caption_instruction = ("字幕预览：打开 `captions.srt`，时间必须与 `clips.csv` 一致。" if any(clip["caption"] for clip in timeline)
                            else "这份粗剪没有字幕。")
@@ -660,10 +664,10 @@ def build_manifest(
     storyboard_path: Path,
     materials_path: Path | None,
     revision_basis_path: Path | None,
-    timeline: list[dict[str, Any]],
+    timeline: list[JsonRecord],
     skipped_raw_sources: list[str],
-    audio: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+    audio: JsonRecord | None = None,
+) -> JsonRecord:
     artifacts = {
         "clips_csv": "clips.csv",
         "captions_srt": "captions.srt",
@@ -714,7 +718,7 @@ def build_manifest(
     }
 
 
-def result_from_manifest(manifest_path: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+def result_from_manifest(manifest_path: Path, manifest: JsonRecord) -> JsonRecord:
     artifacts = manifest["artifacts"]
     package_dir = manifest_path.parent
     return {
@@ -746,7 +750,7 @@ def generate(
     output_root: Path,
     materials_path: Path | None,
     revision_basis_path: Path | None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     edl_path = edl_path.expanduser().resolve()
     storyboard_path = storyboard_path.expanduser().resolve()
     edl = read_json_object(edl_path, label="EDL")
@@ -802,7 +806,7 @@ def generate(
     return result_from_manifest(manifest_path, read_json_object(manifest_path, label="manifest"))
 
 
-def read_csv_rows(path: Path) -> list[dict[str, str]]:
+def read_csv_rows(path: Path) -> list[JsonRecord]:
     try:
         with path.open("r", encoding="utf-8", newline="") as handle:
             reader = csv.DictReader(handle)
@@ -844,7 +848,7 @@ def parse_srt(path: Path) -> list[tuple[int, float, float, str]]:
     return result
 
 
-def require_artifact(package_dir: Path, relative: Any, *, label: str) -> Path:
+def require_artifact(package_dir: Path, relative: str | Path, *, label: str) -> Path:
     if not isinstance(relative, str) or not relative:
         raise HandoffError("manifest_artifact_missing", f"manifest 缺少 {label} 路径")
     path = (package_dir / relative).resolve()
@@ -853,7 +857,7 @@ def require_artifact(package_dir: Path, relative: Any, *, label: str) -> Path:
     return path
 
 
-def validate_manifest_revision_basis(manifest: dict[str, Any], *, project_id: str, revision: int) -> dict[str, str] | None:
+def validate_manifest_revision_basis(manifest: JsonRecord, *, project_id: str, revision: int) -> JsonRecord | None:
     inputs = manifest.get("inputs")
     if not isinstance(inputs, list):
         raise HandoffError("manifest_contract", "manifest 缺少 inputs")
@@ -877,7 +881,7 @@ def validate_manifest_revision_basis(manifest: dict[str, Any], *, project_id: st
     return actual
 
 
-def validate(manifest_path: Path) -> dict[str, Any]:
+def validate(manifest_path: Path) -> JsonRecord:
     manifest_path = manifest_path.expanduser().resolve()
     manifest = read_json_object(manifest_path, label="manifest")
     package_dir = manifest_path.parent
@@ -1029,7 +1033,7 @@ def validate(manifest_path: Path) -> dict[str, Any]:
     return result
 
 
-def emit(payload: dict[str, Any], output_path: Path | None) -> None:
+def emit(payload: JsonRecord, output_path: Path | None) -> None:
     if output_path is not None:
         write_json(output_path.expanduser().resolve(), payload)
     print(json.dumps(payload, ensure_ascii=False, sort_keys=True))

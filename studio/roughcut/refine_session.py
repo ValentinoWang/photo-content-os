@@ -20,6 +20,14 @@ from urllib.parse import quote
 import xml.etree.ElementTree as ET
 
 from studio.constants import SCENE_NAMES, SCRIPTS
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.roughcut.application import RoughcutService
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
@@ -98,7 +106,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _parse_iso(raw: Any) -> datetime | None:
+def _parse_iso(raw: str) -> datetime | None:
     if not isinstance(raw, str) or not raw:
         return None
     try:
@@ -110,18 +118,18 @@ def _parse_iso(raw: Any) -> datetime | None:
     return dt
 
 
-def _project_key(app: Any, project_id: str) -> str:
+def _project_key(app: StudioApplication, project_id: str) -> str:
     return f"{Path(app.store.state_dir).resolve()}::{project_id}"
 
 
-def _is_opening_active(app: Any, project_id: str) -> bool:
+def _is_opening_active(app: StudioApplication, project_id: str) -> bool:
     key = _project_key(app, project_id)
     with _open_state_guard:
         task = _opening_tasks.get(key)
         return task is not None and not task["done"].is_set()
 
 
-def _opening_view(app: Any, project_id: str) -> dict[str, Any] | None:
+def _opening_view(app: StudioApplication, project_id: str) -> JsonRecord | None:
     key = _project_key(app, project_id)
     with _open_state_guard:
         task = _opening_tasks.get(key)
@@ -130,30 +138,30 @@ def _opening_view(app: Any, project_id: str) -> dict[str, Any] | None:
         return {"startedAt": task["startedAt"]}
 
 
-def _open_error_view(app: Any, project_id: str) -> dict[str, Any] | None:
+def _open_error_view(app: StudioApplication, project_id: str) -> JsonRecord | None:
     key = _project_key(app, project_id)
     with _open_state_guard:
         err = _open_errors.get(key)
         return dict(err) if err is not None else None
 
 
-def _set_open_error(app: Any, project_id: str, code: str, message: str) -> None:
+def _set_open_error(app: StudioApplication, project_id: str, code: str, message: str) -> None:
     key = _project_key(app, project_id)
     with _open_state_guard:
         _open_errors[key] = {"code": code, "message": message, "at": _now_iso()}
 
 
-def _clear_open_error(app: Any, project_id: str) -> None:
+def _clear_open_error(app: StudioApplication, project_id: str) -> None:
     key = _project_key(app, project_id)
     with _open_state_guard:
         _open_errors.pop(key, None)
 
 
 def _finish_opening_task(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    task: dict[str, Any],
-    result: tuple[int, dict[str, Any]],
+    task: JsonRecord,
+    result: tuple[int, JsonRecord],
 ) -> None:
     key = _project_key(app, project_id)
     with _open_state_guard:
@@ -230,7 +238,7 @@ def _project_and_receipt_paths(project_dir: Path, editor: str) -> tuple[Path, Pa
     return project_dir / "timeline.kdenlive", project_dir / "render-result.json"
 
 
-def _read_light_concat_sources(project_dir: Path) -> tuple[list[dict[str, Any]] | None, dict[str, str] | None]:
+def _read_light_concat_sources(project_dir: Path) -> tuple[list[JsonRecord] | None, dict[str, str] | None]:
     outer = project_dir.parent if project_dir.name == concat_adapter._PROJECT else project_dir
     receipt_path = outer / concat_adapter._RECEIPT
     try:
@@ -255,7 +263,7 @@ def _read_light_concat_sources(project_dir: Path) -> tuple[list[dict[str, Any]] 
     return entries, None
 
 
-def _read_light_kdenlive_sources(project_dir: Path) -> tuple[list[dict[str, Any]] | None, dict[str, str] | None]:
+def _read_light_kdenlive_sources(project_dir: Path) -> tuple[list[JsonRecord] | None, dict[str, str] | None]:
     directory = project_dir.expanduser()
     project = directory / "timeline.kdenlive"
     try:
@@ -357,7 +365,7 @@ def _read_light_kdenlive_sources(project_dir: Path) -> tuple[list[dict[str, Any]
     return entries, None
 
 
-def _read_light_sources(project_dir: Path, editor: str) -> tuple[list[dict[str, Any]] | None, dict[str, str] | None]:
+def _read_light_sources(project_dir: Path, editor: str) -> tuple[list[JsonRecord] | None, dict[str, str] | None]:
     kind = str(editor or "").strip().lower()
     if kind == "concat":
         return _read_light_concat_sources(project_dir)
@@ -368,7 +376,7 @@ def _read_light_sources(project_dir: Path, editor: str) -> tuple[list[dict[str, 
 
 def _usage_maps_light(
     workspace: Path,
-) -> tuple[dict[Path, dict[str, Any]], dict[tuple[str, int], list[Path]], dict[str, str] | None]:
+) -> tuple[dict[Path, JsonRecord], dict[tuple[str, int], list[Path]], dict[str, str] | None]:
     try:
         _, usage_doc = project_usage.load_material_usage(workspace)
     except project_usage.UsageUnreadable:
@@ -452,19 +460,19 @@ def _light_check_sources(
     return missing, True, None
 
 
-def _source_check_cache_key(app: Any, project_id: str, project_dir: Path) -> tuple[str, str, str]:
+def _source_check_cache_key(app: StudioApplication, project_id: str, project_dir: Path) -> tuple[str, str, str]:
     return (str(Path(app.store.state_dir).resolve()), project_id, str(project_dir.resolve()))
 
 
 def _collect_cached_media_paths(
     project_dir: Path,
     editor: str,
-    check: dict[str, Any] | None = None,
+    check: JsonRecord | None = None,
 ) -> list[Path]:
     paths: list[Path] = []
     seen: set[str] = set()
 
-    def _add(raw: Any) -> None:
+    def _add(raw: JsonValue) -> None:
         if not isinstance(raw, str) or not raw:
             return
         try:
@@ -492,13 +500,13 @@ def _collect_cached_media_paths(
 
 
 def _record_source_check_cache(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     project_dir: Path,
     editor: str,
     *,
     missing: list[str],
-    check: dict[str, Any] | None = None,
+    check: JsonRecord | None = None,
 ) -> None:
     proj_file, receipt_file = _project_and_receipt_paths(project_dir, editor)
     media_paths = _collect_cached_media_paths(project_dir, editor, check)
@@ -513,14 +521,14 @@ def _record_source_check_cache(
         _source_check_cache[key] = payload
 
 
-def _invalidate_source_check_cache(app: Any, project_id: str, project_dir: Path) -> None:
+def _invalidate_source_check_cache(app: StudioApplication, project_id: str, project_dir: Path) -> None:
     key = _source_check_cache_key(app, project_id, project_dir)
     with _source_check_guard:
         _source_check_cache.pop(key, None)
 
 
 def _lookup_source_check_cache(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     project_dir: Path,
     editor: str,
@@ -544,15 +552,15 @@ def _lookup_source_check_cache(
     return list(entry["missing"])
 
 
-def _failure(status: int, code: str, message: str) -> tuple[int, dict[str, Any]]:
+def _failure(status: int, code: str, message: str) -> tuple[int, JsonRecord]:
     return status, {"ok": False, "error": {"code": code, "message": message}}
 
 
-def _ok(status: int, data: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _ok(status: int, data: JsonRecord) -> tuple[int, JsonRecord]:
     return status, {"ok": True, "data": data}
 
 
-def _open_lock_for(app: Any, project_id: str) -> threading.RLock:
+def _open_lock_for(app: StudioApplication, project_id: str) -> threading.RLock:
     key = f"{Path(app.store.state_dir).resolve()}::{project_id}"
     with _locks_guard:
         lock = _open_locks.get(key)
@@ -627,14 +635,14 @@ def window_mode() -> str:
     return mode
 
 
-def _get_editor_choice(app: Any, project_id: str) -> dict[str, Any]:
+def _get_editor_choice(app: StudioApplication, project_id: str) -> JsonRecord:
     hook = getattr(app, "_video_editor_choice", None)
     if callable(hook):
         return hook(project_id)
     return _store_editor_choice(app.store, project_id)
 
 
-def _set_editor_choice(app: Any, project_id: str, value: dict[str, Any]) -> dict[str, Any]:
+def _set_editor_choice(app: StudioApplication, project_id: str, value: JsonRecord) -> JsonRecord:
     hook = getattr(app, "_video_editor_choice", None)
     if callable(hook):
         return hook(project_id, value)
@@ -649,7 +657,7 @@ def _project_open_state(project_dir: Path, editor: str) -> bool | None:
     return False
 
 
-def _studio_screen_url(app: Any, project_id: str) -> str | None:
+def _studio_screen_url(app: StudioApplication, project_id: str) -> str | None:
     origin = _live_studio_origin(app)
     if not origin:
         return None
@@ -676,7 +684,7 @@ def _headless_export_error(exc: Exception) -> tuple[str, str]:
     return "export_failed", "没导出来，原来的草稿没有动，再试一次"
 
 
-def _inspect_headless_exports(app: Any, project_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+def _inspect_headless_exports(app: StudioApplication, project_id: str) -> tuple[JsonRecord | None, list[JsonRecord]]:
     """Return (active_export, recovered_failures) for issued headless export tickets."""
     key = _project_key(app, project_id)
     my_pid = os.getpid()
@@ -741,10 +749,10 @@ def _inspect_headless_exports(app: Any, project_id: str) -> tuple[dict[str, Any]
 
 
 def _export_status_view(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    tickets: list[dict[str, Any]],
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None, set[str]]:
+    tickets: list[JsonRecord],
+) -> tuple[JsonRecord | None, JsonRecord | None, set[str]]:
     """Return (exporting, exportError, deadIssuedIds) derived from headless export tickets."""
     exporting, recovered = _inspect_headless_exports(app, project_id)
     dead_ids = {item["exportId"] for item in recovered}
@@ -791,7 +799,7 @@ def _export_status_view(
     return exporting, export_error, dead_ids
 
 
-def _is_headless_export_active(app: Any, project_id: str) -> bool:
+def _is_headless_export_active(app: StudioApplication, project_id: str) -> bool:
     active, _ = _inspect_headless_exports(app, project_id)
     return active is not None
 
@@ -804,7 +812,7 @@ def _format_mtime(mtime: float) -> str:
     return datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _safe_project_and_workspace(app: Any, project_id: str) -> tuple[dict[str, Any], Path | None]:
+def _safe_project_and_workspace(app: StudioApplication, project_id: str) -> tuple[JsonRecord, Path | None]:
     project = app.store.get_project(project_id)
     workspace: Path | None = None
     try:
@@ -818,8 +826,8 @@ def _safe_project_and_workspace(app: Any, project_id: str) -> tuple[dict[str, An
 
 def _locate_draft(
     workspace: Path | None,
-    record: dict[str, Any] | None,
-) -> tuple[dict[str, Any] | None, Path | None, Path | None, Path | None]:
+    record: JsonRecord | None,
+) -> tuple[JsonRecord | None, Path | None, Path | None, Path | None]:
     """Return (draft_published, attempt_dir, project_file, project_dir)."""
     if not isinstance(record, dict):
         return None, None, None, None
@@ -848,7 +856,7 @@ def _locate_draft(
 
 
 def _draft_changed_and_saved_at(
-    draft_pub: dict[str, Any] | None,
+    draft_pub: JsonRecord | None,
     attempt_dir: Path | None,
     project_file: Path | None,
 ) -> tuple[bool, str | None]:
@@ -902,7 +910,7 @@ def _draft_changed_and_saved_at(
 _STALE_BOARD_MESSAGE = "分镜改过了，先重新排一次"
 
 
-def _uses_board(service: Any, record: dict[str, Any] | None, draft_pub: dict[str, Any] | None = None) -> bool:
+def _uses_board(service: RoughcutService, record: JsonRecord | None, draft_pub: JsonRecord | None = None) -> bool:
     """True when the current arrangement or the saved draft follows the storyboard, not the music."""
     if isinstance(record, dict):
         if service._is_board_selection(record.get("selection")):
@@ -917,7 +925,7 @@ def _uses_board(service: Any, record: dict[str, Any] | None, draft_pub: dict[str
     return isinstance(binding, dict) and binding.get("mode") == "board"
 
 
-def _retired_from_board(service: Any, record: dict[str, Any] | None) -> bool:
+def _retired_from_board(service: RoughcutService, record: JsonRecord | None) -> bool:
     """True when retired artifacts belong to a storyboard arrangement or a board-to-music switch."""
     if not isinstance(record, dict) or not record.get("retired_artifact_ids"):
         return False
@@ -930,7 +938,7 @@ def _retired_from_board(service: Any, record: dict[str, Any] | None) -> bool:
     return isinstance(job, dict) and job.get("previous_mode") == "board"
 
 
-def _board_inputs_stale(service: Any, project_id: str, record: dict[str, Any] | None) -> bool:
+def _board_inputs_stale(service: RoughcutService, project_id: str, record: JsonRecord | None) -> bool:
     if not isinstance(record, dict) or not service._is_board_selection(record.get("selection")):
         return False
     context = service._board_context(project_id)
@@ -944,9 +952,9 @@ def _board_inputs_stale(service: Any, project_id: str, record: dict[str, Any] | 
 
 
 def _draft_stale(
-    record: dict[str, Any] | None,
-    draft_pub: dict[str, Any] | None,
-    saved_choice: dict[str, Any] | None,
+    record: JsonRecord | None,
+    draft_pub: JsonRecord | None,
+    saved_choice: JsonRecord | None,
 ) -> bool:
     if not isinstance(record, dict) or not isinstance(draft_pub, dict):
         return False
@@ -969,7 +977,7 @@ def _draft_stale(
     return False
 
 
-def _read_edl_from_attempt(attempt_dir: Path | None) -> dict[str, Any] | None:
+def _read_edl_from_attempt(attempt_dir: Path | None) -> JsonRecord | None:
     if attempt_dir is None:
         return None
     edl_path = attempt_dir / "06_edit_decision_list.json"
@@ -982,13 +990,13 @@ def _read_edl_from_attempt(attempt_dir: Path | None) -> dict[str, Any] | None:
     return None
 
 
-def _finite_number(value: Any) -> float | None:
+def _finite_number(value: JsonValue) -> float | None:
     if type(value) in (int, float) and math.isfinite(value):
         return float(value)
     return None
 
 
-def _scene_label(raw: Any) -> str | None:
+def _scene_label(raw: JsonValue) -> str | None:
     if not isinstance(raw, str):
         return None
     text = raw.strip()
@@ -1006,7 +1014,7 @@ def _scene_label(raw: Any) -> str | None:
     return None
 
 
-def _positive_int(value: Any) -> int | None:
+def _positive_int(value: JsonValue) -> int | None:
     if type(value) is int and value > 0:
         return value
     if type(value) is float and math.isfinite(value) and value > 0 and value.is_integer():
@@ -1014,7 +1022,7 @@ def _positive_int(value: Any) -> int | None:
     return None
 
 
-def _positive_number(value: Any) -> int | float | None:
+def _positive_number(value: JsonValue) -> int | float | None:
     if type(value) is int and value > 0:
         return value
     if type(value) is float and math.isfinite(value) and value > 0:
@@ -1022,7 +1030,7 @@ def _positive_number(value: Any) -> int | float | None:
     return None
 
 
-def _read_json_dict(path: Path | None) -> dict[str, Any] | None:
+def _read_json_dict(path: Path | None) -> JsonRecord | None:
     if path is None:
         return None
     try:
@@ -1034,7 +1042,7 @@ def _read_json_dict(path: Path | None) -> dict[str, Any] | None:
     return None
 
 
-def _load_song_peaks(music_root: Path | None, track_id: Any) -> list[float] | None:
+def _load_song_peaks(music_root: Path | None, track_id: str) -> list[float] | None:
     """Read precomputed peaks.json for a track without spawning ffmpeg or reading audio."""
     if music_root is None or not isinstance(track_id, str):
         return None
@@ -1062,7 +1070,7 @@ def _load_song_peaks(music_root: Path | None, track_id: Any) -> list[float] | No
     return out
 
 
-def _music_songs_from_plan(plan: dict[str, Any] | None, music_root: Path | None) -> list[dict[str, Any]]:
+def _music_songs_from_plan(plan: JsonRecord | None, music_root: Path | None) -> list[JsonRecord]:
     """Build ordered music song entries with timeline spans and optional peaks from saved plan."""
     if not isinstance(plan, dict) or not isinstance(plan.get("songs"), list):
         return []
@@ -1100,11 +1108,11 @@ def _music_songs_from_plan(plan: dict[str, Any] | None, music_root: Path | None)
 
 
 def _spec_from_saved(
-    record: dict[str, Any] | None,
-    draft_pub: dict[str, Any] | None,
+    record: JsonRecord | None,
+    draft_pub: JsonRecord | None,
     attempt_dir: Path | None,
     project_file: Path | None = None,
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     """Read {width, height, fps} from saved project or plan JSON without spawning Concat."""
     candidates: list[dict[str, Any]] = []
     if project_file is not None and project_file.suffix.lower() == ".json":
@@ -1147,7 +1155,7 @@ def _spec_from_saved(
     return None
 
 
-def _iter_audio_bed_rows(edl: dict[str, Any] | None) -> list[dict[str, Any]]:
+def _iter_audio_bed_rows(edl: JsonRecord | None) -> list[JsonRecord]:
     """Extract normalized audio bed rows matching edit.show ambience 1-to-1."""
     rows: list[dict[str, Any]] = []
     if not isinstance(edl, dict) or not isinstance(edl.get("audio_beds"), list):
@@ -1175,10 +1183,10 @@ def _iter_audio_bed_rows(edl: dict[str, Any] | None) -> list[dict[str, Any]]:
 
 
 def _timeline_from_plan(
-    record: dict[str, Any] | None,
-    draft_pub: dict[str, Any] | None,
+    record: JsonRecord | None,
+    draft_pub: JsonRecord | None,
     attempt_dir: Path | None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any] | None, float, str | None, list[dict[str, Any]]]:
+) -> tuple[list[JsonRecord], list[JsonRecord], JsonRecord | None, float, str | None, list[JsonRecord]]:
     """Return (clips, subtitles, music, duration, preview_url, ambience) from saved plan and draft artifacts."""
     published = record.get("published") if isinstance(record, dict) else None
     plan = published.get("plan") if isinstance(published, dict) else None
@@ -1284,7 +1292,7 @@ def _timeline_from_plan(
     return clips, subtitles, music, duration, preview_url, ambience
 
 
-def _capabilities_safe(service: Any, project_id: str, project: dict[str, Any]) -> dict[str, Any] | None:
+def _capabilities_safe(service: RoughcutService, project_id: str, project: JsonRecord) -> JsonRecord | None:
     try:
         return service.capabilities(project_id, project=project)
     except Exception as exc:
@@ -1293,7 +1301,7 @@ def _capabilities_safe(service: Any, project_id: str, project: dict[str, Any]) -
 
 
 def _editor_availability_from_caps(
-    caps: dict[str, Any] | None,
+    caps: JsonRecord | None,
     editor_id: str,
 ) -> tuple[bool, str | None]:
     name = _editor_display_name(editor_id)
@@ -1320,9 +1328,9 @@ def _editor_availability_from_caps(
 
 
 def _handoff_options(
-    caps: dict[str, Any] | None,
+    caps: JsonRecord | None,
     has_plan: bool,
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     meta = (
         ("otio_kdenlive", "Kdenlive", "生成可编辑时间线并打开"),
         ("chatcut", "ChatCut", "交给 ChatCut 继续剪"),
@@ -1355,7 +1363,7 @@ def _handoff_options(
     return items
 
 
-def _missing_names(check: dict[str, Any]) -> list[str]:
+def _missing_names(check: JsonRecord) -> list[str]:
     names: list[str] = []
     for key in ("missing", "ambiguous"):
         for item in check.get(key) or []:
@@ -1369,7 +1377,7 @@ def _missing_names(check: dict[str, Any]) -> list[str]:
 _JOB_UNREADABLE = object()
 
 
-def _is_draft_job_active(service: Any, record: dict[str, Any] | None) -> str | object | None:
+def _is_draft_job_active(service: RoughcutService, record: JsonRecord | None) -> str | object | None:
     if not isinstance(record, dict):
         return None
     job_id = record.get("job_id")
@@ -1387,8 +1395,8 @@ def _is_draft_job_active(service: Any, record: dict[str, Any] | None) -> str | o
 
 def _read_draft_note_text(
     workspace: Path | None,
-    record: dict[str, Any] | None,
-    draft_pub: dict[str, Any] | None,
+    record: JsonRecord | None,
+    draft_pub: JsonRecord | None,
 ) -> str | None:
     if workspace is not None and isinstance(draft_pub, dict):
         guide_id = draft_pub.get("guide_artifact_id")
@@ -1419,7 +1427,7 @@ def _read_draft_note_text(
 
 def _verify_project_ownership(
     project_id: str,
-    draft_pub: dict[str, Any],
+    draft_pub: JsonRecord,
     project_dir: Path,
     editor: str,
 ) -> bool:
@@ -1450,24 +1458,24 @@ def _verify_project_ownership(
     return False
 
 
-def _open_kdenlive_project(project_dir: Path) -> dict[str, Any]:
+def _open_kdenlive_project(project_dir: Path) -> JsonRecord:
     return kdenlive_adapter.Backend().open_for_refine(project_dir=project_dir)
 
 
 def _open_editor_project(
-    app: Any,
-    service: Any,
+    app: StudioApplication,
+    service: RoughcutService,
     project_id: str,
-    project: dict[str, Any],
+    project: JsonRecord,
     workspace: Path,
-    record: dict[str, Any],
-    draft_pub: dict[str, Any],
+    record: JsonRecord,
+    draft_pub: JsonRecord,
     project_dir: Path,
     editor: str,
-    choice: dict[str, Any],
+    choice: JsonRecord,
     *,
-    relink_moves: Any = None,
-) -> tuple[int, dict[str, Any]]:
+    relink_moves: JsonValue = None,
+) -> tuple[int, JsonRecord]:
     mode, embed_app = _embed_mode_info()
     if _uses_board(service, record, draft_pub) and _draft_stale(record, draft_pub, choice):
         return _failure(409, "cut_not_ready", _STALE_BOARD_MESSAGE)
@@ -1480,7 +1488,7 @@ def _open_editor_project(
     if is_open is None:
         return _failure(503, "editor_unavailable", "工程锁读不懂，先没打开")
 
-    def _opener(*, project_dir: Path) -> dict[str, Any]:
+    def _opener(*, project_dir: Path) -> JsonRecord:
         if editor == "concat":
             studio_url = _studio_screen_url(app, project_id) if mode == "embedded" else None
             target_app = embed_app if (mode == "embedded" and embed_app is not None) else None
@@ -1594,7 +1602,7 @@ def _open_editor_project(
     return _ok(200, {"opened": True, "alreadyOpen": False, "window": mode})
 
 
-def _watch_draft_then_open(app: Any, project_id: str, job_id: str, *, relink_moves: Any = None) -> None:
+def _watch_draft_then_open(app: StudioApplication, project_id: str, job_id: str, *, relink_moves: JsonValue = None) -> None:
     """Wait for a draft job to finish, then automatically open the resulting project once."""
     with _auto_open_guard:
         if job_id in _auto_open_jobs:
@@ -1680,7 +1688,7 @@ def _watch_draft_then_open(app: Any, project_id: str, job_id: str, *, relink_mov
     threading.Thread(target=_runner, name=f"refine-auto-open-{job_id[:12]}", daemon=True).start()
 
 
-def _draft_request_payload(record: dict[str, Any], project: dict[str, Any], choice: dict[str, Any]) -> dict[str, Any]:
+def _draft_request_payload(record: JsonRecord, project: JsonRecord, choice: JsonRecord) -> JsonRecord:
     published = record["published"]
     binding = published["binding"]
     return {
@@ -1691,7 +1699,7 @@ def _draft_request_payload(record: dict[str, Any], project: dict[str, Any], choi
     }
 
 
-def _handle_edit_show(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_edit_show(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     project_id = value["projectId"]
     try:
@@ -1847,7 +1855,7 @@ def _handle_edit_show(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, di
     })
 
 
-def _resolve_bed_source(raw_source: Any, *, workspace: Path | None, media_root: Path) -> Path | None:
+def _resolve_bed_source(raw_source: str, *, workspace: Path | None, media_root: Path) -> Path | None:
     """Resolve an audio bed source path strictly inside local_media_root()."""
     if not isinstance(raw_source, str) or not raw_source.strip():
         return None
@@ -1867,7 +1875,7 @@ def _resolve_bed_source(raw_source: Any, *, workspace: Path | None, media_root: 
     return None
 
 
-def _bed_decode_window(row: dict[str, Any]) -> tuple[float, float, int] | None:
+def _bed_decode_window(row: JsonRecord) -> tuple[float, float, int] | None:
     bed = row["bed"]
     span = float(row["end"]) - float(row["start"])
     if not math.isfinite(span) or span <= 0:
@@ -1898,7 +1906,7 @@ def _bed_cache_key(resolved: Path, st: os.stat_result, src_start: float, decode_
     return f"{resolved}|{int(st.st_size)}|{int(st.st_mtime_ns)}|{src_start:.3f}|{decode_dur:.3f}|{count}"
 
 
-def _valid_peak_list(raw: Any) -> list[float] | None:
+def _valid_peak_list(raw: JsonValue) -> list[float] | None:
     if not isinstance(raw, list) or not raw:
         return None
     out: list[float] = []
@@ -1944,7 +1952,7 @@ def _write_ambience_waves_cache(cache_path: Path, entries: dict[str, list[float]
         logger.warning("refine_session.waves_cache_write_failed error=%s", type(exc).__name__)
 
 
-def _handle_edit_waves(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_edit_waves(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     project_id = value["projectId"]
     try:
@@ -2096,7 +2104,7 @@ def _handle_edit_waves(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, d
     return _ok(200, {"status": "making", "waves": waves_out})
 
 
-def _handle_cut_open(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_cut_open(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     project_id = value["projectId"]
     relink_moves = value.get("relink")
@@ -2210,7 +2218,7 @@ def _handle_cut_open(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dic
 
 
 def _prepare_export_sources(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     project_dir: Path,
     workspace: Path,
@@ -2259,11 +2267,11 @@ def _prepare_export_sources(
 
 
 def _run_concat_headless_export(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     project_dir: Path,
     workspace: Path,
-    ticket: dict[str, Any],
+    ticket: JsonRecord,
 ) -> None:
     key = f"{Path(app.store.state_dir).resolve()}::{project_id}"
     try:
@@ -2338,11 +2346,11 @@ def _run_concat_headless_export(
 
 
 def _run_kdenlive_headless_export(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     project_dir: Path,
     workspace: Path,
-    ticket: dict[str, Any],
+    ticket: JsonRecord,
 ) -> None:
     key = _project_key(app, project_id)
     export_id = ticket["exportId"]
@@ -2395,7 +2403,7 @@ def _run_kdenlive_headless_export(
                 _active_exports.pop(key, None)
 
 
-def _handle_edit_export(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_edit_export(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     project_id = value["projectId"]
     try:
@@ -2551,7 +2559,7 @@ def _handle_edit_export(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, 
     return _failure(409, "editor_open", "在 Concat 里点导出并回到制作台")
 
 
-def _handle_edit_reset(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_edit_reset(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     project_id = value["projectId"]
     try:
@@ -2598,7 +2606,7 @@ def _handle_edit_reset(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, d
     return _ok(202, {"jobId": accepted["job_id"]})
 
 
-def _handle_edit_handoff(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_edit_handoff(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     project_id = value["projectId"]
     target = value["target"]

@@ -11,6 +11,32 @@ from pathlib import Path
 from typing import Any
 
 from scripts.atomic_write import write_json_atomic
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Literal, TypedDict
+
+    class ModelChoice(TypedDict):
+        schema_version: int
+        revision: int
+        provider: str
+        label: str
+        source: str
+
+
+    class CliAvailability(TypedDict):
+        provider: str
+        label: str
+        status: Literal["not_installed", "not_logged_in", "ready"]
+        available: bool
+        statusText: str
+        help: str | None
+
+
+    class ModelSnapshot(TypedDict):
+        activeModel: ModelChoice
+        options: list[CliAvailability]
+
 
 ACTIVE_MODEL_SCHEMA_VERSION = 1
 ACTIVE_MODEL_FILENAME = "active-model.json"
@@ -77,7 +103,7 @@ def _choice_path(settings_dir: Path | str) -> Path:
     return Path(settings_dir).expanduser().resolve() / ACTIVE_MODEL_FILENAME
 
 
-def _public_choice(provider: str, revision: int, *, source: str) -> dict[str, Any]:
+def _public_choice(provider: str, revision: int, *, source: str) -> ModelChoice:
     return {
         "schema_version": ACTIVE_MODEL_SCHEMA_VERSION,
         "revision": revision,
@@ -87,7 +113,7 @@ def _public_choice(provider: str, revision: int, *, source: str) -> dict[str, An
     }
 
 
-def read_choice(settings_dir: Path | str) -> dict[str, Any]:
+def read_choice(settings_dir: Path | str) -> ModelChoice:
     """Read the selected local CLI model. Missing means default Codex; corrupt fails closed."""
     path = _choice_path(settings_dir)
     lock = _path_lock(path)
@@ -120,7 +146,7 @@ def save_choice(
     provider: object,
     *,
     expected_revision: int | None = None,
-) -> dict[str, Any]:
+) -> ModelChoice:
     """Atomically save the active local CLI model choice with optional CAS."""
     canonical = normalize_provider(provider)
     if expected_revision is not None and (
@@ -159,7 +185,7 @@ def save_choice(
         return _public_choice(canonical, next_revision, source="saved")
 
 
-def _probe_one_cli(provider: str) -> dict[str, Any]:
+def _probe_one_cli(provider: str) -> CliAvailability:
     """Check install and login status locally without making any model request."""
     env_var, default_bin = _BIN_ENV[provider]
     bin_name = os.getenv(env_var) or default_bin
@@ -255,7 +281,7 @@ def _interpret_login_status(provider: str, returncode: int, output: str) -> bool
     return True
 
 
-def probe_cli_statuses() -> list[dict[str, Any]]:
+def probe_cli_statuses() -> list[CliAvailability]:
     """Return local, network-free status cards for Codex and Claude Code."""
     return [_probe_one_cli(provider) for provider in SUPPORTED_ACTIVE_PROVIDERS]
 
@@ -275,14 +301,14 @@ class ActiveModelStore:
     def __init__(self, settings_dir: Path | str) -> None:
         self.settings_dir = Path(settings_dir).expanduser().resolve()
 
-    def load(self) -> dict[str, Any]:
+    def load(self) -> ModelChoice:
         return read_choice(self.settings_dir)
 
-    def save(self, provider: object, *, expected_revision: int | None = None) -> dict[str, Any]:
+    def save(self, provider: object, *, expected_revision: int | None = None) -> ModelChoice:
         canonical = ensure_provider_ready(provider)
         return save_choice(self.settings_dir, canonical, expected_revision=expected_revision)
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self) -> ModelSnapshot:
         return {
             "activeModel": self.load(),
             "options": probe_cli_statuses(),

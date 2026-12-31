@@ -18,6 +18,33 @@ import tempfile
 import threading
 import time
 from typing import Any, Callable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from typing import TypedDict
+
+    class RenderShot(TypedDict, total=False):
+        id: str
+        html: str
+        frames: int
+        animation_frames: int
+        start_frame: int
+        timeout_seconds: float
+
+
+    class RenderManifest(TypedDict, total=False):
+        width: int
+        height: int
+        fps: float
+        assets_dir: str
+        fonts: list[dict[str, str]]
+        shots: list[RenderShot]
+        browser_executable: str
+        audio: JsonRecord
+        seed: int
+        transparent: bool
+
 
 if __package__:
     from .constants import (
@@ -48,7 +75,7 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def write_json(path: Path, value: Any) -> None:
+def write_json(path: Path, value: JsonValue) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + '.tmp')
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
@@ -81,13 +108,13 @@ def owned_workspace(output: Path, assets_dir: Path, purpose: str):
         lock.unlink()
 
 
-def positive_integer(value: Any, name: str) -> int:
+def positive_integer(value: JsonValue, name: str) -> int:
     if type(value) is not int or value <= 0:
         raise RenderError('invalid_input', f'{name} must be a positive integer')
     return value
 
 
-def load_manifest(path: Path) -> dict[str, Any]:
+def load_manifest(path: Path) -> RenderManifest:
     path = path.resolve()
     value = json.loads(path.read_text(encoding='utf-8'))
     if not isinstance(value, dict):
@@ -151,7 +178,7 @@ def load_manifest(path: Path) -> dict[str, Any]:
     return value
 
 
-def request_for(manifest: dict[str, Any], shot: dict[str, Any], *, transparent: bool) -> dict[str, Any]:
+def request_for(manifest: RenderManifest, shot: RenderShot, *, transparent: bool) -> JsonRecord:
     return {**{key: manifest[key] for key in ('width', 'height', 'fps', 'assets_dir', 'fonts')},
             'assets_dir': shot.get('render_assets_dir', manifest['assets_dir']),
             **{key: shot[key] for key in ('html', 'frames', 'timeout_seconds')},
@@ -162,7 +189,7 @@ def request_for(manifest: dict[str, Any], shot: dict[str, Any], *, transparent: 
             'browser_executable': manifest.get('browser_executable')}
 
 
-def runtime_identity(manifest: dict[str, Any]) -> dict[str, str]:
+def runtime_identity(manifest: RenderManifest) -> dict[str, str]:
     module = os.environ.get('VIDEO_RENDER_PLAYWRIGHT_MODULE', 'playwright')
     script = "const {createRequire}=require('node:module');const r=createRequire(process.argv[1]);const p=r(process.argv[2]);console.log(JSON.stringify({module:r.resolve(process.argv[2]),browser:p.chromium.executablePath()}));"
     try:
@@ -181,13 +208,13 @@ def runtime_identity(manifest: dict[str, Any]) -> dict[str, str]:
         raise RenderError('runtime_unavailable', f'Node / Playwright / browser unavailable: {error}') from error
 
 
-def fingerprint(request: dict[str, Any], runtime: dict[str, str]) -> str:
+def fingerprint(request: JsonRecord, runtime: dict[str, str]) -> str:
     value = {**request, 'runtime': runtime, 'html_sha256': sha256(Path(request['html'])),
              'font_sha256': [sha256(Path(font['path'])) for font in request['fonts']]}
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def cache_valid(entry: dict[str, Any], expected: str, frames_dir: Path, frames: int) -> bool:
+def cache_valid(entry: JsonRecord, expected: str, frames_dir: Path, frames: int) -> bool:
     if entry.get('status') != 'completed' or entry.get('fingerprint') != expected:
         return False
     files = entry.get('frame_hashes', [])
@@ -202,7 +229,7 @@ def cache_valid(entry: dict[str, Any], expected: str, frames_dir: Path, frames: 
         return False
 
 
-def run_renderer(request_file: Path, frames_dir: Path, timeout: float, on_event: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+def run_renderer(request_file: Path, frames_dir: Path, timeout: float, on_event: Callable[[JsonRecord], None]) -> JsonRecord:
     events: queue.Queue = queue.Queue()
     with tempfile.TemporaryFile(mode='w+t') as errors:
         process = subprocess.Popen(['node', str(RENDERER), str(request_file), str(frames_dir)], stdout=subprocess.PIPE,
@@ -269,9 +296,9 @@ def run_renderer(request_file: Path, frames_dir: Path, timeout: float, on_event:
             process.stdout.close()
 
 
-def render_shots(manifest: dict[str, Any], output: Path, *, transparent: bool = False,
-                 on_event: Callable[[dict[str, Any]], None] | None = None,
-                 retry_shot_id: str | None = None, render_shot_ids: list[str] | None = None) -> dict[str, Any]:
+def render_shots(manifest: RenderManifest, output: Path, *, transparent: bool = False,
+                 on_event: Callable[[JsonRecord], None] | None = None,
+                 retry_shot_id: str | None = None, render_shot_ids: list[str] | None = None) -> JsonRecord:
     output = output.resolve()
     source_root = Path(manifest['assets_dir'])
     if output.is_relative_to(source_root) or source_root.is_relative_to(output):
@@ -337,7 +364,7 @@ def render_shots(manifest: dict[str, Any], output: Path, *, transparent: bool = 
                 frames_dir.mkdir(parents=True)
                 request_file = frames_dir.parent / 'request.json'
                 write_json(request_file, request)
-                def update(event: dict[str, Any]) -> None:
+                def update(event: JsonRecord) -> None:
                     entry.update(event)
                     write_json(state_path, state)
                     if on_event:

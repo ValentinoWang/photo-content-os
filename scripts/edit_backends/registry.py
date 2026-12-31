@@ -5,6 +5,10 @@ from importlib import import_module
 from types import MappingProxyType
 
 from .interface import BackendError, EditBackend
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 
 # OA/OCC own their modules, so they need not edit this shared table concurrently.
@@ -40,7 +44,7 @@ def get_backend(backend_id: str) -> EditBackend:
     return backend
 
 
-def describe_backends() -> list[dict]:
+def describe_backends() -> list[JsonRecord]:
     """Describe implemented adapters; reserved slots declare no capabilities."""
     rows = []
     for backend_id in BACKENDS:

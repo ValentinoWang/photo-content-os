@@ -15,6 +15,47 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import SpokenSegment, TranscriptDocument, WordTiming
+    from scripts.json_types import JsonRecord, JsonValue
+    from typing import Literal, TypedDict
+
+    class VendorSegment(TypedDict, total=False):
+        channel_id: int
+        sentences: list[VendorSegment]
+        text: str
+        transcript: str
+        sentence: str
+        start: float
+        end: float
+        start_sec: float
+        end_sec: float
+        begin_time: float
+        end_time: float
+        speaker: str
+        speaker_id: str
+        confidence: float | None
+        raw_text: str
+        timestamp: list[list[float]]
+        words: list[JsonRecord]
+
+    class ProviderOutput(TypedDict, total=False):
+        task_id: str
+        task_status: Literal["PENDING", "RUNNING", "SUCCEEDED", "FAILED", "UNKNOWN"]
+        results: list[JsonRecord]
+        code: str
+        message: str
+
+    class ProviderPayload(VendorSegment, total=False):
+        data: dict[str, str]
+        output: ProviderOutput
+        language: str | None
+        transcripts: list[VendorSegment]
+        segments: list[VendorSegment]
+        sentence_info: list[VendorSegment]
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -29,7 +70,7 @@ import urllib.request
 from urllib.parse import urlsplit
 import uuid
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, overload
 
 from media import load_manifest, project_path, safe_project_file as _safe_audio_path, save_manifest, transcripts_dir
 
@@ -67,7 +108,7 @@ class Provider(Protocol):
     name: str
     model: str
 
-    def transcribe(self, audio_path: Path, *, language: str | None = None) -> dict[str, Any]: ...
+    def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptDocument | ProviderResult: ...
 
 
 class ProviderResult(dict[str, Any]):
@@ -78,17 +119,17 @@ def text_key(text: str) -> str:
     return "".join(character.casefold() for character in text if character.isalnum())
 
 
-def timing_number(value: Any) -> float:
+def timing_number(value: JsonValue) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise TranscriptionError("timestamps must be finite numbers")
     return float(value)
 
 
-def normalize_words(words: Any, *, start: float, end: float) -> list[dict[str, Any]]:
+def normalize_words(words: list[WordTiming], *, start: float, end: float) -> list[WordTiming]:
     """Validate acoustic intervals without sorting, clamping or interpolation."""
     if not isinstance(words, list):
         raise TranscriptionError("words must be an array")
-    result = []
+    result: list[WordTiming] = []
     previous_end = start
     for word in words:
         if not isinstance(word, dict):
@@ -104,10 +145,10 @@ def normalize_words(words: Any, *, start: float, end: float) -> list[dict[str, A
     return result
 
 
-def vendor_words(items: Any, *, milliseconds: bool) -> list[dict[str, Any]]:
+def vendor_words(items: list[JsonRecord], *, milliseconds: bool) -> list[WordTiming]:
     if not isinstance(items, list):
         raise TranscriptionError("provider words must be an array")
-    result = []
+    result: list[WordTiming] = []
     for item in items:
         if not isinstance(item, dict):
             raise TranscriptionError("provider word must be an object")
@@ -123,9 +164,9 @@ def vendor_words(items: Any, *, milliseconds: bool) -> list[dict[str, Any]]:
     return result
 
 
-def normalize_asr_payload(payload: dict[str, Any], *, local: bool = False) -> dict[str, Any]:
+def normalize_asr_payload(payload: ProviderPayload, *, local: bool = False) -> TranscriptDocument:
     """Convert provider units; only explicitly aligned tokens retain word precision."""
-    segments = []
+    segments: list[SpokenSegment] = []
     if "transcripts" in payload:
         transcripts = payload["transcripts"]
         if not isinstance(transcripts, list):
@@ -137,8 +178,8 @@ def normalize_asr_payload(payload: dict[str, Any], *, local: bool = False) -> di
                                                 "text": transcript.get("text", transcript.get("transcript", ""))})
             segments.extend(normalized["segments"])
         return {"segments": segments}
-    source_key = next((key for key in ("segments", "sentence_info", "sentences") if payload.get(key)), None)
-    raw_segments = payload[source_key] if source_key else [payload]
+    source_key: Literal["segments", "sentence_info", "sentences"] | None = next((key for key in ("segments", "sentence_info", "sentences") if payload.get(key)), None)
+    raw_segments: list[VendorSegment] = payload[source_key] if source_key else [payload]
     if not isinstance(raw_segments, list):
         raise TranscriptionError("provider segments must be an array")
     for item in raw_segments:
@@ -185,12 +226,12 @@ def seconds_from_srt(value: str) -> float:
     return round(hours * 3600 + minutes * 60 + seconds + millis / 1000, 3)
 
 
-def parse_srt(text: str) -> list[dict[str, Any]]:
+def parse_srt(text: str) -> list[SpokenSegment]:
     normalised = text.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not normalised:
         return []
     blocks = re.split(r"\n\s*\n", normalised)
-    segments: list[dict[str, Any]] = []
+    segments: list[SpokenSegment] = []
     for block in blocks:
         lines = [line.strip("\ufeff") for line in block.splitlines() if line.strip()]
         if not lines:
@@ -225,15 +266,15 @@ def transcript_document(
     provider: str,
     model: str,
     language: str | None,
-    segments: list[dict[str, Any]],
-    words: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
+    segments: list[SpokenSegment],
+    words: list[WordTiming] | None = None,
+) -> TranscriptDocument:
     if not isinstance(segments, list) or any(not isinstance(segment, dict) for segment in segments):
         raise TranscriptionError("segments must be an array of objects")
     if words is not None and not isinstance(words, list):
         raise TranscriptionError("words must be an array")
     previous_end = 0.0
-    cleaned: list[dict[str, Any]] = []
+    cleaned: list[SpokenSegment] = []
     for segment in segments:
         start = timing_number(segment.get("start_sec", 0))
         end = timing_number(segment.get("end_sec", start))
@@ -315,7 +356,7 @@ class SidecarProvider:
                 result.append(root / f"{audio_path.stem}{suffix}")
         return result
 
-    def transcribe(self, audio_path: Path, *, language: str | None = None) -> dict[str, Any]:
+    def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptDocument | ProviderResult:
         path = next((candidate for candidate in self.candidates(audio_path) if candidate.is_file()), None)
         if path is None:
             raise TranscriptionError(f"transcript sidecar not found for {audio_path.name}")
@@ -326,7 +367,7 @@ class SidecarProvider:
             text = path.read_text(encoding="utf-8").strip()
             segments = [{"start_sec": 0.0, "end_sec": 0.0, "speaker": None, "text": text, "confidence": None}] if text else []
         else:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data: ProviderPayload = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict) and isinstance(data.get("segments"), list):
                 segments = data["segments"]
                 words = data.get("words", [])
@@ -353,7 +394,7 @@ class OpenAIProvider:
             raise TranscriptionError("openai Python package is required") from exc
         self.client = OpenAI()
 
-    def transcribe(self, audio_path: Path, *, language: str | None = None) -> dict[str, Any]:
+    def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptDocument | ProviderResult:
         kwargs: dict[str, Any] = {"model": self.model, "response_format": "srt"}
         if language:
             kwargs["language"] = language
@@ -390,7 +431,7 @@ class DashscopeProvider:
         chunks.extend((f"--{boundary}\r\n".encode(), f'Content-Disposition: form-data; name="file"; filename="{audio_path.name}"\r\n'.encode(), b"Content-Type: application/octet-stream\r\n\r\n", audio_path.read_bytes(), b"\r\n", f"--{boundary}--\r\n".encode()))
         return b"".join(chunks), boundary
 
-    def transcribe(self, audio_path: Path, *, language: str | None = None) -> dict[str, Any]:
+    def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptDocument | ProviderResult:
         body, boundary = self._multipart(audio_path, model=self.model, language=language)
         request = urllib.request.Request(
             self.endpoint,
@@ -400,7 +441,7 @@ class DashscopeProvider:
         )
         try:
             with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310 - configured provider endpoint
-                payload = json.loads(response.read().decode("utf-8"))
+                payload: ProviderPayload = json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
             raise TranscriptionError("DashScope transcription request failed") from exc
         if not isinstance(payload, dict):
@@ -420,7 +461,7 @@ class FunASRProvider:
             raise TranscriptionError("funasr Python package is required for funasr transcription") from exc
         self.client = AutoModel(model=self.model, disable_update=True)
 
-    def transcribe(self, audio_path: Path, *, language: str | None = None) -> dict[str, Any]:
+    def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptDocument | ProviderResult:
         result = self.client.generate(input=str(audio_path), batch_size_s=300, sentence_timestamp=True,
                                       return_raw_text=True, output_timestamp=True)
         if not isinstance(result, list) or not result or any(not isinstance(item, dict) for item in result):
@@ -506,15 +547,23 @@ class FunASRFileProvider:
         if any(not math.isfinite(number) or number <= 0 for number in (self.timeout, self.max_wait, self.poll_interval)):
             raise TranscriptionError("Fun-ASR timeout and polling interval must be positive")
 
-    def _valid_task_id(self, task_id: Any) -> bool:
+    def _valid_task_id(self, task_id: JsonValue) -> bool:
         return (
             isinstance(task_id, str)
             and bool(self._TASK_ID_RE.fullmatch(task_id))
             and (not self.api_key or self.api_key not in task_id)
         )
 
-    def _request(self, url: str, *, data: bytes | None = None, headers: dict | None = None,
-                 authenticated: bool = False, timeout: float | None = None, json_response: bool = True) -> Any:
+    @overload
+    def _request(self, url: str, *, data: bytes | None = None, headers: dict[str, str] | None = None,
+                 authenticated: bool = False, timeout: float | None = None, json_response: Literal[True] = True) -> ProviderPayload: ...
+
+    @overload
+    def _request(self, url: str, *, data: bytes | None = None, headers: dict[str, str] | None = None,
+                 authenticated: bool = False, timeout: float | None = None, json_response: Literal[False]) -> None: ...
+
+    def _request(self, url: str, *, data: bytes | None = None, headers: dict[str, str] | None = None,
+                 authenticated: bool = False, timeout: float | None = None, json_response: bool = True) -> ProviderPayload | None:
         parsed = urlsplit(url)
         if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
             raise TranscriptionError("provider resource must use HTTPS")
@@ -556,7 +605,7 @@ class FunASRFileProvider:
 
         fields.update(key=object_key, success_action_status="200")
         boundary = "----PhotoFunASR" + uuid.uuid4().hex
-        parts = []
+        parts: list[bytes] = []
         for name, value in fields.items():
             parts.extend((f"--{boundary}\r\n".encode(),
                           f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),
@@ -617,7 +666,7 @@ class FunASRFileProvider:
         return task_id
 
     @classmethod
-    def _is_no_speech_error(cls, *objects: dict[str, Any]) -> bool:
+    def _is_no_speech_error(cls, *objects: JsonRecord | ProviderOutput) -> bool:
         for obj in objects:
             if not isinstance(obj, dict):
                 continue
@@ -645,7 +694,7 @@ class FunASRFileProvider:
         if should_stop is not None and should_stop():
             raise TranscriptionError("Fun-ASR polling stopped", code="stopped")
 
-    def _fetch_result_payload(self, url: str, *, deadline: float, failures: int, should_stop=None) -> tuple[Any, int]:
+    def _fetch_result_payload(self, url: str, *, deadline: float, failures: int, should_stop=None) -> tuple[ProviderPayload, int]:
         while True:
             if should_stop is not None and should_stop():
                 raise TranscriptionError("Fun-ASR polling stopped", code="stopped")
@@ -685,7 +734,7 @@ class FunASRFileProvider:
                     timeout=min(self.timeout, remaining),
                 )
             except Exception as exc:
-                status = _error_http_status(exc)
+                status: int | str | None = _error_http_status(exc)
                 if status == 404 or (isinstance(exc, TranscriptionError) and exc.code == "task_gone"):
                     raise TranscriptionError("Fun-ASR task not found", code="task_gone", status=404) from exc
                 if self._is_retryable_poll_error(exc):
@@ -733,7 +782,7 @@ class FunASRFileProvider:
                 raise TranscriptionError("Fun-ASR task failed or returned an unknown status", code="task_failed")
             self._sleep_poll(deadline, should_stop=should_stop)
 
-    def transcribe(self, audio_path: Path, *, language: str | None = None) -> dict[str, Any]:
+    def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptDocument | ProviderResult:
         task_id = self.submit(audio_path, language=language)
         return self.fetch(task_id, language=language)
 
@@ -746,7 +795,7 @@ class DashscopeWithFunASRFallback:
     def __init__(self, model: str) -> None:
         self.model = model or DEFAULT_DASHSCOPE_MODEL
 
-    def transcribe(self, audio_path: Path, *, language: str | None = None) -> dict[str, Any]:
+    def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptDocument | ProviderResult:
         try:
             return DashscopeProvider(self.model).transcribe(audio_path, language=language)
         except TranscriptionError:
@@ -763,7 +812,7 @@ class PendingProvider:
     name = "pending"
     model = "none"
 
-    def transcribe(self, audio_path: Path, *, language: str | None = None) -> dict[str, Any]:
+    def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptDocument | ProviderResult:
         return {"language": language, "segments": []}
 
 

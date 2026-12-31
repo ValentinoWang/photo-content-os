@@ -1,5 +1,11 @@
 """Deliver finalized direct-video outputs back to the planner without Concat refine evidence."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
 
 import fcntl
 import json
@@ -94,7 +100,7 @@ def _deliver_info(
     version_id: str | None = None,
     at: str | None = None,
     message: str = "",
-) -> dict[str, Any]:
+) -> JsonRecord:
     if state not in FILM_DELIVER_STATES:
         state = "failed"
     return {
@@ -147,7 +153,7 @@ def _release_lock_file(handle) -> None:
             pass
 
 
-def _read_receipt(path: Path) -> dict[str, Any] | None:
+def _read_receipt(path: Path) -> JsonRecord | None:
     try:
         if path.is_symlink():
             return None
@@ -161,7 +167,7 @@ def _read_receipt(path: Path) -> dict[str, Any] | None:
         return None
 
 
-def _write_receipt(path: Path, data: Mapping[str, Any]) -> None:
+def _write_receipt(path: Path, data: Mapping[str, JsonValue]) -> None:
     write_json_atomic(
         path,
         dict(data),
@@ -176,7 +182,7 @@ def _write_receipt(path: Path, data: Mapping[str, Any]) -> None:
     )
 
 
-def _record_failed(receipt_path: Path, receipt: dict[str, Any], code: str, message: str) -> None:
+def _record_failed(receipt_path: Path, receipt: JsonRecord, code: str, message: str) -> None:
     receipt["step"] = "failed"
     receipt["errorCode"] = code
     receipt["errorMessage"] = message
@@ -186,7 +192,7 @@ def _record_failed(receipt_path: Path, receipt: dict[str, Any], code: str, messa
         logger.warning("direct_deliver.receipt_failure_write_failed path=%s", receipt_path)
 
 
-def _resolve_delivered_ctx(app: Any, project_id: str) -> tuple[str, dict[str, Any] | None, str | None]:
+def _resolve_delivered_ctx(app: StudioApplication, project_id: str) -> tuple[str, JsonRecord | None, str | None]:
     try:
         delivered = read_delivered_handoff(app.store, project_id, device_id=None)
     except (ProjectStoreError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -216,7 +222,7 @@ def _resolve_delivered_ctx(app: Any, project_id: str) -> tuple[str, dict[str, An
     return "ok", ctx, None
 
 
-def _safe_deliver_path(run_dir: Path, rel_path: Any) -> Path | None:
+def _safe_deliver_path(run_dir: Path, rel_path: str) -> Path | None:
     if not isinstance(rel_path, str) or not rel_path or rel_path.startswith("/") or "\\" in rel_path:
         return None
     parts = rel_path.split("/")
@@ -237,7 +243,7 @@ def has_direct_deliver(refine: RefineRun) -> bool:
     return path.exists() or path.is_symlink()
 
 
-def _read_direct_deliver(refine: RefineRun) -> tuple[str, dict[str, Any] | None, str | None]:
+def _read_direct_deliver(refine: RefineRun) -> tuple[str, JsonRecord | None, str | None]:
     path = refine.directory / DIRECT_DELIVER_FILENAME
     try:
         if path.is_symlink():
@@ -278,7 +284,7 @@ def _read_direct_deliver(refine: RefineRun) -> tuple[str, dict[str, Any] | None,
     return "ok", data, data["submittedAt"]
 
 
-def _check_copied_video(refine: RefineRun, record: Mapping[str, Any]) -> str:
+def _check_copied_video(refine: RefineRun, record: Mapping[str, JsonValue]) -> str:
     target = _safe_deliver_path(refine.directory, record.get("path"))
     if target is None:
         return "changed"
@@ -294,7 +300,7 @@ def _check_copied_video(refine: RefineRun, record: Mapping[str, Any]) -> str:
         return "changed"
 
 
-def _check_original_film(app: Any, project_id: str, version_id: str, expected_sha: str) -> str:
+def _check_original_film(app: StudioApplication, project_id: str, version_id: str, expected_sha: str) -> str:
     """Return 'ok', 'changed', or 'missing' for the immutable film in studio films store."""
     try:
         rec = show_film(Path(app.store.state_dir), project_id=project_id, version_id=version_id, include_stored_path=True)
@@ -323,12 +329,12 @@ def _terminal_failure_message(code: str | None) -> str:
     return f"没交成：{reason}{_REHANDOFF_SUFFIX}"
 
 
-def _failure_message_from_result(journal: Mapping[str, Any]) -> str:
+def _failure_message_from_result(journal: Mapping[str, JsonValue]) -> str:
     code = journal.get("failure_code") or journal.get("error") or journal.get("code")
     return _terminal_failure_message(code if isinstance(code, str) else None)
 
 
-def _read_video_results(run_dir: Path, video_identity: Mapping[str, Any]) -> tuple[str, str | None, str | None]:
+def _read_video_results(run_dir: Path, video_identity: Mapping[str, JsonValue]) -> tuple[str, str | None, str | None]:
     """Scan installed-package video-result-<rev>.json files in run_dir."""
     try:
         files = [p for p in run_dir.glob("video-result-*.json") if p.is_file() or p.is_symlink()]
@@ -387,7 +393,7 @@ def _read_video_results(run_dir: Path, video_identity: Mapping[str, Any]) -> tup
     return "absent", None, None
 
 
-def _check_agent_status(app: Any, ctx: Mapping[str, Any]) -> tuple[str, str | None]:
+def _check_agent_status(app: StudioApplication, ctx: Mapping[str, JsonValue]) -> tuple[str, str | None]:
     """Inspect device_status() and local heartbeat/pending files without guessing."""
     state_dir = Path(app.store.state_dir)
     try:
@@ -434,7 +440,7 @@ def _check_agent_status(app: Any, ctx: Mapping[str, Any]) -> tuple[str, str | No
     return "running", None
 
 
-def _resolve_direct_job(app: Any, project_id: str, version: Mapping[str, Any]) -> tuple[dict[str, Any] | None, Path | None]:
+def _resolve_direct_job(app: StudioApplication, project_id: str, version: Mapping[str, JsonValue]) -> tuple[JsonRecord | None, Path | None]:
     direct_video = getattr(app, "direct_video", None)
     generator = getattr(direct_video, "generator", None)
     if generator is None:
@@ -474,7 +480,7 @@ def _resolve_direct_job(app: Any, project_id: str, version: Mapping[str, Any]) -
     return None, None
 
 
-def _infer_direct_kind(app: Any, project_id: str, version: Mapping[str, Any]) -> str:
+def _infer_direct_kind(app: StudioApplication, project_id: str, version: Mapping[str, JsonValue]) -> str:
     """Determine narrated / music / silent from direct job metadata or explicit version fields."""
     origin = version.get("origin") if isinstance(version.get("origin"), Mapping) else {}
     for candidate in (version.get("kind"), version.get("directKind"), origin.get("kind"), origin.get("directKind")):
@@ -488,7 +494,7 @@ def _infer_direct_kind(app: Any, project_id: str, version: Mapping[str, Any]) ->
     return "narrated"
 
 
-def _build_direct_cues(app: Any, project_id: str, version: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
+def _build_direct_cues(app: StudioApplication, project_id: str, version: Mapping[str, JsonValue], kind: str) -> list[JsonRecord]:
     """Build real shot-aligned cues from the direct job's composed frames or shot timings."""
     try:
         from direct_video.constants import FPS as _DIRECT_FPS
@@ -503,7 +509,7 @@ def _build_direct_cues(app: Any, project_id: str, version: Mapping[str, Any], ki
     if not isinstance(shots, list) or not shots:
         return []
 
-    def _shot_text(shot: Mapping[str, Any]) -> str:
+    def _shot_text(shot: Mapping[str, JsonValue]) -> str:
         if kind == "music":
             raw = shot.get("text") or shot.get("subtitle") or ""
         else:
@@ -613,7 +619,7 @@ def _gate_is_released(state_root: Path, job_id: str) -> bool:
     return current is not None and current.get("state") == "release"
 
 
-def _receipt_state(refine: RefineRun, *, final_version_id: str | None = None) -> dict[str, Any] | None:
+def _receipt_state(refine: RefineRun, *, final_version_id: str | None = None) -> JsonRecord | None:
     lock_path = refine.directory / DIRECT_DELIVER_LOCK_FILENAME
     receipt_path = refine.directory / DIRECT_DELIVER_DIRNAME / DIRECT_DELIVER_RECEIPT_FILENAME
     if not lock_path.exists() and not receipt_path.exists():
@@ -670,7 +676,7 @@ def _receipt_state(refine: RefineRun, *, final_version_id: str | None = None) ->
     return None
 
 
-def direct_deliver_state(app: Any, project_id: str) -> dict[str, Any]:
+def direct_deliver_state(app: StudioApplication, project_id: str) -> JsonRecord:
     """Return delivery status for a direct-video project with the same shape as deliver_state."""
     status, ctx, reason = _resolve_delivered_ctx(app, project_id)
     if status == "absent":
@@ -807,13 +813,13 @@ def direct_deliver_state(app: Any, project_id: str) -> dict[str, Any]:
 
 
 def _run_direct_deliver_steps(
-    app: Any,
+    app: StudioApplication,
     *,
     base_dir: Path,
     project_id: str,
     version_id: str,
-    version: Mapping[str, Any],
-    ctx: Mapping[str, Any],
+    version: Mapping[str, JsonValue],
+    ctx: Mapping[str, JsonValue],
     refine: RefineRun,
     film_path: Path,
     expected_sha: str,
@@ -821,7 +827,7 @@ def _run_direct_deliver_steps(
     deliver_dir: Path,
     manifest_path: Path,
     receipt_path: Path,
-    receipt: dict[str, Any],
+    receipt: JsonRecord,
     key: str | None,
     check_current,
 ) -> None:
@@ -951,11 +957,11 @@ def _run_direct_deliver_steps(
 
 
 def submit_direct(
-    app: Any,
-    ctx: Mapping[str, Any],
-    version: Mapping[str, Any],
+    app: StudioApplication,
+    ctx: Mapping[str, JsonValue],
+    version: Mapping[str, JsonValue],
     key: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Validate, schedule async copy/check/commit for web clicks, or run inline for CLI/agent."""
     project_id = ctx["identity"]["photoProjectId"]
     version_id = str(version.get("versionId") or "")

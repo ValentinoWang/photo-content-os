@@ -22,6 +22,12 @@ from studio.desk.sessions import DeskError
 from studio.constants import INBOX_MANIFEST_RELATIVE_PATH
 from scripts.media import read_json_object, stable_json_hash, write_bytes_atomic, write_json_atomic
 from scripts.runtime_paths import local_media_root
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import ManifestDocument, ManifestItem
+    from scripts.json_types import JsonRecord
+
 
 
 class InboxManifestError(Exception):
@@ -30,7 +36,7 @@ class InboxManifestError(Exception):
         self.reason = reason
 
 
-def read_inbox_manifest(workspace: Path) -> tuple[dict, str]:
+def read_inbox_manifest(workspace: Path) -> tuple[ManifestDocument, str]:
     workspace = Path(workspace)
     if not workspace.is_absolute():
         raise InboxManifestError("path_invalid")
@@ -78,7 +84,7 @@ def _read(name):
         raise
 
 
-def load_scan(scan_id: str) -> dict | None:
+def load_scan(scan_id: str) -> ManifestDocument | None:
     if not re.fullmatch("[a-f0-9]{64}", scan_id):
         raise ValueError("这次整理已失效")
     return _read(scan_id + ".json")
@@ -158,14 +164,14 @@ def _desk_jobs_dir(app) -> Path | None:
     return Path(state_dir) / "desk-jobs"
 
 
-def _effective_job_state(record: dict) -> str:
+def _effective_job_state(record: JsonRecord) -> str:
     raw_state = str(record.get("state") or "")
     if raw_state in ("running", "stopping") and not jobs._live(record.get("owner")):
         return "interrupted"
     return raw_state
 
 
-def find_footage_job(app, scan_id: str) -> tuple[dict | None, str, bool]:
+def find_footage_job(app, scan_id: str) -> tuple[JsonRecord | None, str, bool]:
     """Return (latest_job_record, effective_state, unreadable_newer) for a scan_id.
 
     Logs a warning for every unreadable desk-jobs file instead of swallowing it.
@@ -200,7 +206,7 @@ def find_footage_job(app, scan_id: str) -> tuple[dict | None, str, bool]:
     return best_record, best_state, unreadable_newer
 
 
-def _read_parts_items(scan_id: str) -> list[dict]:
+def _read_parts_items(scan_id: str) -> list[ManifestItem]:
     parts_dir = _cache(scan_id + ".parts")
     if not parts_dir.is_dir():
         return []
@@ -215,7 +221,7 @@ def _read_parts_items(scan_id: str) -> list[dict]:
     return items
 
 
-def load_partial_scan(app, scan_id: str) -> dict | None:
+def load_partial_scan(app, scan_id: str) -> ManifestDocument | None:
     """Synthesize a read-only partial scan from durable checkpoints after a crash."""
     if not re.fullmatch("[a-f0-9]{64}", scan_id):
         return None
@@ -297,7 +303,7 @@ def latest_active_scan_id(app) -> str | None:
     return full_entry[0]
 
 
-def _thumbnail(row: dict, generate: bool) -> str | None:
+def _thumbnail(row: ManifestItem, generate: bool) -> str | None:
     if not row.get("sha256") or row["media_type"] == "metadata":
         return None
     target = _cache(row["sha256"] + ".jpg")

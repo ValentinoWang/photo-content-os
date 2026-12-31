@@ -5,6 +5,18 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from typing import NotRequired, TypedDict
+
+    class SegmentSummary(TypedDict):
+        written: int
+        skipped: list[dict[str, str]]
+        segments: NotRequired[list[JsonRecord]]
+        revision: NotRequired[int]
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
@@ -46,7 +58,7 @@ def shot_id(identity: str, start_ms: int | None, end_ms: int | None) -> str:
     return "S" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:10]
 
 
-def _merge_ranges(raw_ranges: list[dict[str, Any]]) -> list[tuple[int, int]]:
+def _merge_ranges(raw_ranges: list[JsonRecord]) -> list[tuple[int, int]]:
     if not raw_ranges:
         return []
     pairs = sorted((int(r["startMs"]), int(r["endMs"])) for r in raw_ranges)
@@ -124,7 +136,7 @@ def scan_workspace_files(
     return by_size, all_files
 
 
-def used_inputs(workspace: Path) -> dict[str, Any] | None:
+def used_inputs(workspace: Path) -> JsonRecord | None:
     """Resolve ``ai-analysis/material-usage.json`` items against ``workspace``.
 
     Returns ``None`` when no manifest exists, ``{"revision": int, "items": [...]}``
@@ -176,7 +188,7 @@ def used_inputs(workspace: Path) -> dict[str, Any] | None:
     return {"revision": int(usage_doc["revision"]), "items": items}
 
 
-def relocate(document: dict[str, Any], workspace: Path) -> tuple[dict[str, Any], set[str]]:
+def relocate(document: JsonRecord, workspace: Path) -> tuple[JsonRecord, set[str]]:
     """Return a deep copy with asset-backed shot paths refreshed in memory only."""
     copied = deepcopy(document)
     usage = used_inputs(workspace)
@@ -198,7 +210,7 @@ def relocate(document: dict[str, Any], workspace: Path) -> tuple[dict[str, Any],
     return copied, missing_ids
 
 
-def look_plan(document: dict[str, Any]) -> dict[str, Any]:
+def look_plan(document: JsonRecord) -> JsonRecord:
     """Count remaining model calls and images needed for shot selection and hooks."""
     sheets = document.get("sheets") or []
     by_id = {
@@ -225,14 +237,14 @@ def look_plan(document: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _to_ms(value: Any) -> int | None:
+def _to_ms(value: float | int | str | None) -> int | None:
     if value is None or isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     ms = int(round(float(value) * 1000))
     return ms if ms >= 0 else None
 
 
-def _is_stable(shot: dict[str, Any], shake_threshold: Any) -> bool | None:
+def _is_stable(shot: JsonRecord, shake_threshold: float | int | str | None) -> bool | None:
     shake = (shot.get("metrics") or {}).get("shake_high_frequency")
     if shake is None or isinstance(shake, bool) or not isinstance(shake, (int, float)) or not math.isfinite(shake):
         return None
@@ -246,7 +258,7 @@ def _is_stable(shot: dict[str, Any], shake_threshold: Any) -> bool | None:
     return bool(shake <= shake_threshold)
 
 
-def _segment_owner_matches(seg: dict[str, Any], owner: str) -> bool:
+def _segment_owner_matches(seg: JsonRecord, owner: str) -> bool:
     """Return True when ``seg`` is owned by ``owner`` and was not edited by a human."""
     if seg.get("by") == "human":
         return False
@@ -259,7 +271,7 @@ def _segment_owner_matches(seg: dict[str, Any], owner: str) -> bool:
     return seg.get("source") == owner
 
 
-def _validate_segment_range(row: dict[str, Any]) -> tuple[int, int] | None:
+def _validate_segment_range(row: JsonRecord) -> tuple[int, int] | None:
     start_ms = row.get("startMs")
     end_ms = row.get("endMs")
     if type(start_ms) is not int or type(end_ms) is not int or start_ms < 0 or end_ms <= start_ms:
@@ -268,11 +280,11 @@ def _validate_segment_range(row: dict[str, Any]) -> tuple[int, int] | None:
 
 
 def _replace_version_segments(
-    working: dict[str, Any],
+    working: JsonRecord,
     asset_idx: int,
     ver_idx: int,
-    new_segments: list[dict[str, Any]],
-) -> dict[str, Any]:
+    new_segments: list[JsonRecord],
+) -> JsonRecord:
     asset = working["assets"][asset_idx]
     updated_versions = deepcopy(asset["versions"])
     updated_versions[ver_idx]["segments"] = new_segments
@@ -286,13 +298,13 @@ def _replace_version_segments(
 
 
 def _apply_owner_segments(
-    old_segments: list[dict[str, Any]],
-    rows: list[dict[str, Any]],
+    old_segments: list[JsonRecord],
+    rows: list[JsonRecord],
     *,
     clean_owner: str,
     is_shots_owner: bool,
     is_human_owner: bool,
-) -> tuple[list[dict[str, Any]], int, list[dict[str, str]]]:
+) -> tuple[list[JsonRecord], int, list[dict[str, str]]]:
     skipped: list[dict[str, str]] = []
     normalized_rows: list[dict[str, Any]] = []
     for row in rows:
@@ -374,11 +386,11 @@ def _apply_owner_segments(
 
 
 def _replace_segments_batch_unlocked(
-    index: dict[str, Any],
-    updates: dict[str, tuple[int | None, list[dict[str, Any]]]],
+    index: JsonRecord,
+    updates: dict[str, tuple[int | None, list[JsonRecord]]],
     *,
     owner: str,
-) -> tuple[dict[str, Any], dict[str, Any], bool]:
+) -> tuple[JsonRecord, SegmentSummary, bool]:
     """Apply segment updates for multiple assets in memory and rebuild index once if changed."""
     if not isinstance(owner, str) or not owner.strip():
         raise ValueError("owner must be a non-empty string")
@@ -450,10 +462,10 @@ def _replace_segments_batch_unlocked(
 
 def replace_segments_batch(
     index_path: Path,
-    updates: dict[str, tuple[int | None, list[dict[str, Any]]]],
+    updates: dict[str, tuple[int | None, list[JsonRecord]]],
     *,
     owner: str,
-) -> dict[str, Any]:
+) -> SegmentSummary:
     """Replace one owner's non-human segments for multiple assets under one lock and one write."""
     idx_path = Path(index_path)
     with asset_library_index._locked(idx_path):
@@ -469,10 +481,10 @@ def replace_segments(
     index_path: Path,
     asset_id: str,
     version: int | None,
-    rows: list[dict[str, Any]],
+    rows: list[JsonRecord],
     *,
     owner: str,
-) -> dict[str, Any]:
+) -> SegmentSummary:
     """Replace one owner's non-human segments for ``(asset_id, version)`` under the index lock.
 
     - ``owner == "human"`` applies explicit human edits at matching ``(startMs, endMs)`` ranges
@@ -494,10 +506,10 @@ def replace_segments(
 
 def write_segments(
     index_path: Path,
-    document: dict[str, Any],
+    document: JsonRecord,
     *,
     project_id: str,
-) -> dict[str, Any]:
+) -> SegmentSummary:
     """Write reviewed video shots into ``versions[-1].segments`` in one locked batch write."""
     if not isinstance(project_id, str) or not project_id.strip():
         raise ValueError("project_id must be a non-empty string")

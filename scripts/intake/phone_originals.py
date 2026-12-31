@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
@@ -27,6 +32,7 @@ from typing import Any
 from atomic_write import write_json_atomic
 from intake import photos_album_pull
 from runtime_paths import local_media_root
+
 
 TARGET_SCHEMA_VERSION = 1
 QUEUE_SCHEMA_VERSION = 1
@@ -60,7 +66,7 @@ _FOLDER_LOCAL_ID_RE = re.compile(r"^folder:sha256:[0-9a-f]{64}$")
 _PHOTOS_ID_LEAK_RE = re.compile(r"(?:PHAsset|localIdentifier|/L0/001\b|folder:sha256:[0-9a-f]{64})", re.IGNORECASE)
 _PATH_LEAK_RE = re.compile(r"/(?:Users|Volumes|private|tmp|var)/")
 
-VolumeProbeFn = Callable[[Path], dict[str, Any]]
+VolumeProbeFn = Callable[[Path], dict[str, str | bool | int | None]]
 
 _SAFE_CODE_MESSAGES: dict[str, str] = {
     "ok": "已完成。",
@@ -114,7 +120,7 @@ def _ensure_private_dir(path: Path) -> None:
     os.chmod(path, 0o700)
 
 
-def _write_private_json(path: Path, data: Any) -> None:
+def _write_private_json(path: Path, data: JsonValue) -> None:
     _ensure_private_dir(path.parent)
     write_json_atomic(path, data, sort_keys=True, cleanup="error")
     os.chmod(path, 0o600)
@@ -148,7 +154,7 @@ def _query_macos_volume_uuid(mount_root: Path) -> str | None:
     return None
 
 
-def probe_volume_identity(media_root: Path) -> dict[str, Any]:
+def probe_volume_identity(media_root: Path) -> JsonRecord:
     """Read-only probe of external volume mount and OS-level identity. Never creates directories."""
     vol_id, err = photos_album_pull.capture_volume_identity(media_root)
     if err or vol_id is None:
@@ -253,7 +259,7 @@ def _queue_lock_path(state_root: Path) -> Path:
     return state_root / "queue.lock"
 
 
-def _load_target_config(state_root: Path) -> tuple[dict[str, Any] | None, str | None]:
+def _load_target_config(state_root: Path) -> tuple[JsonRecord | None, str | None]:
     """Load target.json strictly distinguishing missing vs unreadable (BE-11)."""
     cfg_path = _target_config_path(state_root)
     if cfg_path.is_symlink():
@@ -284,7 +290,7 @@ def _load_target_config(state_root: Path) -> tuple[dict[str, Any] | None, str | 
 
 
 def verify_target_volume(
-    target_cfg: dict[str, Any],
+    target_cfg: JsonRecord,
     *,
     volume_probe_fn: VolumeProbeFn | None = None,
 ) -> tuple[Path | None, str | None]:
@@ -315,7 +321,7 @@ def verify_target_volume(
 
 
 def _make_runtime_volume_check(
-    target_cfg: dict[str, Any],
+    target_cfg: JsonRecord,
     *,
     volume_probe_fn: VolumeProbeFn | None,
 ) -> Callable[[], None]:
@@ -331,7 +337,7 @@ def _make_runtime_volume_check(
     return _check
 
 
-def _validate_queue_entry(entry: Any) -> bool:
+def _validate_queue_entry(entry: JsonValue) -> bool:
     if not isinstance(entry, dict):
         return False
     item_id = entry.get("itemId")
@@ -357,7 +363,7 @@ def _validate_queue_entry(entry: Any) -> bool:
     return True
 
 
-def _load_queue(state_root: Path) -> tuple[dict[str, Any] | None, str | None]:
+def _load_queue(state_root: Path) -> tuple[JsonRecord | None, str | None]:
     """Load local private queue.json, distinguishing missing vs unreadable (BE-11)."""
     qpath = _queue_path(state_root)
     if qpath.is_symlink():
@@ -381,16 +387,16 @@ def _load_queue(state_root: Path) -> tuple[dict[str, Any] | None, str | None]:
     return raw, None
 
 
-def _save_queue(state_root: Path, queue_data: dict[str, Any]) -> None:
+def _save_queue(state_root: Path, queue_data: JsonRecord) -> None:
     _write_private_json(_queue_path(state_root), queue_data)
 
 
 def _filter_entries(
-    items: list[dict[str, Any]],
+    items: list[JsonRecord],
     *,
     batch_id: str | None = None,
     decision_id: str | None = None,
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     matched: list[dict[str, Any]] = []
     for entry in items:
         if batch_id is not None and entry.get("batchId") != batch_id:
@@ -401,7 +407,7 @@ def _filter_entries(
     return matched
 
 
-def _summarize_entries(entries: list[dict[str, Any]]) -> tuple[dict[str, int], list[dict[str, str]]]:
+def _summarize_entries(entries: list[JsonRecord]) -> tuple[dict[str, int], list[dict[str, str]]]:
     counts = {
         STATE_QUEUED: 0,
         STATE_DOWNLOADING: 0,
@@ -426,7 +432,7 @@ def _probe_dual_space_summary(
     local_disk_path: Path,
     floor_bytes: int,
     free_bytes_fn: Callable[[Path], int | None],
-) -> dict[str, Any]:
+) -> JsonRecord:
     local_free = free_bytes_fn(local_disk_path)
     local_info: dict[str, Any] = {
         "readable": local_free is not None,
@@ -462,7 +468,7 @@ def _configure_target(
     state_dir: Path | None = None,
     volume_probe_fn: VolumeProbeFn | None = None,
     now_fn: Callable[[], datetime] = _now_local,
-) -> dict[str, Any]:
+) -> JsonRecord:
     state_root = default_state_dir(state_dir)
     _ensure_private_dir(state_root)
     probe_fn = volume_probe_fn or probe_volume_identity
@@ -564,7 +570,7 @@ def set_target(
     state_dir: Path | None = None,
     volume_probe_fn: VolumeProbeFn | None = None,
     now_fn: Callable[[], datetime] = _now_local,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Set the external disk location for originals and record its volume identity."""
     return _configure_target(
         target_path,
@@ -581,7 +587,7 @@ def change_target(
     state_dir: Path | None = None,
     volume_probe_fn: VolumeProbeFn | None = None,
     now_fn: Callable[[], datetime] = _now_local,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Explicitly change the external disk location while preserving the local queue."""
     return _configure_target(
         target_path,
@@ -599,7 +605,7 @@ def show_target(
     free_bytes_fn: Callable[[Path], int | None] = photos_album_pull.disk_free_bytes,
     local_disk_path: Path | None = None,
     floor_bytes: int = DEFAULT_FLOOR_BYTES,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Inspect configured external disk location, volume match status, and dual-disk space."""
     state_root = default_state_dir(state_dir)
     cfg, cfg_err = _load_target_config(state_root)
@@ -646,7 +652,7 @@ def show_target(
 
 
 def queue_originals(
-    items: list[dict[str, Any]],
+    items: list[JsonRecord],
     *,
     batch_id: str | None = None,
     decision_id: str | None = None,
@@ -654,7 +660,7 @@ def queue_originals(
     only_to_edit: bool = True,
     state_dir: Path | None = None,
     now_fn: Callable[[], datetime] = _now_local,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Persistently enqueue explicitly selected items for resumable original download."""
     if not isinstance(items, list):
         return {"ok": False, "code": "invalid_argument", "message": "入队项必须是列表。"}
@@ -822,7 +828,7 @@ def drain_originals(
     free_bytes_fn: Callable[[Path], int | None] = photos_album_pull.disk_free_bytes,
     now_fn: Callable[[], datetime] = _now_local,
     on_before_ledger_write: Callable[[], None] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Drain queued selected originals onto the verified external disk with resumability."""
     if limit is not None and limit <= 0:
         return {"ok": False, "code": "invalid_argument", "message": "--limit 必须大于 0。"}
@@ -1066,7 +1072,7 @@ def get_status(
     free_bytes_fn: Callable[[Path], int | None] = photos_album_pull.disk_free_bytes,
     local_disk_path: Path | None = None,
     floor_bytes: int = DEFAULT_FLOOR_BYTES,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Read-only status query for external target and resumable originals queue."""
     state_root = default_state_dir(state_dir)
     queue_data, q_err = _load_queue(state_root)
@@ -1095,7 +1101,7 @@ def get_status(
     }
 
 
-def _load_items_file(path: Path) -> tuple[list[dict[str, Any]] | None, str | None]:
+def _load_items_file(path: Path) -> tuple[list[JsonRecord] | None, str | None]:
     if not path.is_file() or path.is_symlink():
         return None, "invalid_argument"
     try:

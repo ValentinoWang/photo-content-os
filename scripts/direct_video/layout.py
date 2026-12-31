@@ -13,6 +13,22 @@ from pathlib import Path
 from statistics import median
 
 from PIL import Image, ImageChops, ImageFilter
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from typing import Literal, TypedDict
+
+    class LayoutReport(TypedDict, total=False):
+        status: Literal["measured", "unmeasurable"]
+        reason: str
+        warnings: list[JsonRecord]
+        contrastThreshold: float
+        minPixelsPerRow: int
+        contentFound: bool
+        contentBottom: int | None
+        bottomGapRatio: float | None
+
 
 if __package__:
     from .constants import (
@@ -44,7 +60,7 @@ else:
         )
 
 
-def inspect_layout(poster: Path) -> dict:
+def inspect_layout(poster: Path) -> LayoutReport:
     """Return a nonblocking review warning and private, reproducible geometry."""
     try:
         with Image.open(poster) as source:

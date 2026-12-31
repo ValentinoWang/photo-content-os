@@ -3,6 +3,20 @@
 
 from __future__ import annotations
 
+from typing import Protocol
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from scripts.media_ops.footage_models import FootageVision
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
+
+class TextModel(Protocol):
+    def __call__(self, prompt: str, scope: str, text: str) -> JsonValue: ...
+
+
 import sys as _sys
 from pathlib import Path as _Path
 
@@ -54,7 +68,7 @@ class SegmentActionError(DeskError):
         self.message = message
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
@@ -65,7 +79,7 @@ def _index_path(app: Any) -> Path:
     return Path(state_dir) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _state_root(app: Any) -> Path:
+def _state_root(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     state_dir = getattr(store, "state_dir", None)
     if state_dir is None:
@@ -75,15 +89,15 @@ def _state_root(app: Any) -> Path:
     return Path(state_dir) / "segment-actions"
 
 
-def _progress_path(app: Any) -> Path:
+def _progress_path(app: StudioApplication) -> Path:
     return _state_root(app) / "look-progress.json"
 
 
-def _run_journal_path(app: Any, key: str) -> Path:
+def _run_journal_path(app: StudioApplication, key: str) -> Path:
     return _state_root(app) / "runs" / f"look-{stable_json_hash(key)[:24]}.json"
 
 
-def _read_json_strict(path: Path, *, error_code: str, error_message: str) -> dict[str, Any]:
+def _read_json_strict(path: Path, *, error_code: str, error_message: str) -> JsonRecord:
     try:
         st = path.lstat()
     except FileNotFoundError:
@@ -101,11 +115,11 @@ def _read_json_strict(path: Path, *, error_code: str, error_message: str) -> dic
     return data
 
 
-def _save_json(path: Path, data: dict[str, Any]) -> None:
+def _save_json(path: Path, data: JsonRecord) -> None:
     write_json_atomic(path, data, random_temp=True, fsync=True, cleanup="error", allow_nan=False)
 
 
-def _load_index_strict(app: Any) -> tuple[Path, dict[str, Any]]:
+def _load_index_strict(app: StudioApplication) -> tuple[Path, JsonRecord]:
     idx_path = _index_path(app)
     try:
         return idx_path, asset_library_index.load_index(idx_path)
@@ -113,12 +127,12 @@ def _load_index_strict(app: Any) -> tuple[Path, dict[str, Any]]:
         raise SegmentActionError(503, "index_unreadable", "素材索引读不到，先没动。") from exc
 
 
-def _resolve_media_root(app: Any) -> Path:
+def _resolve_media_root(app: StudioApplication) -> Path:
     explicit = getattr(app, "media_root", None)
     return Path(explicit).expanduser() if explicit is not None else local_media_root()
 
 
-def _find_version(asset: dict[str, Any], version: int | None) -> tuple[int, dict[str, Any]]:
+def _find_version(asset: JsonRecord, version: int | None) -> tuple[int, JsonRecord]:
     versions = asset.get("versions") or []
     if not versions:
         raise SegmentActionError(404, "asset_not_found", "没找到这份素材。")
@@ -132,7 +146,7 @@ def _find_version(asset: dict[str, Any], version: int | None) -> tuple[int, dict
     raise SegmentActionError(404, "asset_not_found", "没找到这个版本的素材。")
 
 
-def _validate_range(start_ms: Any, end_ms: Any, *, allow_none: bool) -> tuple[int | None, int | None]:
+def _validate_range(start_ms: int | float | str, end_ms: int | float | str, *, allow_none: bool) -> tuple[int | None, int | None]:
     if allow_none and start_ms is None and end_ms is None:
         return None, None
     if (start_ms is None) != (end_ms is None):
@@ -143,12 +157,12 @@ def _validate_range(start_ms: Any, end_ms: Any, *, allow_none: bool) -> tuple[in
 
 
 def _replace_version_field(
-    working: dict[str, Any],
+    working: JsonRecord,
     asset_idx: int,
     ver_idx: int,
     field: str,
-    value: Any,
-) -> dict[str, Any]:
+    value: JsonValue,
+) -> JsonRecord:
     asset = working["assets"][asset_idx]
     updated_versions = deepcopy(asset["versions"])
     updated_versions[ver_idx][field] = value
@@ -160,7 +174,7 @@ def _replace_version_field(
     return deepcopy(asset_library_index._build_index(working, working["revision"] + 1, rows))
 
 
-def _load_look_progress(app: Any) -> dict[str, Any]:
+def _load_look_progress(app: StudioApplication) -> JsonRecord:
     path = _progress_path(app)
     try:
         data = _read_json_strict(path, error_code="index_unreadable", error_message="补看进度读不到，先没动。")
@@ -185,19 +199,19 @@ def _window_progress_key(asset_id: str, version: int, sha256: str, start_ms: int
     return f"{asset_id}@{version}@{sha256}@{start_ms}-{end_ms}"
 
 
-def _is_asset_looked(progress: dict[str, Any], asset_id: str, version: int, sha256: str) -> bool:
+def _is_asset_looked(progress: JsonRecord, asset_id: str, version: int, sha256: str) -> bool:
     entry = (progress.get("completed") or {}).get(_progress_key(asset_id, version))
     return isinstance(entry, dict) and entry.get("sha256") == sha256
 
 
 def _get_saved_window_rows(
-    progress: dict[str, Any],
+    progress: JsonRecord,
     asset_id: str,
     version: int,
     sha256: str,
     start_ms: int,
     end_ms: int,
-) -> list[dict[str, Any]] | None:
+) -> list[JsonRecord] | None:
     key = _window_progress_key(asset_id, version, sha256, start_ms, end_ms)
     entry = (progress.get("windows") or {}).get(key)
     if isinstance(entry, dict) and isinstance(entry.get("rows"), list) and entry["rows"]:
@@ -206,13 +220,13 @@ def _get_saved_window_rows(
 
 
 def _save_window_progress(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
     version: int,
     sha256: str,
     start_ms: int,
     end_ms: int,
-    rows: list[dict[str, Any]],
+    rows: list[JsonRecord],
 ) -> None:
     path = _progress_path(app)
     wkey = _window_progress_key(asset_id, version, sha256, start_ms, end_ms)
@@ -225,7 +239,7 @@ def _save_window_progress(
         _save_json(path, progress)
 
 
-def _complete_asset_progress(app: Any, asset_id: str, version: int, sha256: str, window_count: int) -> None:
+def _complete_asset_progress(app: StudioApplication, asset_id: str, version: int, sha256: str, window_count: int) -> None:
     path = _progress_path(app)
     prefix = f"{asset_id}@{version}@{sha256}@"
     with asset_library_index._locked(path):
@@ -241,7 +255,7 @@ def _complete_asset_progress(app: Any, asset_id: str, version: int, sha256: str,
         _save_json(path, progress)
 
 
-def _pid_alive(pid: Any) -> bool:
+def _pid_alive(pid: int | str | None) -> bool:
     if type(pid) is not int or pid <= 0:
         return False
     try:
@@ -253,7 +267,7 @@ def _pid_alive(pid: Any) -> bool:
     return True
 
 
-def _resolve_location_root(app: Any, location_id: str | None, local_root: Path) -> tuple[Path | None, str]:
+def _resolve_location_root(app: StudioApplication, location_id: str | None, local_root: Path) -> tuple[Path | None, str]:
     probe = getattr(app, "archive_volume_probe", None)
     if not location_id or location_id == "local":
         if take_assets._is_external_volume_missing(local_root):
@@ -291,7 +305,7 @@ def _resolve_location_root(app: Any, location_id: str | None, local_root: Path) 
     return resolved, "online"
 
 
-def _is_photo_asset(asset: dict[str, Any], ver: dict[str, Any], source_path: Path | None = None) -> bool:
+def _is_photo_asset(asset: JsonRecord, ver: JsonRecord, source_path: Path | None = None) -> bool:
     for obj in (ver, asset):
         media_type = str(obj.get("media_type") or obj.get("mediaType") or "").lower()
         if media_type in ("image", "photo"):
@@ -310,10 +324,10 @@ def _is_photo_asset(asset: dict[str, Any], ver: dict[str, Any], source_path: Pat
 
 
 def _locate_asset_source(
-    app: Any,
-    asset: dict[str, Any],
-    ver: dict[str, Any],
-    index: dict[str, Any],
+    app: StudioApplication,
+    asset: JsonRecord,
+    ver: JsonRecord,
+    index: JsonRecord,
     *,
     verify_hash: bool = True,
 ) -> Path:
@@ -322,7 +336,7 @@ def _locate_asset_source(
     expected_size = int(ver["size"])
     locations = list(ver.get("locations") or [])
 
-    def _sort_key(loc: dict[str, Any]) -> tuple[int, int]:
+    def _sort_key(loc: JsonRecord) -> tuple[int, int]:
         is_original = 0 if str(loc.get("kind") or "") == "original" else 1
         loc_id = str(loc.get("locationId") or "")
         is_external = 0 if loc_id and loc_id != "local" else 1
@@ -451,13 +465,13 @@ def _probe_video_meta(path: Path) -> tuple[float, str]:
 
 
 def _build_look_unit(
-    app: Any,
-    asset: dict[str, Any],
-    ver: dict[str, Any],
-    index: dict[str, Any],
+    app: StudioApplication,
+    asset: JsonRecord,
+    ver: JsonRecord,
+    index: JsonRecord,
     *,
     verify_hash: bool = False,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+) -> tuple[JsonRecord, list[JsonRecord]]:
     if _is_photo_asset(asset, ver):
         raise SegmentActionError(422, "photo_only", "照片不用逐段看视频，先没动索引。")
     src_path = _locate_asset_source(app, asset, ver, index, verify_hash=verify_hash)
@@ -487,11 +501,11 @@ def _build_look_unit(
     return {"row": row}, windows
 
 
-def _normalize_look_items(raw_items: Any) -> list[dict[str, Any]]:
+def _normalize_look_items(raw_items: JsonValue) -> list[JsonRecord]:
     if not isinstance(raw_items, list) or not raw_items:
         raise SegmentActionError(422, "invalid_range", "请先选择要看的视频。")
     seen: set[tuple[str, int | None]] = set()
-    cleaned: list[dict[str, Any]] = []
+    cleaned: list[JsonRecord] = []
     for entry in raw_items:
         if not isinstance(entry, dict):
             raise SegmentActionError(422, "invalid_range", "要看的视频参数不对。")
@@ -508,11 +522,11 @@ def _normalize_look_items(raw_items: Any) -> list[dict[str, Any]]:
     return cleaned
 
 
-def _vision_via(service: Any) -> str:
+def _vision_via(service: FootageVision) -> str:
     return rename_media_file._vision_via(service)
 
 
-def _text_model_via(model: Any) -> str:
+def _text_model_via(model: TextModel) -> str:
     for attr in ("via", "label", "name", "provider_label"):
         val = getattr(model, attr, None)
         if isinstance(val, str) and val.strip():
@@ -520,14 +534,14 @@ def _text_model_via(model: Any) -> str:
     return "文字模型"
 
 
-def _to_ms_value(value: Any) -> int | None:
+def _to_ms_value(value: int | float | str | None) -> int | None:
     if value is None or isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     ms = int(round(float(value) * 1000))
     return ms if ms >= 0 else None
 
 
-def _parse_stable(seg: dict[str, Any], motion_label: str | None) -> bool | None:
+def _parse_stable(seg: JsonRecord, motion_label: str | None) -> bool | None:
     raw = seg.get("stable") if "stable" in seg else seg.get("steady")
     if isinstance(raw, bool):
         return raw
@@ -538,17 +552,17 @@ def _parse_stable(seg: dict[str, Any], motion_label: str | None) -> bool | None:
 
 
 def _extract_window_rows(
-    entry: Any,
-    window: dict[str, Any],
+    entry: JsonValue,
+    window: JsonRecord,
     motion_label: str | None,
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     if not isinstance(entry, dict):
         raise SegmentActionError(503, "model_unavailable", "看图模型返回的内容不对，先没写进索引。")
     win_start = int(window["startMs"])
     win_end = int(window["endMs"])
     timestamp = now_iso()
     raw_segs = entry.get("segments")
-    rows: list[dict[str, Any]] = []
+    rows: list[JsonRecord] = []
 
     if isinstance(raw_segs, list) and raw_segs:
         for seg in raw_segs:
@@ -594,7 +608,7 @@ def _extract_window_rows(
                     break
             if not visual and not speech:
                 continue
-            row_item: dict[str, Any] = {
+            row_item: JsonRecord = {
                 "startMs": s_ms,
                 "endMs": e_ms,
                 "visual": visual,
@@ -642,7 +656,7 @@ def _extract_window_rows(
 
 
 def segment_action(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
     *,
     action: str,
@@ -652,7 +666,7 @@ def segment_action(
     project_id: str | None = None,
     ranges: list[dict[str, int]] | None = None,
     key: str,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Star/unstar a whole asset or one range, or place it into a work via ``take_assets``."""
     if not isinstance(asset_id, str) or not asset_id.strip():
         raise SegmentActionError(422, "invalid_range", "素材编号不能为空。")
@@ -722,13 +736,13 @@ def segment_action(
 
 
 def _build_window_payload(
-    row: dict[str, Any],
-    window: dict[str, Any],
+    row: JsonRecord,
+    window: JsonRecord,
     *,
     is_partial: bool,
     part_index: int,
     part_count: int,
-) -> dict[str, Any]:
+) -> JsonRecord:
     fps = float(Fraction(row.get("avg_frame_rate") or "30")) or 30
     sheet_bytes, motion = rename_media_file._window_sheet(
         Path(row["absolute_path"]),
@@ -736,7 +750,7 @@ def _build_window_payload(
         int(window["endMs"]),
         fps,
     )
-    item: dict[str, Any] = {
+    item: JsonRecord = {
         "assetId": row["assetId"],
         "image": sheet_bytes,
         "images": [sheet_bytes],
@@ -754,12 +768,12 @@ def _build_window_payload(
     return item
 
 
-def _plan_look(app: Any, raw_items: Any, *, force: bool = False) -> dict[str, Any]:
+def _plan_look(app: StudioApplication, raw_items: JsonValue, *, force: bool = False) -> JsonRecord:
     items = _normalize_look_items(raw_items)
     idx_path, index = _load_index_strict(app)
     progress = _load_look_progress(app)
-    planned: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
+    planned: list[JsonRecord] = []
+    skipped: list[JsonRecord] = []
     total_calls = 0
     total_frames = 0
     first_error: SegmentActionError | None = None
@@ -825,7 +839,7 @@ def _plan_look(app: Any, raw_items: Any, *, force: bool = False) -> dict[str, An
     }
 
 
-def _quote_look(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
+def _quote_look(app: StudioApplication, value: JsonRecord) -> JsonRecord | None:
     service = getattr(app, "footage_vision", None)
     plan = _plan_look(app, value.get("items"))
     if not plan["planned"]:
@@ -854,15 +868,15 @@ def _quote_look(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def look_segments(
-    app: Any,
-    items: list[dict[str, Any]],
+    app: StudioApplication,
+    items: list[JsonRecord],
     *,
     key: str,
     force: bool = False,
     execution_id: str | None = None,
-    report_progress: Any = None,
-    should_stop: Any = None,
-) -> dict[str, Any]:
+    report_progress: JsonValue = None,
+    should_stop: JsonValue = None,
+) -> JsonRecord:
     """Run contact-sheet look for each pending video, saving every window and asset immediately."""
     if not isinstance(key, str) or not key.strip():
         raise SegmentActionError(422, "invalid_range", "缺少操作编号。")
@@ -899,7 +913,7 @@ def look_segments(
             raise SegmentActionError(503, "model_unavailable", "还没配好看图用的模型。")
 
         progress = _load_look_progress(app)
-        looked: list[dict[str, Any]] = []
+        looked: list[JsonRecord] = []
         skipped = list(plan["skipped"])
         done_frames = 0
         new_calls = 0
@@ -941,7 +955,7 @@ def look_segments(
                 })
                 continue
 
-            asset_rows: list[dict[str, Any]] = []
+            asset_rows: list[JsonRecord] = []
             for w_idx, win in enumerate(windows):
                 if should_stop is not None and should_stop():
                     stopped_result = {
@@ -1036,7 +1050,7 @@ def _load_refine_prompt() -> str:
     return PROMPT_TEMPLATE_PATH.read_text(encoding="utf-8")
 
 
-def _format_refine_candidates(index: dict[str, Any], scope: set[tuple[str, int]], project_id: str | None) -> tuple[list[str], int]:
+def _format_refine_candidates(index: JsonRecord, scope: set[tuple[str, int]], project_id: str | None) -> tuple[list[str], int]:
     rows = list(text_search._versions(index, scope))
     originals = {r.get("originalAssetId") for r in rows if not r.get("part")}
     blocks: list[str] = []
@@ -1071,7 +1085,7 @@ def _format_refine_candidates(index: dict[str, Any], scope: set[tuple[str, int]]
     return blocks, len(blocks)
 
 
-def _quote_refine(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
+def _quote_refine(app: StudioApplication, value: JsonRecord) -> JsonRecord | None:
     model = getattr(app, "footage_text_model", None)
     if model is None:
         raise SegmentActionError(503, "model_unavailable", "还没配好文字模型。")
@@ -1084,7 +1098,7 @@ def _quote_refine(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     _, index = _load_index_strict(app)
     sorted_scope = sorted(scope)
     targets = [f"{aid}@{ver}" for aid, ver in sorted_scope]
-    identities: list[list[Any]] = []
+    identities: list[list[JsonValue]] = []
     for aid, ver in sorted_scope:
         sha: str | None = None
         asset = asset_library_index._lookup(index, aid)
@@ -1119,12 +1133,12 @@ def _quote_refine(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _convert_model_picks(
-    raw_picks: Any,
+    raw_picks: JsonValue,
     version_by_asset: dict[str, int],
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     if not isinstance(raw_picks, list) or len(raw_picks) > 5:
         raise text_search.InvalidFilter("invalid picks")
-    converted: list[dict[str, Any]] = []
+    converted: list[JsonRecord] = []
     for pick in raw_picks:
         if not isinstance(pick, dict):
             raise text_search.InvalidFilter("invalid pick entry")
@@ -1168,12 +1182,12 @@ def _convert_model_picks(
 
 
 def refine_segments(
-    app: Any,
+    app: StudioApplication,
     query: str,
-    asset_versions: list[dict[str, Any]],
+    asset_versions: list[JsonRecord],
     *,
     project_id: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Ask the text model to pick up to 5 grounded segments; fall back to text search on any error."""
     if not isinstance(query, str) or not query.strip() or len(query) > 500:
         raise SegmentActionError(422, "invalid_range", "请先写清楚想找什么画面。")
@@ -1188,7 +1202,7 @@ def refine_segments(
     if model is None:
         raise SegmentActionError(503, "model_unavailable", "还没配好文字模型。")
 
-    def _fallback() -> dict[str, Any]:
+    def _fallback() -> JsonRecord:
         fb = text_search.find_segments(index, query, assetVersions=asset_versions, projectId=project_id)
         return {**fb, "by": "text", "lacking": []}
 
@@ -1244,15 +1258,15 @@ def refine_segments(
 
 
 def fix_segment(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
     version: int,
     start_ms: int,
     end_ms: int,
     *,
-    visual: Any = _UNAVAILABLE_SENTINEL,
-    text: Any = _UNAVAILABLE_SENTINEL,
-) -> dict[str, Any]:
+    visual: JsonValue = _UNAVAILABLE_SENTINEL,
+    text: JsonValue = _UNAVAILABLE_SENTINEL,
+) -> JsonRecord:
     """Correct a segment's visual/spoken text as ``by: "human"`` so future looks preserve it."""
     if not isinstance(asset_id, str) or not asset_id.strip():
         raise SegmentActionError(422, "invalid_range", "素材编号不能为空。")
@@ -1312,7 +1326,7 @@ def fix_segment(
     }
 
 
-def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     from studio.desk.runtime import current_execution
 
     try:
@@ -1363,7 +1377,7 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, An
             )
             return 200, {"ok": True, "data": data}
         if op == "assets.fix":
-            kwargs: dict[str, Any] = {}
+            kwargs: JsonRecord = {}
             if "visual" in value:
                 kwargs["visual"] = value["visual"]
             if "text" in value:
@@ -1388,14 +1402,14 @@ def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, An
         return 503, {"ok": False, "error": {"code": "index_unreadable", "message": "素材索引读不到，先没动。"}}
 
 
-def _handle_look(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_look(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     return _handle(ctx, op, value)
 
 
 _handle_look.quote = _quote_look
 
 
-def _handle_refine(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_refine(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     return _handle(ctx, op, value)
 
 
@@ -1411,7 +1425,7 @@ def footage_bindings():
     revision = {"type": ["integer", "string"]}
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

@@ -5,6 +5,15 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Literal
+    from studio.project_store import ProjectStore
+    from studio.media_review import MediaReview
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+    from studio.routes import RequestContext
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
@@ -70,13 +79,13 @@ class ProjectFilesError(RuntimeError):
         self.message = message
 
 
-def _digest(value: Any) -> str:
+def _digest(value: JsonValue) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
     ).hexdigest()
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
@@ -87,7 +96,7 @@ def _index_path(app: Any) -> Path:
     return Path(state_dir) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _media_root(app: Any) -> Path:
+def _media_root(app: StudioApplication) -> Path:
     explicit = getattr(app, "media_root", None)
     root = Path(explicit).expanduser() if explicit is not None else local_media_root()
     try:
@@ -96,7 +105,7 @@ def _media_root(app: Any) -> Path:
         raise ProjectFilesError(503, "files_unreadable", "素材目录读不到，归档里的原片没有动") from exc
 
 
-def _load_index_strict(app: Any) -> dict[str, Any]:
+def _load_index_strict(app: StudioApplication) -> JsonRecord:
     path = _index_path(app)
     try:
         raw = asset_library_index._read(path)
@@ -107,7 +116,7 @@ def _load_index_strict(app: Any) -> dict[str, Any]:
         raise ProjectFilesError(503, "files_unreadable", "素材索引没读到，归档里的原片没有动") from exc
 
 
-def _validate_rel_posix(raw: Any) -> str:
+def _validate_rel_posix(raw: JsonValue) -> str:
     if not isinstance(raw, str) or not raw or raw != raw.strip():
         raise ProjectFilesError(503, "files_unreadable", "场景记录格式不对，先没动")
     if "\\" in raw or "\x00" in raw or raw == "." or PurePosixPath(raw).is_absolute() or PureWindowsPath(raw).drive:
@@ -118,7 +127,7 @@ def _validate_rel_posix(raw: Any) -> str:
     return raw
 
 
-def _read_file_scenes(workspace: Path) -> dict[str, str]:
+def _read_file_scenes(workspace: Path) -> JsonRecord:
     path = workspace / FILE_SCENES_RELPATH
     try:
         st = path.lstat()
@@ -145,7 +154,7 @@ def _read_file_scenes(workspace: Path) -> dict[str, str]:
     return result
 
 
-def _write_file_scenes(workspace: Path, items: dict[str, str]) -> None:
+def _write_file_scenes(workspace: Path, items: JsonRecord) -> None:
     path = workspace / FILE_SCENES_RELPATH
     payload = {"schema": FILE_SCENES_SCHEMA, "items": {k: items[k] for k in sorted(items)}}
     try:
@@ -154,7 +163,7 @@ def _write_file_scenes(workspace: Path, items: dict[str, str]) -> None:
         raise ProjectFilesError(503, "files_unreadable", "场景记录没写进去，原片没有动") from exc
 
 
-def _project_title(project: dict[str, Any], piece_info: dict[str, Any] | None = None) -> str:
+def _project_title(project: JsonRecord, piece_info: JsonRecord | None = None) -> str:
     if isinstance(piece_info, dict) and isinstance(piece_info.get("title"), str) and piece_info["title"].strip():
         return piece_info["title"].strip()
     raw = str(project.get("title") or project.get("name") or project.get("id") or "未命名作品").strip()
@@ -164,7 +173,7 @@ def _project_title(project: dict[str, Any], piece_info: dict[str, Any] | None = 
         return raw.replace("_", " · ")
 
 
-def _project_stage(project: dict[str, Any], piece_info: dict[str, Any] | None) -> str:
+def _project_stage(project: JsonRecord, piece_info: JsonRecord | None) -> str:
     publishing = project.get("publishing") if isinstance(project.get("publishing"), dict) else {}
     history = project.get("publishing_history") if isinstance(project.get("publishing_history"), list) else []
     if publishing.get("state") == "published" or bool(publishing.get("published_at")) or bool(history):
@@ -177,7 +186,7 @@ def _project_stage(project: dict[str, Any], piece_info: dict[str, Any] | None) -
     return "还没开始"
 
 
-def _safe_group_info(store: Any, project: dict[str, Any], media_review: Any) -> tuple[str, str, Path | None, dict[str, Any] | None, str | None]:
+def _safe_group_info(store: ProjectStore, project: JsonRecord, media_review: MediaReview) -> tuple[str, str, Path | None, JsonRecord | None, str | None]:
     """Return (group_id, group_title, workspace_path, piece_info, read_error_code)."""
     pid = str(project.get("id") or "")
     connected = bool((project.get("local_workspace") or {}).get("connected"))
@@ -219,7 +228,7 @@ def _safe_group_info(store: Any, project: dict[str, Any], media_review: Any) -> 
     return gid, gtitle, ws, None, err_code
 
 
-def _resolve_group(app: Any, project_id: str) -> tuple[str, str, list[dict[str, Any]]]:
+def _resolve_group(app: StudioApplication, project_id: str) -> tuple[str, str, list[JsonRecord]]:
     store = getattr(app, "store", None)
     if store is None or not hasattr(store, "list_projects"):
         raise ProjectFilesError(503, "files_unreadable", "作品列表读不到")
@@ -278,7 +287,7 @@ def _resolve_group(app: Any, project_id: str) -> tuple[str, str, list[dict[str, 
     return target_gid, group_title, unique
 
 
-def _media_kind(rel_path: str, raw_kind: Any = None, asset: dict[str, Any] | None = None) -> str:
+def _media_kind(rel_path: str, raw_kind: JsonValue = None, asset: JsonRecord | None = None) -> str:
     if raw_kind in ("video", "photo"):
         return str(raw_kind)
     if raw_kind == "image":
@@ -325,7 +334,7 @@ def _parse_title_and_no(file_name: str, explicit_title: str | None = None) -> tu
     return stem, no
 
 
-def _tag_values(asset: dict[str, Any], latest: dict[str, Any]) -> list[str]:
+def _tag_values(asset: JsonRecord, latest: JsonRecord) -> list[str]:
     values: list[str] = []
     for item in latest.get("tags") or []:
         if isinstance(item, dict):
@@ -338,7 +347,7 @@ def _tag_values(asset: dict[str, Any], latest: dict[str, Any]) -> list[str]:
     return values
 
 
-def _processing_note(latest: dict[str, Any]) -> str:
+def _processing_note(latest: JsonRecord) -> str:
     proc = latest.get("processing")
     if not isinstance(proc, list) or not proc:
         return ""
@@ -353,7 +362,7 @@ def _processing_note(latest: dict[str, Any]) -> str:
     return ""
 
 
-def _fix_note(state: str, tags: list[str], latest: dict[str, Any], notes: str) -> str:
+def _fix_note(state: Literal['fixed', 'shaky', 'toFix', 'raw'], tags: list[str], latest: JsonRecord, notes: str) -> str:
     if state == "shaky":
         return "抖"
     if state != "toFix":
@@ -381,7 +390,7 @@ def _fix_note(state: str, tags: list[str], latest: dict[str, Any], notes: str) -
 def _row_state(
     *,
     asset_id: str | None,
-    latest: dict[str, Any] | None,
+    latest: JsonRecord | None,
     tags: list[str],
     file_name: str,
     title: str,
@@ -418,7 +427,7 @@ def _is_unnamed(file_name: str, title: str, registered: bool) -> bool:
     return False
 
 
-def _is_starred(latest: dict[str, Any] | None) -> bool:
+def _is_starred(latest: JsonRecord | None) -> bool:
     if not isinstance(latest, dict):
         return False
     usage = latest.get("usage")
@@ -430,7 +439,7 @@ def _is_starred(latest: dict[str, Any] | None) -> bool:
     return any(isinstance(f, dict) for f in favs)
 
 
-def _used_works(latest: dict[str, Any] | None, work_lookup: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
+def _used_works(latest: JsonRecord | None, work_lookup: JsonRecord) -> list[JsonRecord]:
     if not isinstance(latest, dict):
         return []
     usage = latest.get("usage")
@@ -459,7 +468,7 @@ def _used_works(latest: dict[str, Any] | None, work_lookup: dict[str, dict[str, 
     return result
 
 
-def _used_count(latest: dict[str, Any] | None) -> int:
+def _used_count(latest: JsonRecord | None) -> int:
     if not isinstance(latest, dict):
         return 0
     usage = latest.get("usage")
@@ -473,7 +482,7 @@ def _frame_url(asset_id: str, version: int) -> str:
     return f"/api/footage/frame/{_ZERO_SCAN_ID}/{asset_id}?v={version}&w=640"
 
 
-def _photo_preview_url(app: Any, project_id: str, manifest_item: dict[str, Any] | None) -> str | None:
+def _photo_preview_url(app: StudioApplication, project_id: str, manifest_item: JsonRecord | None) -> str | None:
     if not isinstance(manifest_item, dict):
         return None
     if manifest_item.get("media_type", manifest_item.get("type")) != "image":
@@ -512,7 +521,7 @@ def _scene_from_relpath(rel_path: str) -> str:
     return "未分场景"
 
 
-def _pick_scene(rel_path: str, file_scenes: dict[str, str], asset: dict[str, Any] | None, latest: dict[str, Any] | None) -> str:
+def _pick_scene(rel_path: str, file_scenes: JsonRecord, asset: JsonRecord | None, latest: JsonRecord | None) -> str:
     if rel_path in file_scenes:
         return file_scenes[rel_path]
     if isinstance(latest, dict) and isinstance(latest.get("scene"), str) and latest["scene"].strip():
@@ -550,7 +559,7 @@ def _safe_walk_media(workspace: Path) -> list[str]:
     return found
 
 
-def _index_assets_maps(index: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], set[str]]:
+def _index_assets_maps(index: JsonRecord) -> tuple[JsonRecord, set[str]]:
     by_id: dict[str, dict[str, Any]] = {}
     has_fixed_child: set[str] = set()
     for asset in index.get("assets") or []:
@@ -567,7 +576,7 @@ def _index_assets_maps(index: dict[str, Any]) -> tuple[dict[str, dict[str, Any]]
     return by_id, has_fixed_child
 
 
-def _load_work_manifest(workspace: Path) -> tuple[dict[str, dict[str, Any]], str | None]:
+def _load_work_manifest(workspace: Path) -> tuple[JsonRecord, str | None]:
     try:
         manifest, _ = read_inbox_manifest(workspace)
     except InboxManifestError as exc:
@@ -584,7 +593,7 @@ def _load_work_manifest(workspace: Path) -> tuple[dict[str, dict[str, Any]], str
     return by_rel, None
 
 
-def _compute_files_revision(index: dict[str, Any], group_entries: list[dict[str, Any]], scene_maps: dict[str, dict[str, str]]) -> str:
+def _compute_files_revision(index: JsonRecord, group_entries: list[JsonRecord], scene_maps: JsonRecord) -> str:
     tokens = {
         "indexRevision": index.get("revision", 0),
         "works": [
@@ -600,12 +609,12 @@ def _compute_files_revision(index: dict[str, Any], group_entries: list[dict[str,
 
 
 def _build_group_rows(
-    app: Any,
-    group_entries: list[dict[str, Any]],
-    index: dict[str, Any],
+    app: StudioApplication,
+    group_entries: list[JsonRecord],
+    index: JsonRecord,
     *,
-    _preindexed: tuple[dict[str, dict[str, Any]], set[str]] | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, str]], dict[str, dict[str, Any]], dict[str, dict[str, str]], str]:
+    _preindexed: tuple[JsonRecord, set[str]] | None = None,
+) -> tuple[list[JsonRecord], list[JsonRecord], JsonRecord, JsonRecord, str]:
     by_id, has_fixed_child = _preindexed if _preindexed is not None else _index_assets_maps(index)
     rows_by_key: dict[str, dict[str, Any]] = {}
     unreadable: list[dict[str, str]] = []
@@ -840,19 +849,19 @@ def _build_group_rows(
     return rows, unreadable, row_locations, scene_maps, revision
 
 
-def _public_row(row: dict[str, Any]) -> dict[str, Any]:
+def _public_row(row: JsonRecord) -> JsonRecord:
     return {k: v for k, v in row.items() if not k.startswith("_")}
 
 
 def _filter_rows(
-    rows: list[dict[str, Any]],
-    row_locations: dict[str, dict[str, Any]],
+    rows: list[JsonRecord],
+    row_locations: JsonRecord,
     *,
     scene: str | None = None,
     state: str | None = None,
     work: str | None = None,
     query: str | None = None,
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     result = rows
     if scene:
         result = [r for r in result if r["scene"] == scene]
@@ -889,7 +898,7 @@ def _filter_rows(
     return result
 
 
-def _compute_span(rows: list[dict[str, Any]]) -> dict[str, str] | None:
+def _compute_span(rows: list[JsonRecord]) -> JsonRecord | None:
     times = [r["capturedAt"] for r in rows if r.get("capturedAt")]
     if not times:
         return None
@@ -902,7 +911,7 @@ def _display_scene_name(raw_name: str) -> str:
     return cleaned or raw_name.strip()
 
 
-def _error_summary_item(project_id: str, code: str) -> dict[str, Any]:
+def _error_summary_item(project_id: str, code: str) -> JsonRecord:
     return {
         "projectId": project_id,
         "total": None,
@@ -915,7 +924,7 @@ def _error_summary_item(project_id: str, code: str) -> dict[str, Any]:
     }
 
 
-def _summarize_rows(rows: list[dict[str, Any]], unreadable: list[dict[str, str]]) -> dict[str, Any]:
+def _summarize_rows(rows: list[JsonRecord], unreadable: list[JsonRecord]) -> JsonRecord:
     err_code = unreadable[0]["code"] if unreadable else None
     if err_code is not None and not rows:
         return {"_error": err_code}
@@ -978,7 +987,7 @@ def _summarize_rows(rows: list[dict[str, Any]], unreadable: list[dict[str, str]]
     }
 
 
-def summarize_project_files(app: Any, *, project_ids: list[str]) -> dict[str, Any]:
+def summarize_project_files(app: StudioApplication, *, project_ids: list[str]) -> JsonRecord:
     """Read-only batch summary for 1..12 projects while reading the asset index once."""
     if not isinstance(project_ids, list) or not (1 <= len(project_ids) <= 12):
         raise ProjectFilesError(422, "invalid_project_ids", "一次只能查 1 到 12 个项目")
@@ -1086,7 +1095,7 @@ def summarize_project_files(app: Any, *, project_ids: list[str]) -> dict[str, An
 
 
 def show_project_files(
-    app: Any,
+    app: StudioApplication,
     *,
     project_id: str,
     scene: str | None = None,
@@ -1094,7 +1103,7 @@ def show_project_files(
     work: str | None = None,
     query: str | None = None,
     cursor: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     _, group_title, group_entries = _resolve_group(app, project_id)
     index = _load_index_strict(app)
     rows, unreadable, row_locations, _, revision = _build_group_rows(app, group_entries, index)
@@ -1150,19 +1159,19 @@ def show_project_files(
     }
 
 
-def _check_expected_revision(actual: str, expected: Any) -> None:
+def _check_expected_revision(actual: str, expected: JsonValue) -> None:
     if isinstance(expected, str) and expected.startswith("fl-") and expected != actual:
         raise ProjectFilesError(409, "stale_revision", "素材列表刚变过，刷新后再试一次")
 
 
 def mark_project_files(
-    app: Any,
+    app: StudioApplication,
     *,
     project_id: str,
     row_ids: list[str],
     action: str,
-    expected_revision: Any = None,
-) -> dict[str, Any]:
+    expected_revision: JsonValue = None,
+) -> JsonRecord:
     if action not in ("star", "unstar"):
         raise ProjectFilesError(422, "invalid_action", "不支持这个操作")
     _, _, group_entries = _resolve_group(app, project_id)
@@ -1218,13 +1227,13 @@ def mark_project_files(
 
 
 def move_project_files_scene(
-    app: Any,
+    app: StudioApplication,
     *,
     project_id: str,
     row_ids: list[str],
     scene: str,
-    expected_revision: Any = None,
-) -> dict[str, Any]:
+    expected_revision: JsonValue = None,
+) -> JsonRecord:
     clean_scene = str(scene or "").strip()
     if not clean_scene or len(clean_scene) > 64 or "/" in clean_scene or "\\" in clean_scene or "\x00" in clean_scene:
         raise ProjectFilesError(422, "invalid_scene", "场景名字不对，换一个试试")
@@ -1271,12 +1280,12 @@ def move_project_files_scene(
 
 
 def reveal_project_file(
-    app: Any,
+    app: StudioApplication,
     *,
     project_id: str,
     row_id: str | None = None,
     row_ids: list[str] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     runner = getattr(app, "files_reveal_runner", None)
     if runner is None and sys.platform != "darwin":
         raise ProjectFilesError(503, "not_supported", "这台设备不支持在访达里打开")
@@ -1338,7 +1347,7 @@ def reveal_project_file(
     }
 
 
-def _handle_files(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_files(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "footage.files.summary":
             data = summarize_project_files(ctx.app, project_ids=value["projectIds"])
@@ -1400,7 +1409,7 @@ def footage_bindings():
     key = {"type": "string", "minLength": 1, "maxLength": 200}
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

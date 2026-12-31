@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 _REPO_ROOT_DIR = str(_Path(__file__).resolve().parents[2])
@@ -30,6 +35,7 @@ from media import stable_json_hash
 from runtime_paths import local_media_root
 from studio.script_sheet.desk_port import DeskUnreadable
 
+
 SCHEMA_VERSION = 1
 MIN_CASES_FOR_ACTIVATE = 30
 CUT_FP_WARN_NUMERATOR = 2
@@ -48,7 +54,7 @@ def _now_utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _parse_ts(raw: Any) -> float:
+def _parse_ts(raw: JsonValue) -> float:
     dt = photos_triage._parse_datetime(raw)
     if dt is None:
         return float("-inf")
@@ -80,7 +86,7 @@ def _ensure_private_dir_chain(base: Path, *parts: str) -> Path:
     return cur
 
 
-def _write_private_json(path: Path, data: Any) -> None:
+def _write_private_json(path: Path, data: JsonValue) -> None:
     if path.is_symlink():
         raise OSError("refusing symlink target")
     write_json_atomic(path, data, mode=0o600, fsync=True, cleanup="error")
@@ -94,7 +100,7 @@ def _write_private_bytes(path: Path, data: bytes) -> None:
     os.chmod(path, 0o600)
 
 
-def _read_json_strict(path: Path) -> tuple[Any | None, str | None]:
+def _read_json_strict(path: Path) -> tuple[JsonValue | None, str | None]:
     """Read regular JSON file strictly (BE-11: missing != symlink/unreadable)."""
     try:
         st = path.lstat()
@@ -136,7 +142,7 @@ def _dir_looks_like_broken_batch(entry: Path) -> bool:
         return True
 
 
-def _validate_case_record(row: Any) -> dict[str, Any] | None:
+def _validate_case_record(row: JsonValue) -> JsonRecord | None:
     if not isinstance(row, Mapping):
         return None
     if row.get("set", "practice") not in ("practice", "exam"):
@@ -184,10 +190,10 @@ def _validate_case_record(row: Any) -> dict[str, Any] | None:
     if not isinstance(case_id, str) or not case_id:
         case_id = _case_id_for(source_kind, lid)
 
-    def _opt_int(val: Any) -> int | None:
+    def _opt_int(val: JsonValue) -> int | None:
         return val if type(val) is int and val > 0 else None
 
-    def _opt_float(val: Any) -> float | None:
+    def _opt_float(val: JsonValue) -> float | None:
         return float(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else None
 
     return {
@@ -223,7 +229,7 @@ def _validate_case_record(row: Any) -> dict[str, Any] | None:
     }
 
 
-def _load_cases_file(root: Path) -> tuple[list[dict[str, Any]] | None, str | None, str | None]:
+def _load_cases_file(root: Path) -> tuple[list[JsonRecord] | None, str | None, str | None]:
     """Return (cases, cases_sha256, error_code) where error_code is None, 'missing', or 'unreadable'."""
     parent_state = _check_parent_dirs_readable(root, ".desk-state", "photo-judge-eval")
     if parent_state is not None:
@@ -256,7 +262,7 @@ def _load_cases_file(root: Path) -> tuple[list[dict[str, Any]] | None, str | Non
     return cases, cases_sha, None
 
 
-def _read_batch_prompt_version(batch_dir: Path, batch: Mapping[str, Any]) -> str:
+def _read_batch_prompt_version(batch_dir: Path, batch: Mapping[str, JsonValue]) -> str:
     raw = batch.get("judgePromptVersion")
     if isinstance(raw, str) and raw.strip():
         return raw.strip()
@@ -268,7 +274,7 @@ def _read_batch_prompt_version(batch_dir: Path, batch: Mapping[str, Any]) -> str
     return ""
 
 
-def _decision_rank(rec: Mapping[str, Any]) -> tuple[float, str, str]:
+def _decision_rank(rec: Mapping[str, JsonValue]) -> tuple[float, str, str]:
     return (
         _parse_ts(rec.get("decidedAt")),
         str(rec.get("batchId") or ""),
@@ -332,7 +338,7 @@ def collect_cases(
     *,
     exam_trips=None,
     media_root: str | Path | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Collect latest submitted decisions from triage batches into .desk-state/photo-judge-eval/."""
     root = local_media_root(media_root)
     vol_identity, vol_err = photos_album_pull.capture_volume_identity(root)
@@ -741,7 +747,7 @@ def collect_direct_cases(sent, judged, decisions, *, media_root=None, shown=None
         return {"ok": False, "code": "direct_invalid", "message": str(exc), **counts, "imported": 0, "unviewed": 0}
 
 
-def _validate_version_name(version: Any) -> str | None:
+def _validate_version_name(version: JsonValue) -> str | None:
     if not isinstance(version, str) or not _VERSION_SAFE_RE.fullmatch(version):
         return None
     if photos_viewing._required_keys_for_version(version) is None:
@@ -749,23 +755,23 @@ def _validate_version_name(version: Any) -> str | None:
     return version
 
 
-def _is_best_tier(tier: Any) -> bool:
+def _is_best_tier(tier: JsonValue) -> bool:
     return tier in (footage_tiers.TIER_BEST, photos_triage.TIER4_BEST)
 
 
-def _is_cut_tier(tier: Any) -> bool:
+def _is_cut_tier(tier: JsonValue) -> bool:
     return tier in (footage_tiers.TIER_CUT, photos_triage.TIER4_CUT)
 
 
-def _is_middle_tier(tier: Any) -> bool:
+def _is_middle_tier(tier: JsonValue) -> bool:
     return tier in (footage_tiers.TIER_MAYBE, photos_triage.TIER4_GOOD, photos_triage.TIER4_COLD)
 
 
-def _is_converted_three_tier(human: Any, predicted: Any) -> bool:
+def _is_converted_three_tier(human: JsonValue, predicted: JsonValue) -> bool:
     return human in photos_triage.VALID_TIERS and predicted in photos_triage.VALID_FOUR_TIERS
 
 
-def _tiers_match(human: Any, predicted: Any) -> bool:
+def _tiers_match(human: JsonValue, predicted: JsonValue) -> bool:
     if human not in photos_triage.ALL_VALID_TIERS or predicted not in photos_triage.ALL_VALID_TIERS:
         return False
     if (human in photos_triage.VALID_FOUR_TIERS) == (predicted in photos_triage.VALID_FOUR_TIERS):
@@ -777,7 +783,7 @@ def _tiers_match(human: Any, predicted: Any) -> bool:
     )
 
 
-def _compute_metrics(case_results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def _compute_metrics(case_results: Sequence[Mapping[str, JsonValue]]) -> JsonRecord:
     total_cases = len(case_results)
     effective_count = 0
     missing_result_count = 0
@@ -891,8 +897,8 @@ def _build_eval_desk_batch(
     desk_root: Path,
     eval_root: Path,
     batch_id: str,
-    cases: Sequence[Mapping[str, Any]],
-) -> tuple[Path, list[dict[str, Any]]]:
+    cases: Sequence[Mapping[str, JsonValue]],
+) -> tuple[Path, list[JsonRecord]]:
     batch_dir = _ensure_private_dir_chain(desk_root, ".desk-state", "photos-triage", batch_id)
     now_iso = _now_utc_iso()
 
@@ -979,7 +985,7 @@ def _build_eval_desk_batch(
     return batch_dir, raw_items
 
 
-def _load_run_results(root: Path, version: str, attempt=None, *, slot=None) -> tuple[dict[str, Any] | None, str | None]:
+def _load_run_results(root: Path, version: str, attempt=None, *, slot=None) -> tuple[JsonRecord | None, str | None]:
     if not isinstance(version, str) or not _VERSION_SAFE_RE.fullmatch(version):
         return None, "invalid_version"
     parts = ("runs", version) if attempt is None else ("attempts", version, str(attempt))
@@ -1103,7 +1109,7 @@ def run_version(
     version: str,
     *,
     media_root: str | Path | None = None,
-    rules: Sequence[Mapping[str, Any]] | None = None,
+    rules: Sequence[Mapping[str, JsonValue]] | None = None,
     rules_port: phone_port.PhonePort | None = None,
     desk_command: Sequence[str] | str | Path | None = None,
     cli_command: Sequence[str] | None = None,
@@ -1115,7 +1121,7 @@ def run_version(
     attempt: int | None = None,
     seed: int = 42,
     roster: Path | str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Evaluate a prompt version on the collected reference set using view_batch + apply_opinions."""
     if attempt is not None and (type(attempt) is not int or attempt < 1):
         return {"ok": False, "code": "invalid_attempt", "message": "次数编号应为正整数。"}
@@ -1583,7 +1589,7 @@ def _review_summary(metrics):
             f"选准率 {viewed['bestPrecisionLabel']}，找回率 {viewed['bestRecallLabel']}，无结果 {viewed['missingResultCount']} 张")
 
 
-def _format_run_message(version: str, m: Mapping[str, Any], *, reused: bool) -> str:
+def _format_run_message(version: str, m: Mapping[str, JsonValue], *, reused: bool) -> str:
     prefix = f"版本 {version} 已有同对照集评测结果" if reused else f"已完成版本 {version} 评测"
     parts = [
         f"对上 {m['matchedCount']}/{m['effectiveCount']}（{m['matchRateLabel']}）",
@@ -1641,7 +1647,7 @@ def compare_versions(
     new_version: str,
     *,
     media_root: str | Path | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Compare two evaluated prompt versions on identical cases and rules snapshots."""
     root = local_media_root(media_root)
     vol_identity, vol_err = photos_album_pull.capture_volume_identity(root)
@@ -1807,7 +1813,7 @@ def activate_version(
     version: str,
     *,
     media_root: str | Path | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Activate a prompt version if it meets sample-size, completeness, and non-regression gates."""
     valid_version = _validate_version_name(version)
     if valid_version is None:

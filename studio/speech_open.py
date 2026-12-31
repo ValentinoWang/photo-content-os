@@ -1,5 +1,12 @@
 """Open spoken-relay Concat projects for refine and manually receive films (S04)."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 from datetime import datetime, timezone
 import json
@@ -30,7 +37,7 @@ class _SpeechOpenError(Exception):
         code: str,
         message: str,
         *,
-        details: dict[str, Any] | None = None,
+        details: JsonRecord | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -43,7 +50,7 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _ok(data: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _ok(data: JsonRecord) -> tuple[int, JsonRecord]:
     return 200, {"ok": True, "data": data}
 
 
@@ -52,8 +59,8 @@ def _failure(
     code: str,
     message: str,
     *,
-    details: dict[str, Any] | None = None,
-) -> tuple[int, dict[str, Any]]:
+    details: JsonRecord | None = None,
+) -> tuple[int, JsonRecord]:
     err: dict[str, Any] = {"code": code, "message": message}
     if details:
         err["details"] = details
@@ -89,7 +96,7 @@ _set_receiving = speech._set_receiving
 _clear_receiving = speech._clear_receiving
 
 
-def _run_owned_by_other_project(app: Any, project_id: str, run_id: str) -> bool:
+def _run_owned_by_other_project(app: StudioApplication, project_id: str, run_id: str) -> bool:
     root = speech._speech_root(app)
     try:
         entries = list(root.iterdir())
@@ -107,7 +114,7 @@ def _run_owned_by_other_project(app: Any, project_id: str, run_id: str) -> bool:
     return False
 
 
-def _load_owned_run(app: Any, project_id: str, run_id: str) -> dict[str, Any]:
+def _load_owned_run(app: StudioApplication, project_id: str, run_id: str) -> JsonRecord:
     if not speech._is_valid_project_id(project_id):
         raise _SpeechOpenError(404, "project_not_found", "没找到这个作品")
     if not speech._is_valid_run_id(run_id):
@@ -127,7 +134,7 @@ def _load_owned_run(app: Any, project_id: str, run_id: str) -> dict[str, Any]:
     return ledger
 
 
-def _resolve_desk_handoff(app: Any, project_id: str, ledger: Mapping[str, Any]) -> dict[str, Any] | None:
+def _resolve_desk_handoff(app: StudioApplication, project_id: str, ledger: Mapping[str, JsonValue]) -> JsonRecord | None:
     job_id = ledger.get("jobId")
     media_raw = ledger.get("mediaRoot")
     if not isinstance(job_id, str) or not job_id or not media_raw:
@@ -206,7 +213,7 @@ def _resolve_desk_handoff(app: Any, project_id: str, ledger: Mapping[str, Any]) 
     return handoff
 
 
-def _search_workspace_for(ledger: Mapping[str, Any]) -> Path:
+def _search_workspace_for(ledger: Mapping[str, JsonValue]) -> Path:
     project_dir = Path(ledger["projectDir"]).resolve()
     workspace_raw = ledger.get("workspace")
     if workspace_raw:
@@ -216,7 +223,7 @@ def _search_workspace_for(ledger: Mapping[str, Any]) -> Path:
     return project_dir
 
 
-def _concat_project_dir(ledger: Mapping[str, Any], run: RefineRun | None) -> Path:
+def _concat_project_dir(ledger: Mapping[str, JsonValue], run: RefineRun | None) -> Path:
     if ledger.get("line") == "desk":
         if run is None:
             raise _SpeechOpenError(409, "identity_stale", "策划台又交了一次，请重新打开这一页")
@@ -225,7 +232,7 @@ def _concat_project_dir(ledger: Mapping[str, Any], run: RefineRun | None) -> Pat
     return Path(ledger["projectDir"]).resolve() / "draft-project" / "speech" / ledger["runId"] / str(version) / "concat-project"
 
 
-def _first_take_source_path(concat_dir: Path, ledger: Mapping[str, Any]) -> Path:
+def _first_take_source_path(concat_dir: Path, ledger: Mapping[str, JsonValue]) -> Path:
     manifest = concat_dir / "concat.json"
     try:
         state = json.loads(manifest.read_text(encoding="utf-8"))
@@ -241,7 +248,7 @@ def _first_take_source_path(concat_dir: Path, ledger: Mapping[str, Any]) -> Path
     raise _SpeechOpenError(409, "missing_media", "有 1 段原片找不到，插上那块盘再打开")
 
 
-def _compute_source_sha(concat_dir: Path, ledger: Mapping[str, Any]) -> str:
+def _compute_source_sha(concat_dir: Path, ledger: Mapping[str, JsonValue]) -> str:
     first_path = _first_take_source_path(concat_dir, ledger)
     try:
         actual = file_sha256(first_path)
@@ -258,7 +265,7 @@ def _compute_source_sha(concat_dir: Path, ledger: Mapping[str, Any]) -> str:
     return "sha256:" + actual
 
 
-def _public_moved_items(items: list[dict[str, Any]]) -> list[dict[str, str]]:
+def _public_moved_items(items: list[JsonRecord]) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     for item in items:
         if not isinstance(item, dict):
@@ -271,8 +278,8 @@ def _public_moved_items(items: list[dict[str, Any]]) -> list[dict[str, str]]:
     return out
 
 
-def _mark_ledger_refining(app: Any, project_id: str, run_id: str) -> None:
-    def _apply(fresh: dict[str, Any]) -> None:
+def _mark_ledger_refining(app: StudioApplication, project_id: str, run_id: str) -> None:
+    def _apply(fresh: JsonRecord) -> None:
         fresh["refining"] = True
         if fresh.get("state") in {"ready", "refining"}:
             fresh["state"] = "refining"
@@ -283,7 +290,7 @@ def _mark_ledger_refining(app: Any, project_id: str, run_id: str) -> None:
         LOGGER.warning("speech_open.ledger_mark_refining_failed code=%s", exc.code)
 
 
-def _open_local(concat_dir: Path) -> dict[str, Any]:
+def _open_local(concat_dir: Path) -> JsonRecord:
     backend = get_backend("concat")
     try:
         opened = backend.open_for_refine(project_dir=concat_dir)
@@ -298,9 +305,9 @@ def _open_local(concat_dir: Path) -> dict[str, Any]:
 
 
 def _open_desk_with_evidence(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    ledger: Mapping[str, Any],
+    ledger: Mapping[str, JsonValue],
     run: RefineRun,
     concat_dir: Path,
     source_sha: str,
@@ -355,7 +362,7 @@ def _open_desk_with_evidence(
         run._clear_open_intent()
 
 
-def _handle_open(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_open(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     try:
         project_id = str(value["projectId"])
@@ -465,7 +472,7 @@ def _handle_open(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[st
         return _failure(exc.status, exc.code, str(exc))
 
 
-def _hash_file_with_progress(app: Any, project_id: str, run_id: str, path: Path, total_bytes: int) -> str:
+def _hash_file_with_progress(app: StudioApplication, project_id: str, run_id: str, path: Path, total_bytes: int) -> str:
     _set_receiving(app, project_id, run_id, stage="reading", percent=0)
 
     def _on_progress(done: int) -> None:
@@ -478,7 +485,7 @@ def _hash_file_with_progress(app: Any, project_id: str, run_id: str, path: Path,
     return digest
 
 
-def _failed_check_reason(record: Mapping[str, Any]) -> str:
+def _failed_check_reason(record: Mapping[str, JsonValue]) -> str:
     for item in record.get("checks") or []:
         if isinstance(item, Mapping) and item.get("status") == "fail":
             detail = str(item.get("detail") or item.get("title") or "").strip()
@@ -487,7 +494,7 @@ def _failed_check_reason(record: Mapping[str, Any]) -> str:
     return "检查没通过"
 
 
-def _handle_receive(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_receive(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     project_id = str(value["projectId"])
     run_id = str(value["runId"])

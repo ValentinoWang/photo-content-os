@@ -11,6 +11,11 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SCRIPT_DIR.parent
@@ -261,7 +266,7 @@ def run_studio_hierarchy_check(
     out_path: Path | None = None,
     screenshots_dir: Path | None = None,
     port: int = 0,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Run R-H1 ~ R-H5 hierarchy probe against isolated demo Studio views."""
     if not PROBE_JS_PATH.is_file():
         raise FileNotFoundError(f"hierarchy_probe.js not found: {PROBE_JS_PATH}")

@@ -16,6 +16,10 @@ import sys
 import tempfile
 import threading
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -162,7 +166,7 @@ def _read_app_digest(app: Path) -> tuple[str, list[str]]:
         return "", ["app_binary_unreadable"]
 
 
-def probe_embedding(proof: dict, app_digest: str) -> dict:
+def probe_embedding(proof: JsonRecord, app_digest: str) -> JsonRecord:
     """Pure verdict function mapping probe proof + app binary digest to mode."""
     if not isinstance(proof, dict):
         return {
@@ -469,7 +473,7 @@ def _terminate_owned_pids(
     return all(not _pid_alive(pid) for pid in targets)
 
 
-def _start_test_server() -> tuple[ThreadingHTTPServer, list[dict], threading.Lock]:
+def _start_test_server() -> tuple[ThreadingHTTPServer, list[JsonRecord], threading.Lock]:
     events: list[dict] = []
     lock = threading.Lock()
 
@@ -543,7 +547,7 @@ def _new_proof_dir(embed_root: Path) -> Path:
 
 def _write_proof(
     embed_root: Path,
-    payload: dict,
+    payload: JsonRecord,
     *,
     proof_dir: Path | None = None,
     filename: str = "proof.json",
@@ -566,7 +570,7 @@ def _user_concat_data_dir(user_home: Path | None = None) -> Path:
     return base / "Library/Application Support/app.concat.editor"
 
 
-def _snapshot_user_concat_data(user_home: Path | None = None) -> dict:
+def _snapshot_user_concat_data(user_home: Path | None = None) -> JsonRecord:
     """Read-only snapshot of user's app.concat.editor directory (recents.json digest + file listing)."""
     target = _user_concat_data_dir(user_home)
     try:
@@ -722,7 +726,7 @@ def judge_editor_bounds_in_window(
     root_height: float,
     *,
     tolerance_pt: float = 1.0,
-) -> dict:
+) -> JsonRecord:
     """Pure Python mirror of Swift judgeEditorBoundsInWindow (±1pt right/bottom)."""
     overflow_right = round((root_rel_x + root_width) - window_width, 1)
     overflow_bottom = round((root_rel_y + root_height) - window_height, 1)
@@ -763,7 +767,7 @@ def judge_startup_window_shrink(
     after_height: float,
     *,
     tolerance_pt: float = 1.0,
-) -> dict:
+) -> JsonRecord:
     """Pure Python mirror of Swift judgeStartupWindowShrink (±1pt over 3s)."""
     delta_w = round(after_width - initial_width, 1)
     delta_h = round(after_height - initial_height, 1)
@@ -800,7 +804,7 @@ def _is_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _normalize_quiet_resize_check(resize: dict, *, tolerance_pt: float = 1.0) -> None:
+def _normalize_quiet_resize_check(resize: JsonRecord, *, tolerance_pt: float = 1.0) -> None:
     """Enforce per-size actual-vs-requested matching and bounds verdicts on `quietResize`."""
     was_failed = resize.get("ok") is False or resize.get("result") == "没过"
     raw_bounds = resize.get("sizeBounds")
@@ -1012,7 +1016,7 @@ def _normalize_quiet_resize_check(resize: dict, *, tolerance_pt: float = 1.0) ->
             return
 
 
-def _enforce_quiet_geometry_checks(checks: dict) -> bool:
+def _enforce_quiet_geometry_checks(checks: JsonRecord) -> bool:
     """Verify quietResize per-size matching/bounds and quietStartupSize in quiet checks.
 
     Returns True if any check in `checks` is failed (`ok is False`).
@@ -1105,11 +1109,11 @@ def _read_sanitized_log_tail(
 
 
 def _sanitize_window_lookup(
-    raw_lookup: dict,
+    raw_lookup: JsonRecord,
     *,
     proof_dir: Path,
     app_path: Path | None = None,
-) -> dict:
+) -> JsonRecord:
     extra_prefixes = tuple(
         str(p) for p in (proof_dir, app_path) if p is not None and str(p)
     )
@@ -1205,7 +1209,7 @@ def _check_user_idle(binary: Path) -> tuple[bool, float | None, str]:
     return is_idle, secs, detail
 
 
-def _compare_user_concat_data(before: dict, after: dict) -> tuple[bool, bool]:
+def _compare_user_concat_data(before: JsonRecord, after: JsonRecord) -> tuple[bool, bool]:
     """Return (readable, changed) for before/after read-only snapshots."""
     if not before.get("readable") or not after.get("readable"):
         return False, False
@@ -1283,7 +1287,7 @@ def run_probe(
     quiet: bool = False,
     embed_root: Path = EMBED_ROOT,
     yes: bool = False,
-) -> tuple[int, dict]:
+) -> tuple[int, JsonRecord]:
     """Run the macOS probe against a synthetic project and persist proof.json (or quiet-proof.json)."""
     app_path = Path(app).expanduser().resolve()
     embed_root = Path(embed_root)
@@ -1448,7 +1452,7 @@ def run_probe(
                     "--studio-url", f"http://127.0.0.1:{port}/",
                     "--report-url", f"http://127.0.0.1:{port}/report",
                 ])
-            def _apply_user_data_check(quiet_info: dict) -> tuple[bool, bool]:
+            def _apply_user_data_check(quiet_info: JsonRecord) -> tuple[bool, bool]:
                 if user_data_before is None:
                     return True, False
                 user_data_after = _snapshot_user_concat_data()
@@ -1728,7 +1732,7 @@ def run_probe(
             server.server_close()
 
 
-def _read_latest_quiet_summary(embed_root: Path) -> dict | None:
+def _read_latest_quiet_summary(embed_root: Path) -> JsonRecord | None:
     quiet_paths = _latest_quiet_proof_paths(embed_root)
     if not quiet_paths:
         return None
@@ -1761,7 +1765,7 @@ def write_verdict(
     embed_root: Path = EMBED_ROOT,
     mode_file: Path | None = None,
     app: Path | None = None,
-) -> tuple[int, dict]:
+) -> tuple[int, JsonRecord]:
     """Read the latest embed proof.json (plus dualFocus if run --dual followed), write mode.json."""
     embed_root = Path(embed_root)
     target_mode_file = Path(mode_file) if mode_file is not None else embed_root / "mode.json"

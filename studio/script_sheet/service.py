@@ -1,5 +1,11 @@
 """Unified read/write service for script, storyboard and edit-plan sheets."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
 
 import re
 from datetime import datetime
@@ -83,7 +89,7 @@ def _read_at() -> str:
     return datetime.now().astimezone().replace(microsecond=0).isoformat()
 
 
-def _empty_ai() -> dict[str, Any]:
+def _empty_ai() -> JsonRecord:
     return {
         "state": "off",
         "askId": None,
@@ -99,11 +105,11 @@ def _empty_ai() -> dict[str, Any]:
     }
 
 
-def _empty_talk() -> dict[str, Any]:
+def _empty_talk() -> JsonRecord:
     return {"earlierLabel": None, "earlier": [], "now": []}
 
 
-def _version_where_by(actor: Any) -> tuple[str | None, str | None]:
+def _version_where_by(actor: JsonValue) -> tuple[str | None, str | None]:
     raw = str(actor or "").strip()
     if not raw or raw == "system":
         return None, None
@@ -118,7 +124,7 @@ def _version_where_by(actor: Any) -> tuple[str | None, str | None]:
     return raw, None
 
 
-def _version_what(reason: Any) -> str | None:
+def _version_what(reason: JsonValue) -> str | None:
     raw = str(reason or "").strip()
     if not raw:
         return None
@@ -136,7 +142,7 @@ def _version_what(reason: Any) -> str | None:
 _TAIPEI_TZ = ZoneInfo(DISPLAY_TIMEZONE)
 
 
-def _taipei_hhmm(raw: Any) -> str:
+def _taipei_hhmm(raw: JsonValue) -> str:
     if not raw:
         return ""
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
@@ -158,10 +164,10 @@ def _taipei_hhmm(raw: Any) -> str:
 
 
 def _attach_clash_anchors(
-    clashes: list[dict[str, Any]],
-    base_segs: Sequence[Mapping[str, Any]],
-    now_segs: Sequence[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
+    clashes: list[JsonRecord],
+    base_segs: Sequence[Mapping[str, JsonValue]],
+    now_segs: Sequence[Mapping[str, JsonValue]],
+) -> list[JsonRecord]:
     now_ids = {str(s["id"]) for s in now_segs}
     out: list[dict[str, Any]] = []
     for cl in clashes:
@@ -182,9 +188,9 @@ def _attach_clash_anchors(
 
 
 def public_clashes(
-    clashes: Sequence[Mapping[str, Any]],
-    segments: Sequence[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
+    clashes: Sequence[Mapping[str, JsonValue]],
+    segments: Sequence[Mapping[str, JsonValue]],
+) -> list[JsonRecord]:
     """Format internal clash entries into the unified UI shape without mutating copies."""
     index_by_id: dict[str, int] = {}
     for pos, seg in enumerate(segments, 1):
@@ -225,7 +231,7 @@ def public_clashes(
     return formatted
 
 
-def _public_segments(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _public_segments(segments: list[JsonRecord]) -> list[JsonRecord]:
     return [
         {
             "no": idx,
@@ -248,7 +254,7 @@ def _default_steps(doc_version: int) -> list[dict[str, str]]:
     ]
 
 
-def _steps_and_group(app: Any, project: dict[str, Any], doc_version: int) -> tuple[list[dict[str, str]], str]:
+def _steps_and_group(app: StudioApplication, project: JsonRecord, doc_version: int) -> tuple[list[dict[str, str]], str]:
     steps = _default_steps(doc_version)
     group = "其他作品"
     workspace = project.get("local_workspace") or {}
@@ -317,7 +323,7 @@ def _steps_and_group(app: Any, project: dict[str, Any], doc_version: int) -> tup
     return steps, group
 
 
-def _public_refs(project: dict[str, Any]) -> list[dict[str, str]]:
+def _public_refs(project: JsonRecord) -> list[dict[str, str]]:
     return [
         {
             "id": str(ref.get("id") or ""),
@@ -330,7 +336,7 @@ def _public_refs(project: dict[str, Any]) -> list[dict[str, str]]:
     ]
 
 
-def _changes_from_text(base: list[dict[str, Any]], proposed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _changes_from_text(base: list[JsonRecord], proposed: list[JsonRecord]) -> list[JsonRecord]:
     base_ids = {seg["id"] for seg in base}
     proposed_ids = {seg["id"] for seg in proposed}
     base_map = {seg["id"]: seg["text"] for seg in base}
@@ -349,7 +355,7 @@ def _changes_from_text(base: list[dict[str, Any]], proposed: list[dict[str, Any]
     return changes
 
 
-def _changed_ids(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> list[str]:
+def _changed_ids(before: list[JsonRecord], after: list[JsonRecord]) -> list[str]:
     before_map = {seg["id"]: seg["text"] for seg in before}
     after_map = {seg["id"]: seg["text"] for seg in after}
     saved = [
@@ -365,17 +371,17 @@ def _changed_ids(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> l
 class LocalSource:
     """Project-store-backed script source for scripts written on this computer."""
 
-    def __init__(self, app: Any, project_id: str) -> None:
+    def __init__(self, app: StudioApplication, project_id: str) -> None:
         self.app = app
         self.project_id = project_id
 
-    def _load_project(self) -> dict[str, Any]:
+    def _load_project(self) -> JsonRecord:
         try:
             return self.app.store.get_project(self.project_id)
         except ProjectStoreError as exc:
             raise _from_store_error(exc) from exc
 
-    def read(self, page: str = "script") -> dict[str, Any]:
+    def read(self, page: str = "script") -> JsonRecord:
         project = self._load_project()
         doc = project["documents"][SCRIPT_DOC]
         doc_version = int(doc["version"])
@@ -438,11 +444,11 @@ class LocalSource:
         self,
         *,
         base_version: int,
-        changes: list[dict[str, Any]] | None = None,
+        changes: list[JsonRecord] | None = None,
         text: str | None = None,
         actor: str = "user",
         reason: str = "script_draft",
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         if (changes is None) == (text is None):
             raise ScriptSheetError(400, "invalid_parameters", "请只传 changes 或整篇 text。")
         if isinstance(base_version, bool) or not isinstance(base_version, int) or base_version < 1:
@@ -530,7 +536,7 @@ class LocalSource:
         segment_id: str,
         locked: bool,
         actor: str = "user",
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         project = self._load_project()
         doc = project["documents"][SCRIPT_DOC]
         current_version = int(doc["version"])
@@ -572,7 +578,7 @@ class LocalSource:
             "segments": _public_segments(final_segs),
         }
 
-    def compare(self, *, from_version: int, to_version: int) -> dict[str, Any]:
+    def compare(self, *, from_version: int, to_version: int) -> JsonRecord:
         project = self._load_project()
         doc = project["documents"][SCRIPT_DOC]
         versions = {int(item["version"]): item for item in doc.get("history", [])}
@@ -623,7 +629,7 @@ class LocalSource:
         target_version: int,
         segment_id: str | None = None,
         actor: str = "user",
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         project = self._load_project()
         doc = project["documents"][SCRIPT_DOC]
         current_version = int(doc["version"])
@@ -688,7 +694,7 @@ class LocalSource:
         platform: str = "未指定",
         note: str = "",
         actor: str = "user",
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         project = self._load_project()
         current_version = int(project["documents"][SCRIPT_DOC]["version"])
         if base_version != current_version:
@@ -704,7 +710,7 @@ class LocalSource:
         return {"projectId": self.project_id, "refs": _public_refs(updated)}
 
 
-def open_source(app: Any, project_id: str):
+def open_source(app: StudioApplication, project_id: str):
     """Ask `studio.script_sheet.desk_sheet` first; use `LocalSource` for local-only scripts."""
     desk_sheet = import_module("studio.script_sheet.desk_sheet")
     source = desk_sheet.open_source(app, project_id)
@@ -713,7 +719,7 @@ def open_source(app: Any, project_id: str):
     return LocalSource(app, project_id)
 
 
-def read_sheet(app: Any, project_id: str, page: str = "script") -> dict[str, Any]:
+def read_sheet(app: StudioApplication, project_id: str, page: str = "script") -> JsonRecord:
     if page not in PAGES:
         raise ScriptSheetError(400, "invalid_parameters", "页面名称无效。")
     source = open_source(app, project_id)
@@ -735,21 +741,21 @@ def read_sheet(app: Any, project_id: str, page: str = "script") -> dict[str, Any
     return sheet
 
 
-def save_draft(app: Any, project_id: str, **kwargs: Any) -> dict[str, Any]:
+def save_draft(app: StudioApplication, project_id: str, **kwargs: JsonValue) -> JsonRecord:
     return open_source(app, project_id).save_draft(**kwargs)
 
 
-def set_lock(app: Any, project_id: str, **kwargs: Any) -> dict[str, Any]:
+def set_lock(app: StudioApplication, project_id: str, **kwargs: JsonValue) -> JsonRecord:
     return open_source(app, project_id).set_lock(**kwargs)
 
 
-def compare_versions(app: Any, project_id: str, **kwargs: Any) -> dict[str, Any]:
+def compare_versions(app: StudioApplication, project_id: str, **kwargs: JsonValue) -> JsonRecord:
     return open_source(app, project_id).compare(**kwargs)
 
 
-def restore_version(app: Any, project_id: str, **kwargs: Any) -> dict[str, Any]:
+def restore_version(app: StudioApplication, project_id: str, **kwargs: JsonValue) -> JsonRecord:
     return open_source(app, project_id).restore(**kwargs)
 
 
-def add_ref(app: Any, project_id: str, **kwargs: Any) -> dict[str, Any]:
+def add_ref(app: StudioApplication, project_id: str, **kwargs: JsonValue) -> JsonRecord:
     return open_source(app, project_id).add_ref(**kwargs)

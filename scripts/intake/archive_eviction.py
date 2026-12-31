@@ -12,6 +12,13 @@ Two intentionally separate gates live here:
    readability under lock, then moves selected items into recoverable trash for 30 days.
 """
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 import sys as _sys
 from pathlib import Path as _Path
@@ -52,6 +59,7 @@ from media_ops.media_delete_recommendations import (
 )
 from media_ops.media_trash_flow import (
     MediaTrashFlow,
+    TrashBackend,
     MediaTrashFlowError,
     get_system_trash_backend,
 )
@@ -92,7 +100,7 @@ class ArchiveEvictionError(Exception):
         code: str,
         message: str,
         *,
-        details: Mapping[str, Any] | None = None,
+        details: Mapping[str, JsonValue] | None = None,
     ) -> None:
         self.status = status
         self.code = code
@@ -127,7 +135,7 @@ def _parse_iso(value: object) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def _state_dir(app: Any) -> Path:
+def _state_dir(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     if store is not None and getattr(store, "state_dir", None) is not None:
         return Path(store.state_dir).expanduser().resolve()
@@ -137,18 +145,18 @@ def _state_dir(app: Any) -> Path:
     raise ArchiveEvictionError(503, "state_unavailable", "制作台状态目录不可用，原来的文件没有动")
 
 
-def _receipts_path(app: Any) -> Path:
+def _receipts_path(app: StudioApplication) -> Path:
     return _state_dir(app) / RECEIPTS_SUBPATH
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     path = getattr(app, "asset_index_path", None)
     if path is not None:
         return Path(path)
     return _state_dir(app) / "asset-library" / "index.json"
 
 
-def _resolve_work_root(app: Any, work_root: Path | str | None = None) -> Path:
+def _resolve_work_root(app: StudioApplication, work_root: Path | str | None = None) -> Path:
     if work_root is not None:
         return Path(work_root).expanduser().resolve()
     app_root = getattr(app, "media_root", None)
@@ -157,7 +165,7 @@ def _resolve_work_root(app: Any, work_root: Path | str | None = None) -> Path:
     return local_media_root().resolve()
 
 
-def _resolve_trash_backend(app: Any, trash_backend: Any | None = None) -> Any:
+def _resolve_trash_backend(app: StudioApplication, trash_backend: TrashBackend | None = None) -> TrashBackend:
     if trash_backend is not None:
         return trash_backend
     registry_path = _state_dir(app) / SYSTEM_TRASH_REGISTRY_SUBPATH
@@ -168,13 +176,13 @@ def _resolve_trash_backend(app: Any, trash_backend: Any | None = None) -> Any:
 
 
 @contextmanager
-def _eviction_lock(app: Any):
+def _eviction_lock(app: StudioApplication):
     lock_target = _receipts_path(app)
     with asset_library_index._locked(lock_target):
         yield
 
 
-def _load_receipt_ledger(app: Any) -> dict[str, Any]:
+def _load_receipt_ledger(app: StudioApplication) -> JsonRecord:
     path = _receipts_path(app)
     try:
         raw_text = path.read_text(encoding="utf-8")
@@ -206,7 +214,7 @@ def _load_receipt_ledger(app: Any) -> dict[str, Any]:
     }
 
 
-def _save_receipt_ledger(app: Any, ledger: Mapping[str, Any]) -> None:
+def _save_receipt_ledger(app: StudioApplication, ledger: Mapping[str, JsonValue]) -> None:
     path = _receipts_path(app)
     payload = {
         "schema_version": RECEIPT_SCHEMA_VERSION,
@@ -231,7 +239,7 @@ def _save_receipt_ledger(app: Any, ledger: Mapping[str, Any]) -> None:
         ) from exc
 
 
-def _load_index_or_error(app: Any) -> dict[str, Any]:
+def _load_index_or_error(app: StudioApplication) -> JsonRecord:
     path = _index_path(app)
     try:
         return asset_library_index.load_index(path)
@@ -245,29 +253,29 @@ def _load_index_or_error(app: Any) -> dict[str, Any]:
         ) from exc
 
 
-def _latest_version(asset: Mapping[str, Any]) -> Mapping[str, Any]:
+def _latest_version(asset: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
     versions = asset.get("versions")
     if isinstance(versions, list) and versions and isinstance(versions[-1], Mapping):
         return versions[-1]
     return {}
 
 
-def _asset_id(asset: Mapping[str, Any]) -> str:
+def _asset_id(asset: Mapping[str, JsonValue]) -> str:
     return str(asset.get("assetId") or asset.get("asset_id") or "")
 
 
-def _asset_sha256(asset: Mapping[str, Any]) -> str:
+def _asset_sha256(asset: Mapping[str, JsonValue]) -> str:
     latest = _latest_version(asset)
     return str(asset.get("sha256") or asset.get("source_sha256") or latest.get("sha256") or "")
 
 
-def _asset_size(asset: Mapping[str, Any]) -> int:
+def _asset_size(asset: Mapping[str, JsonValue]) -> int:
     latest = _latest_version(asset)
     value = asset.get("source_size", asset.get("size", latest.get("size", 0)))
     return int(value) if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
 
 
-def _asset_size_opt(asset: Mapping[str, Any]) -> int | None:
+def _asset_size_opt(asset: Mapping[str, JsonValue]) -> int | None:
     latest = _latest_version(asset)
     for container in (asset, latest):
         for field in ("source_size", "size"):
@@ -278,11 +286,11 @@ def _asset_size_opt(asset: Mapping[str, Any]) -> int | None:
     return None
 
 
-def _asset_relpath(asset: Mapping[str, Any]) -> str:
+def _asset_relpath(asset: Mapping[str, JsonValue]) -> str:
     return str(asset.get("source_relative_path") or asset.get("relative_path") or "")
 
 
-def _asset_title(asset: Mapping[str, Any]) -> str:
+def _asset_title(asset: Mapping[str, JsonValue]) -> str:
     title = asset.get("title")
     if isinstance(title, str) and title.strip():
         return title.strip()
@@ -290,14 +298,14 @@ def _asset_title(asset: Mapping[str, Any]) -> str:
     return PurePosixPath(rel).name if rel else _asset_id(asset)
 
 
-def _asset_note(asset: Mapping[str, Any]) -> str:
+def _asset_note(asset: Mapping[str, JsonValue]) -> str:
     note = asset.get("notes")
     if isinstance(note, str):
         return note
     return ""
 
 
-def _asset_usage_refs(asset: Mapping[str, Any], in_use_assets: Mapping[str, Sequence[str]] | set[str] | frozenset[str] | None = None) -> list[str]:
+def _asset_usage_refs(asset: Mapping[str, JsonValue], in_use_assets: Mapping[str, Sequence[str]] | set[str] | frozenset[str] | None = None) -> list[str]:
     refs: list[str] = []
     aid = _asset_id(asset)
     for raw in asset.get("uses") or ():
@@ -324,7 +332,7 @@ def _asset_usage_refs(asset: Mapping[str, Any], in_use_assets: Mapping[str, Sequ
     return sorted(set(refs))
 
 
-def _asset_duration_sec(asset: Mapping[str, Any]) -> float | None:
+def _asset_duration_sec(asset: Mapping[str, JsonValue]) -> float | None:
     latest = _latest_version(asset)
     for container in (asset, latest):
         for key in ("duration_sec", "durationSec"):
@@ -337,7 +345,7 @@ def _asset_duration_sec(asset: Mapping[str, Any]) -> float | None:
     return None
 
 
-def _is_video_asset(asset: Mapping[str, Any]) -> bool:
+def _is_video_asset(asset: Mapping[str, JsonValue]) -> bool:
     latest = _latest_version(asset)
     for container in (asset, latest):
         mtype = container.get("media_type") or container.get("mediaType")
@@ -347,7 +355,7 @@ def _is_video_asset(asset: Mapping[str, Any]) -> bool:
     return ext in _VIDEO_EXTENSIONS
 
 
-def _is_live_or_paired_protected(asset: Mapping[str, Any], protected_stems: set[str]) -> bool:
+def _is_live_or_paired_protected(asset: Mapping[str, JsonValue], protected_stems: set[str]) -> bool:
     latest = _latest_version(asset)
     if (
         asset.get("group_id")
@@ -377,7 +385,7 @@ def _resolve_inside_root(root: Path, relative_path: str) -> Path | None:
         return None
 
 
-def _stable_media_id(asset: Mapping[str, Any], relative_path: str) -> str:
+def _stable_media_id(asset: Mapping[str, JsonValue], relative_path: str) -> str:
     aid = _asset_id(asset)
     if _MEDIA_ID_RE.fullmatch(aid):
         return aid
@@ -411,7 +419,7 @@ def _parse_capture_local(value: object) -> datetime | None:
     return parsed
 
 
-def _earliest_sort_key(asset: Mapping[str, Any]) -> tuple[int, str, str]:
+def _earliest_sort_key(asset: Mapping[str, JsonValue]) -> tuple[int, str, str]:
     latest = _latest_version(asset)
     for container in (asset, latest):
         for field in ("capturedAt", "captured_at", "createdAt", "created_at", "recordedAt"):
@@ -463,7 +471,7 @@ def _probe_file_hash(path: Path, expected_sha256: str) -> tuple[bool, str | None
 
 
 def _probe_keep_file(
-    keep_asset: Mapping[str, Any],
+    keep_asset: Mapping[str, JsonValue],
     work_root: Path,
     *,
     verify_hash: bool = False,
@@ -494,7 +502,7 @@ def _probe_keep_file(
 
 
 def _probe_master_file(
-    master_asset: Mapping[str, Any],
+    master_asset: Mapping[str, JsonValue],
     work_root: Path,
     master_probe: MasterProbe | None = None,
     *,
@@ -536,13 +544,13 @@ def _probe_master_file(
 
 
 def _evaluate_cleanable_candidates(
-    index: Mapping[str, Any],
+    index: Mapping[str, JsonValue],
     work_root: Path,
     *,
     in_use_assets: Mapping[str, Sequence[str]] | set[str] | frozenset[str] | None = None,
     master_probe: MasterProbe | None = None,
     verify_hashes: bool = False,
-) -> dict[str, list[dict[str, Any]]]:
+) -> dict[str, list[JsonRecord]]:
     assets = list(index.get("assets") or [])
     by_id = {_asset_id(a): a for a in assets if _asset_id(a)}
 
@@ -552,8 +560,8 @@ def _evaluate_cleanable_candidates(
         if _asset_relpath(a) and PurePosixPath(_asset_relpath(a)).suffix.lower() in _PAIRED_PROTECTED_EXTENSIONS
     }
 
-    originals_by_stem: dict[tuple[str, str], Mapping[str, Any]] = {}
-    by_sha: dict[str, list[Mapping[str, Any]]] = {}
+    originals_by_stem: dict[tuple[str, str], Mapping[str, JsonValue]] = {}
+    by_sha: dict[str, list[Mapping[str, JsonValue]]] = {}
     for asset in assets:
         rel = _asset_relpath(asset)
         if not rel:
@@ -565,13 +573,13 @@ def _evaluate_cleanable_candidates(
         if _SHA256_RE.fullmatch(sha):
             by_sha.setdefault(sha, []).append(asset)
 
-    keep_by_sha: dict[str, Mapping[str, Any]] = {
+    keep_by_sha: dict[str, Mapping[str, JsonValue]] = {
         sha: sorted(group, key=_earliest_sort_key)[0]
         for sha, group in by_sha.items()
         if len(group) > 1
     }
 
-    groups: dict[str, list[dict[str, Any]]] = {
+    groups: dict[str, list[JsonRecord]] = {
         CLEAN_KIND_EXACT_DUP: [],
         CLEAN_KIND_TOO_SHORT: [],
         CLEAN_KIND_PROXY: [],
@@ -593,7 +601,7 @@ def _evaluate_cleanable_candidates(
         stem = str(asset.get("stem") or path_obj.stem)
 
         # Determine proxy master (skip split segments where `part` is set).
-        master_asset: Mapping[str, Any] | None = None
+        master_asset: Mapping[str, JsonValue] | None = None
         is_proxy = False
         if latest.get("part") is None:
             orig_id = asset.get("masterAssetId") or asset.get("originalAssetId") or latest.get("originalAssetId")
@@ -607,8 +615,8 @@ def _evaluate_cleanable_candidates(
                     master_asset = candidate
 
         kind: str | None = None
-        extra: dict[str, Any] = {}
-        keep_asset: Mapping[str, Any] | None = None
+        extra: JsonRecord = {}
+        keep_asset: Mapping[str, JsonValue] | None = None
         duration: float | None = None
 
         if is_proxy and master_asset is not None:
@@ -678,7 +686,7 @@ def _evaluate_cleanable_candidates(
                 blocked_code = code
                 blocked_reason = reason
 
-        entry: dict[str, Any] = {
+        entry: JsonRecord = {
             "assetId": aid,
             "kind": kind,
             "title": _asset_title(asset),
@@ -699,17 +707,17 @@ def _evaluate_cleanable_candidates(
     return groups
 
 
-def _public_clean_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+def _public_clean_entry(entry: Mapping[str, JsonValue]) -> JsonRecord:
     return {k: v for k, v in entry.items() if not k.startswith("_")}
 
 
 def list_cleanable(
-    app: Any,
+    app: StudioApplication,
     *,
     work_root: Path | str | None = None,
     in_use_assets: Mapping[str, Sequence[str]] | set[str] | frozenset[str] | None = None,
     master_probe: MasterProbe | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """List redundant items in three categories with per-item ``canClean`` flags."""
     root = _resolve_work_root(app, work_root)
     index = _load_index_or_error(app)
@@ -736,10 +744,10 @@ def list_cleanable(
 
 
 def _build_flow_confirmation(
-    entry: Mapping[str, Any],
+    entry: Mapping[str, JsonValue],
     *,
     timestamp: str,
-) -> tuple[dict[str, Any], str]:
+) -> tuple[JsonRecord, str]:
     asset = entry["_asset"]
     rel = entry["relativePath"]
     sha = entry["sha256"]
@@ -793,7 +801,7 @@ def _build_flow_confirmation(
     return confirmation, candidate_number
 
 
-def _public_receipt(record: Mapping[str, Any], *, now_dt: datetime, retention_days: int = DEFAULT_RETENTION_DAYS) -> dict[str, Any]:
+def _public_receipt(record: Mapping[str, JsonValue], *, now_dt: datetime, retention_days: int = DEFAULT_RETENTION_DAYS) -> JsonRecord:
     trashed_at = _parse_iso(record.get("trashedAt"))
     expires_at = _parse_iso(record.get("expiresAt"))
     if expires_at is None and trashed_at is not None:
@@ -840,17 +848,17 @@ def _validate_asset_ids(asset_ids: object) -> list[str]:
 
 
 def clean_redundant(
-    app: Any,
+    app: StudioApplication,
     asset_ids: Sequence[str],
     *,
     key: str,
     work_root: Path | str | None = None,
     in_use_assets: Mapping[str, Sequence[str]] | set[str] | frozenset[str] | None = None,
-    trash_backend: Any | None = None,
+    trash_backend: TrashBackend | None = None,
     master_probe: MasterProbe | None = None,
     now: datetime | None = None,
     operator: str = "operator",
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Re-verify selected redundant items under lock and move eligible ones to trash."""
     selected_ids = _validate_asset_ids(asset_ids)
     if not isinstance(key, str) or not key.strip():
@@ -867,7 +875,7 @@ def clean_redundant(
             json.dumps(sorted(selected_ids), separators=(",", ":")).encode("utf-8")
         ).hexdigest()
         existing_key = ledger["keys"].get(clean_key)
-        receipts_out: list[dict[str, Any]] = []
+        receipts_out: list[JsonRecord] = []
         done_asset_ids: set[str] = set()
         if existing_key is not None:
             if existing_key.get("digest") != key_digest:
@@ -891,7 +899,7 @@ def clean_redundant(
         index_by_id = {_asset_id(a): a for a in index.get("assets") or [] if _asset_id(a)}
 
         flow = MediaTrashFlow(root, backend, content_hasher=file_sha256, clock=lambda: now_dt)
-        blocked_out: list[dict[str, Any]] = []
+        blocked_out: list[JsonRecord] = []
 
         def _persist_applying() -> None:
             ledger["keys"][clean_key] = {
@@ -1077,18 +1085,18 @@ def clean_redundant(
 
 
 def list_recent_trashed(
-    app: Any,
+    app: StudioApplication,
     *,
     days: int = DEFAULT_RETENTION_DAYS,
     now: datetime | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Return metadata-only trash receipts within ``days`` (no inline base64 images)."""
     if type(days) is not int or days < 1 or days > 365:
         raise ArchiveEvictionError(400, "invalid_days", "天数范围无效")
     now_dt = _utc_now(now)
     cutoff = now_dt - timedelta(days=days)
     ledger = _load_receipt_ledger(app)
-    items: list[dict[str, Any]] = []
+    items: list[JsonRecord] = []
     for record in ledger["receipts"].values():
         if record.get("status") != "trashed":
             continue
@@ -1114,14 +1122,14 @@ def _volume_identity(
 def _validate_replicas_for_eviction(
     source_path: Path,
     expected_sha256: str,
-    replicas: Sequence[Mapping[str, Any]],
+    replicas: Sequence[Mapping[str, JsonValue]],
     *,
     now_dt: datetime,
     max_verification_age_days: int,
     volume_resolver: VolumeResolver | None = None,
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     source_dev, _ = _volume_identity(source_path, volume_resolver=volume_resolver)
-    valid_volumes: dict[int | str, dict[str, Any]] = {}
+    valid_volumes: dict[int | str, JsonRecord] = {}
     saw_same_volume = False
     saw_expired = False
     offline_names: list[str] = []
@@ -1221,12 +1229,12 @@ def _validate_replicas_for_eviction(
 
 
 def _validate_reopen_proofs(
-    proof: Mapping[str, Any] | None,
+    proof: Mapping[str, JsonValue] | None,
     expected_sha256: str,
     *,
     now_dt: datetime,
     max_reopen_age_days: int,
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     if not isinstance(proof, Mapping):
         raise ArchiveEvictionError(
             409,
@@ -1245,7 +1253,7 @@ def _validate_reopen_proofs(
             "需要两个不同剪辑软件都通过重新打开演练后才能移走",
         )
 
-    passed_by_editor: dict[str, dict[str, Any]] = {}
+    passed_by_editor: dict[str, JsonRecord] = {}
     for entry in raw_proofs:
         if not isinstance(entry, Mapping):
             continue
@@ -1293,24 +1301,24 @@ def _validate_reopen_proofs(
 
 
 def evict_copy(
-    app: Any,
+    app: StudioApplication,
     asset_ids: Sequence[str],
     *,
     kind: str = "project_copy",
-    proof: Mapping[str, Any] | None = None,
+    proof: Mapping[str, JsonValue] | None = None,
     ask_id: str | None = None,
     key: str | None = None,
     project_dir: Path | str | None = None,
     work_root: Path | str | None = None,
-    replicas_by_asset: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    replicas_by_asset: Mapping[str, Sequence[Mapping[str, JsonValue]]] | None = None,
     in_use_assets: Mapping[str, Sequence[str]] | set[str] | frozenset[str] | None = None,
     volume_resolver: VolumeResolver | None = None,
-    trash_backend: Any | None = None,
+    trash_backend: TrashBackend | None = None,
     now: datetime | None = None,
     max_verification_age_days: int = DEFAULT_VERIFICATION_MAX_AGE_DAYS,
     max_reopen_age_days: int = DEFAULT_REOPEN_MAX_AGE_DAYS,
     operator: str = "operator",
-) -> dict[str, Any]:
+) -> JsonRecord:
     """F06 legacy gate: evict local copy only with 2 other independent verified volumes and 2 editor proofs."""
     selected_ids = _validate_asset_ids(asset_ids)
     now_dt = _utc_now(now)
@@ -1336,7 +1344,7 @@ def evict_copy(
         index = _load_index_or_error(app)
         by_id = {_asset_id(a): a for a in index.get("assets") or [] if _asset_id(a)}
 
-        prepared: list[dict[str, Any]] = []
+        prepared: list[JsonRecord] = []
         total_bytes = 0
         for aid in selected_ids:
             asset = by_id.get(aid)
@@ -1454,7 +1462,7 @@ def evict_copy(
             ) from exc
 
         flow = MediaTrashFlow(root, backend, clock=lambda: now_dt)
-        receipts_out: list[dict[str, Any]] = []
+        receipts_out: list[JsonRecord] = []
         for idx, item in enumerate(prepared):
             aid = item["assetId"]
             rel = item["relativePath"]
@@ -1544,14 +1552,14 @@ def evict_copy(
 
 
 def restore_copy(
-    app: Any,
-    receipt_ref: str | Mapping[str, Any],
+    app: StudioApplication,
+    receipt_ref: str | Mapping[str, JsonValue],
     *,
     work_root: Path | str | None = None,
-    trash_backend: Any | None = None,
+    trash_backend: TrashBackend | None = None,
     now: datetime | None = None,
     operator: str = "operator",
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Restore a trashed or evicted copy back to its exact original location with SHA-256 check."""
     receipt_id = receipt_ref.get("receiptId") if isinstance(receipt_ref, Mapping) else receipt_ref
     if not isinstance(receipt_id, str) or not receipt_id.strip():
@@ -1677,7 +1685,7 @@ def restore_copy(
         }
 
 
-def _handle_binding(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_binding(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     from intake import project_usage
 
     try:
@@ -1809,7 +1817,7 @@ def footage_bindings():
     yield from work_copies.footage_bindings()
 
 
-def footage_boot(app: Any) -> None:
+def footage_boot(app: StudioApplication) -> None:
     """Relay boot-time recovery to intake.work_copies."""
     from intake import work_copies
     work_copies.footage_boot(app)

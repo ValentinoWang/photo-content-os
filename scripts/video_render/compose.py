@@ -11,6 +11,23 @@ import subprocess
 import sys
 import wave
 from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from scripts.video_render.multi_shot import RenderManifest, RenderShot
+    from typing import TypedDict
+
+    class VideoProbe(TypedDict):
+        frames: int
+        fps: float
+        duration_seconds: float
+        audio_duration_seconds: float
+        video_codec: str
+        audio_codec: str
+        decodable: bool
+        sha256: str
+
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -29,7 +46,7 @@ def run_ffmpeg(arguments: list[str], timeout: float = 300) -> None:
         raise RenderError('encode_failed', error.stderr[-4000:]) from error
 
 
-def concat_schedule(shots: list[dict[str, Any]], fps: int) -> str:
+def concat_schedule(shots: list[RenderShot], fps: int) -> str:
     """Override MP4 header durations with contiguous frame-grid boundaries."""
     lines, cursor, previous_us = [], 0, 0
     for shot in shots:
@@ -40,7 +57,7 @@ def concat_schedule(shots: list[dict[str, Any]], fps: int) -> str:
     return '\n'.join(lines) + '\n'
 
 
-def audio_inputs(manifest: dict[str, Any]) -> list[Path]:
+def audio_inputs(manifest: RenderManifest) -> list[Path]:
     shots = manifest['shots']
     if 'narration_wav' in manifest:
         pairs = [(Path(manifest['narration_wav']), sum(shot['frames'] for shot in shots) / manifest['fps'])]
@@ -61,7 +78,7 @@ def audio_inputs(manifest: dict[str, Any]) -> list[Path]:
     return [pair[0] for pair in pairs]
 
 
-def inspect_video(path: Path, *, frames: int, fps: int, timeout: float = 300) -> dict[str, Any]:
+def inspect_video(path: Path, *, frames: int, fps: int, timeout: float = 300) -> VideoProbe:
     result = subprocess.run(['ffprobe', '-v', 'error', '-count_frames', '-show_streams', '-show_format', '-of', 'json', str(path)],
                             capture_output=True, text=True, check=True, timeout=timeout)
     metadata = json.loads(result.stdout)
@@ -80,7 +97,7 @@ def inspect_video(path: Path, *, frames: int, fps: int, timeout: float = 300) ->
             'video_codec': video['codec_name'], 'audio_codec': audio['codec_name'], 'decodable': True, 'sha256': sha256(path)}
 
 
-def compose(manifest_path: Path, output: Path, *, timeout: float = 300, on_event=None, retry_shot_id: str | None = None, render_shot_ids: list[str] | None = None) -> dict[str, Any]:
+def compose(manifest_path: Path, output: Path, *, timeout: float = 300, on_event=None, retry_shot_id: str | None = None, render_shot_ids: list[str] | None = None) -> JsonRecord:
     manifest = load_manifest(manifest_path)
     if not math.isfinite(timeout) or timeout <= 0:
         raise RenderError('invalid_input', 'timeout must be positive and finite')
@@ -93,7 +110,7 @@ def compose(manifest_path: Path, output: Path, *, timeout: float = 300, on_event
             raise
 
 
-def _compose(manifest: dict[str, Any], output: Path, *, timeout: float, on_event, retry_shot_id: str | None = None, render_shot_ids: list[str] | None = None) -> dict[str, Any]:
+def _compose(manifest: RenderManifest, output: Path, *, timeout: float, on_event, retry_shot_id: str | None = None, render_shot_ids: list[str] | None = None) -> JsonRecord:
     narration = audio_inputs(manifest)
     duration_checks = animation_duration_checks(manifest)
     write_json(output / 'animation-duration-checks.json', duration_checks)

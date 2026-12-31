@@ -1,6 +1,7 @@
 """Local film version store shared by manual drag-back, direct output, and native exports."""
 from __future__ import annotations
 
+
 import copy
 import fcntl
 import hashlib
@@ -37,6 +38,11 @@ from studio.roughcut.constants import (
     FILM_VERSIONS_DIRNAME,
 )
 from studio.roughcut.film_checks import run_film_checks
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SHA256_RE = re.compile(rf"^[0-9a-f]{{{FILM_SHA256_LEN}}}$")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -127,7 +133,7 @@ def _safe_project_dir(base_dir: Path, project_id: str) -> Path:
     return Path(base_dir) / "films" / key
 
 
-def _read_ledger(project_dir: Path, project_id: str) -> dict[str, Any]:
+def _read_ledger(project_dir: Path, project_id: str) -> JsonRecord:
     path = project_dir / FILM_LEDGER_FILENAME
     try:
         raw = path.read_text(encoding="utf-8")
@@ -153,7 +159,7 @@ def _read_ledger(project_dir: Path, project_id: str) -> dict[str, Any]:
         raise FilmStoreError(503, "films_unreadable", "成片记录坏了，文件还在作品里") from exc
 
 
-def _write_ledger(project_dir: Path, ledger: Mapping[str, Any]) -> None:
+def _write_ledger(project_dir: Path, ledger: Mapping[str, JsonValue]) -> None:
     write_json_atomic(
         project_dir / FILM_LEDGER_FILENAME,
         dict(ledger),
@@ -166,7 +172,7 @@ def _write_ledger(project_dir: Path, ledger: Mapping[str, Any]) -> None:
     )
 
 
-def _public_version(record: Mapping[str, Any]) -> dict[str, Any]:
+def _public_version(record: Mapping[str, JsonValue]) -> JsonRecord:
     out = copy.deepcopy(dict(record))
     out.pop("storedPath", None)
     shot_starts = out.get("shotStarts")
@@ -179,10 +185,10 @@ def _normalize_origin(
     *,
     source_kind: str,
     export_id: str,
-    identity: Mapping[str, Any] | None,
+    identity: Mapping[str, JsonValue] | None,
     imported_at: str,
     binding_mode: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     bound = bool(identity and isinstance(identity, Mapping) and identity.get("jobId"))
     if bound:
         mode = "bound_identity"
@@ -207,7 +213,7 @@ def _normalize_origin(
     return origin
 
 
-def _close_open_checks(ledger: dict[str, Any], now: str) -> bool:
+def _close_open_checks(ledger: JsonRecord, now: str) -> bool:
     """Close any version left in pending_check/checking before starting a new check."""
     changed = False
     for row in ledger["versions"]:
@@ -230,13 +236,13 @@ def receive_film(
     local_ref: str | Path,
     sha256: str,
     plan_ref: str | Path | None = None,
-    plan: Mapping[str, Any] | None = None,
-    identity: Mapping[str, Any] | None = None,
+    plan: Mapping[str, JsonValue] | None = None,
+    identity: Mapping[str, JsonValue] | None = None,
     binding_mode: str | None = None,
     original_hashes: Mapping[Path, str] | None = None,
     recheck: bool = False,
-    check_runner: Callable[..., dict[str, Any]] | None = None,
-) -> dict[str, Any]:
+    check_runner: Callable[..., JsonRecord] | None = None,
+) -> JsonRecord:
     """Register immutable film input under lock, dedupe by sha256, run checks, and store version.
 
     Works with no handoff identity (local-only receipt) or with a bound identity.
@@ -421,7 +427,7 @@ def receive_film(
         return out
 
 
-def list_films(base_dir: Path, *, project_id: str) -> dict[str, Any]:
+def list_films(base_dir: Path, *, project_id: str) -> JsonRecord:
     """List stored local film versions for a project, newest first."""
     project_dir = _safe_project_dir(base_dir, project_id)
     with _project_lock(project_dir):
@@ -459,7 +465,7 @@ def film_media_map(base_dir: Path, *, project_id: str) -> dict[str, bool]:
         return result
 
 
-def check_version_finalizable(record: Mapping[str, Any]) -> None:
+def check_version_finalizable(record: Mapping[str, JsonValue]) -> None:
     """Reject versions with failed or unfinished checks; 'warn' and 'unknown' do not block."""
     checks = record.get("checks") or []
     failed_titles: list[str] = []
@@ -479,7 +485,7 @@ def check_version_finalizable(record: Mapping[str, Any]) -> None:
         raise FilmStoreError(409, "version_failed", "这一版检查状态异常，不能定为这一版")
 
 
-def set_final(base_dir: Path, *, project_id: str, version_id: str) -> dict[str, Any]:
+def set_final(base_dir: Path, *, project_id: str, version_id: str) -> JsonRecord:
     """Persist finalVersionId in the project's film ledger under lock."""
     if not isinstance(version_id, str) or not version_id.strip():
         raise FilmStoreError(422, "film_invalid", "缺少成片版本号")
@@ -509,7 +515,7 @@ def set_final(base_dir: Path, *, project_id: str, version_id: str) -> dict[str, 
         }
 
 
-def show_film(base_dir: Path, *, project_id: str, version_id: str, include_stored_path: bool = False) -> dict[str, Any]:
+def show_film(base_dir: Path, *, project_id: str, version_id: str, include_stored_path: bool = False) -> JsonRecord:
     """Read one stored local film version and its preserved check details."""
     if not isinstance(version_id, str) or not version_id.strip():
         raise FilmStoreError(422, "film_invalid", "缺少成片版本号")

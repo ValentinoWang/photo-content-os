@@ -1,5 +1,11 @@
 """Storyboard table read/write, segment linking, due detection, and upstream overlay."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
 
 from contextlib import contextmanager
 import copy
@@ -197,12 +203,12 @@ def _format_seconds(value: float) -> str:
     return f"{round(float(value), 1):.1f}"
 
 
-def _sum_seconds(shots: list[dict[str, Any]]) -> float:
+def _sum_seconds(shots: list[JsonRecord]) -> float:
     total_ms = sum(round(float(shot.get("seconds") or 0.0) * 1000) for shot in shots)
     return round(total_ms / 1000.0, 1)
 
 
-def _parse_body(body: str) -> dict[str, Any]:
+def _parse_body(body: str) -> JsonRecord:
     raw_lines = str(body or "").splitlines(keepends=True)
     fields: dict[str, Any] = {
         "seconds": 0.0,
@@ -246,7 +252,7 @@ def _parse_body(body: str) -> dict[str, Any]:
     }
 
 
-def _replace_body_fields(body: str, updates: dict[str, Any]) -> str:
+def _replace_body_fields(body: str, updates: JsonRecord) -> str:
     parsed = _parse_body(body)
     raw_lines: list[str] = list(parsed["raw_lines"])
     field_line_idx: dict[str, int] = dict(parsed["field_line_idx"])
@@ -286,7 +292,7 @@ def _replace_body_fields(body: str, updates: dict[str, Any]) -> str:
     return "".join(raw_lines)
 
 
-def _normalize_asset(raw: Any) -> dict[str, Any] | None:
+def _normalize_asset(raw: JsonValue) -> JsonRecord | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -314,14 +320,14 @@ def _normalize_asset(raw: Any) -> dict[str, Any] | None:
     }
 
 
-def _load_project(app: Any, project_id: str) -> dict[str, Any]:
+def _load_project(app: StudioApplication, project_id: str) -> JsonRecord:
     try:
         return app.store.get_project(project_id)
     except ProjectStoreError as exc:
         raise service._from_store_error(exc) from exc
 
 
-def _asset_index_path(app: Any) -> Path | None:
+def _asset_index_path(app: StudioApplication) -> Path | None:
     path = getattr(app, "asset_index_path", None)
     if path is not None:
         return Path(path)
@@ -332,7 +338,7 @@ def _asset_index_path(app: Any) -> Path | None:
     return None
 
 
-def _load_asset_index(app: Any) -> dict[str, Any] | None:
+def _load_asset_index(app: StudioApplication) -> JsonRecord | None:
     """Return authoritative asset index, None when uninitialized, or raise 503 if unreadable."""
     path = _asset_index_path(app)
     loader = getattr(app, "load_asset_index", None)
@@ -355,12 +361,12 @@ def _load_asset_index(app: Any) -> dict[str, Any] | None:
 
 
 def _resolve_asset(
-    asset_raw: Any,
-    index: dict[str, Any] | None,
+    asset_raw: JsonValue,
+    index: JsonRecord | None,
     *,
-    app: Any = None,
+    app: StudioApplication | None = None,
     media_roots: tuple[dict[str, Path], list[Path], list[Path]] | None = None,
-) -> tuple[dict[str, Any] | None, bool, str | None, str | None]:
+) -> tuple[JsonRecord | None, bool, str | None, str | None]:
     """Return (public_asset, is_lost, note, reason_code)."""
     if asset_raw is None:
         return None, False, None, None
@@ -432,9 +438,9 @@ def _resolve_asset(
 
 
 def _extract_out_of_range_trim(
-    raw: Any,
-    index: dict[str, Any] | None,
-) -> dict[str, Any] | None:
+    raw: JsonValue,
+    index: JsonRecord | None,
+) -> JsonRecord | None:
     if index is None or not isinstance(raw, Mapping):
         return None
     fp = raw.get("fingerprint")
@@ -465,14 +471,14 @@ def _extract_out_of_range_trim(
 
 
 def _resolve_desk_own_footage(
-    raw: Any,
-    index: dict[str, Any] | None,
+    raw: JsonValue,
+    index: JsonRecord | None,
     *,
     shot_id: str,
-    app: Any = None,
+    app: StudioApplication | None = None,
     media_roots: tuple[dict[str, Path], list[Path], list[Path]] | None = None,
-    invalid_reason: Any = None,
-) -> tuple[dict[str, Any] | None, str | None, str | None, dict[str, Any] | None]:
+    invalid_reason: JsonValue = None,
+) -> tuple[JsonRecord | None, str | None, str | None, JsonRecord | None]:
     """Validate and resolve a handoff shot's ownFootage against the local asset index without writes.
 
     Returns (public_asset, note, reason_code, footage_trim).
@@ -571,7 +577,7 @@ def _resolve_desk_own_footage(
     )
 
 
-def _valid_span_dict(raw: Any) -> dict[str, int] | None:
+def _valid_span_dict(raw: JsonValue) -> dict[str, int] | None:
     if not isinstance(raw, Mapping):
         return None
     start_ms = raw.get("startMs")
@@ -582,9 +588,9 @@ def _valid_span_dict(raw: Any) -> dict[str, int] | None:
 
 
 def _match_version_by_public_source_id(
-    index: Mapping[str, Any] | None,
+    index: Mapping[str, JsonValue] | None,
     public_source_id: str,
-) -> tuple[dict[str, Any], int, dict[str, Any]] | None:
+) -> tuple[JsonRecord, int, JsonRecord] | None:
     if index is None or not isinstance(public_source_id, str) or not _PUBLIC_SOURCE_ID_RE.fullmatch(public_source_id):
         return None
     fp_prefix = public_source_id.rsplit("_", 1)[-1].lower()
@@ -622,12 +628,12 @@ def _match_version_by_public_source_id(
 
 
 def _resolve_adopted_web_side(
-    adopted: Mapping[str, Any],
-    index: dict[str, Any] | None,
+    adopted: Mapping[str, JsonValue],
+    index: JsonRecord | None,
     *,
-    app: Any,
+    app: StudioApplication,
     media_roots: tuple[dict[str, Path], list[Path], list[Path]] | None,
-) -> tuple[dict[str, Any] | None, str | None, str | None, dict[str, int] | None, dict[str, Any] | None]:
+) -> tuple[JsonRecord | None, str | None, str | None, dict[str, int] | None, JsonRecord | None]:
     """Resolve an adopted conflict web side into (asset, note, reason, selected_span, footage_trim)."""
     side = adopted.get("side")
     if not isinstance(side, Mapping):
@@ -707,13 +713,13 @@ def _resolve_adopted_web_side(
     )
 
 
-def _valid_plan_item_ref(raw: Any) -> str | None:
+def _valid_plan_item_ref(raw: JsonValue) -> str | None:
     if isinstance(raw, str) and 1 <= len(raw) <= _PLAN_ITEM_REF_MAX_LEN and raw.strip() == raw:
         return raw
     return None
 
 
-def _valid_binding_id(raw: Any) -> tuple[str | None, bool]:
+def _valid_binding_id(raw: JsonValue) -> tuple[str | None, bool]:
     if raw is None:
         return None, True
     if isinstance(raw, str) and _FOOTAGE_BINDING_ID_RE.fullmatch(raw):
@@ -721,7 +727,7 @@ def _valid_binding_id(raw: Any) -> tuple[str | None, bool]:
     return None, False
 
 
-def _parse_handoff_shots(context: Mapping[str, Any], projection: Mapping[str, Any]) -> dict[str, Any]:
+def _parse_handoff_shots(context: Mapping[str, JsonValue], projection: Mapping[str, JsonValue]) -> JsonRecord:
     """Align projected shots with raw descriptor shots and validate planItemRef/binding fields."""
     descriptor = context.get("descriptor") if isinstance(context, Mapping) else None
     descriptor_shots = descriptor.get("shots") if isinstance(descriptor, Mapping) else None
@@ -813,7 +819,7 @@ def _parse_handoff_shots(context: Mapping[str, Any], projection: Mapping[str, An
     }
 
 
-def _shot_content_signature(meta: Mapping[str, Any]) -> tuple[str, str, str, str]:
+def _shot_content_signature(meta: Mapping[str, JsonValue]) -> tuple[str, str, str, str]:
     row = meta["row"]
     return (
         str(row.get("dialogue") or "").strip(),
@@ -823,7 +829,7 @@ def _shot_content_signature(meta: Mapping[str, Any]) -> tuple[str, str, str, str
     )
 
 
-def _unmatched_item_view(raw: Mapping[str, Any]) -> dict[str, Any]:
+def _unmatched_item_view(raw: Mapping[str, JsonValue]) -> JsonRecord:
     reason = str(raw.get("reason") or "cannot_verify_match")
     entry = raw.get("entry") if isinstance(raw.get("entry"), Mapping) else {}
     return {
@@ -840,12 +846,12 @@ def _unmatched_item_view(raw: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _migrate_v1_overlay(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    overlay: Mapping[str, Any],
-    context: Mapping[str, Any],
-    parsed_cur: Mapping[str, Any],
-) -> dict[str, Any]:
+    overlay: Mapping[str, JsonValue],
+    context: Mapping[str, JsonValue],
+    parsed_cur: Mapping[str, JsonValue],
+) -> JsonRecord:
     """Migrate a v1 shotId-keyed overlay once into v2 planItemRef-keyed format."""
     if overlay.get("schema") != OVERLAY_SCHEMA_V1:
         raise ScriptSheetError(503, "board_overlay_unreadable", "分镜素材记录读不出来，请稍后再试。")
@@ -997,11 +1003,11 @@ def _migrate_v1_overlay(
 
 
 def _ensure_overlay_ready(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    context: Mapping[str, Any],
-    parsed_cur: Mapping[str, Any],
-) -> dict[str, Any] | None:
+    context: Mapping[str, JsonValue],
+    parsed_cur: Mapping[str, JsonValue],
+) -> JsonRecord | None:
     """Return overlay, migrating v1 -> v2 once under lock when current handoff uses planItemRefs."""
     overlay = _read_overlay(app, project_id)
     if overlay is None or not parsed_cur["usesPlanItemRefs"]:
@@ -1025,17 +1031,17 @@ def _ensure_overlay_ready(
         return migrated
 
 
-def _clear_asset_override_fields(entry: dict[str, Any]) -> None:
+def _clear_asset_override_fields(entry: JsonRecord) -> None:
     for key in _ASSET_OVERRIDE_KEYS:
         entry.pop(key, None)
 
 
-def _clear_confirmed_fields(entry: dict[str, Any]) -> None:
+def _clear_confirmed_fields(entry: JsonRecord) -> None:
     for key in _CONFIRMED_WRITEBACK_KEYS:
         entry.pop(key, None)
 
 
-def _entry_is_empty(entry: Mapping[str, Any]) -> bool:
+def _entry_is_empty(entry: Mapping[str, JsonValue]) -> bool:
     meaningful = {
         k: v
         for k, v in entry.items()
@@ -1044,7 +1050,7 @@ def _entry_is_empty(entry: Mapping[str, Any]) -> bool:
     return not meaningful
 
 
-def _next_edit_gen(overlay: dict[str, Any], ref: str, entry: Mapping[str, Any] | None = None) -> int:
+def _next_edit_gen(overlay: JsonRecord, ref: str, entry: Mapping[str, JsonValue] | None = None) -> int:
     """Monotonically advance editGen for planItemRef even across row deletion and recreation."""
     gens = overlay.setdefault("editGens", {})
     if not isinstance(gens, dict):
@@ -1061,7 +1067,7 @@ def _next_edit_gen(overlay: dict[str, Any], ref: str, entry: Mapping[str, Any] |
     return nxt
 
 
-def _matches_sent_edit(entry: Any, expected_gen: int, expected_req_key: Any) -> bool:
+def _matches_sent_edit(entry: JsonValue, expected_gen: int, expected_req_key: JsonValue) -> bool:
     if not isinstance(entry, dict):
         return False
     if int(entry.get("editGen") or 0) != expected_gen:
@@ -1071,7 +1077,7 @@ def _matches_sent_edit(entry: Any, expected_gen: int, expected_req_key: Any) -> 
     return entry.get("requestKey") == expected_req_key
 
 
-def _snapshot_is_newer_than_baseline(ov: Mapping[str, Any], cur_job_id: str, meta: Mapping[str, Any]) -> bool:
+def _snapshot_is_newer_than_baseline(ov: Mapping[str, JsonValue], cur_job_id: str, meta: Mapping[str, JsonValue]) -> bool:
     base_job = ov.get("baseHandoffJobId")
     if not isinstance(base_job, str) or not base_job or base_job == cur_job_id:
         return False
@@ -1081,7 +1087,7 @@ def _snapshot_is_newer_than_baseline(ov: Mapping[str, Any], cur_job_id: str, met
     return True
 
 
-def _handoff_writeback_target(context: Mapping[str, Any]) -> tuple[str, str, str | None]:
+def _handoff_writeback_target(context: Mapping[str, JsonValue]) -> tuple[str, str, str | None]:
     identity = context.get("identity") if isinstance(context, Mapping) else {}
     descriptor = context.get("descriptor") if isinstance(context, Mapping) else {}
     handoff_job_id = str((identity or {}).get("jobId") or "").strip()
@@ -1096,10 +1102,10 @@ def _handoff_writeback_target(context: Mapping[str, Any]) -> tuple[str, str, str
 
 
 def _find_exact_asset_version(
-    index: Mapping[str, Any] | None,
+    index: Mapping[str, JsonValue] | None,
     asset_id: str,
     version: int,
-) -> tuple[dict[str, Any], dict[str, Any], str] | None:
+) -> tuple[JsonRecord, JsonRecord, str] | None:
     if index is None:
         return None
     try:
@@ -1132,7 +1138,7 @@ def _find_exact_asset_version(
 
 
 def _find_unique_sent_trip(
-    app: Any,
+    app: StudioApplication,
     *,
     fingerprint: str,
     asset_id: str | None = None,
@@ -1210,13 +1216,13 @@ def _find_unique_sent_trip(
 
 
 def _resolve_public_source_id_for_fingerprint(
-    app: Any,
+    app: StudioApplication,
     fingerprint: str,
     *,
     asset_id: str | None = None,
     version: int | None = None,
-    port: Any,
-    trip_show_cache: dict[str, dict[str, Any] | None],
+    port: dp.DeskPort,
+    trip_show_cache: dict[str, JsonRecord | None],
 ) -> str:
     trip_id, expected_revision = _find_unique_sent_trip(
         app,
@@ -1238,12 +1244,12 @@ def _resolve_public_source_id_for_fingerprint(
 
 
 def _resolve_local_asset_public_source_id(
-    app: Any,
-    asset_index: Mapping[str, Any] | None,
-    asset: Mapping[str, Any],
+    app: StudioApplication,
+    asset_index: Mapping[str, JsonValue] | None,
+    asset: Mapping[str, JsonValue],
     *,
-    port: Any,
-    trip_show_cache: dict[str, dict[str, Any] | None],
+    port: dp.DeskPort,
+    trip_show_cache: dict[str, JsonRecord | None],
 ) -> tuple[str, int, int]:
     """Validate local asset span against exact version duration and resolve its unique publicSourceId."""
     asset_id = str(asset.get("assetId") or "").strip()
@@ -1281,13 +1287,13 @@ def _resolve_local_asset_public_source_id(
 
 
 def _try_verified_same_span(
-    app: Any,
-    asset_index: Mapping[str, Any] | None,
-    local_entry: Mapping[str, Any],
-    web_own_raw: Any,
+    app: StudioApplication,
+    asset_index: Mapping[str, JsonValue] | None,
+    local_entry: Mapping[str, JsonValue],
+    web_own_raw: JsonValue,
     *,
-    port_holder: list[Any],
-    trip_show_cache: dict[str, dict[str, Any] | None],
+    port_holder: list[JsonValue],
+    trip_show_cache: dict[str, JsonRecord | None],
 ) -> bool:
     """Return True only when local and web spans are verified identical (publicSourceId, startMs, endMs)."""
     local_asset = local_entry.get("asset")
@@ -1338,7 +1344,7 @@ def _try_verified_same_span(
     return local_psid == web_psid
 
 
-def _is_auto_protected(meta: Mapping[str, Any] | None, ov: Mapping[str, Any] | None) -> bool:
+def _is_auto_protected(meta: Mapping[str, JsonValue] | None, ov: Mapping[str, JsonValue] | None) -> bool:
     """Return True if a shot has any web selection, invalid binding, manual edit, conflict, or clear."""
     if isinstance(meta, Mapping):
         if meta.get("hasOwnFootage"):
@@ -1364,15 +1370,15 @@ def _skipped_reason_text(reason: str) -> str:
 
 
 def _build_missing_base_conflict(
-    app: Any,
-    asset_index: Mapping[str, Any] | None,
-    meta: Mapping[str, Any],
-    ov: Mapping[str, Any],
+    app: StudioApplication,
+    asset_index: Mapping[str, JsonValue] | None,
+    meta: Mapping[str, JsonValue],
+    ov: Mapping[str, JsonValue],
     cur_job_id: str,
     *,
-    port_holder: list[Any],
-    trip_show_cache: dict[str, dict[str, Any] | None],
-) -> dict[str, Any]:
+    port_holder: list[JsonValue],
+    trip_show_cache: dict[str, JsonRecord | None],
+) -> JsonRecord:
     """Convert a missing-base manual edit into a two-sided conflict when refreshed handoff carries binding key."""
     own_raw = meta.get("ownFootage")
     has_valid_own = (
@@ -1463,7 +1469,7 @@ def _build_missing_base_conflict(
     return conflict_obj
 
 
-def _validate_settlement_result(result: Any, expected_refs: set[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+def _validate_settlement_result(result: JsonValue, expected_refs: set[str]) -> tuple[list[JsonRecord], list[JsonRecord], list[JsonRecord]]:
     if not isinstance(result, Mapping):
         raise dp.DeskUnreadable("写回结果格式有误", code="invalid_writeback_result")
     applied = result.get("applied")
@@ -1498,13 +1504,13 @@ def _validate_settlement_result(result: Any, expected_refs: set[str]) -> tuple[l
 
 
 def _send_writeback_batch(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     plan_item_refs: Sequence[str],
     *,
     expected_handoff_job_id: str | None = None,
     hold_send_locks: bool = True,
-) -> dict[str, tuple[dict[str, Any], str]]:
+) -> dict[str, tuple[JsonRecord, str]]:
     """Send pending manual shot edits outside overlay_lock and settle by editGen.
 
     Returns {planItemRef: (applied_asset, new_footage_binding_id)} for shots applied in this call.
@@ -1513,7 +1519,7 @@ def _send_writeback_batch(
     if not unique_refs:
         return {}
 
-    def _run_locked() -> dict[str, tuple[dict[str, Any], str]]:
+    def _run_locked() -> dict[str, tuple[JsonRecord, str]]:
         overlay_path = _overlay_path(app, project_id)
         snapshots: list[dict[str, Any]] = []
         pre_errors: dict[str, tuple[int, Any, str, str]] = {}
@@ -1737,10 +1743,10 @@ def _send_writeback_batch(
 
 
 def _verify_choose_desk_handoff(
-    app: Any,
-    asset_index: Mapping[str, Any] | None,
-    meta: Mapping[str, Any],
-    entry: Mapping[str, Any],
+    app: StudioApplication,
+    asset_index: Mapping[str, JsonValue] | None,
+    meta: Mapping[str, JsonValue],
+    entry: Mapping[str, JsonValue],
     cur_job_id: str,
 ) -> tuple[bool, str | None, str | None, str | None]:
     """Verify latest delivered handoff still matches the conflict's shown web side.
@@ -1838,7 +1844,7 @@ def _verify_choose_desk_handoff(
     return True, cur_bid, None, None
 
 
-def _overlay_path(app: Any, project_id: str) -> Path:
+def _overlay_path(app: StudioApplication, project_id: str) -> Path:
     if not isinstance(project_id, str) or not PROJECT_STORE_SAFE_ID.fullmatch(project_id):
         raise ScriptSheetError(422, "project_id_invalid", "项目编号无效。")
     boards_dir = (Path(app.store.state_dir) / OVERLAY_DIRNAME).resolve()
@@ -1861,7 +1867,7 @@ def overlay_lock(path: Path):
             _unlock_file(handle)
 
 
-def _read_overlay(app: Any, project_id: str) -> dict[str, Any] | None:
+def _read_overlay(app: StudioApplication, project_id: str) -> JsonRecord | None:
     path = _overlay_path(app, project_id)
     if not path.exists() and not path.is_symlink():
         return None
@@ -1904,12 +1910,12 @@ def _read_overlay(app: Any, project_id: str) -> dict[str, Any] | None:
     return data
 
 
-def _write_overlay(app: Any, project_id: str, data: dict[str, Any]) -> None:
+def _write_overlay(app: StudioApplication, project_id: str, data: JsonRecord) -> None:
     path = _overlay_path(app, project_id)
     write_json_atomic(path, data, fsync=True, cleanup="always")
 
 
-def _upstream_handoff(app: Any, project_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+def _upstream_handoff(app: StudioApplication, project_id: str) -> tuple[JsonRecord, JsonRecord] | None:
     """Return (context, projection) for delivered projects, None for local, or raise 503 if broken."""
     try:
         delivered = bool(has_delivered_record(app.store, project_id, device_id=None))
@@ -1927,12 +1933,12 @@ def _upstream_handoff(app: Any, project_id: str) -> tuple[dict[str, Any], dict[s
 
 
 def _read_script_segments(
-    app: Any,
-    project: dict[str, Any],
+    app: StudioApplication,
+    project: JsonRecord,
     *,
     is_upstream: bool,
-    script_sheet: dict[str, Any] | None = None,
-) -> tuple[list[dict[str, Any]], int]:
+    script_sheet: JsonRecord | None = None,
+) -> tuple[list[JsonRecord], int]:
     if isinstance(script_sheet, dict) and isinstance(script_sheet.get("script"), dict):
         segs = script_sheet["script"].get("segments")
         if isinstance(segs, list):
@@ -1955,8 +1961,8 @@ def _read_script_segments(
 def _compute_segment_state(
     *,
     narration: str,
-    link: dict[str, Any] | None,
-    script_segments: list[dict[str, Any]],
+    link: JsonRecord | None,
+    script_segments: list[JsonRecord],
 ) -> tuple[list[str], bool, str | None, str | None, int | None]:
     """Return (segmentIds, due, nextNarration, note, dueFromVersion)."""
     seg_by_id = {str(s["id"]): str(s.get("text") or "").strip() for s in script_segments}
@@ -1991,18 +1997,18 @@ def _compute_segment_state(
     return [], False, None, UNMATCHED_MESSAGE, None
 
 
-def _is_placeholder_block(block: dict[str, Any]) -> bool:
+def _is_placeholder_block(block: JsonRecord) -> bool:
     return not str(block.get("body") or "").strip() and not isinstance(block.get("link"), dict)
 
 
 def _read_local_board(
-    app: Any,
-    project: dict[str, Any],
+    app: StudioApplication,
+    project: JsonRecord,
     *,
-    script_segments: list[dict[str, Any]],
+    script_segments: list[JsonRecord],
     script_version: int,
-    asset_index: dict[str, Any] | None,
-) -> dict[str, Any]:
+    asset_index: JsonRecord | None,
+) -> JsonRecord:
     doc = project["documents"][BOARD_DOC]
     doc_version = int(doc["version"])
     shots: list[dict[str, Any]] = []
@@ -2067,16 +2073,16 @@ def _read_local_board(
 
 
 def _read_upstream_board(
-    app: Any,
-    project: dict[str, Any],
-    context: dict[str, Any],
-    projection: dict[str, Any],
+    app: StudioApplication,
+    project: JsonRecord,
+    context: JsonRecord,
+    projection: JsonRecord,
     *,
-    script_segments: list[dict[str, Any]],
+    script_segments: list[JsonRecord],
     script_version: int,
-    asset_index: dict[str, Any] | None,
-    just_applied: Mapping[str, tuple[dict[str, Any], str]] | None = None,
-) -> dict[str, Any]:
+    asset_index: JsonRecord | None,
+    just_applied: Mapping[str, tuple[JsonRecord, str]] | None = None,
+) -> JsonRecord:
     parsed = _parse_handoff_shots(context, projection)
     uses_refs = parsed["usesPlanItemRefs"]
     cur_job_id = str(context["identity"]["jobId"])
@@ -2420,13 +2426,13 @@ def _read_upstream_board(
 
 
 def read_shots(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     *,
-    project: dict[str, Any] | None = None,
-    script_sheet: dict[str, Any] | None = None,
-    _just_applied: Mapping[str, tuple[dict[str, Any], str]] | None = None,
-) -> dict[str, Any]:
+    project: JsonRecord | None = None,
+    script_sheet: JsonRecord | None = None,
+    _just_applied: Mapping[str, tuple[JsonRecord, str]] | None = None,
+) -> JsonRecord:
     proj = project if project is not None else _load_project(app, project_id)
     upstream = _upstream_handoff(app, proj["id"])
     asset_index = _load_asset_index(app)
@@ -2451,13 +2457,13 @@ def read_shots(
 
 
 def _read_shots_with_proposals(
-    app: Any,
-    project: dict[str, Any],
+    app: StudioApplication,
+    project: JsonRecord,
     *,
-    sheet: dict[str, Any] | None = None,
-    script_sheet: dict[str, Any] | None = None,
-    _just_applied: Mapping[str, tuple[dict[str, Any], str]] | None = None,
-) -> dict[str, Any]:
+    sheet: JsonRecord | None = None,
+    script_sheet: JsonRecord | None = None,
+    _just_applied: Mapping[str, tuple[JsonRecord, str]] | None = None,
+) -> JsonRecord:
     board = read_shots(
         app,
         project["id"],
@@ -2473,7 +2479,7 @@ def _read_shots_with_proposals(
     return target["board"]
 
 
-def _remove_unmatched_entry(overlay: dict[str, Any], legacy_key: str, active_refs: set[str]) -> dict[str, Any] | None:
+def _remove_unmatched_entry(overlay: JsonRecord, legacy_key: str, active_refs: set[str]) -> JsonRecord | None:
     unmatched = overlay.get("unmatched")
     if isinstance(unmatched, list):
         for idx, item in enumerate(unmatched):
@@ -2487,7 +2493,7 @@ def _remove_unmatched_entry(overlay: dict[str, Any], legacy_key: str, active_ref
     return None
 
 
-def _effective_overlay_version(overlay: Mapping[str, Any], cur_job_id: str) -> int:
+def _effective_overlay_version(overlay: Mapping[str, JsonValue], cur_job_id: str) -> int:
     base = int(overlay.get("version") or 1)
     if overlay.get("schema") == OVERLAY_SCHEMA and overlay.get("handoffJobId") != cur_job_id:
         return base + 1
@@ -2512,10 +2518,10 @@ def _require_plan_item_ref(plan_item_ref: str | None, target_ref: str | None) ->
 
 
 def write_shot(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     shot_id: str,
-    change: dict[str, Any] | None = None,
+    change: JsonRecord | None = None,
     *,
     base_version: int,
     actor: str = "user",
@@ -2524,7 +2530,7 @@ def write_shot(
     action: str | None = None,
     legacy_key: str | None = None,
     source: str = "manual",
-) -> dict[str, Any]:
+) -> JsonRecord:
     if action is not None and change is not None:
         raise ScriptSheetError(400, "invalid_parameters", "操作和改动内容不能同时提交。")
     if action is None and (not isinstance(change, dict) or not change):
@@ -3123,7 +3129,7 @@ def write_shot(
 
 
 def follow_script(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     *,
     shot_ids: list[str] | None = None,
@@ -3132,7 +3138,7 @@ def follow_script(
     actor: str = "user",
     handoff_job_id: str | None = None,
     plan_item_refs: Mapping[str, str] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     if isinstance(base_version, bool) or not isinstance(base_version, int) or base_version < 1:
         raise ScriptSheetError(422, "version_invalid", "版本号必须是正整数。")
     if not all_shots and not shot_ids:
@@ -3306,7 +3312,7 @@ def follow_script(
     return _read_shots_with_proposals(app, updated)
 
 
-def add_part(app: Any, project: dict[str, Any], page: str, sheet: dict[str, Any]) -> dict[str, Any]:
+def add_part(app: StudioApplication, project: JsonRecord, page: str, sheet: JsonRecord) -> JsonRecord:
     if page == "board":
         board = _read_shots_with_proposals(app, project, sheet=sheet, script_sheet=sheet)
     else:
@@ -3332,11 +3338,11 @@ def add_part(app: Any, project: dict[str, Any], page: str, sheet: dict[str, Any]
 def diff_ai_fields(
     base_body: str,
     cur_body: str,
-    raw_value: Any,
+    raw_value: JsonValue,
     *,
     base_title: str = "",
     cur_title: str = "",
-) -> dict[str, dict[str, Any]]:
+) -> dict[str, JsonRecord]:
     """Diff an AI storyboard suggestion against base/current using `_parse_body`."""
     base_parsed = _parse_body(base_body)
     cur_parsed = _parse_body(cur_body)
@@ -3396,7 +3402,7 @@ def diff_ai_fields(
     return fields
 
 
-def ai_blocks(app: Any, project: dict[str, Any]) -> list[dict[str, Any]]:
+def ai_blocks(app: StudioApplication, project: JsonRecord) -> list[JsonRecord]:
     upstream = _upstream_handoff(app, project["id"])
     if upstream is not None:
         _, projection = upstream
@@ -3425,14 +3431,14 @@ def ai_blocks(app: Any, project: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def save_ai(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    replacements: dict[str, Any],
+    replacements: JsonRecord,
     *,
     base_version: int,
     actor: str = "ai",
     reason: str = "ai_selected_blocks",
-) -> dict[str, Any]:
+) -> JsonRecord:
     if not isinstance(replacements, dict) or not replacements:
         raise ScriptSheetError(400, "invalid_parameters", "没有要写入的改法。")
     proj = _load_project(app, project_id)
@@ -3475,7 +3481,7 @@ def save_ai(
     return _read_shots_with_proposals(app, updated)
 
 
-def _handle(ctx, op: str, value: dict):
+def _handle(ctx, op: str, value: JsonRecord):
     from studio.routes.script import _actor, _failure
 
     app = ctx.app

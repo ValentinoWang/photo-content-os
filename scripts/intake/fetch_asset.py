@@ -2,6 +2,13 @@
 """Read-only asset fetcher (footage.open): verified lookup and frame-exact lossless cutting."""
 
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 import sys as _sys
 from pathlib import Path as _Path
@@ -53,7 +60,7 @@ class FetchAssetError(RuntimeError):
         code: str,
         message: str,
         *,
-        data: dict[str, Any] | None = None,
+        data: JsonRecord | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -62,7 +69,7 @@ class FetchAssetError(RuntimeError):
         self.data = data
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
@@ -73,14 +80,14 @@ def _index_path(app: Any) -> Path:
     return Path(state_dir) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _resolve_local_root(app: Any) -> Path:
+def _resolve_local_root(app: StudioApplication) -> Path:
     explicit = getattr(app, "media_root", None)
     if explicit is not None:
         return Path(explicit).expanduser()
     return local_media_root().expanduser()
 
 
-def _resolve_cache_dir(app: Any, cache_dir: Path | str | None = None) -> Path:
+def _resolve_cache_dir(app: StudioApplication, cache_dir: Path | str | None = None) -> Path:
     if cache_dir is not None:
         target = Path(cache_dir).expanduser()
     else:
@@ -103,7 +110,7 @@ def _resolve_cache_dir(app: Any, cache_dir: Path | str | None = None) -> Path:
     return resolved
 
 
-def _resolve_cache_limit(app: Any, limit_bytes: int | None = None) -> int:
+def _resolve_cache_limit(app: StudioApplication, limit_bytes: int | None = None) -> int:
     if limit_bytes is not None:
         return int(limit_bytes)
     configured = getattr(app, "fetch_cache_limit_bytes", None)
@@ -255,7 +262,7 @@ def _touch_cache_entry(cache_dir: Path, name: str, *, now: float | None = None) 
             pass
 
 
-def _load_location_labels(app: Any) -> tuple[dict[str, dict[str, Any]], bool]:
+def _load_location_labels(app: StudioApplication) -> tuple[dict[str, JsonRecord], bool]:
     """Return ``(labels_by_id, unreadable)``; never log host paths."""
     has_store = getattr(app, "archive_location_store", None) is not None
     has_settings = getattr(app, "settings_dir", None) is not None
@@ -325,7 +332,7 @@ def _verify_file(
     return resolved, actual_sha, actual_size, False
 
 
-def _work_workspaces(app: Any, asset: dict[str, Any], latest: dict[str, Any]) -> tuple[list[Path], bool]:
+def _work_workspaces(app: StudioApplication, asset: JsonRecord, latest: JsonRecord) -> tuple[list[Path], bool]:
     """Return ``(workspace_paths, list_unreadable)``; never log host paths."""
     store = getattr(app, "store", None)
     if store is None or not callable(getattr(store, "list_projects", None)):
@@ -408,17 +415,17 @@ def _work_relative_candidates(asset_id: str, rel_paths: list[str]) -> list[str]:
 
 
 def _collect_locations(
-    asset: dict[str, Any],
-    latest: dict[str, Any],
-    index: dict[str, Any],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    asset: JsonRecord,
+    latest: JsonRecord,
+    index: JsonRecord,
+) -> tuple[list[JsonRecord], list[JsonRecord]]:
     """Split version locations into (originals, previews), skipping cloud entries."""
     raw_locs = list(latest.get("locations") or [])
     if not raw_locs and isinstance(asset.get("locations"), list):
         raw_locs = list(asset["locations"])
 
-    originals: list[dict[str, Any]] = []
-    previews: list[dict[str, Any]] = []
+    originals: list[JsonRecord] = []
+    previews: list[JsonRecord] = []
     for loc in raw_locs:
         if not isinstance(loc, dict) or not loc.get("path"):
             continue
@@ -467,7 +474,7 @@ def _collect_locations(
     return originals, previews
 
 
-def _infer_media_kind(asset: dict[str, Any], path: Path | None = None) -> str:
+def _infer_media_kind(asset: JsonRecord, path: Path | None = None) -> str:
     category = str(asset.get("category") or "").strip().lower()
     if category == "video":
         return "video"
@@ -486,13 +493,13 @@ def _infer_media_kind(asset: dict[str, Any], path: Path | None = None) -> str:
 
 
 def _find_preview(
-    app: Any,
-    previews: list[dict[str, Any]],
+    app: StudioApplication,
+    previews: list[JsonRecord],
     local_root: Path,
-    loc_info_map: dict[str, dict[str, Any]],
+    loc_info_map: dict[str, JsonRecord],
 ) -> tuple[Path, str, int] | None:
     # Prefer local previews first, then online external previews; prefer video over static image.
-    def _sort_key(loc: dict[str, Any]) -> tuple[int, int]:
+    def _sort_key(loc: JsonRecord) -> tuple[int, int]:
         is_local = 0 if loc["locationId"] == "local" else 1
         ext = Path(str(loc.get("path") or "")).suffix.lower()
         is_video = 0 if ext in _VIDEO_EXTS else 1
@@ -525,10 +532,10 @@ def _find_preview(
 
 
 def _locate_asset_source(
-    app: Any,
-    asset: dict[str, Any],
-    latest: dict[str, Any],
-    index: dict[str, Any],
+    app: StudioApplication,
+    asset: JsonRecord,
+    latest: JsonRecord,
+    index: JsonRecord,
     *,
     want_preview: bool,
 ) -> tuple[Path, str, str, int, str | None]:
@@ -634,7 +641,7 @@ def _locate_asset_source(
 
     # Offline / missing fallback: look up preview so caller can report preview path on 409.
     preview = _find_preview(app, previews, local_root, loc_info_map)
-    preview_data: dict[str, Any] | None = None
+    preview_data: JsonRecord | None = None
     if preview is not None:
         p_path, p_sha, p_size = preview
         preview_data = {
@@ -795,7 +802,7 @@ def _cut_and_cache(
 
 
 def fetch_asset(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
     *,
     version: int | None = None,
@@ -805,7 +812,7 @@ def fetch_asset(
     cache_dir: Path | str | None = None,
     cache_limit_bytes: int | None = None,
     active_window_seconds: float = DEFAULT_ACTIVE_WINDOW_SECONDS,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Resolve an asset by ID and optionally cut a frame-aligned lossless video segment."""
     if not isinstance(asset_id, str) or not _SAFE_ASSET_ID_RE.fullmatch(asset_id):
         raise FetchAssetError(404, "asset_not_found", "没找到这份素材。")
@@ -822,7 +829,7 @@ def fetch_asset(
         raise FetchAssetError(404, "asset_not_found", "没找到这份素材。")
 
     versions = asset.get("versions") if isinstance(asset.get("versions"), list) else []
-    selected: dict[str, Any] | None = None
+    selected: JsonRecord | None = None
     if version is not None:
         if isinstance(version, bool) or not isinstance(version, int) or version < 1:
             raise FetchAssetError(404, "asset_not_found", "没找到这个版本的素材。")
@@ -891,7 +898,7 @@ def fetch_asset(
     }
 
 
-def _handle_open(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_open(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     if op != "footage.open":
         return 404, {"ok": False, "error": {"code": "route_not_found", "message": "接口不存在"}}
     try:
@@ -905,7 +912,7 @@ def _handle_open(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[st
         )
         return 200, {"ok": True, "data": data}
     except FetchAssetError as exc:
-        body: dict[str, Any] = {"ok": False, "error": {"code": exc.code, "message": exc.message}}
+        body: JsonRecord = {"ok": False, "error": {"code": exc.code, "message": exc.message}}
         if exc.data is not None:
             body["data"] = exc.data
         return exc.status, body

@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 _REPO_ROOT_DIR = str(_Path(__file__).resolve().parents[2])
@@ -36,6 +41,7 @@ from intake import archive_batch, photo_viewers, photos_album_pull, photos_viewi
 from media import file_sha256, media_id, now_iso, path_inside
 from media_ops import rename_media_file
 from runtime_paths import local_media_root
+
 
 BATCH_SCHEMA_VERSION = 1
 DEFAULT_PROMPT_VERSION = "v1"
@@ -115,7 +121,7 @@ def _triage_root(media_root: Path) -> Path:
     return media_root / ".desk-state" / "video-triage"
 
 
-def _validate_batch_id(batch_id: Any) -> str | None:
+def _validate_batch_id(batch_id: JsonValue) -> str | None:
     if not isinstance(batch_id, str) or not _BATCH_ID_RE.fullmatch(batch_id):
         return None
     if batch_id in (".", "..") or ".." in batch_id:
@@ -174,7 +180,7 @@ def _build_task_prompt(base_prompt: str, *, range_start_ms: int, range_end_ms: i
     return base_prompt.rstrip("\n") + "\n" + "\n".join(extra) + "\n"
 
 
-def _normalize_rel_path(raw: Any) -> str | None:
+def _normalize_rel_path(raw: JsonValue) -> str | None:
     if not isinstance(raw, str):
         return None
     cleaned = raw.strip().replace("\\", "/")
@@ -186,7 +192,7 @@ def _normalize_rel_path(raw: Any) -> str | None:
     return "/".join(parts)
 
 
-def _parse_duration_ms(item: Mapping[str, Any]) -> int | None:
+def _parse_duration_ms(item: Mapping[str, JsonValue]) -> int | None:
     for key in ("durationMs", "duration_ms"):
         val = item.get(key)
         if val is not None and not isinstance(val, bool) and isinstance(val, (int, float)):
@@ -200,7 +206,7 @@ def _parse_duration_ms(item: Mapping[str, Any]) -> int | None:
     return None
 
 
-def _load_video_list(list_path: str | Path) -> tuple[list[dict[str, Any]] | None, str | None]:
+def _load_video_list(list_path: str | Path) -> tuple[list[JsonRecord] | None, str | None]:
     path = Path(list_path)
     try:
         st = path.lstat()
@@ -294,7 +300,7 @@ def _check_readable_first_byte(path: Path) -> tuple[bool, str | None, str]:
     return True, None, ""
 
 
-def _probe_video_file(path: Path) -> dict[str, Any]:
+def _probe_video_file(path: Path) -> JsonRecord:
     try:
         st = path.lstat()
     except FileNotFoundError:
@@ -393,7 +399,7 @@ def _probe_video_file(path: Path) -> dict[str, Any]:
     }
 
 
-def _verify_video_entry(media_root: Path, item: Mapping[str, Any]) -> dict[str, Any]:
+def _verify_video_entry(media_root: Path, item: Mapping[str, JsonValue]) -> JsonRecord:
     source = str(item["source"])
     rel = str(item["relativePath"])
     expected_ms = int(item["expectedDurationMs"])
@@ -467,7 +473,7 @@ def _verify_video_entry(media_root: Path, item: Mapping[str, Any]) -> dict[str, 
     }
 
 
-def _recheck_done_video(media_root: Path, prev: Mapping[str, Any]) -> str:
+def _recheck_done_video(media_root: Path, prev: Mapping[str, JsonValue]) -> str:
     """Verify whether a previously completed video is unchanged, changed, or currently unreadable.
 
     Returns one of: ``"unchanged"``, ``"changed"``, ``"missing"``.
@@ -581,7 +587,7 @@ def _draw_canary_sheet(color_rgb: tuple[int, int, int], shape_name: str) -> byte
     return buf.getvalue()
 
 
-def _generate_canary_sheet(rng: random.Random) -> dict[str, Any]:
+def _generate_canary_sheet(rng: random.Random) -> JsonRecord:
     cname, rgb, cwords = rng.choice(photos_viewing._CANARY_COLORS)
     sname, swords = rng.choice(photos_viewing._CANARY_SHAPES)
     return {
@@ -623,7 +629,7 @@ def _build_part_sheets(
     return built, None
 
 
-def _load_video_result_json(run_dir: Path) -> tuple[dict[str, Any] | None, str | None]:
+def _load_video_result_json(run_dir: Path) -> tuple[JsonRecord | None, str | None]:
     result_path = run_dir / "结果.json"
     try:
         st = result_path.lstat()
@@ -642,7 +648,7 @@ def _load_video_result_json(run_dir: Path) -> tuple[dict[str, Any] | None, str |
     return raw, None
 
 
-def _valid_video_flaw(tier: str, flaw: Any, *, prompt_version: str = DEFAULT_PROMPT_VERSION) -> bool:
+def _valid_video_flaw(tier: str, flaw: JsonValue, *, prompt_version: str = DEFAULT_PROMPT_VERSION) -> bool:
     if photos_viewing.is_four_tier_version(prompt_version):
         mod = photos_viewing._load_rulebook_module()
         return flaw in mod.R4_VIDEO_FLAWS and (flaw == "无" or tier == "删除")
@@ -650,12 +656,12 @@ def _valid_video_flaw(tier: str, flaw: Any, *, prompt_version: str = DEFAULT_PRO
 
 
 def _validate_segments(
-    raw_segments: Any,
+    raw_segments: JsonValue,
     range_start: int,
     range_end: int,
     *,
     prompt_version: str = DEFAULT_PROMPT_VERSION,
-) -> tuple[list[dict[str, Any]] | None, str | None]:
+) -> tuple[list[JsonRecord] | None, str | None]:
     """Strictly validate segment continuity, bounds, <=120s limit, tier/flaw rule, and bestMs."""
     if not isinstance(raw_segments, list) or not raw_segments:
         return None, "segment_schema_invalid"
@@ -744,15 +750,15 @@ def _validate_segments(
 
 
 def _parse_call_result(
-    payload: Mapping[str, Any],
+    payload: Mapping[str, JsonValue],
     *,
     expected_codes: Sequence[str],
     canary_code: str,
-    canary_spec: Mapping[str, Any],
+    canary_spec: Mapping[str, JsonValue],
     range_start: int,
     range_end: int,
     prompt_version: str = DEFAULT_PROMPT_VERSION,
-) -> tuple[list[dict[str, Any]] | None, str | None]:
+) -> tuple[list[JsonRecord] | None, str | None]:
     raw_sheets = payload.get("sheets")
     raw_segments = payload.get("segments")
     if not isinstance(raw_sheets, list):
@@ -783,11 +789,11 @@ def _parse_call_result(
 
 
 def _merge_part_segments(
-    part_segments: Sequence[Sequence[dict[str, Any]]],
+    part_segments: Sequence[Sequence[JsonRecord]],
     duration_ms: int,
     *,
     prompt_version: str = DEFAULT_PROMPT_VERSION,
-) -> tuple[list[dict[str, Any]] | None, str | None]:
+) -> tuple[list[JsonRecord] | None, str | None]:
     if not part_segments:
         return None, "segment_schema_invalid"
     merged: list[dict[str, Any]] = [dict(s) for s in part_segments[0]]
@@ -834,7 +840,7 @@ def _run_single_part(
     timeout_sec: float,
     cli_command: Sequence[str] | None,
     rng: random.Random,
-) -> tuple[list[dict[str, Any]] | None, str | None]:
+) -> tuple[list[JsonRecord] | None, str | None]:
     range_start = int(part_sheets[0][0]["startMs"])
     range_end = int(part_sheets[-1][0]["endMs"])
     canary = _generate_canary_sheet(rng)
@@ -925,7 +931,7 @@ def _judge_video_with_retry(
     timeout_sec: float | None,
     cli_command: Sequence[str] | None,
     rng: random.Random,
-) -> dict[str, Any]:
+) -> JsonRecord:
     windows = _sheet_windows_for_video(duration_ms)
     parts = _split_video_parts(windows, duration_ms, max_sheets=MAX_SHEETS_PER_CALL)
 
@@ -1026,7 +1032,7 @@ def _judge_video_with_retry(
     }
 
 
-def _compute_counts(videos: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+def _compute_counts(videos: Sequence[Mapping[str, JsonValue]]) -> dict[str, int]:
     counts = {
         "total": len(videos),
         "inCurrentList": 0,
@@ -1062,7 +1068,7 @@ def _compute_counts(videos: Sequence[Mapping[str, Any]]) -> dict[str, int]:
     return counts
 
 
-def _collect_failed_videos(videos: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def _collect_failed_videos(videos: Sequence[Mapping[str, JsonValue]]) -> list[JsonRecord]:
     failed: list[dict[str, Any]] = []
     for v in videos:
         if v.get("status") in ("unparsed", "failed"):
@@ -1074,7 +1080,7 @@ def _collect_failed_videos(videos: Sequence[Mapping[str, Any]]) -> list[dict[str
     return failed
 
 
-def _load_batch_file(batch_dir: Path) -> tuple[dict[str, Any] | None, str | None]:
+def _load_batch_file(batch_dir: Path) -> tuple[JsonRecord | None, str | None]:
     if batch_dir.is_symlink():
         return None, "batch_unreadable"
     if not batch_dir.exists():
@@ -1104,7 +1110,7 @@ def _load_batch_file(batch_dir: Path) -> tuple[dict[str, Any] | None, str | None
     return doc, None
 
 
-def _save_batch_file(batch_dir: Path, doc: Mapping[str, Any]) -> None:
+def _save_batch_file(batch_dir: Path, doc: Mapping[str, JsonValue]) -> None:
     photos_viewing._ensure_private_dir(batch_dir.parent.parent)
     photos_viewing._ensure_private_dir(batch_dir.parent)
     photos_viewing._ensure_private_dir(batch_dir)
@@ -1137,7 +1143,7 @@ def _check_media_root(media_root: str | Path | None) -> tuple[Path | None, str |
     return root, None
 
 
-def _contains_local_abs_path(value: Any, forbidden_roots: Sequence[str]) -> bool:
+def _contains_local_abs_path(value: JsonValue, forbidden_roots: Sequence[str]) -> bool:
     if isinstance(value, str):
         for prefix in forbidden_roots:
             if prefix and prefix in value:
@@ -1155,7 +1161,7 @@ def _contains_local_abs_path(value: Any, forbidden_roots: Sequence[str]) -> bool
     return False
 
 
-def _format_summary_message(doc: Mapping[str, Any], *, code: str | None = None) -> str:
+def _format_summary_message(doc: Mapping[str, JsonValue], *, code: str | None = None) -> str:
     counts = doc.get("counts") or {}
     base = (
         f"批次 {doc.get('batchId')}：共 {counts.get('total', 0)} 个视频，"
@@ -1242,7 +1248,7 @@ def _validate_export_destination(dest: Path, root: Path, batch_dir: Path) -> str
 
 def _run_batch_locked(
     *,
-    items: Sequence[dict[str, Any]],
+    items: Sequence[JsonRecord],
     valid_batch_id: str,
     root: Path,
     batch_dir: Path,
@@ -1258,7 +1264,7 @@ def _run_batch_locked(
     temp_root: Path | None,
     rng_seed: int | None,
     use_agent_proxy: bool,
-) -> dict[str, Any]:
+) -> JsonRecord:
     existing_doc: dict[str, Any] | None = None
     if batch_dir.exists() or batch_dir.is_symlink():
         existing_doc, b_err = _load_batch_file(batch_dir)
@@ -1541,7 +1547,7 @@ def run_batch(
     temp_root: Path | None = None,
     rng_seed: int | None = None,
     use_agent_proxy: bool = True,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Run or resume a video segment triage batch under <media_root>/.desk-state/video-triage/<batch_id>/."""
     # 1. Fail-closed viewer authorization before touching files, temp dirs, locks, or batch state.
     viewer, v_err = photo_viewers.resolve_viewer(viewer_id)
@@ -1610,7 +1616,7 @@ def batch_status(
     batch_id: str,
     *,
     media_root: str | Path | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Read status and counts of a video triage batch without modifying disk."""
     valid_batch_id = _validate_batch_id(batch_id)
     if valid_batch_id is None:
@@ -1650,7 +1656,7 @@ def export_batch(
     *,
     media_root: str | Path | None = None,
     output_path: str | Path | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Export a review-ready JSON for human grading without any local absolute paths."""
     valid_batch_id = _validate_batch_id(batch_id)
     if valid_batch_id is None:

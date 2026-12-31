@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
@@ -16,6 +21,7 @@ from typing import Any
 
 from intake import photos_album_pull, photos_triage
 from runtime_paths import local_media_root
+
 
 DECIDED_BY_HUMAN = "human"
 DECIDED_BY_JUDGE = "photo_judge"
@@ -33,7 +39,7 @@ VALID_TIERS = photos_triage.VALID_TIERS
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
-def folder_sha256(local_identifier: Any) -> str | None:
+def folder_sha256(local_identifier: JsonValue) -> str | None:
     """Extract lowercase SHA-256 from a local-folder identifier (folder:sha256:<hex>)."""
     if not photos_triage.is_folder_local_id(local_identifier):
         return None
@@ -41,7 +47,7 @@ def folder_sha256(local_identifier: Any) -> str | None:
     return digest if _HEX64_RE.fullmatch(digest) else None
 
 
-def normalize_tier_by(raw: Any, *, fallback: str = TIER_BY_METADATA) -> str:
+def normalize_tier_by(raw: JsonValue, *, fallback: str = TIER_BY_METADATA) -> str:
     """Normalize tier provenance into human / photo_judge / model / metadata."""
     if not isinstance(raw, str):
         return fallback
@@ -57,12 +63,12 @@ def normalize_tier_by(raw: Any, *, fallback: str = TIER_BY_METADATA) -> str:
     return fallback
 
 
-def is_locked_tier_source(tier_by: Any) -> bool:
+def is_locked_tier_source(tier_by: JsonValue) -> bool:
     """Return True when tier was decided by a human or photo judge."""
     return isinstance(tier_by, str) and normalize_tier_by(tier_by, fallback="") in LOCKED_TIER_SOURCES
 
 
-def _parse_ts(raw: Any) -> float:
+def _parse_ts(raw: JsonValue) -> float:
     dt = photos_triage._parse_datetime(raw)
     if dt is None:
         return float("-inf")
@@ -97,7 +103,7 @@ def _load_icloud_sha_map(media_root: Path) -> tuple[dict[str, tuple[str, ...]], 
 
 
 def _resolve_item_shas(
-    item: Mapping[str, Any],
+    item: Mapping[str, JsonValue],
     source_kind: str,
     ledger_map: Mapping[str, tuple[str, ...]],
 ) -> tuple[str, ...]:
@@ -115,11 +121,11 @@ def _resolve_item_shas(
 
 
 def _build_judgment_record(
-    batch: Mapping[str, Any],
-    item: Mapping[str, Any],
-    human_row: Mapping[str, Any] | None,
+    batch: Mapping[str, JsonValue],
+    item: Mapping[str, JsonValue],
+    human_row: Mapping[str, JsonValue] | None,
     sha256: str,
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     if isinstance(human_row, Mapping):
         raw_tier = human_row.get("humanTier")
         if raw_tier not in photos_triage.ALL_VALID_TIERS:
@@ -171,7 +177,7 @@ def _build_judgment_record(
     }
 
 
-def _candidate_rank(record: Mapping[str, Any]) -> tuple[int, float, str]:
+def _candidate_rank(record: Mapping[str, JsonValue]) -> tuple[int, float, str]:
     is_human = 1 if record.get("decidedBy") == DECIDED_BY_HUMAN else 0
     return (is_human, _parse_ts(record.get("decidedAt")), str(record.get("batchId") or ""))
 
@@ -190,7 +196,7 @@ def load_judgments(
     media_root: str | Path | None = None,
     *,
     sha256s: Collection[str] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Read photo triage batches and return judgments keyed by original SHA-256.
 
     Never writes to disk and never raises on unreadable batches: unreadable batches

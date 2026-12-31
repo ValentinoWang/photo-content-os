@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """Inbox desk aggregation, approval-gated actions, resumable apply-all, and undo-all."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Callable
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 import sys as _sys
 from pathlib import Path as _Path
@@ -17,7 +25,7 @@ import re
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from intake import archive_batch, archive_eviction, archive_replica, asset_library_index, clone_copy, footage_tiers, photo_judgment, project_usage, split_long_video, take_assets
 from scripts.atomic_write import write_json_atomic
@@ -36,9 +44,9 @@ _LEGACY_ALBUM_KEY_RE = re.compile(r"^b\d+$")
 _HEX64_RE = re.compile(r"^[a-f0-9]{64}$")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _USAGE_CACHE_LOCK = threading.Lock()
-_USAGE_CACHE: dict[str, tuple[Any, dict[str, list[str]]]] = {}
+_USAGE_CACHE: dict[str, tuple[JsonValue, dict[str, list[str]]]] = {}
 _PENDING_CACHE_LOCK = threading.Lock()
-_PENDING_CACHE: dict[tuple[str, str], tuple[Any, tuple[bool, bool]]] = {}
+_PENDING_CACHE: dict[tuple[str, str], tuple[JsonValue, tuple[bool, bool]]] = {}
 _SCAN_JSON_RE = re.compile(r"^[a-f0-9]{64}\.json$")
 _STATE_JSON_RE = re.compile(r"^desk-state-[a-f0-9]{64}\.json$")
 
@@ -99,7 +107,7 @@ def _clip_url(scan_id: str, asset_id: str) -> str:
     return f"/api/footage/clip/{scan_id}/{asset_id}"
 
 
-def _state_dir(app: Any) -> Path:
+def _state_dir(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     sd = getattr(store, "state_dir", None)
     if sd is not None:
@@ -127,7 +135,7 @@ def _apply_all_path(plan_id: str) -> Path:
     return path
 
 
-def _read_json_optional(path: Path) -> dict[str, Any] | None:
+def _read_json_optional(path: Path) -> JsonRecord | None:
     try:
         if path.is_symlink():
             raise DeskError(503, "state_unreadable", "整理进度记录异常。")
@@ -143,11 +151,11 @@ def _read_json_optional(path: Path) -> dict[str, Any] | None:
         raise DeskError(503, "state_unreadable", "整理进度记录读不到。") from exc
 
 
-def _save_json(path: Path, data: dict[str, Any]) -> None:
+def _save_json(path: Path, data: JsonRecord) -> None:
     write_json_atomic(path, data, random_temp=True, fsync=True, cleanup="error", allow_nan=False)
 
 
-def _index_path(app: Any) -> Path | None:
+def _index_path(app: StudioApplication) -> Path | None:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
@@ -170,7 +178,7 @@ def _stat_sig(path: Path | None) -> tuple[str, int, int] | None:
         return None
 
 
-def _usage_fingerprint(app: Any) -> Any:
+def _usage_fingerprint(app: StudioApplication) -> JsonValue:
     """Build an mtime-based fingerprint so read_desk skips rescanning unchanged docs."""
     idx_path = _index_path(app)
     idx_sig = _stat_sig(idx_path)
@@ -189,7 +197,7 @@ def _usage_fingerprint(app: Any) -> Any:
     if not isinstance(projects, list):
         return None
     has_ws = hasattr(store, "local_workspace_path")
-    doc_sigs: list[tuple[Any, ...]] = []
+    doc_sigs: list[tuple[JsonValue, ...]] = []
     for project in sorted(projects, key=lambda p: str(p.get("id") or "") if isinstance(p, dict) else ""):
         if not isinstance(project, dict):
             return None
@@ -225,7 +233,7 @@ def _usage_fingerprint(app: Any) -> Any:
     return (idx_sig, checker_sig, tuple(doc_sigs))
 
 
-def _cached_assets_in_use(app: Any) -> dict[str, list[str]]:
+def _cached_assets_in_use(app: StudioApplication) -> dict[str, list[str]]:
     """Return mtime-cached usage map for read_desk; never used on write operations."""
     cache_key = str(_state_dir(app))
     # Custom hook may return dynamic values without changing file mtimes.
@@ -244,12 +252,12 @@ def _cached_assets_in_use(app: Any) -> dict[str, list[str]]:
     return usage_map
 
 
-def _fresh_assets_in_use(app: Any) -> dict[str, list[str]]:
+def _fresh_assets_in_use(app: StudioApplication) -> dict[str, list[str]]:
     """Always query project_usage fresh before archive, trash, skip, clean, or undo."""
     return project_usage.assets_in_use(app)
 
 
-def _read_json_strict(path: Path, code: str, message: str) -> dict[str, Any] | None:
+def _read_json_strict(path: Path, code: str, message: str) -> JsonRecord | None:
     try:
         if path.is_symlink():
             raise DeskError(503, code, message)
@@ -265,7 +273,7 @@ def _read_json_strict(path: Path, code: str, message: str) -> dict[str, Any] | N
         raise DeskError(503, code, message) from exc
 
 
-def _handled_identities(app: Any) -> tuple[set[str], set[str]]:
+def _handled_identities(app: StudioApplication) -> tuple[set[str], set[str]]:
     """Return (sha256_set, asset_id_set) for archived, split, trashed, and skipped items.
 
     BE-11: corrupt/unreadable index, split receipt, tier receipt, or skips store raises 503.
@@ -368,12 +376,12 @@ def _handled_identities(app: Any) -> tuple[set[str], set[str]]:
     return shas, asset_ids
 
 
-def _indexed_sha256_set(app: Any) -> set[str]:
+def _indexed_sha256_set(app: StudioApplication) -> set[str]:
     shas, _ = _handled_identities(app)
     return shas
 
 
-def _load_plan_fresh(plan_id: str) -> dict[str, Any] | None:
+def _load_plan_fresh(plan_id: str) -> JsonRecord | None:
     """Always read F02/F37 name plan fresh from disk; distinguish missing (None) from unreadable (503)."""
     from media_ops.rename_media_file import load_name_plan
 
@@ -386,12 +394,12 @@ def _load_plan_fresh(plan_id: str) -> dict[str, Any] | None:
 
 
 def _resolve_scan_and_plan(
-    app: Any,
+    app: StudioApplication,
     *,
     scan_id: str | None = None,
     job_id: str | None = None,
     plan_id: str | None = None,
-) -> tuple[str, dict[str, Any], str, dict[str, Any] | None]:
+) -> tuple[str, JsonRecord, str, JsonRecord | None]:
     resolved_scan_id = scan_id
     if not resolved_scan_id and job_id:
         try:
@@ -458,11 +466,11 @@ def _resolve_scan_and_plan(
     return resolved_scan_id, scan, plan_id, name_plan
 
 
-def _find_latest_name_plan_for_scan(scan_id: str) -> tuple[str, dict[str, Any]] | None:
+def _find_latest_name_plan_for_scan(scan_id: str) -> tuple[str, JsonRecord] | None:
     root = staging_root()
     if not root.is_dir():
         return None
-    best: tuple[int, float, str, dict[str, Any]] | None = None
+    best: tuple[int, float, str, JsonRecord] | None = None
     for path in root.glob("names-*.json"):
         pid = path.stem[len("names-"):]
         if not _HEX64_RE.fullmatch(pid):
@@ -505,7 +513,7 @@ def _find_latest_desk_state_for_scan(scan_id: str) -> str | None:
     return best[2] if best is not None else None
 
 
-def _safe_nonneg_int(raw: Any) -> tuple[int, bool]:
+def _safe_nonneg_int(raw: JsonValue) -> tuple[int, bool]:
     if raw is None:
         return 0, True
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
@@ -514,11 +522,11 @@ def _safe_nonneg_int(raw: Any) -> tuple[int, bool]:
 
 
 def _build_reading(
-    app: Any,
+    app: StudioApplication,
     scan_id: str,
-    scan: dict[str, Any],
+    scan: JsonRecord,
     read_count: int,
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     """Build top-level footage.desk.reading from live scan manifest + desk-jobs ledger."""
     from studio.inbox_manifest import find_footage_job
 
@@ -581,7 +589,7 @@ def _build_reading(
     }
 
 
-def _default_desk_state(plan_id: str, scan_id: str) -> dict[str, Any]:
+def _default_desk_state(plan_id: str, scan_id: str) -> JsonRecord:
     return {
         "schemaVersion": 2,
         "planId": plan_id,
@@ -608,13 +616,13 @@ def _default_desk_state(plan_id: str, scan_id: str) -> dict[str, Any]:
     }
 
 
-def _migrate_legacy_desk_state(state: dict[str, Any], plan_id: str) -> bool:
+def _migrate_legacy_desk_state(state: JsonRecord, plan_id: str) -> bool:
     """Drop unmappable legacy positional keys (1/2, b1/b2) and log instead of mis-assigning."""
     changed = False
     raw_answers = state.get("answers")
     if isinstance(raw_answers, dict):
         dropped_q: list[str] = []
-        clean_answers: dict[str, Any] = {}
+        clean_answers: JsonRecord = {}
         for k, v in raw_answers.items():
             ks = str(k)
             if _LEGACY_NUM_KEY_RE.fullmatch(ks):
@@ -634,7 +642,7 @@ def _migrate_legacy_desk_state(state: dict[str, Any], plan_id: str) -> bool:
     raw_overrides = state.get("albumOverrides")
     if isinstance(raw_overrides, dict):
         dropped_a: list[str] = []
-        clean_ov: dict[str, Any] = {}
+        clean_ov: JsonRecord = {}
         for k, v in raw_overrides.items():
             ks = str(k)
             if _LEGACY_ALBUM_KEY_RE.fullmatch(ks) and ks not in reg:
@@ -652,7 +660,7 @@ def _migrate_legacy_desk_state(state: dict[str, Any], plan_id: str) -> bool:
     return changed
 
 
-def _load_desk_state(plan_id: str, scan_id: str) -> tuple[Path, dict[str, Any]]:
+def _load_desk_state(plan_id: str, scan_id: str) -> tuple[Path, JsonRecord]:
     path = _desk_state_path(plan_id)
     saved = _read_json_optional(path)
     if saved is None:
@@ -665,7 +673,7 @@ def _load_desk_state(plan_id: str, scan_id: str) -> tuple[Path, dict[str, Any]]:
     return path, state
 
 
-def _check_revision(state: dict[str, Any], expected_revision: int | None, *, required: bool = False) -> None:
+def _check_revision(state: JsonRecord, expected_revision: int | None, *, required: bool = False) -> None:
     if expected_revision is None:
         if required:
             raise DeskError(422, "revision_required", "缺少版本号，请重新读取后再试。")
@@ -679,7 +687,7 @@ def _check_revision(state: dict[str, Any], expected_revision: int | None, *, req
         )
 
 
-def _stale_error(current_revision: int) -> tuple[int, dict[str, Any]]:
+def _stale_error(current_revision: int) -> tuple[int, JsonRecord]:
     return 409, {
         "ok": False,
         "error": {
@@ -690,15 +698,15 @@ def _stale_error(current_revision: int) -> tuple[int, dict[str, Any]]:
     }
 
 
-def _item_asset_id(row: dict[str, Any]) -> str:
+def _item_asset_id(row: JsonRecord) -> str:
     return str(row.get("assetId") or row.get("media_id") or "")
 
 
-def _item_sha(row: dict[str, Any]) -> str:
+def _item_sha(row: JsonRecord) -> str:
     return str(row.get("sha256") or "").strip().lower()
 
 
-def _item_bytes(row: dict[str, Any]) -> int:
+def _item_bytes(row: JsonRecord) -> int:
     for key in ("bytes", "size_bytes", "sizeBytes", "size"):
         val = row.get(key)
         if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
@@ -709,7 +717,7 @@ def _item_bytes(row: dict[str, Any]) -> int:
     return 0
 
 
-def _item_date(row: dict[str, Any], name_entry: dict[str, Any] | None = None) -> str:
+def _item_date(row: JsonRecord, name_entry: JsonRecord | None = None) -> str:
     if isinstance(name_entry, dict):
         nd = name_entry.get("date")
         if isinstance(nd, str) and nd.strip():
@@ -750,7 +758,7 @@ def _parse_cn_num(token: str) -> int | None:
     return digits.get(text)
 
 
-def _normalize_answer_date(raw: Any, rows: list[dict[str, Any]], name_lookup: dict[str, dict[str, Any]] | None = None) -> str | None:
+def _normalize_answer_date(raw: JsonValue, rows: list[JsonRecord], name_lookup: dict[str, JsonRecord] | None = None) -> str | None:
     """Normalize human/spoken date answer to YYYYMMDD using scan's dominant year/month when omitted."""
     if not isinstance(raw, str):
         return None
@@ -794,7 +802,7 @@ def _date_label(ymd: str) -> str:
     return "没写日期"
 
 
-def _item_place(row: dict[str, Any], name_entry: dict[str, Any] | None = None) -> str:
+def _item_place(row: JsonRecord, name_entry: JsonRecord | None = None) -> str:
     if isinstance(name_entry, dict) and isinstance(name_entry.get("place"), str) and name_entry["place"].strip():
         return name_entry["place"].strip()
     for key in ("place", "location", "placeOrEvent", "place_or_event"):
@@ -804,7 +812,7 @@ def _item_place(row: dict[str, Any], name_entry: dict[str, Any] | None = None) -
     return ""
 
 
-def _item_ext(row: dict[str, Any]) -> str:
+def _item_ext(row: JsonRecord) -> str:
     for key in ("ext", "extension", "filename", "relative_path", "absolute_path"):
         val = row.get(key)
         if isinstance(val, str) and val.strip():
@@ -816,7 +824,7 @@ def _item_ext(row: dict[str, Any]) -> str:
     return "mov" if str(row.get("media_type") or row.get("mediaType") or "").lower() == "video" else "jpg"
 
 
-def _is_video_row(row: dict[str, Any]) -> bool:
+def _is_video_row(row: JsonRecord) -> bool:
     mt = str(row.get("media_type") or row.get("mediaType") or "").lower()
     if mt == "video":
         return True
@@ -825,7 +833,7 @@ def _is_video_row(row: dict[str, Any]) -> bool:
     return _item_ext(row) in {"mov", "mp4", "m4v", "mkv", "avi", "webm"}
 
 
-def _is_unreadable_row(row: dict[str, Any]) -> bool:
+def _is_unreadable_row(row: JsonRecord) -> bool:
     if row.get("unreadable") is True:
         return True
     if str(row.get("status") or "").lower() in {"unreadable", "error", "failed", "corrupt"}:
@@ -845,7 +853,7 @@ def _asset_is_in_use(asset_id: str, sha: str, usage_map: dict[str, list[str]]) -
     return False
 
 
-def _resolve_source_label(scan: dict[str, Any], rows: list[dict[str, Any]], cut_mode: str) -> str:
+def _resolve_source_label(scan: JsonRecord, rows: list[JsonRecord], cut_mode: str) -> str:
     explicit = scan.get("sourceLabel") or scan.get("source_label")
     if isinstance(explicit, str) and explicit.strip():
         return explicit.strip()
@@ -860,7 +868,7 @@ def _resolve_source_label(scan: dict[str, Any], rows: list[dict[str, Any]], cut_
     return "照片筛选"
 
 
-def _resolve_cut_mode_for_scan(scan: dict[str, Any], rows: list[dict[str, Any]]) -> str:
+def _resolve_cut_mode_for_scan(scan: JsonRecord, rows: list[JsonRecord]) -> str:
     explicit_kind = str(scan.get("sourceKind") or scan.get("source_kind") or "").lower()
     if explicit_kind in {"camera_card", "card", "sd_card", "external", "removable"}:
         return "skip"
@@ -882,12 +890,12 @@ def _resolve_cut_mode_for_scan(scan: dict[str, Any], rows: list[dict[str, Any]])
         return "skip"
 
 
-def _find_look_job(app: Any, plan_id: str) -> tuple[dict[str, Any] | None, bool]:
+def _find_look_job(app: StudioApplication, plan_id: str) -> tuple[JsonRecord | None, bool]:
     """Return (job_record, is_live) for the most relevant look job matching plan_id."""
     folder = _state_dir(app) / "desk-jobs"
     if not folder.is_dir():
         return None, False
-    candidates: list[tuple[int, float, dict[str, Any], bool]] = []
+    candidates: list[tuple[int, float, JsonRecord, bool]] = []
     for path in sorted(folder.glob("*.json")):
         try:
             record = jobs._read(path)
@@ -924,11 +932,11 @@ def _find_look_job(app: Any, plan_id: str) -> tuple[dict[str, Any] | None, bool]
 
 
 def _build_naming_and_recovery(
-    app: Any,
+    app: StudioApplication,
     plan_id: str,
-    name_plan: dict[str, Any] | None,
-    new_rows: list[dict[str, Any]],
-) -> tuple[dict[str, Any], dict[str, Any] | None, set[str] | None]:
+    name_plan: JsonRecord | None,
+    new_rows: list[JsonRecord],
+) -> tuple[JsonRecord, JsonRecord | None, set[str] | None]:
     """Return (naming, reviewRecovery, reviewed_asset_ids_or_None).
 
     When naming.state == "running", reviewed_asset_ids limits lane counts to assets
@@ -1026,8 +1034,8 @@ def _build_naming_and_recovery(
     return naming, None, None
 
 
-def _build_name_lookup(name_plan: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    lookup: dict[str, dict[str, Any]] = {}
+def _build_name_lookup(name_plan: JsonRecord | None) -> dict[str, JsonRecord]:
+    lookup: dict[str, JsonRecord] = {}
     if not isinstance(name_plan, dict):
         return lookup
     for entry in name_plan.get("names") or []:
@@ -1040,11 +1048,11 @@ def _build_name_lookup(name_plan: dict[str, Any] | None) -> dict[str, dict[str, 
 
 
 def _resolve_locked_tier(
-    row: dict[str, Any],
-    entry: dict[str, Any],
-    judgment: dict[str, Any] | None,
+    row: JsonRecord,
+    entry: JsonRecord,
+    judgment: JsonRecord | None,
     kept_set: set[str],
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     aid = _item_asset_id(row)
     if aid and aid in kept_set:
         reason = str(entry.get("tierReason") or "") if entry.get("tierBy") == "human" and entry.get("tier") == "可能有用" else ""
@@ -1086,7 +1094,7 @@ def _resolve_locked_tier(
     return None
 
 
-def _row_defect_warning(row: dict[str, Any]) -> str:
+def _row_defect_warning(row: JsonRecord) -> str:
     if _is_unreadable_row(row):
         return str(row.get("detail") or row.get("error") or "这个文件打不开")
     explicit_reason = str(row.get("reasonCode") or row.get("defectCode") or "").strip().lower()
@@ -1096,21 +1104,21 @@ def _row_defect_warning(row: dict[str, Any]) -> str:
 
 
 def _classify_cuts(
-    rows: list[dict[str, Any]],
+    rows: list[JsonRecord],
     usage_map: dict[str, list[str]],
-    name_lookup: dict[str, dict[str, Any]] | None = None,
-    extra_keepers: dict[str, dict[str, Any]] | None = None,
-    judgments_by_sha: dict[str, dict[str, Any]] | None = None,
+    name_lookup: dict[str, JsonRecord] | None = None,
+    extra_keepers: dict[str, JsonRecord] | None = None,
+    judgments_by_sha: dict[str, JsonRecord] | None = None,
     kept_ids: set[str] | None = None,
     defect_warnings: dict[str, str] | None = None,
-) -> dict[str, dict[str, Any]]:
+) -> dict[str, JsonRecord]:
     """Classify cut suggestions combining judgments, metadata, live duplicate verification, and modelOpinion."""
-    cuts: dict[str, dict[str, Any]] = {}
-    sanitized: list[dict[str, Any]] = []
-    row_by_id: dict[str, dict[str, Any]] = {}
+    cuts: dict[str, JsonRecord] = {}
+    sanitized: list[JsonRecord] = []
+    row_by_id: dict[str, JsonRecord] = {}
     active_ids: set[str] = set()
-    model_opinions: dict[str, dict[str, Any]] = {}
-    locked_tiers: dict[str, dict[str, Any]] = {}
+    model_opinions: dict[str, JsonRecord] = {}
+    locked_tiers: dict[str, JsonRecord] = {}
     kept_set = {str(x) for x in (kept_ids or ())}
     judgments_map = judgments_by_sha if isinstance(judgments_by_sha, dict) else {}
     sha_counts: dict[str, int] = {}
@@ -1131,7 +1139,7 @@ def _classify_cuts(
         k_aid = _item_asset_id(k_row)
         if not k_aid or k_aid in seen_sanitized_ids:
             continue
-        k_meta: dict[str, Any] = {
+        k_meta: JsonRecord = {
             "assetId": k_aid,
             "mediaType": "video" if _is_video_row(k_row) else "image",
             "bytes": _item_bytes(k_row),
@@ -1169,7 +1177,7 @@ def _classify_cuts(
             if locked["tier"] == footage_tiers.TIER_CUT and locked["sourceKind"] == photo_judgment.SOURCE_KIND_FOLDER:
                 continue
             locked_tiers[aid] = locked
-            meta: dict[str, Any] = {
+            meta: JsonRecord = {
                 "assetId": aid,
                 "mediaType": "video" if _is_video_row(row) else "image",
                 "bytes": _item_bytes(row),
@@ -1218,7 +1226,7 @@ def _classify_cuts(
                 "confidence": str(entry.get("confidence") or "medium"),
                 "uncertain": bool(entry.get("uncertain")),
             }
-        meta: dict[str, Any] = {
+        meta: JsonRecord = {
             "assetId": aid,
             "mediaType": "video" if _is_video_row(row) else "image",
             "bytes": _item_bytes(row),
@@ -1255,7 +1263,7 @@ def _classify_cuts(
                 continue
             if aid in active_ids and entry.get("tier") == footage_tiers.TIER_CUT and aid not in cuts:
                 code = str(entry.get("reasonCode") or "blur")
-                cut_rec: dict[str, Any] = {
+                cut_rec: JsonRecord = {
                     "reasonCode": code,
                     "reasonLabel": str(entry.get("reasonLabel") or _CUT_REASON_LABELS.get(code, "建议删")),
                     "detail": str(entry.get("detail") or _CUT_REASON_LABELS.get(code, "建议删")),
@@ -1276,20 +1284,20 @@ def _album_id_for_origin(ymd: str, place: str) -> str:
 
 def _build_questions(
     scan_id: str,
-    rows: list[dict[str, Any]],
+    rows: list[JsonRecord],
     cut_ids: set[str],
     kept_ids: set[str],
-    name_plan: dict[str, Any] | None,
-    name_lookup: dict[str, dict[str, Any]],
-    answers: dict[str, Any],
-    question_registry: dict[str, Any] | None = None,
+    name_plan: JsonRecord | None,
+    name_lookup: dict[str, JsonRecord],
+    answers: JsonRecord,
+    question_registry: JsonRecord | None = None,
     next_question_no: int = 1,
-) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+) -> tuple[list[JsonRecord], dict[str, list[str]]]:
     """Build questions with stable IDs and monotonic display numbers (answered questions stay)."""
     uncertain_set = {str(x) for x in ((name_plan or {}).get("uncertain") or [])}
     reg = question_registry if isinstance(question_registry, dict) else {}
-    eligible_by_id: dict[str, dict[str, Any]] = {}
-    eligible: list[dict[str, Any]] = []
+    eligible_by_id: dict[str, JsonRecord] = {}
+    eligible: list[JsonRecord] = []
     for row in rows:
         aid = _item_asset_id(row)
         if not aid or aid in cut_ids or aid in kept_ids:
@@ -1318,7 +1326,7 @@ def _build_questions(
         assigned_nos[qid] = no
         return no
 
-    def _ans_fields(qid: str) -> tuple[Any, str | None]:
+    def _ans_fields(qid: str) -> tuple[JsonValue, str | None]:
         ans = answers.get(qid)
         if ans is None:
             return None, None
@@ -1326,7 +1334,7 @@ def _build_questions(
             return ans.get("value"), str(ans.get("by") or "human")
         return ans, "human"
 
-    questions_by_id: dict[str, dict[str, Any]] = {}
+    questions_by_id: dict[str, JsonRecord] = {}
     asset_qids: dict[str, list[str]] = {}
 
     # Seed previously registered questions whose assets are still present (answered stay editable).
@@ -1370,8 +1378,8 @@ def _build_questions(
         for a in q_aids:
             asset_qids.setdefault(a, []).append(qid)
 
-    missing_place_by_day: dict[str, list[dict[str, Any]]] = {}
-    missing_date_rows: list[dict[str, Any]] = []
+    missing_place_by_day: dict[str, list[JsonRecord]] = {}
+    missing_date_rows: list[JsonRecord] = []
 
     # 1) Individual uncertain-name questions
     for row in eligible:
@@ -1487,17 +1495,17 @@ def _pending_new_work_id(title: str) -> str:
     return f"new:{stable_json_hash(title)[:10]}"
 
 
-def _is_pending_new_work(to_work: Any) -> bool:
+def _is_pending_new_work(to_work: JsonValue) -> bool:
     if not isinstance(to_work, dict):
         return False
     rid = str(to_work.get("id") or "").strip()
     return bool(to_work.get("isNew")) or rid.startswith("new:")
 
 
-def _work_options_with_error(app: Any) -> tuple[list[dict[str, str]], str | None]:
+def _work_options_with_error(app: StudioApplication) -> tuple[list[dict[str, str]], str | None]:
     """Return (options, error_message); options sorted most-recently-modified first."""
     store = getattr(app, "store", None)
-    raw_projects: list[dict[str, Any]] = []
+    raw_projects: list[JsonRecord] = []
     if store is not None and hasattr(store, "list_projects"):
         try:
             for proj in store.list_projects() or []:
@@ -1521,13 +1529,13 @@ def _work_options_with_error(app: Any) -> tuple[list[dict[str, str]], str | None
     return opts, None
 
 
-def _work_options(app: Any) -> list[dict[str, str]]:
+def _work_options(app: StudioApplication) -> list[dict[str, str]]:
     """Return [{id, title}] sorted most-recently-modified first (UI appends 新建/只入库)."""
     opts, _ = _work_options_with_error(app)
     return opts
 
 
-def _index_project_hints_with_error(app: Any) -> tuple[dict[tuple[str, str], str], str | None]:
+def _index_project_hints_with_error(app: StudioApplication) -> tuple[dict[tuple[str, str], str], str | None]:
     """Map (ymd, place) -> project_id from existing asset library index entries."""
     hints: dict[tuple[str, str], str] = {}
     idx_path = _index_path(app)
@@ -1560,7 +1568,7 @@ def _index_project_hints_with_error(app: Any) -> tuple[dict[tuple[str, str], str
     return hints, None
 
 
-def _index_project_hints(app: Any) -> dict[tuple[str, str], str]:
+def _index_project_hints(app: StudioApplication) -> dict[tuple[str, str], str]:
     hints, _ = _index_project_hints_with_error(app)
     return hints
 
@@ -1570,8 +1578,8 @@ def _guess_to_work(
     effective_place: str,
     work_options: list[dict[str, str]],
     index_hints: dict[tuple[str, str], str],
-    ov: dict[str, Any],
-) -> dict[str, Any] | None:
+    ov: JsonRecord,
+) -> JsonRecord | None:
     """Guess destination work per §7: override -> same day+place in index -> unique title match -> null."""
     opts_by_id = {o["id"]: o for o in work_options}
     if "toWork" in ov:
@@ -1584,7 +1592,7 @@ def _guess_to_work(
             if rid in opts_by_id:
                 return dict(opts_by_id[rid])
             if rid and rtitle:
-                out: dict[str, Any] = {"id": rid, "title": rtitle}
+                out: JsonRecord = {"id": rid, "title": rtitle}
                 if raw.get("isNew") or rid.startswith("new:"):
                     out["isNew"] = True
                 return out
@@ -1609,17 +1617,17 @@ def _guess_to_work(
 
 def _build_albums(
     scan_id: str,
-    put_rows: list[dict[str, Any]],
-    name_lookup: dict[str, dict[str, Any]],
-    overrides: dict[str, Any],
+    put_rows: list[JsonRecord],
+    name_lookup: dict[str, JsonRecord],
+    overrides: JsonRecord,
     work_options: list[dict[str, str]],
     usage_map: dict[str, list[str]],
-    album_registry: dict[str, Any] | None = None,
+    album_registry: JsonRecord | None = None,
     index_hints: dict[tuple[str, str], str] | None = None,
-    judgments_by_sha: dict[str, dict[str, Any]] | None = None,
+    judgments_by_sha: dict[str, JsonRecord] | None = None,
     kept_ids: set[str] | None = None,
     defect_warnings: dict[str, str] | None = None,
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     judgments_map = judgments_by_sha if isinstance(judgments_by_sha, dict) else {}
     kept_set = {str(x) for x in (kept_ids or ())}
     warnings_map = defect_warnings if isinstance(defect_warnings, dict) else {}
@@ -1631,7 +1639,7 @@ def _build_albums(
         for aid in meta_rec.get("memberIds") or []:
             asset_to_reg_album[str(aid)] = str(reg_id)
 
-    grouped: dict[str, dict[str, Any]] = {}
+    grouped: dict[str, JsonRecord] = {}
     for row in put_rows:
         aid = _item_asset_id(row)
         entry = name_lookup.get(aid) or {}
@@ -1655,7 +1663,7 @@ def _build_albums(
         reverse=True,
     )
 
-    albums: list[dict[str, Any]] = []
+    albums: list[JsonRecord] = []
     for album_id, bucket in ordered:
         ymd = bucket["ymd"]
         place = bucket["place"]
@@ -1680,8 +1688,8 @@ def _build_albums(
         first_sha = _item_sha(first)
 
         # Group scenes
-        scene_groups: dict[str, list[dict[str, Any]]] = {}
-        long_videos: list[dict[str, Any]] = []
+        scene_groups: dict[str, list[JsonRecord]] = {}
+        long_videos: list[JsonRecord] = []
         long_modes = ov.get("longModes") if isinstance(ov.get("longModes"), dict) else {}
         for r in items:
             aid = _item_asset_id(r)
@@ -1730,7 +1738,7 @@ def _build_albums(
                     "ranges": [dict(seg) for seg in plan_segs if isinstance(seg, dict)],
                 })
 
-        scenes: list[dict[str, Any]] = []
+        scenes: list[JsonRecord] = []
         for s_idx, (s_name, s_rows) in enumerate(scene_groups.items(), start=1):
             s_items = []
             for r in s_rows:
@@ -1744,7 +1752,7 @@ def _build_albums(
                 eff_reason = (locked or {}).get("tierReason") if locked is not None else entry.get("tierReason")
                 eff_by = (locked or {}).get("tierBy") or entry.get("tierBy")
                 what = str(ed.get("what") or entry.get("picture") or (judgment or {}).get("picture") or r.get("what") or aid)
-                s_item: dict[str, Any] = {
+                s_item: JsonRecord = {
                     "assetId": aid,
                     "title": str(ed.get("title") or what),
                     "fileName": str(entry.get("name") or entry.get("fileName") or r.get("filename") or f"{aid}.{_item_ext(r)}"),
@@ -1787,7 +1795,7 @@ def _build_albums(
             year = ymd[:4] if len(ymd) >= 4 and ymd[:4].isdigit() else "未写日期"
             archive_dir = f"{year} / {ymd}_{effective_place}" if ymd != "unknown" else f"{year} / {effective_place}"
         to_work = _guess_to_work(ymd, effective_place, work_options, index_hints or {}, ov)
-        to_options: list[dict[str, Any]] = [dict(o) for o in work_options]
+        to_options: list[JsonRecord] = [dict(o) for o in work_options]
         if _is_pending_new_work(to_work) and not any(o["id"] == to_work["id"] for o in to_options):
             to_options.insert(0, dict(to_work))
         albums.append({
@@ -1822,9 +1830,9 @@ def _safe_clean_size_text(size_bytes: int) -> str:
 
 def _clean_group_note(
     kind: str,
-    entries: list[dict[str, Any]],
+    entries: list[JsonRecord],
     g_bytes: int,
-    index: dict[str, Any] | None,
+    index: JsonRecord | None,
 ) -> str:
     all_images = all(
         str(e.get("relativePath") or "").lower().endswith((".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp"))
@@ -1868,7 +1876,7 @@ def _clean_group_note(
     return "，".join(parts)
 
 
-def _build_clean_box(app: Any, usage_map: dict[str, list[str]], scan_id: str = "") -> dict[str, Any]:
+def _build_clean_box(app: StudioApplication, usage_map: dict[str, list[str]], scan_id: str = "") -> JsonRecord:
     idx_path = _index_path(app)
     if idx_path is None or not idx_path.exists():
         return {"totalCount": 0, "totalBytes": 0, "cleanableCount": 0, "cleanableBytes": 0, "groups": []}
@@ -1883,12 +1891,12 @@ def _build_clean_box(app: Any, usage_map: dict[str, list[str]], scan_id: str = "
             "groups": [],
             "error": str(exc) or "库里多余的素材读不到，原来的文件没有动。",
         }
-    index_for_notes: dict[str, Any] | None = None
+    index_for_notes: JsonRecord | None = None
     try:
         index_for_notes = asset_library_index.load_index(idx_path)
     except (asset_library_index.AssetIndexError, OSError, ValueError, TypeError):
         index_for_notes = None
-    groups: list[dict[str, Any]] = []
+    groups: list[JsonRecord] = []
     total_count = 0
     total_bytes = 0
     cleanable_count = 0
@@ -1898,7 +1906,7 @@ def _build_clean_box(app: Any, usage_map: dict[str, list[str]], scan_id: str = "
         if not entries:
             continue
 
-        def _entry_size(e: dict[str, Any]) -> int:
+        def _entry_size(e: JsonRecord) -> int:
             raw_size = e.get("size")
             if raw_size is None:
                 raw_size = e.get("bytes") if e.get("bytes") is not None else e.get("sizeBytes")
@@ -1942,8 +1950,8 @@ def _build_clean_box(app: Any, usage_map: dict[str, list[str]], scan_id: str = "
     }
 
 
-def _build_gone_items_with_error(app: Any, scan_id: str) -> tuple[list[dict[str, Any]], str | None]:
-    items_raw: list[dict[str, Any]] = []
+def _build_gone_items_with_error(app: StudioApplication, scan_id: str) -> tuple[list[JsonRecord], str | None]:
+    items_raw: list[JsonRecord] = []
     errors: list[str] = []
     try:
         recent = archive_eviction.list_recent_trashed(app)
@@ -1958,7 +1966,7 @@ def _build_gone_items_with_error(app: Any, scan_id: str) -> tuple[list[dict[str,
     if errors and not items_raw:
         return [], "；".join(errors)
     items_raw.sort(key=lambda item: (str(item.get("trashedAt") or ""), str(item.get("receiptId") or "")), reverse=True)
-    out: list[dict[str, Any]] = []
+    out: list[JsonRecord] = []
     for entry in items_raw:
         aid = str(entry.get("assetId") or "")
         sha = str(entry.get("sha256") or "")
@@ -1973,12 +1981,12 @@ def _build_gone_items_with_error(app: Any, scan_id: str) -> tuple[list[dict[str,
     return out, ("；".join(errors) if errors else None)
 
 
-def _build_gone_items(app: Any, scan_id: str) -> list[dict[str, Any]]:
+def _build_gone_items(app: StudioApplication, scan_id: str) -> list[JsonRecord]:
     items, _ = _build_gone_items_with_error(app, scan_id)
     return items
 
 
-def _build_topic_hint(app: Any, albums: list[dict[str, Any]]) -> dict[str, Any] | None:
+def _build_topic_hint(app: StudioApplication, albums: list[JsonRecord]) -> JsonRecord | None:
     provider = getattr(app, "topic_hint_provider", None)
     if callable(provider):
         try:
@@ -1991,25 +1999,25 @@ def _build_topic_hint(app: Any, albums: list[dict[str, Any]]) -> dict[str, Any] 
 
 
 def _build_done_summary(
-    app: Any,
+    app: StudioApplication,
     scan_id: str,
-    state: dict[str, Any],
-    lanes: dict[str, Any],
-    new_rows: list[dict[str, Any]],
+    state: JsonRecord,
+    lanes: JsonRecord,
+    new_rows: list[JsonRecord],
     cut_mode: str,
     ask_count: int,
     put_count: int,
     cut_count: int,
-    apply_all_journal: dict[str, Any] | None,
-    name_lookup: dict[str, dict[str, Any]],
-    scan_rows_by_id: dict[str, dict[str, Any]],
-) -> dict[str, Any] | None:
+    apply_all_journal: JsonRecord | None,
+    name_lookup: dict[str, JsonRecord],
+    scan_rows_by_id: dict[str, JsonRecord],
+) -> JsonRecord | None:
     """Build doneSummary strictly from persisted archive/split/take/tier receipts on disk."""
     commits = state.get("commits") if isinstance(state.get("commits"), list) else []
-    archive_refs: list[dict[str, Any]] = []
-    split_refs: list[dict[str, Any]] = []
-    take_refs: list[dict[str, Any]] = []
-    not_taken_refs: list[dict[str, Any]] = []
+    archive_refs: list[JsonRecord] = []
+    split_refs: list[JsonRecord] = []
+    take_refs: list[JsonRecord] = []
+    not_taken_refs: list[JsonRecord] = []
     for c in commits:
         if not isinstance(c, dict):
             continue
@@ -2041,13 +2049,13 @@ def _build_done_summary(
     # Load immutable archive receipts from disk (BE-11: corrupt raises 503).
     archived_count = 0
     frames_candidates: list[tuple[bool, str, str]] = []  # (is_best, asset_id, frame_url)
-    works_map: dict[str, dict[str, Any]] = {}
+    works_map: dict[str, JsonRecord] = {}
     lib_only_count = 0
     lib_only_frames: list[str] = []
-    not_taken_summary: list[dict[str, Any]] = []
+    not_taken_summary: list[JsonRecord] = []
     latest_ts = ""
 
-    splits_by_album: dict[str, dict[str, Any]] = {}
+    splits_by_album: dict[str, JsonRecord] = {}
     part_to_orig_id: dict[str, str] = {}
     for sr in split_refs:
         s_path = split_long_video._receipt_path(str(sr["receiptId"]), app=app)
@@ -2065,7 +2073,7 @@ def _build_done_summary(
                     "parts": len(parts_list),
                 }
 
-    taken_by_album: dict[str, list[dict[str, Any]]] = {}
+    taken_by_album: dict[str, list[JsonRecord]] = {}
     seen_take_rcpt_ids: set[str] = set()
     for tr in take_refs:
         alb_id = str(tr.get("albumId") or "")
@@ -2080,7 +2088,7 @@ def _build_done_summary(
             seen_take_rcpt_ids.add(rcpt_id)
             taken_by_album.setdefault(alb_id, []).append(t_rcpt)
 
-    not_taken_by_album: dict[str, dict[str, Any]] = {}
+    not_taken_by_album: dict[str, JsonRecord] = {}
     for nt in not_taken_refs:
         alb_id = str(nt["albumId"])
         if alb_id not in taken_by_album:
@@ -2240,7 +2248,7 @@ def _build_done_summary(
     }
 
 
-def _public_apply_all_run(journal: dict[str, Any] | None) -> dict[str, Any] | None:
+def _public_apply_all_run(journal: JsonRecord | None) -> JsonRecord | None:
     if not isinstance(journal, dict):
         return None
     if journal.get("state") == "undone":
@@ -2256,12 +2264,12 @@ def _public_apply_all_run(journal: dict[str, Any] | None) -> dict[str, Any] | No
 
 
 def _filter_new_rows(
-    all_rows: list[dict[str, Any]],
+    all_rows: list[JsonRecord],
     handled_shas: set[str],
     handled_ids: set[str],
-) -> tuple[int, list[dict[str, Any]], int, dict[str, dict[str, Any]]]:
+) -> tuple[int, list[JsonRecord], int, dict[str, JsonRecord]]:
     """Partition scan rows into already-handled count, new rows, unreadable count, and keepers."""
-    handled_keeper_by_sha: dict[str, dict[str, Any]] = {}
+    handled_keeper_by_sha: dict[str, JsonRecord] = {}
     for row in all_rows:
         aid = _item_asset_id(row)
         sha = _item_sha(row)
@@ -2269,7 +2277,7 @@ def _filter_new_rows(
             handled_keeper_by_sha.setdefault(sha, row)
 
     already_count = 0
-    new_rows: list[dict[str, Any]] = []
+    new_rows: list[JsonRecord] = []
     unreadable_count = 0
     for row in all_rows:
         sha = _item_sha(row)
@@ -2290,7 +2298,7 @@ def _filter_new_rows(
     return already_count, new_rows, unreadable_count, handled_keeper_by_sha
 
 
-def _dir_entries_sig(folder: Path) -> tuple[Any, ...] | None:
+def _dir_entries_sig(folder: Path) -> tuple[JsonValue, ...] | None:
     try:
         items: list[tuple[str, int, int]] = []
         with os.scandir(folder) as entries:
@@ -2311,8 +2319,8 @@ def _dir_entries_sig(folder: Path) -> tuple[Any, ...] | None:
 
 
 def _pending_fingerprint(
-    app: Any, root: Path, sd: Path
-) -> tuple[Any, bool] | None:
+    app: StudioApplication, root: Path, sd: Path
+) -> tuple[JsonValue, bool] | None:
     """Return (mtime_signature, has_any_candidate) without reading file contents or hashing."""
     scan_sig: list[tuple[str, int, int]] = []
     state_sig: list[tuple[str, int, int]] = []
@@ -2363,7 +2371,7 @@ def _pending_fingerprint(
     ), True
 
 
-def cached_inbox_pending(app: Any) -> tuple[bool, bool]:
+def cached_inbox_pending(app: StudioApplication) -> tuple[bool, bool]:
     """Return (has_new_inbox_items, unreadable) using mtime caching; never scans raw media or hashes."""
     from studio.inbox_manifest import latest_active_scan_id, load_partial_scan
 
@@ -2376,7 +2384,7 @@ def cached_inbox_pending(app: Any) -> tuple[bool, bool]:
     scan_loader = getattr(app, "scan_loader", None)
     use_cache = not callable(scan_loader)
     cache_key = (str(root), str(sd))
-    fingerprint: Any = None
+    fingerprint: JsonValue = None
     if use_cache:
         fp_info = _pending_fingerprint(app, root, sd)
         if fp_info is None:
@@ -2421,12 +2429,12 @@ def cached_inbox_pending(app: Any) -> tuple[bool, bool]:
 
 
 def read_desk(
-    app: Any,
+    app: StudioApplication,
     *,
     scan_id: str | None = None,
     job_id: str | None = None,
     plan_id: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Assemble the complete inbox desk view in one read-only call (no raw media I/O)."""
     if scan_id is None and job_id is None and plan_id is None:
         from studio.inbox_manifest import latest_active_scan_id
@@ -2508,14 +2516,14 @@ def read_desk(
     }
 
     # Priority 3: put (everything else in lane_rows — strictly mutually exclusive).
-    put_rows: list[dict[str, Any]] = []
-    cut_items: list[dict[str, Any]] = []
+    put_rows: list[JsonRecord] = []
+    cut_items: list[JsonRecord] = []
     for row in lane_rows:
         aid = _item_asset_id(row)
         sha = _item_sha(row)
         if aid in cut_ids:
             info = cut_map[aid]
-            c_item: dict[str, Any] = {
+            c_item: JsonRecord = {
                 "assetId": aid,
                 "reasonCode": info["reasonCode"],
                 "reasonLabel": info["reasonLabel"],
@@ -2537,7 +2545,7 @@ def read_desk(
             put_rows.append(row)
 
     # Also include explicitly answered toldGroups (missing place/date answers stay put-only).
-    told_groups: list[dict[str, Any]] = []
+    told_groups: list[JsonRecord] = []
     for q in questions:
         qid = q["id"]
         if q["kind"] in ("day", "date") and (qid in answers or state.get("askComplete")):
@@ -2568,7 +2576,7 @@ def read_desk(
         defect_warnings=defect_warnings,
     )
 
-    pile: list[dict[str, Any]] = []
+    pile: list[JsonRecord] = []
     for row in lane_rows:
         aid = _item_asset_id(row)
         if aid in cut_ids:
@@ -2580,7 +2588,7 @@ def read_desk(
         eff_tier = (locked or {}).get("tier") or entry.get("tier")
         eff_reason = (locked or {}).get("tierReason") if locked is not None else entry.get("tierReason")
         eff_by = (locked or {}).get("tierBy") or entry.get("tierBy")
-        pile_item: dict[str, Any] = {
+        pile_item: JsonRecord = {
             "assetId": aid,
             "frame": _frame_url(resolved_scan_id, aid, sha),
             "clipUrl": _clip_url(resolved_scan_id, aid),
@@ -2608,7 +2616,7 @@ def read_desk(
     gone_items, gone_error = _build_gone_items_with_error(app, resolved_scan_id)
     apply_all_journal = _read_json_optional(_apply_all_path(resolved_plan_id))
     commits = state.get("commits") if isinstance(state.get("commits"), list) else []
-    last_commit: dict[str, Any] | None = None
+    last_commit: JsonRecord | None = None
     if commits and isinstance(commits[-1], dict):
         lc = commits[-1]
         last_commit = {
@@ -2712,17 +2720,17 @@ def read_desk(
     return desk_payload
 
 
-def _bump_and_save(path: Path, state: dict[str, Any]) -> None:
+def _bump_and_save(path: Path, state: JsonRecord) -> None:
     state["revision"] = int(state.get("revision") or 0) + 1
     state["updatedAt"] = _now_iso()
     _save_json(path, state)
 
 
-def _sync_flat_receipts(state: dict[str, Any]) -> None:
+def _sync_flat_receipts(state: JsonRecord) -> None:
     commits = state.get("commits") if isinstance(state.get("commits"), list) else []
-    flat_archive: list[dict[str, Any]] = []
-    flat_split: list[dict[str, Any]] = []
-    flat_take: list[dict[str, Any]] = []
+    flat_archive: list[JsonRecord] = []
+    flat_split: list[JsonRecord] = []
+    flat_take: list[JsonRecord] = []
     for entry in commits:
         if not isinstance(entry, dict):
             continue
@@ -2734,7 +2742,7 @@ def _sync_flat_receipts(state: dict[str, Any]) -> None:
     state["takeReceipts"] = flat_take
 
 
-def _ensure_commits_list(state: dict[str, Any]) -> list[dict[str, Any]]:
+def _ensure_commits_list(state: JsonRecord) -> list[JsonRecord]:
     commits = state.get("commits")
     if not isinstance(commits, list):
         commits = []
@@ -2755,7 +2763,7 @@ def _ensure_commits_list(state: dict[str, Any]) -> list[dict[str, Any]]:
     return commits
 
 
-def _resolve_work_override_in_state(state: dict[str, Any], pending_id: str, real_work: dict[str, str]) -> bool:
+def _resolve_work_override_in_state(state: JsonRecord, pending_id: str, real_work: dict[str, str]) -> bool:
     overrides = dict(state.get("albumOverrides") or {})
     changed = False
     for alb_id, raw_ov in list(overrides.items()):
@@ -2772,7 +2780,7 @@ def _resolve_work_override_in_state(state: dict[str, Any], pending_id: str, real
     return changed
 
 
-def _revert_created_works_in_state(state: dict[str, Any], reverted_works: list[dict[str, str]]) -> bool:
+def _revert_created_works_in_state(state: JsonRecord, reverted_works: list[dict[str, str]]) -> bool:
     if not reverted_works:
         return False
     overrides = dict(state.get("albumOverrides") or {})
@@ -2807,10 +2815,10 @@ def _clear_not_taken(not_taken: list[dict[str, str]], album_id: str) -> None:
 
 
 def _take_items_from_receipts(
-    app: Any,
-    arch_entry: dict[str, Any],
-    split_rcpts: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+    app: StudioApplication,
+    arch_entry: JsonRecord,
+    split_rcpts: list[JsonRecord],
+) -> list[JsonRecord]:
     alb_id = str(arch_entry.get("albumId") or "")
     rcpt_id = str(arch_entry.get("receiptId") or "")
     if not rcpt_id:
@@ -2842,7 +2850,7 @@ def _take_items_from_receipts(
                 split_parts_by_orig_id[orig_id] = part_ids
                 split_parts_by_orig_id[archive_batch._safe_asset_id(orig_id)] = part_ids
 
-    items: list[dict[str, Any]] = []
+    items: list[JsonRecord] = []
     for cf in arch_rcpt.get("copied_files") or []:
         if not isinstance(cf, dict):
             continue
@@ -2857,8 +2865,8 @@ def _take_items_from_receipts(
     return items
 
 
-def _snapshot_long_videos(album: dict[str, Any]) -> list[dict[str, Any]]:
-    snaps: list[dict[str, Any]] = []
+def _snapshot_long_videos(album: JsonRecord) -> list[JsonRecord]:
+    snaps: list[JsonRecord] = []
     for lv in album.get("longVideos") or []:
         if not isinstance(lv, dict) or not lv.get("assetId"):
             continue
@@ -2873,18 +2881,18 @@ def _snapshot_long_videos(album: dict[str, Any]) -> list[dict[str, Any]]:
     return snaps
 
 
-def _long_video_needs_split(lv: dict[str, Any]) -> bool:
+def _long_video_needs_split(lv: JsonRecord) -> bool:
     return lv.get("mode") == "cut" or lv.get("state") in ("blocked", "no_cuts")
 
 
 def _recover_existing_split_receipt(
-    app: Any,
+    app: StudioApplication,
     long_aid: str,
     *,
     plan_id: str,
     split_key: str,
     archived_path: Path | None,
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     """Recognize either an interrupted split journal or an already-completed split receipt on disk."""
     recovered = split_long_video.recover_split_journal(long_aid, app=app)
     if recovered is not None:
@@ -2926,7 +2934,7 @@ def _recover_existing_split_receipt(
 
 
 def _entry_needs_processing(
-    entry: dict[str, Any],
+    entry: JsonRecord,
     done_split_ids: set[str],
     recorded_not_split_ids: set[str],
     done_take_albums: set[str],
@@ -2963,19 +2971,19 @@ def _entry_needs_processing(
 
 
 def _run_entry_split_phase(
-    app: Any,
-    entry: dict[str, Any],
+    app: StudioApplication,
+    entry: JsonRecord,
     *,
     plan_id: str,
     batch_key: str,
     ask_id: str | None,
     usage_map: dict[str, list[str]],
-    split_receipts: list[dict[str, Any]],
-    not_split: list[dict[str, Any]],
+    split_receipts: list[JsonRecord],
+    not_split: list[JsonRecord],
     done_split_ids: set[str],
     recorded_not_split_ids: set[str],
     done_take_albums: set[str],
-    on_progress: Any = None,
+    on_progress: Callable[..., None] | None = None,
 ) -> None:
     album_id = str(entry.get("albumId") or "")
     eff_plan_id = str(entry.get("planId") or plan_id)
@@ -3107,18 +3115,18 @@ def _run_entry_split_phase(
 
 
 def _take_album_into_work(
-    app: Any,
-    arch_entry: dict[str, Any],
-    split_rcpts: list[dict[str, Any]],
-    created_works: dict[str, dict[str, Any]],
+    app: StudioApplication,
+    arch_entry: JsonRecord,
+    split_rcpts: list[JsonRecord],
+    created_works: dict[str, JsonRecord],
     take_keys: dict[str, str],
-    take_receipts: list[dict[str, Any]],
+    take_receipts: list[JsonRecord],
     not_taken: list[dict[str, str]],
     *,
     base_key: str,
     ask_id: str | None = None,
-    on_progress: Any = None,
-    on_work_resolved: Any = None,
+    on_progress: Callable[..., None] | None = None,
+    on_work_resolved: Callable[..., None] | None = None,
 ) -> None:
     alb_id = str(arch_entry.get("albumId") or "")
     to_work = arch_entry.get("toWork")
@@ -3225,32 +3233,32 @@ def _take_album_into_work(
 
 
 def _commit_albums(
-    app: Any,
+    app: StudioApplication,
     scan_id: str,
     plan_id: str,
-    desk: dict[str, Any],
-    state: dict[str, Any],
+    desk: JsonRecord,
+    state: JsonRecord,
     usage_map: dict[str, list[str]],
     *,
-    mode: str = "name",
+    mode: Literal["name", "keep"] = "name",
     key: str = "",
     ask_id: str | None = None,
-    already_done_receipts: list[dict[str, Any]] | None = None,
-    already_done_splits: list[dict[str, Any]] | None = None,
-    already_done_not_split: list[dict[str, Any]] | None = None,
-    already_done_takes: list[dict[str, Any]] | None = None,
+    already_done_receipts: list[JsonRecord] | None = None,
+    already_done_splits: list[JsonRecord] | None = None,
+    already_done_not_split: list[JsonRecord] | None = None,
+    already_done_takes: list[JsonRecord] | None = None,
     already_done_not_taken: list[dict[str, str]] | None = None,
-    already_done_created_works: dict[str, dict[str, Any]] | None = None,
+    already_done_created_works: dict[str, JsonRecord] | None = None,
     already_done_take_keys: dict[str, str] | None = None,
-    on_progress: Any = None,
-    on_work_resolved: Any = None,
+    on_progress: Callable[..., None] | None = None,
+    on_work_resolved: Callable[..., None] | None = None,
 ) -> tuple[
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
+    list[JsonRecord],
+    list[JsonRecord],
+    list[JsonRecord],
+    list[JsonRecord],
     list[dict[str, str]],
-    dict[str, dict[str, Any]],
+    dict[str, JsonRecord],
     dict[str, str],
 ]:
     """Process checked albums one by one: archive -> split -> take into work, persisting each step."""
@@ -3260,12 +3268,12 @@ def _commit_albums(
     plan_rev = int(name_plan.get("revision") or 1)
     cut_ids = {item["assetId"] for item in desk["cutItems"]}
     kept_ids = {str(x) for x in (state.get("keptIds") or [])}
-    archive_receipts: list[dict[str, Any]] = [dict(r) for r in (already_done_receipts or [])]
-    split_receipts: list[dict[str, Any]] = [dict(s) for s in (already_done_splits or [])]
-    not_split: list[dict[str, Any]] = [dict(n) for n in (already_done_not_split or [])]
-    take_receipts: list[dict[str, Any]] = [dict(t) for t in (already_done_takes or [])]
+    archive_receipts: list[JsonRecord] = [dict(r) for r in (already_done_receipts or [])]
+    split_receipts: list[JsonRecord] = [dict(s) for s in (already_done_splits or [])]
+    not_split: list[JsonRecord] = [dict(n) for n in (already_done_not_split or [])]
+    take_receipts: list[JsonRecord] = [dict(t) for t in (already_done_takes or [])]
     not_taken: list[dict[str, str]] = [dict(n) for n in (already_done_not_taken or [])]
-    created_works: dict[str, dict[str, Any]] = {
+    created_works: dict[str, JsonRecord] = {
         str(k): dict(v) for k, v in (already_done_created_works or {}).items() if isinstance(v, dict)
     }
     take_keys: dict[str, str] = {str(k): str(v) for k, v in (already_done_take_keys or {}).items() if v}
@@ -3338,7 +3346,7 @@ def _commit_albums(
                 done_take_albums.add(album_id)
 
     # Phase 2: Check space once up front, then process remaining checked albums listed on the desk.
-    pending_albums: list[tuple[dict[str, Any], str, list[str]]] = []
+    pending_albums: list[tuple[JsonRecord, str, list[str]]] = []
     for album in desk["albums"]:
         if not album.get("checked"):
             continue
@@ -3355,7 +3363,7 @@ def _commit_albums(
 
     target_location_id: str | None = None
     if pending_albums:
-        scan_rows_by_id: dict[str, dict[str, Any]] = {}
+        scan_rows_by_id: dict[str, JsonRecord] = {}
         if scan_id:
             try:
                 scan_doc = load_scan(scan_id)
@@ -3474,7 +3482,7 @@ def _commit_albums(
     return archive_receipts, split_receipts, not_split, take_receipts, not_taken, created_works, take_keys
 
 
-def _find_archived_copy_path(app: Any, receipt_id: str, asset_id: str) -> Path | None:
+def _find_archived_copy_path(app: StudioApplication, receipt_id: str, asset_id: str) -> Path | None:
     try:
         rcpt = archive_batch._load_immutable_receipt(archive_batch._receipt_path(app, receipt_id))
     except archive_batch.ArchiveBatchError as exc:
@@ -3492,14 +3500,14 @@ def _find_archived_copy_path(app: Any, receipt_id: str, asset_id: str) -> Path |
 
 
 def _run_cut_tiers(
-    app: Any,
-    scan: dict[str, Any],
-    desk: dict[str, Any],
+    app: StudioApplication,
+    scan: JsonRecord,
+    desk: JsonRecord,
     usage_map: dict[str, list[str]],
     *,
     key: str,
     ask_id: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     cut_items = desk["cutItems"]
     if not cut_items:
         return {"receiptId": None, "trashedCount": 0, "freedBytes": 0, "cutMode": desk["cutMode"]}
@@ -3510,7 +3518,7 @@ def _run_cut_tiers(
     for item in cut_items:
         aid = item["assetId"]
         row = row_by_id.get(aid) or {}
-        dec: dict[str, Any] = {
+        dec: JsonRecord = {
             "assetId": aid,
             "tier": footage_tiers.TIER_CUT,
             "action": "cut",
@@ -3521,7 +3529,7 @@ def _run_cut_tiers(
         if item.get("keepSha256"):
             dec["keepSha256"] = item["keepSha256"]
         decisions.append(dec)
-        entry: dict[str, Any] = {
+        entry: JsonRecord = {
             "assetId": aid,
             "sha256": _item_sha(row),
             "bytes": int(item.get("bytes") or 0),
@@ -3535,7 +3543,7 @@ def _run_cut_tiers(
         keep_aid = str(item.get("keepAssetId") or "")
         if keep_aid and keep_aid not in added_item_ids and keep_aid in row_by_id:
             k_row = row_by_id[keep_aid]
-            k_entry: dict[str, Any] = {
+            k_entry: JsonRecord = {
                 "assetId": keep_aid,
                 "sha256": _item_sha(k_row),
                 "bytes": _item_bytes(k_row),
@@ -3567,7 +3575,7 @@ def _run_cut_tiers(
     }
 
 
-def _register_questions(state: dict[str, Any], questions: list[dict[str, Any]]) -> None:
+def _register_questions(state: JsonRecord, questions: list[JsonRecord]) -> None:
     reg = dict(state.get("questionRegistry") or {})
     max_no = int(state.get("nextQuestionNo") or 1) - 1
     for q in questions:
@@ -3595,9 +3603,9 @@ def _register_questions(state: dict[str, Any], questions: list[dict[str, Any]]) 
     state["nextQuestionNo"] = max(int(state.get("nextQuestionNo") or 1), max_no + 1)
 
 
-def _snapshot_manual_fields(name_plan: dict[str, Any] | None, asset_ids: list[str], fields: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+def _snapshot_manual_fields(name_plan: JsonRecord | None, asset_ids: list[str], fields: tuple[str, ...]) -> dict[str, JsonRecord]:
     manual = (name_plan or {}).get("manual") or {}
-    snap: dict[str, dict[str, Any]] = {}
+    snap: dict[str, JsonRecord] = {}
     for aid in asset_ids:
         entry = manual.get(aid) if isinstance(manual.get(aid), dict) else {}
         snap[aid] = {f: entry.get(f) for f in fields}
@@ -3605,15 +3613,15 @@ def _snapshot_manual_fields(name_plan: dict[str, Any] | None, asset_ids: list[st
 
 
 def _build_question_manual_edits(
-    q: dict[str, Any],
-    ans_value: Any,
-    scan_rows: list[dict[str, Any]],
-    name_lookup: dict[str, dict[str, Any]],
-    prior_manual: dict[str, dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
+    q: JsonRecord,
+    ans_value: JsonValue,
+    scan_rows: list[JsonRecord],
+    name_lookup: dict[str, JsonRecord],
+    prior_manual: dict[str, JsonRecord] | None = None,
+) -> list[JsonRecord]:
     text = str(ans_value or "").strip()
     kind = q["kind"]
-    edits: list[dict[str, Any]] = []
+    edits: list[JsonRecord] = []
     if text in _SKIP_ANSWER_VALUES:
         # "先不写" / "不写日期": restore prior fields if previously written by answering this question.
         if prior_manual:
@@ -3634,7 +3642,7 @@ def _build_question_manual_edits(
     return edits
 
 
-def _answer_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
+def _answer_op(app: StudioApplication, value: JsonRecord) -> JsonRecord:
     scan_id, scan, plan_id, name_plan = _resolve_scan_and_plan(app, scan_id=value.get("scanId"), plan_id=value.get("planId"))
     desk = read_desk(app, scan_id=scan_id, plan_id=plan_id)
     scan_rows = [r for r in scan["items"] if isinstance(r, dict) and r.get("media_type") != "metadata"]
@@ -3649,7 +3657,7 @@ def _answer_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
         _register_questions(state, desk["questions"])
         q_by_id = {str(q["id"]): q for q in desk["questions"]}
         q_by_no = {str(q["no"]): q for q in desk["questions"]}
-        manual_edits: list[dict[str, Any]] = []
+        manual_edits: list[JsonRecord] = []
         fresh_plan = _load_plan_fresh(plan_id)
 
         if action == "set":
@@ -3692,7 +3700,7 @@ def _answer_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
     return read_desk(app, scan_id=scan_id, plan_id=plan_id)
 
 
-def _album_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
+def _album_op(app: StudioApplication, value: JsonRecord) -> JsonRecord:
     scan_id, scan, plan_id, name_plan = _resolve_scan_and_plan(app, scan_id=value.get("scanId"), plan_id=value.get("planId"))
     desk = read_desk(app, scan_id=scan_id, plan_id=plan_id)
     scan_rows = [r for r in scan["items"] if isinstance(r, dict) and r.get("media_type") != "metadata"]
@@ -3708,7 +3716,7 @@ def _album_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
         album_reg = dict(state.get("albumRegistry") or {})
         album_undo = dict(state.get("albumUndo") or {})
         fresh_plan = _load_plan_fresh(plan_id)
-        manual_edits: list[dict[str, Any]] = []
+        manual_edits: list[JsonRecord] = []
 
         if target_album is not None:
             album_reg[album_id] = {
@@ -3793,7 +3801,7 @@ def _album_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
                 cur.update(edit)
                 item_edits[aid] = cur
                 ov["itemEdits"] = item_edits
-                plan_edit: dict[str, Any] = {"assetId": aid}
+                plan_edit: JsonRecord = {"assetId": aid}
                 undo_fields: list[str] = []
                 if "what" in edit and isinstance(edit["what"], str):
                     plan_edit["picture"] = edit["what"].strip()
@@ -3839,7 +3847,7 @@ def _album_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
     return read_desk(app, scan_id=scan_id, plan_id=plan_id)
 
 
-def _keep_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
+def _keep_op(app: StudioApplication, value: JsonRecord) -> JsonRecord:
     scan_id, _, plan_id, _ = _resolve_scan_and_plan(app, scan_id=value.get("scanId"), plan_id=value.get("planId"))
     state_path, state = _load_desk_state(plan_id, scan_id)
     with _locked(state_path):
@@ -3865,8 +3873,8 @@ def _keep_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
 def _sync_name_plan_manual(
     plan_id: str,
     scan_id: str,
-    edits: list[dict[str, Any]],
-) -> dict[str, Any] | None:
+    edits: list[JsonRecord],
+) -> JsonRecord | None:
     """Apply manual edits to an existing F02 name plan; values of None remove keys."""
     if not edits:
         return None
@@ -3875,13 +3883,13 @@ def _sync_name_plan_manual(
     plan = _load_plan_fresh(plan_id)
     if plan is None:
         return None
-    cleaned: list[dict[str, Any]] = []
+    cleaned: list[JsonRecord] = []
     removals: dict[str, list[str]] = {}
     for edit in edits:
         aid = str(edit.get("assetId") or "")
         if not aid:
             continue
-        row: dict[str, Any] = {"assetId": aid}
+        row: JsonRecord = {"assetId": aid}
         for k, v in edit.items():
             if k == "assetId":
                 continue
@@ -3933,7 +3941,7 @@ def _sync_name_plan_manual(
         return load_name_plan(plan_id)
 
 
-def _preflight_undo_commits(app: Any, targets: list[dict[str, Any]]) -> None:
+def _preflight_undo_commits(app: StudioApplication, targets: list[JsonRecord]) -> None:
     """Read-only preflight: if any take receipt or partial take key is in use, abort before touching any file."""
     for target in targets:
         if not isinstance(target, dict):
@@ -3953,9 +3961,9 @@ def _preflight_undo_commits(app: Any, targets: list[dict[str, Any]]) -> None:
 
 
 def _merge_commit_round_records(
-    primary: dict[str, Any],
-    secondary: dict[str, Any] | None,
-) -> dict[str, Any]:
+    primary: JsonRecord,
+    secondary: JsonRecord | None,
+) -> JsonRecord:
     """Merge journal.steps.archive and state.commits entry by receiptId (plus takeKeys & createdWorks)."""
     if not isinstance(secondary, dict):
         return {
@@ -3968,8 +3976,8 @@ def _merge_commit_round_records(
             "notTaken": [dict(n) for n in (primary.get("notTaken") or []) if isinstance(n, dict)],
         }
 
-    def _merge_by_receipt_id(list_a: Any, list_b: Any) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
+    def _merge_by_receipt_id(list_a: list[JsonRecord], list_b: list[JsonRecord]) -> list[JsonRecord]:
+        out: list[JsonRecord] = []
         seen: dict[str, int] = {}
         for src in (list_a or [], list_b or []):
             for item in src:
@@ -4004,7 +4012,7 @@ def _merge_commit_round_records(
                 out_k = f"{out_k}__extra_{i}"
             merged_take_keys[out_k] = str(v)
 
-    merged_created_works: dict[str, dict[str, Any]] = {}
+    merged_created_works: dict[str, JsonRecord] = {}
     for src in (primary, secondary):
         for k, v in (src.get("createdWorks") or {}).items():
             if isinstance(v, dict):
@@ -4021,7 +4029,7 @@ def _merge_commit_round_records(
     }
 
 
-def _undo_orphan_run_journals(app: Any, run_id: str) -> None:
+def _undo_orphan_run_journals(app: StudioApplication, run_id: str) -> None:
     """Undo or cancel archive journals started by run_id before it could record a receipt."""
     prefix = f"{run_id}-archive-"
     try:
@@ -4053,16 +4061,16 @@ def _undo_orphan_run_journals(app: Any, run_id: str) -> None:
 
 
 def _undo_commit_round(
-    app: Any,
-    target: dict[str, Any],
+    app: StudioApplication,
+    target: JsonRecord,
     *,
     undo_prefix: str,
-    on_progress: Any = None,
+    on_progress: Callable[..., None] | None = None,
 ) -> list[dict[str, str]]:
     """Undo one commit round in strict order: cancel partial takes -> undo_take -> createdWorks -> split -> archive."""
     reverted_works: list[dict[str, str]] = []
     removed_work_ids: set[str] = set()
-    created_works: dict[str, Any] = dict(target.get("createdWorks") or {})
+    created_works: JsonRecord = dict(target.get("createdWorks") or {})
 
     def _record_removed_work(removed_pid: str | None) -> None:
         if not removed_pid:
@@ -4213,16 +4221,16 @@ def _undo_commit_round(
 
 
 def _finish_commit_round_pending(
-    app: Any,
+    app: StudioApplication,
     plan_id: str,
-    target: dict[str, Any],
+    target: JsonRecord,
     usage_map: dict[str, list[str]],
     *,
     base_key: str,
     ask_id: str | None = None,
     include_not_taken: bool = True,
-    on_progress: Any = None,
-    on_work_resolved: Any = None,
+    on_progress: Callable[..., None] | None = None,
+    on_work_resolved: Callable[..., None] | None = None,
 ) -> None:
     """Finish any pending split or take steps on an existing commit round without re-archiving."""
     arch_list = [dict(r) for r in (target.get("archiveReceipts") or []) if isinstance(r, dict)]
@@ -4230,7 +4238,7 @@ def _finish_commit_round_pending(
     not_split_list = [dict(n) for n in (target.get("notSplit") or []) if isinstance(n, dict)]
     take_list = [dict(t) for t in (target.get("takeReceipts") or []) if isinstance(t, dict)]
     not_taken_list = [dict(n) for n in (target.get("notTaken") or []) if isinstance(n, dict)]
-    created_works_map: dict[str, dict[str, Any]] = {
+    created_works_map: dict[str, JsonRecord] = {
         str(k): dict(v) for k, v in (target.get("createdWorks") or {}).items() if isinstance(v, dict)
     }
     take_keys_map: dict[str, str] = {
@@ -4304,7 +4312,7 @@ def _finish_commit_round_pending(
     _emit()
 
 
-def _commit_round_has_pending(target: dict[str, Any], *, include_not_taken: bool = True) -> bool:
+def _commit_round_has_pending(target: JsonRecord, *, include_not_taken: bool = True) -> bool:
     if not isinstance(target, dict):
         return False
     if target.get("takeKeys"):
@@ -4331,7 +4339,7 @@ def _commit_round_has_pending(target: dict[str, Any], *, include_not_taken: bool
     return False
 
 
-def _commit_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
+def _commit_op(app: StudioApplication, value: JsonRecord) -> JsonRecord:
     scan_id, _, plan_id, _ = _resolve_scan_and_plan(app, scan_id=value.get("scanId"), plan_id=value.get("planId"))
     try:
         usage_map = _fresh_assets_in_use(app)
@@ -4402,7 +4410,7 @@ def _commit_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
 
         if action == "take":
             wanted_commit_id = value.get("commitId")
-            targets: list[dict[str, Any]] = []
+            targets: list[JsonRecord] = []
             if wanted_commit_id:
                 matched = next((c for c in commits if c.get("commitId") == wanted_commit_id), None)
                 if matched is None:
@@ -4443,8 +4451,8 @@ def _commit_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
             arch_list = list(primary_target.get("archiveReceipts") or [])
             split_list = list(primary_target.get("splitReceipts") or [])
             primary_rcpt = arch_list[0]["receiptId"] if arch_list else None
-            combined_not_split: list[dict[str, Any]] = []
-            combined_not_taken: list[dict[str, Any]] = []
+            combined_not_split: list[JsonRecord] = []
+            combined_not_taken: list[JsonRecord] = []
             for t in targets:
                 combined_not_split.extend(list(t.get("notSplit") or []))
                 combined_not_taken.extend(list(t.get("notTaken") or []))
@@ -4471,7 +4479,7 @@ def _commit_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
             _resolve_work_override_in_state(state, pending_id, real_work)
 
         # Item 1: finish any prior interrupted commit round before archiving remaining albums.
-        resumed_rounds: list[dict[str, Any]] = []
+        resumed_rounds: list[JsonRecord] = []
         for prev_round in list(commits):
             if _commit_round_has_pending(prev_round, include_not_taken=True):
                 _finish_commit_round_pending(
@@ -4489,7 +4497,7 @@ def _commit_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
 
         desk = read_desk(app, scan_id=scan_id, plan_id=plan_id)
         commit_id = f"commit-{stable_json_hash([plan_id, value.get('key') or _now_iso(), len(commits) + 1])[:16]}"
-        round_entry: dict[str, Any] = {
+        round_entry: JsonRecord = {
             "commitId": commit_id,
             "archiveReceipts": [],
             "splitReceipts": [],
@@ -4503,12 +4511,12 @@ def _commit_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
         round_added = False
 
         def _persist_commit_progress(
-            ar: list[dict[str, Any]],
-            sr: list[dict[str, Any]],
-            ns: list[dict[str, Any]],
-            tr: list[dict[str, Any]],
+            ar: list[JsonRecord],
+            sr: list[JsonRecord],
+            ns: list[JsonRecord],
+            tr: list[JsonRecord],
             nt: list[dict[str, str]],
-            cw: dict[str, dict[str, Any]],
+            cw: dict[str, JsonRecord],
             tk: dict[str, str],
         ) -> None:
             nonlocal round_added
@@ -4619,7 +4627,7 @@ def _commit_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _trash_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
+def _trash_op(app: StudioApplication, value: JsonRecord) -> JsonRecord:
     scan_id, scan, plan_id, _ = _resolve_scan_and_plan(app, scan_id=value.get("scanId"), plan_id=value.get("planId"))
     try:
         usage_map = _fresh_assets_in_use(app)
@@ -4666,7 +4674,7 @@ def _trash_op(app: Any, value: dict[str, Any]) -> dict[str, Any]:
 
 
 def apply_desk_all(
-    app: Any,
+    app: StudioApplication,
     *,
     scan_id: str | None = None,
     job_id: str | None = None,
@@ -4675,7 +4683,7 @@ def apply_desk_all(
     key: str | None = None,
     run_id: str | None = None,
     resume: bool = False,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Execute the 3-step resumable transaction (answer -> archive -> trash/skip)."""
     resolved_scan_id, scan, resolved_plan_id, _ = _resolve_scan_and_plan(
         app, scan_id=scan_id, job_id=job_id, plan_id=plan_id
@@ -4764,7 +4772,7 @@ def apply_desk_all(
                     answer_undo = dict(prior_answer_undo)
                     _register_questions(state, desk_now["questions"])
                     fresh_plan = _load_plan_fresh(resolved_plan_id)
-                    manual_edits: list[dict[str, Any]] = []
+                    manual_edits: list[JsonRecord] = []
                     filled_qids: list[str] = []
                     for q in desk_now["questions"]:
                         qid = str(q["id"])
@@ -4817,12 +4825,12 @@ def apply_desk_all(
             _save_json(journal_path, journal)
 
             def _persist_all_archive(
-                ar: list[dict[str, Any]],
-                sr: list[dict[str, Any]],
-                ns: list[dict[str, Any]],
-                tr: list[dict[str, Any]],
+                ar: list[JsonRecord],
+                sr: list[JsonRecord],
+                ns: list[JsonRecord],
+                tr: list[JsonRecord],
                 nt: list[dict[str, str]],
-                cw: dict[str, dict[str, Any]],
+                cw: dict[str, JsonRecord],
                 tk: dict[str, str],
             ) -> None:
                 journal["steps"]["archive"].update({
@@ -4977,9 +4985,9 @@ def apply_desk_all(
     }
 
 
-def _revert_desk_manual_edits(plan_id: str, scan_id: str, state: dict[str, Any]) -> None:
+def _revert_desk_manual_edits(plan_id: str, scan_id: str, state: JsonRecord) -> None:
     """Restore any name_plan manual fields recorded by desk answers or album edits."""
-    manual_edits: list[dict[str, Any]] = []
+    manual_edits: list[JsonRecord] = []
     for snap in (state.get("answerUndo") or {}).values():
         if isinstance(snap, dict):
             for aid, fields in snap.items():
@@ -4995,13 +5003,13 @@ def _revert_desk_manual_edits(plan_id: str, scan_id: str, state: dict[str, Any])
 
 
 def undo_desk_all(
-    app: Any,
+    app: StudioApplication,
     *,
     plan_id: str,
     run_id: str | None = None,
     expected_revision: int | None = None,
     key: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Revert apply_desk_all OR lane-by-lane commits in reverse: trash -> archive (splits first) -> answers."""
     journal_path = _apply_all_path(plan_id)
     with _locked(journal_path):
@@ -5042,7 +5050,7 @@ def undo_desk_all(
             if matching_cid
             else None
         )
-        preflight_targets: list[dict[str, Any]] = []
+        preflight_targets: list[JsonRecord] = []
         if isinstance(journal, dict) and "archive" not in reverted:
             arch_step_pre = journal.get("steps", {}).get("archive") or {}
             preflight_targets.append(_merge_commit_round_records(arch_step_pre, matching_state_commit))
@@ -5247,14 +5255,14 @@ def _parse_told_ref(scope: str, target_ref: str) -> tuple[str | None, str | None
     return None, None
 
 
-def _told_target(app: Any, scope: str, target_ref: str) -> dict[str, Any] | None:
+def _told_target(app: StudioApplication, scope: str, target_ref: str) -> JsonRecord | None:
     """Build a told_sentence target projection directly from the live inbox desk."""
     plan_id, asset_id = _parse_told_ref(scope, target_ref)
     if not plan_id:
         return None
     desk = read_desk(app, plan_id=plan_id)
     scan_id = desk["scanId"]
-    fields: dict[str, Any] = {}
+    fields: JsonRecord = {}
     by_map: dict[str, str] = {}
     default_month: int | None = None
 
@@ -5264,7 +5272,7 @@ def _told_target(app: Any, scope: str, target_ref: str) -> dict[str, Any] | None
             q_kind = q["kind"]
             f_kind = "what" if q_kind == "name" else ("day" if q_kind == "day" else "date")
             meta_date = str((q.get("meta") or {}).get("date") or "")
-            f_entry: dict[str, Any] = {
+            f_entry: JsonRecord = {
                 "key": qid,
                 "no": int(q["no"]),
                 "name": str(q.get("shortName") or qid),
@@ -5298,14 +5306,14 @@ def _told_target(app: Any, scope: str, target_ref: str) -> dict[str, Any] | None
         }
 
     if scope == "put":
-        batches: list[dict[str, Any]] = []
+        batches: list[JsonRecord] = []
         for alb in desk["albums"]:
             bid = str(alb["id"])
             label = str(alb.get("place") or bid)
             day_label = str(alb.get("dayLabel") or "")
             alb_date = str(alb.get("date") or "")
             aliases = [a for a in (label, day_label, bid) if a]
-            b_entry: dict[str, Any] = {
+            b_entry: JsonRecord = {
                 "id": bid,
                 "label": label,
                 "aliases": aliases,
@@ -5355,8 +5363,8 @@ def _told_target(app: Any, scope: str, target_ref: str) -> dict[str, Any] | None
     if scope == "one":
         if not asset_id:
             return None
-        found_item: dict[str, Any] | None = None
-        found_album: dict[str, Any] | None = None
+        found_item: JsonRecord | None = None
+        found_album: JsonRecord | None = None
         for alb in desk["albums"]:
             for sc in alb.get("scenes") or []:
                 for it in sc.get("items") or []:
@@ -5464,11 +5472,11 @@ def _told_target(app: Any, scope: str, target_ref: str) -> dict[str, Any] | None
 
 
 def _apply_told_fields(
-    app: Any,
+    app: StudioApplication,
     scope: str,
     target_ref: str,
-    applied: list[dict[str, Any]],
-) -> tuple[int, dict[str, Any]]:
+    applied: list[JsonRecord],
+) -> tuple[int, JsonRecord]:
     """Write told_sentence edits through the same desk ops as button clicks, returning (new_rev, undo_data)."""
     plan_id, asset_id = _parse_told_ref(scope, target_ref)
     if not plan_id:
@@ -5477,13 +5485,13 @@ def _apply_told_fields(
     scan_id = desk_before["scanId"]
     _, state_before = _load_desk_state(plan_id, scan_id)
     plan_before = _load_plan_fresh(plan_id)
-    undo_data: dict[str, Any] = {"planId": plan_id, "scanId": scan_id, "scope": scope}
+    undo_data: JsonRecord = {"planId": plan_id, "scanId": scan_id, "scope": scope}
 
     if scope == "ask":
         q_by_id = {str(q["id"]): q for q in desk_before["questions"]}
-        ans_payload: dict[str, Any] = {}
+        ans_payload: JsonRecord = {}
         fill_rest = False
-        undo_questions: dict[str, Any] = {}
+        undo_questions: JsonRecord = {}
         for item in applied:
             key = str(item["key"])
             if key == "rest":
@@ -5519,8 +5527,8 @@ def _apply_told_fields(
 
     if scope == "put":
         alb_by_id = {str(a["id"]): a for a in desk_before["albums"]}
-        by_album: dict[str, dict[str, Any]] = {}
-        undo_albums: dict[str, Any] = {}
+        by_album: dict[str, JsonRecord] = {}
+        undo_albums: JsonRecord = {}
         raw_overrides = state_before.get("albumOverrides") or {}
         for item in applied:
             key = str(item["key"])
@@ -5565,9 +5573,9 @@ def _apply_told_fields(
             bid = str(alb["id"])
             ov_before = (state_before.get("albumOverrides") or {}).get(bid) or {}
             ie_before = (ov_before.get("itemEdits") or {}).get(asset_id) if isinstance(ov_before.get("itemEdits"), dict) else {}
-            item_edit: dict[str, Any] = {"assetId": asset_id}
-            patch: dict[str, Any] = {"scanId": scan_id, "planId": plan_id, "albumId": bid}
-            undo_one: dict[str, Any] = {
+            item_edit: JsonRecord = {"assetId": asset_id}
+            patch: JsonRecord = {"scanId": scan_id, "planId": plan_id, "albumId": bid}
+            undo_one: JsonRecord = {
                 "albumId": bid,
                 "assetId": asset_id,
                 "priorItemEdit": {},
@@ -5609,7 +5617,7 @@ def _apply_told_fields(
         qid = str(found_q["id"])
         q_kind = str(found_q.get("kind") or "")
         answers_before = state_before.get("answers") or {}
-        prior_manual_map: dict[str, dict[str, Any]] = {}
+        prior_manual_map: dict[str, JsonRecord] = {}
 
         def _merge_manual_snap(asset_ids: list[str], field_names: tuple[str, ...]) -> None:
             snap = _snapshot_manual_fields(plan_before, asset_ids, field_names)
@@ -5619,8 +5627,8 @@ def _apply_told_fields(
                     cur.setdefault(fname, fval)
 
         answered_question = False
-        what_answer: Any = None
-        manual_edit: dict[str, Any] = {"assetId": asset_id}
+        what_answer: JsonValue = None
+        manual_edit: JsonRecord = {"assetId": asset_id}
         manual_fields_q: list[str] = []
         touched_memo = False
         for item in applied:
@@ -5673,13 +5681,13 @@ def _apply_told_fields(
     raise DeskError(422, "invalid_scope", "不支持这个范围。")
 
 
-def _restore_told_fields(app: Any, undo_data: dict[str, Any]) -> int:
+def _restore_told_fields(app: StudioApplication, undo_data: JsonRecord) -> int:
     """Restore ONLY the fields touched by one told_sentence apply (never overwrites whole plan)."""
     plan_id = str(undo_data["planId"])
     scan_id = str(undo_data["scanId"])
     scope = str(undo_data["scope"])
     state_path, state = _load_desk_state(plan_id, scan_id)
-    manual_edits: list[dict[str, Any]] = []
+    manual_edits: list[JsonRecord] = []
     with _locked(state_path):
         state_path, state = _load_desk_state(plan_id, scan_id)
         if scope == "ask":
@@ -5740,7 +5748,7 @@ def _restore_told_fields(app: Any, undo_data: dict[str, Any]) -> int:
         return int(state["revision"])
 
 
-def _handle_desk(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_desk(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "footage.desk":
             data = read_desk(
@@ -5789,7 +5797,7 @@ def _handle_desk(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[st
                 return _stale_error(int(st.get("revision") or 0))
             except Exception:
                 return _stale_error(0)
-        err_payload: dict[str, Any] = {"code": exc.code, "message": str(exc)}
+        err_payload: JsonRecord = {"code": exc.code, "message": str(exc)}
         if exc.code == "run_unfinished":
             if getattr(exc, "run_id", None):
                 err_payload["runId"] = exc.run_id
@@ -5813,7 +5821,7 @@ def footage_bindings():
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
     errors = {code: failure for code in ("400", "403", "404", "409", "422", "428", "503", "507")}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

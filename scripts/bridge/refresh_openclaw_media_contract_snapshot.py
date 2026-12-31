@@ -10,6 +10,10 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -52,7 +56,7 @@ def canonical_json(value: object) -> bytes:
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
-def catalog_digest(pipelines: list[dict[str, Any]]) -> str:
+def catalog_digest(pipelines: list[JsonRecord]) -> str:
     """Compute the upstream catalog digest without trusting its embedded stamp."""
 
     definitions: list[dict[str, Any]] = []
@@ -67,7 +71,7 @@ def catalog_digest(pipelines: list[dict[str, Any]]) -> str:
     return "sha256:" + hashlib.sha256(canonical_json(definitions)).hexdigest()
 
 
-def read_json(path: Path, label: str, *, raw: bytes | None = None) -> dict[str, Any]:
+def read_json(path: Path, label: str, *, raw: bytes | None = None) -> JsonRecord:
     try:
         data = json.loads(raw if raw is not None else path.read_bytes())
     except (OSError, UnicodeError, ValueError) as exc:
@@ -124,7 +128,7 @@ def require_clean_checkout(upstream_root: Path) -> None:
         raise SnapshotRefreshError("upstream checkout has uncommitted changes and cannot be pinned")
 
 
-def validated_catalog(upstream_root: Path, catalog_relative: Path, commit: str) -> dict[str, Any]:
+def validated_catalog(upstream_root: Path, catalog_relative: Path, commit: str) -> JsonRecord:
     if catalog_relative.is_absolute() or ".." in catalog_relative.parts:
         raise SnapshotRefreshError("catalog path must be relative to the upstream checkout")
     raw = require_committed_catalog(upstream_root, catalog_relative, commit)
@@ -154,7 +158,7 @@ def regenerate_snapshot(
     *,
     snapshot_path: Path = SNAPSHOT_PATH,
     catalog_relative: Path = CATALOG_RELATIVE_PATH,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Build a candidate pin while preserving photo-owned compatibility policy."""
 
     root = upstream_root.expanduser().resolve()
@@ -218,7 +222,7 @@ def regenerate_snapshot(
     return candidate
 
 
-def write_snapshot(path: Path, snapshot: dict[str, Any]) -> None:
+def write_snapshot(path: Path, snapshot: JsonRecord) -> None:
     """Atomically replace the photo-side pin after an explicit approval."""
 
     target = path.expanduser().resolve()

@@ -16,6 +16,11 @@ from scripts.atomic_write import write_json_atomic
 from scripts.media import read_json_object, utc_now_datetime, utc_now_iso
 from studio.desk import approvals, device
 from studio.desk.sessions import DeskError, _locked, _read_revoked_unlocked, _revoked_path, read_revoked
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 
 _AGENT_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -174,14 +179,14 @@ def _validate_identity(identity: object) -> str:
     return identity
 
 
-def _load_asks_safe(state_dir: Path) -> list[dict] | None:
+def _load_asks_safe(state_dir: Path) -> list[JsonRecord] | None:
     try:
         return approvals.list_asks(state_dir)
     except (DeskError, OSError, ValueError):
         return None
 
 
-def _project_activity(item: dict) -> dict[str, object]:
+def _project_activity(item: JsonRecord) -> dict[str, object]:
     op = item.get("op")
     state = item.get("state")
     targets = item.get("targets")

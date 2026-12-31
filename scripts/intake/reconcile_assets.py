@@ -1,10 +1,16 @@
 """Read legacy manifests and their existing sidecars without rescanning or editing projects."""
 from __future__ import annotations
 
+
 import hashlib
 import json
 from pathlib import Path
 from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonValue
+
 
 if __package__ and "." in __package__:
     from .. import media
@@ -13,18 +19,18 @@ else:
     import media
     from constants import ASSET_LIBRARY_INDEX_SHA256_PATTERN, DERIVED_DIR_NAMES
 
-from .asset_aliases import Alias, _invalid, _reconcile
+from .asset_aliases import Alias, ReconcilePlan, _invalid, _reconcile
 
 _LINKS = ("summaries", "prompts", "transcripts", "shots")
 
 
-def _text(value: Any) -> str:
+def _text(value: JsonValue) -> str:
     if not isinstance(value, str) or not value.strip() or "\0" in value:
         raise _invalid()
     return value
 
 
-def _read(path: Path) -> tuple[Any, str]:
+def _read(path: Path) -> tuple[JsonValue, str]:
     try:
         raw = path.read_bytes()
     except FileNotFoundError as exc:
@@ -61,7 +67,7 @@ def _snapshot(snapshot) -> list[Alias]:
     return rows
 
 
-def _references(project: Path, paths: dict[str, str]) -> dict:
+def _references(project: Path, paths: dict[str, str]) -> dict[str, dict[str, list[str]]]:
     """Index by the recorded ID, never by the stem or a hash of the current path."""
     links = {key: {kind: [] for kind in _LINKS} for key in paths.values()}
     for kind, directory, suffix in (
@@ -118,7 +124,7 @@ def _references(project: Path, paths: dict[str, str]) -> dict:
     return links
 
 
-def _disposition(item: dict, project: Path, relative: str) -> tuple[str, str]:
+def _disposition(item: Alias, project: Path, relative: str) -> tuple[str, str]:
     path = project / relative
     lifecycle = media.lifecycle_for(path, project)
     if lifecycle in DERIVED_DIR_NAMES.values():
@@ -140,7 +146,7 @@ def _disposition(item: dict, project: Path, relative: str) -> tuple[str, str]:
     return "include", "original"
 
 
-def _freeze(path: Path, plan: dict, report: Path | None) -> list[tuple]:
+def _freeze(path: Path, plan: ReconcilePlan, report: Path | None) -> list[tuple]:
     project = path.parent.parent if path.parent.name == media.ANALYSIS_DIR else path.parent
     if report is not None and media.path_inside(report, project):
         raise _invalid("请把报告保存在素材目录之外。")
@@ -186,7 +192,7 @@ def _freeze(path: Path, plan: dict, report: Path | None) -> list[tuple]:
     return pending
 
 
-def freeze_legacy(manifests: list[Path], snapshot=None, *, report_dir: Path | None = None) -> dict:
+def freeze_legacy(manifests: list[Path], snapshot=None, *, report_dir: Path | None = None) -> ReconcilePlan:
     """Freeze exact input digests and legacy links, then hash originals via B02.
 
     Pass a previous plan, its aliases or its JSON path as snapshot. Without a
@@ -194,7 +200,7 @@ def freeze_legacy(manifests: list[Path], snapshot=None, *, report_dir: Path | No
     """
     if not isinstance(manifests, (list, tuple)) or not manifests:
         raise _invalid("请选择要核对的清单。")
-    plan = {"frozen": [], "aliases": [], "include": [], "exclude": [], "ambiguous": []}
+    plan: ReconcilePlan = {"frozen": [], "aliases": [], "include": [], "exclude": [], "ambiguous": []}
     try:
         previous = _snapshot(snapshot)
         if isinstance(report_dir, str):

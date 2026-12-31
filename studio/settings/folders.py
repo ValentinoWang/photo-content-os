@@ -14,6 +14,17 @@ from time import monotonic
 from scripts.runtime_paths import local_media_root
 from studio._project_paths import read_json
 from studio.desk.sessions import DeskError
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Literal, NotRequired, TypedDict
+
+    class FolderChoice(TypedDict):
+        cancelled: bool
+        folderRef: NotRequired[str]
+        workspaceLabel: NotRequired[str]
+        sourceMode: NotRequired[Literal["workspace", "selection"]]
+
 
 
 class FolderError(DeskError):
@@ -56,7 +67,7 @@ class _Folder:
     device: int
     inode: int
     label: str
-    mode: str
+    mode: Literal["workspace", "selection"]
     external: bool
 
 
@@ -144,7 +155,7 @@ def _grants(app):
     return vars(app).setdefault('_folder_grants', _Grants())
 
 
-def pick_folder(app, dropped_path: str | None = None) -> dict:
+def pick_folder(app, dropped_path: str | None = None) -> FolderChoice:
     path = _choose_directory() if dropped_path is None else Path(dropped_path)
     if path is None:
         return {'cancelled': True}

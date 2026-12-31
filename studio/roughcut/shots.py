@@ -1,5 +1,12 @@
 """Edit-line desk API bindings for shot selection (shots.show/draft/mark/submit)."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 import json
 import logging
@@ -8,7 +15,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from studio.constants import SCRIPTS
 
@@ -30,6 +37,18 @@ from studio.script_sheet.ai import _provider_label
 
 logger = logging.getLogger(__name__)
 
+
+class _MediaReview(Protocol):
+    def workspace(self, identity: str) -> Path: ...
+
+    def evidence_document(self, folder: Path) -> JsonRecord | None: ...
+
+
+class _ShotProcess(Protocol):
+    pid: int | None
+
+    def poll(self) -> int | None: ...
+
 _SUBSCRIBER_NAME = "shots_write_segments"
 _SHOT_STATUSES = ("selected", "usable", "unused")
 _PHASE_LABELS = {
@@ -41,7 +60,7 @@ _STALL_TIMEOUT_SEC = 10.0
 _REGISTERED_INDEXES: dict[Path, Path] = {}
 
 
-def _failure(status: int, code: str, message: str) -> tuple[int, dict[str, Any]]:
+def _failure(status: int, code: str, message: str) -> tuple[int, JsonRecord]:
     return status, {"ok": False, "error": {"code": code, "message": message}}
 
 
@@ -62,7 +81,7 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _is_progress_live(progress: Any) -> bool:
+def _is_progress_live(progress: JsonRecord) -> bool:
     if not isinstance(progress, dict) or progress.get("status") != "running":
         return False
     pid = progress.get("pid")
@@ -89,8 +108,8 @@ def _folder_asset_count(workspace: Path) -> int:
 
 def _sheet_fingerprint(
     workspace: Path,
-    sheet: dict[str, Any],
-    by_id: dict[str, dict[str, Any]],
+    sheet: JsonRecord,
+    by_id: dict[str, JsonRecord],
     *,
     strict: bool = False,
 ) -> str:
@@ -136,7 +155,7 @@ def _sheet_fingerprint(
     )
 
 
-def _look_scope_digest(workspace: Path, document: dict[str, Any], lp: dict[str, Any]) -> str:
+def _look_scope_digest(workspace: Path, document: JsonRecord, lp: JsonRecord) -> str:
     shots = document.get("shots") or []
     by_id = {row["id"]: row for row in shots if isinstance(row, dict) and "id" in row}
     sheets = document.get("sheets") or []
@@ -159,7 +178,7 @@ def _look_scope_digest(workspace: Path, document: dict[str, Any], lp: dict[str, 
     ])
 
 
-def _local_scope_digest(project_id: str, usage: dict[str, Any] | None) -> str:
+def _local_scope_digest(project_id: str, usage: JsonRecord | None) -> str:
     if usage is None:
         return stable_json_hash(["shots.draft.local", project_id])
     items = [
@@ -169,7 +188,7 @@ def _local_scope_digest(project_id: str, usage: dict[str, Any] | None) -> str:
     return stable_json_hash(["shots.draft.local", items])
 
 
-def _build_approved_look(workspace: Path, document: dict[str, Any], ask_id: str) -> dict[str, Any]:
+def _build_approved_look(workspace: Path, document: JsonRecord, ask_id: str) -> JsonRecord:
     shots = document.get("shots") or []
     by_id = {row["id"]: row for row in shots if isinstance(row, dict) and "id" in row}
     sheets = document.get("sheets") or []
@@ -186,11 +205,11 @@ def _build_approved_look(workspace: Path, document: dict[str, Any], ask_id: str)
 
 
 def _approved_resume_record(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     workspace: Path,
-    document: dict[str, Any] | None,
-) -> dict[str, Any] | None:
+    document: JsonRecord | None,
+) -> JsonRecord | None:
     """Return the prior approved_look record only when all three resume checks pass."""
     if not isinstance(document, dict) or document.get("run_status") == "complete":
         return None
@@ -262,8 +281,8 @@ def _approved_resume_record(
 
 def _count_fresh_sources(
     workspace: Path,
-    usage: dict[str, Any] | None,
-    document: dict[str, Any] | None,
+    usage: JsonRecord | None,
+    document: JsonRecord | None,
 ) -> int | None:
     """Count unique manifest sources absent from shots.json. Return None if unreadable/absent."""
     if not isinstance(document, dict):
@@ -338,7 +357,7 @@ def _count_fresh_sources(
     return len(fresh_keys)
 
 
-def register_shots_on_done(state_dir: Path, index_path: Path, *, media_review: Any = None) -> None:
+def register_shots_on_done(state_dir: Path, index_path: Path, *, media_review: _MediaReview | None = None) -> None:
     """Register the idempotent shots completion subscriber that writes segments back."""
     resolved_root = Path(state_dir).resolve()
     resolved_index = Path(index_path).resolve()
@@ -347,7 +366,7 @@ def register_shots_on_done(state_dir: Path, index_path: Path, *, media_review: A
     if _SUBSCRIBER_NAME in handlers and _REGISTERED_INDEXES.get(desk_jobs_dir) == resolved_index:
         return
 
-    def _on_shots_done(receipt: dict[str, Any]) -> None:
+    def _on_shots_done(receipt: JsonRecord) -> None:
         if receipt.get("step") == "local":
             return
         job_id = receipt.get("jobId")
@@ -379,7 +398,7 @@ def register_shots_on_done(state_dir: Path, index_path: Path, *, media_review: A
     jobs.on_done(resolved_root, "shots", _SUBSCRIBER_NAME, _on_shots_done)
 
 
-def _ensure_on_done(app: Any) -> None:
+def _ensure_on_done(app: StudioApplication) -> None:
     store = getattr(app, "store", None)
     index_path = getattr(app, "asset_index_path", None)
     if store is None or index_path is None:
@@ -391,7 +410,7 @@ def _ensure_on_done(app: Any) -> None:
     )
 
 
-def _map_project_error(exc: ProjectStoreError) -> tuple[int, dict[str, Any]]:
+def _map_project_error(exc: ProjectStoreError) -> tuple[int, JsonRecord]:
     if exc.code == "project_not_found":
         return _failure(404, "project_not_found", "没找到这个作品，请回到项目列表重试")
     if exc.code == "usage_unreadable":
@@ -406,11 +425,11 @@ def _map_project_error(exc: ProjectStoreError) -> tuple[int, dict[str, Any]]:
 
 
 def _attach_shot_library(
-    app: Any,
+    app: StudioApplication,
     root: Path,
-    review: dict[str, Any],
-    usage: dict[str, Any] | None,
-    document: dict[str, Any] | None,
+    review: JsonRecord,
+    usage: JsonRecord | None,
+    document: JsonRecord | None,
 ) -> bool:
     """Attach per-shot library metadata ({assetId, version, startMs, endMs, starred}) or None.
 
@@ -510,14 +529,14 @@ def _attach_shot_library(
 
 
 def _build_show_payload(
-    app: Any,
-    project: dict[str, Any],
+    app: StudioApplication,
+    project: JsonRecord,
     project_id: str,
     *,
-    review: dict[str, Any] | None = None,
-    usage: dict[str, Any] | None = None,
+    review: JsonRecord | None = None,
+    usage: JsonRecord | None = None,
     workspace: Path | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     connected = bool((project.get("local_workspace") or {}).get("connected"))
     if not connected:
         return {
@@ -639,12 +658,12 @@ def _build_show_payload(
 
 
 def _apply_mark(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     shot_id: str,
     status: str,
     expected_version: int,
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, JsonRecord]:
     if not shot_id or status not in _SHOT_STATUSES:
         return _failure(422, "shot_invalid", "这个镜头不能修改结论")
     try:
@@ -658,7 +677,7 @@ def _apply_mark(
 
 
 def _mark_shot_job_interrupted(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     shot_job_id: str,
     request_key: str,
@@ -690,14 +709,14 @@ def _mark_shot_job_interrupted(
 
 
 def _wait_for_look_job(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     workspace: Path,
     shot_job_id: str,
     request_key: str,
-    desk_exec: dict[str, Any],
-    own_proc: Any,
-) -> tuple[int, dict[str, Any]]:
+    desk_exec: JsonRecord,
+    own_proc: _ShotProcess | None,
+) -> tuple[int, JsonRecord]:
     progress_path = workspace / "ai-analysis" / "shots" / "progress.json"
     last_report = 0.0
     last_progress_mono = time.monotonic()
@@ -782,7 +801,7 @@ def _wait_for_look_job(
         time.sleep(0.2)
 
 
-def _wait_for_shot_job_done(app: Any, shot_job_id: str, timeout: float = 5.0) -> None:
+def _wait_for_shot_job_done(app: StudioApplication, shot_job_id: str, timeout: float = 5.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -794,7 +813,7 @@ def _wait_for_shot_job_done(app: Any, shot_job_id: str, timeout: float = 5.0) ->
         time.sleep(0.1)
 
 
-def _quote_shots_draft(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
+def _quote_shots_draft(app: StudioApplication, value: JsonRecord) -> JsonRecord | None:
     _ensure_on_done(app)
     if value.get("mark") is not None:
         return None
@@ -862,7 +881,7 @@ def _quote_shots_draft(app: Any, value: dict[str, Any]) -> dict[str, Any] | None
     }
 
 
-def _handle_shots_show(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_shots_show(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     _ensure_on_done(app)
     project_id = value["projectId"]
@@ -878,7 +897,7 @@ def _handle_shots_show(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, d
         return _failure(503, "shots_unreadable", "挑镜头结果没读到，原片没有动")
 
 
-def _handle_shots_mark(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_shots_mark(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     _ensure_on_done(app)
     project_id = value["projectId"]
@@ -889,7 +908,7 @@ def _handle_shots_mark(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, d
     return _apply_mark(app, project_id, value["shotId"], value["status"], value["expectedVersion"])
 
 
-def _handle_shots_submit(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_shots_submit(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     _ensure_on_done(app)
     project_id = value["projectId"]
@@ -916,7 +935,7 @@ def _handle_shots_submit(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int,
         return _failure(503, "shots_unreadable", "挑镜头结果没读到，原片没有动")
 
 
-def _handle_shots_draft(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_shots_draft(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     _ensure_on_done(app)
     project_id = value["projectId"]

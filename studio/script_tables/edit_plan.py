@@ -1,5 +1,11 @@
 """Edit plan table read/write with storyboard-derived timing and read-only EDL comparison."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
 
 import copy
 import json
@@ -56,14 +62,14 @@ def _format_seconds(value: float) -> str:
     return f"{round(float(value), 1):.1f}"
 
 
-def _load_project(app: Any, project_id: str) -> dict[str, Any]:
+def _load_project(app: StudioApplication, project_id: str) -> JsonRecord:
     try:
         return app.store.get_project(project_id)
     except ProjectStoreError as exc:
         raise service._from_store_error(exc) from exc
 
 
-def _overlay_path(app: Any, project_id: str) -> Path:
+def _overlay_path(app: StudioApplication, project_id: str) -> Path:
     if not isinstance(project_id, str) or not PROJECT_STORE_SAFE_ID.fullmatch(project_id):
         raise ScriptSheetError(422, "project_id_invalid", "项目编号无效。")
     plans_dir = (Path(app.store.state_dir) / OVERLAY_DIRNAME).resolve()
@@ -73,7 +79,7 @@ def _overlay_path(app: Any, project_id: str) -> Path:
     return target
 
 
-def _read_overlay(app: Any, project_id: str) -> dict[str, Any] | None:
+def _read_overlay(app: StudioApplication, project_id: str) -> JsonRecord | None:
     path = _overlay_path(app, project_id)
     if not path.exists() and not path.is_symlink():
         return None
@@ -88,7 +94,7 @@ def _read_overlay(app: Any, project_id: str) -> dict[str, Any] | None:
     return data
 
 
-def _write_overlay(app: Any, project_id: str, data: dict[str, Any]) -> None:
+def _write_overlay(app: StudioApplication, project_id: str, data: JsonRecord) -> None:
     path = _overlay_path(app, project_id)
     write_json_atomic(path, data, fsync=True, cleanup="always")
 
@@ -103,7 +109,7 @@ def _load_output_checks_spec() -> tuple[tuple[str, ...], dict[str, str]]:
     return tuple(FILM_CHECK_ORDER), dict(FILM_CHECK_TITLES)
 
 
-def _read_checks_fact() -> dict[str, Any]:
+def _read_checks_fact() -> JsonRecord:
     try:
         order, titles = _load_output_checks_spec()
         names = [str(titles[key]).strip() for key in order if key in titles and str(titles[key]).strip()]
@@ -124,7 +130,7 @@ def _read_checks_fact() -> dict[str, Any]:
         }
 
 
-def _block_shot_link(block: dict[str, Any]) -> str | None:
+def _block_shot_link(block: JsonRecord) -> str | None:
     link = block.get("link")
     if not isinstance(link, dict):
         return None
@@ -134,7 +140,7 @@ def _block_shot_link(block: dict[str, Any]) -> str | None:
     return None
 
 
-def _block_track_link(block: dict[str, Any]) -> str | None:
+def _block_track_link(block: JsonRecord) -> str | None:
     link = block.get("link")
     if not isinstance(link, dict):
         return None
@@ -155,7 +161,7 @@ def _is_external_volume_missing(path: Path) -> bool:
         return True
 
 
-def _stored_workspace_path(app: Any, project_id: str) -> tuple[Path | None, bool]:
+def _stored_workspace_path(app: StudioApplication, project_id: str) -> tuple[Path | None, bool]:
     load = getattr(app.store, "_load", None)
     find = getattr(app.store, "_find", None)
     if not callable(load) or not callable(find):
@@ -169,10 +175,10 @@ def _stored_workspace_path(app: Any, project_id: str) -> tuple[Path | None, bool
 
 
 def _compare_with_edl_bridge(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    shots: list[dict[str, Any]],
-) -> tuple[dict[str, dict[str, Any]], str | None]:
+    shots: list[JsonRecord],
+) -> tuple[dict[str, JsonRecord], str | None]:
     """Read-only comparison against workspace 06_edit_decision_list.json.
 
     Returns (differs_by_shot_id, plan_note). Never modifies the EDL file.
@@ -246,11 +252,11 @@ def _compare_with_edl_bridge(
 
 
 def _partition_edl_blocks(
-    blocks: list[dict[str, Any]],
+    blocks: list[JsonRecord],
     shot_ids: set[str],
     *,
     is_upstream: bool,
-) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[dict[str, JsonRecord], dict[str, JsonRecord], list[JsonRecord]]:
     """Split documents.edl blocks into (shot_blocks, fact_blocks, unread)."""
     shot_blocks: dict[str, dict[str, Any]] = {}
     fact_blocks: dict[str, dict[str, Any]] = {}
@@ -296,7 +302,7 @@ def _music_error_types() -> tuple[type[BaseException], ...]:
     return tuple(errors)
 
 
-def _resolve_music_fact(app: Any, track_id: Any, text: str) -> dict[str, Any]:
+def _resolve_music_fact(app: StudioApplication, track_id: JsonValue, text: str) -> JsonRecord:
     cleaned_id = str(track_id).strip() if isinstance(track_id, str) and track_id.strip() else None
     if cleaned_id is None:
         return {"text": text, "trackId": None, "title": "", "state": "none"}
@@ -326,10 +332,10 @@ def _resolve_music_fact(app: Any, track_id: Any, text: str) -> dict[str, Any]:
 
 
 def _build_facts(
-    app: Any,
-    fact_blocks: dict[str, dict[str, Any]],
-    overlay_facts: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+    app: StudioApplication,
+    fact_blocks: dict[str, JsonRecord],
+    overlay_facts: JsonRecord | None = None,
+) -> JsonRecord:
     music_block = fact_blocks.get(FACT_MUSIC_ID)
     subtitle_block = fact_blocks.get(FACT_SUBTITLE_ID)
     cover_block = fact_blocks.get(FACT_COVER_ID)
@@ -359,7 +365,7 @@ def _build_facts(
     }
 
 
-def _make_shot_block_id(blocks: list[dict[str, Any]], shot_id: str) -> str:
+def _make_shot_block_id(blocks: list[JsonRecord], shot_id: str) -> str:
     used = {str(b.get("id") or "") for b in blocks}
     candidate = f"plan-{shot_id}"
     if candidate not in used:
@@ -370,7 +376,7 @@ def _make_shot_block_id(blocks: list[dict[str, Any]], shot_id: str) -> str:
     return f"{candidate}-{suffix}"
 
 
-def _find_shot_block(blocks: list[dict[str, Any]], shot_id: str) -> dict[str, Any] | None:
+def _find_shot_block(blocks: list[JsonRecord], shot_id: str) -> JsonRecord | None:
     for block in blocks:
         if str(block.get("id") or "") in FACT_BLOCK_IDS:
             continue
@@ -379,14 +385,14 @@ def _find_shot_block(blocks: list[dict[str, Any]], shot_id: str) -> dict[str, An
     return None
 
 
-def _find_fact_block(blocks: list[dict[str, Any]], block_id: str) -> dict[str, Any] | None:
+def _find_fact_block(blocks: list[JsonRecord], block_id: str) -> JsonRecord | None:
     for block in blocks:
         if str(block.get("id") or "") == block_id:
             return block
     return None
 
 
-def _validate_single_line(value: Any, label: str) -> str:
+def _validate_single_line(value: JsonValue, label: str) -> str:
     if not isinstance(value, str):
         raise ScriptSheetError(422, "invalid_parameters", f"{label}必须是字符串。")
     if "\n" in value or "\r" in value:
@@ -394,7 +400,7 @@ def _validate_single_line(value: Any, label: str) -> str:
     return value.strip()
 
 
-def _validate_track_id(value: Any) -> str | None:
+def _validate_track_id(value: JsonValue) -> str | None:
     if value is None:
         return None
     cleaned = _validate_single_line(value, "曲目编号")
@@ -403,20 +409,20 @@ def _validate_track_id(value: Any) -> str | None:
     return cleaned
 
 
-def _validate_text(value: Any, label: str) -> str:
+def _validate_text(value: JsonValue, label: str) -> str:
     if not isinstance(value, str):
         raise ScriptSheetError(422, "invalid_parameters", f"{label}必须是字符串。")
     return value.strip()
 
 
 def read_plan(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     *,
-    project: dict[str, Any] | None = None,
-    board: dict[str, Any] | None = None,
-    script_sheet: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+    project: JsonRecord | None = None,
+    board: JsonRecord | None = None,
+    script_sheet: JsonRecord | None = None,
+) -> JsonRecord:
     proj = project if project is not None else _load_project(app, project_id)
     upstream = sb._upstream_handoff(app, proj["id"])
     board_data = board if isinstance(board, dict) else sb.read_shots(
@@ -492,13 +498,13 @@ def read_plan(
 
 
 def _read_plan_with_proposals(
-    app: Any,
-    project: dict[str, Any],
+    app: StudioApplication,
+    project: JsonRecord,
     *,
-    board: dict[str, Any] | None = None,
-    sheet: dict[str, Any] | None = None,
-    script_sheet: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+    board: JsonRecord | None = None,
+    sheet: JsonRecord | None = None,
+    script_sheet: JsonRecord | None = None,
+) -> JsonRecord:
     plan = read_plan(
         app,
         project["id"],
@@ -515,15 +521,15 @@ def _read_plan_with_proposals(
 
 
 def write_row(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    change: dict[str, Any],
+    change: JsonRecord,
     *,
     shot_id: str | None = None,
     fact: str | None = None,
     base_version: int,
     actor: str = "user",
-) -> dict[str, Any]:
+) -> JsonRecord:
     if not isinstance(change, dict) or not change:
         raise ScriptSheetError(400, "invalid_parameters", "改动内容不能为空。")
     if bool(shot_id) == bool(fact):
@@ -736,7 +742,7 @@ def write_row(
     return _read_plan_with_proposals(app, updated)
 
 
-def add_part(app: Any, project: dict[str, Any], page: str, sheet: dict[str, Any]) -> dict[str, Any]:
+def add_part(app: StudioApplication, project: JsonRecord, page: str, sheet: JsonRecord) -> JsonRecord:
     board = sheet.get("board") if isinstance(sheet.get("board"), dict) else None
     if page == "plan":
         plan = _read_plan_with_proposals(app, project, board=board, sheet=sheet, script_sheet=sheet)
@@ -758,12 +764,12 @@ def add_part(app: Any, project: dict[str, Any], page: str, sheet: dict[str, Any]
 def diff_ai_fields(
     base_body: str,
     cur_body: str,
-    raw_value: Any,
+    raw_value: JsonValue,
     *,
     key: str = "",
     base_title: str = "",
     cur_title: str = "",
-) -> dict[str, dict[str, Any]]:
+) -> dict[str, JsonRecord]:
     """Diff an AI edit-plan suggestion against base/current using save_ai's split."""
     from studio.script_sheet.segments import runs
 
@@ -809,7 +815,7 @@ def diff_ai_fields(
     return fields
 
 
-def ai_blocks(app: Any, project: dict[str, Any]) -> list[dict[str, Any]]:
+def ai_blocks(app: StudioApplication, project: JsonRecord) -> list[JsonRecord]:
     upstream = sb._upstream_handoff(app, project["id"])
     if upstream is not None:
         _, projection = upstream
@@ -862,14 +868,14 @@ def ai_blocks(app: Any, project: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def save_ai(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    replacements: dict[str, Any],
+    replacements: JsonRecord,
     *,
     base_version: int,
     actor: str = "ai",
     reason: str = "ai_selected_blocks",
-) -> dict[str, Any]:
+) -> JsonRecord:
     if not isinstance(replacements, dict) or not replacements:
         raise ScriptSheetError(400, "invalid_parameters", "没有要写入的改法。")
     if isinstance(base_version, bool) or not isinstance(base_version, int) or base_version < 1:
@@ -963,7 +969,7 @@ def save_ai(
     return _read_plan_with_proposals(app, updated, board=board_data)
 
 
-def _handle(ctx, op: str, value: dict):
+def _handle(ctx, op: str, value: JsonRecord):
     from studio.routes.script import _actor, _failure
 
     app = ctx.app

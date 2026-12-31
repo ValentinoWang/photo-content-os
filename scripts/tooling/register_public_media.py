@@ -9,6 +9,16 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from typing import TypedDict
+
+    class MediaAllowlist(TypedDict):
+        schema_version: int
+        files: dict[str, JsonRecord]
+
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
@@ -126,7 +136,7 @@ def _read_media_contents(root: Path, paths: list[str]) -> dict[str, bytes]:
     return contents
 
 
-def _load_allowlist(allowlist_path: Path) -> dict:
+def _load_allowlist(allowlist_path: Path) -> MediaAllowlist:
     try:
         raw = allowlist_path.read_text(encoding="utf-8")
         data = json.loads(raw)

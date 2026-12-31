@@ -22,6 +22,43 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import ManifestDocument
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.project_store import Project
+    from studio.settings.diagnostics import Report
+    from scripts.intake.asset_library_index import AssetIndex
+    from typing import Literal, NotRequired, TypedDict
+
+    class EditorPreference(TypedDict):
+        editor: str
+        method: NotRequired[Literal["external", "guide", "self"]]
+        revision: int
+
+
+    class HandoffView(TypedDict):
+        state: Literal["check-failed", "returned", "connected", "offline"]
+        scriptAlignment: JsonRecord
+        mediaUrl: str | None
+        title: str
+        line: str | None
+        sourceDuration: float | None
+        materials: list[JsonRecord]
+        animations: list[JsonRecord]
+        suggestions: list[JsonRecord]
+        shots: list[JsonRecord]
+        waveformPeaks: list[float]
+        tools: dict[str, JsonRecord]
+        precutCount: int | None
+        exported: bool
+        animationCount: int
+        candidate: JsonRecord
+        editorName: str | None
+        choice: EditorPreference
+        uploaded: bool
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SYSTEM_ROOT = SCRIPT_DIR.parent
@@ -165,15 +202,15 @@ def _inbox_batch_planner() -> object:
     return module
 
 
-def _json_bytes(value: Any) -> bytes:
+def _json_bytes(value: JsonValue) -> bytes:
     return (json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
 
 
-def _error(code: str, message: str) -> dict[str, Any]:
+def _error(code: str, message: str) -> JsonRecord:
     return {"ok": False, "error": {"code": code, "message": message}}
 
 
-def _public_contract_snapshot() -> dict[str, Any]:
+def _public_contract_snapshot() -> JsonRecord:
     path = SYSTEM_ROOT / "schemas" / "openclaw-media-contract-snapshot.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     return {
@@ -289,8 +326,8 @@ class StudioApplication:
         def _read_storyboard_shots(
             project_id: str,
             *,
-            project: dict[str, Any] | None = None,
-        ) -> dict[str, Any]:
+            project: Project | None = None,
+        ) -> JsonRecord:
             try:
                 return storyboard.read_shots(self, project_id, project=project)
             except ScriptSheetError as exc:
@@ -333,12 +370,12 @@ class StudioApplication:
             "chatcut": self.chatcut_mcp.state,
         }
 
-    def video_editor_choice(self, project_id: str, value: dict | None = None) -> dict:
+    def video_editor_choice(self, project_id: str, value: EditorPreference | None = None) -> EditorPreference:
         """Local next-handoff preference; never rewrite a run or project stage."""
         self.store.get_project(project_id)
         return self._video_editor_choice(project_id, value)
 
-    def _video_editor_choice(self, project_id: str, value: dict | None = None) -> dict:
+    def _video_editor_choice(self, project_id: str, value: EditorPreference | None = None) -> EditorPreference:
         if self.desk_hooks.editor_choice:
             return self.desk_hooks.editor_choice(project_id, value)
         name = hashlib.sha256(project_id.encode()).hexdigest() + ".json"
@@ -374,7 +411,7 @@ class StudioApplication:
                                   indent=None, trailing_newline=False)
             return current
 
-    def review_catalog_projection(self) -> dict:
+    def review_catalog_projection(self) -> JsonRecord:
         catalog = self.media_review.catalog()
         for piece in catalog['pieces']:
             try:
@@ -387,15 +424,15 @@ class StudioApplication:
         return catalog
 
     @staticmethod
-    def _video_json(root: Path, ref: str) -> dict:
+    def _video_json(root: Path, ref: str) -> JsonRecord:
         from studio.direct.handoff_contract import read_json
         return read_json(root, ref)
 
-    def video_handoff_projection(self, project_id: str) -> dict | None:
+    def video_handoff_projection(self, project_id: str) -> HandoffView | None:
         data = self._video_handoff_projection(project_id)
         return self.video_workflow.projection(project_id, data) if data is not None else None
 
-    def _video_handoff_projection(self, project_id: str, *, context=None) -> dict | None:
+    def _video_handoff_projection(self, project_id: str, *, context=None) -> HandoffView | None:
         """Read PF's explicitly bound inputs and results, with no local locators."""
         from doctor import probe_app
         from studio.video_workflow import candidate_failed
@@ -544,7 +581,7 @@ class StudioApplication:
                 "editorName": editor.get("displayName"), "choice": self.video_editor_choice(project_id),
                 "uploaded": uploaded}
 
-    def load_asset_index(self) -> dict[str, Any]:
+    def load_asset_index(self) -> AssetIndex:
         try:
             return load_index(self.asset_index_path)
         except AssetIndexError as exc:
@@ -557,7 +594,7 @@ class StudioApplication:
                        request_id or "internal", hashlib.sha256(project_id.encode()).hexdigest()[:12],
                        project.get("revision"), reason, (time.monotonic() - started) * 1000)
 
-    def _read_inbox_manifest(self, project_id: str, request_id: str | None = None, *, planning: bool = False) -> tuple[dict, str]:
+    def _read_inbox_manifest(self, project_id: str, request_id: str | None = None, *, planning: bool = False) -> tuple[ManifestDocument, str]:
         started = time.monotonic()
         workspace = self.store.local_workspace_path(project_id)
         try:
@@ -577,10 +614,10 @@ class StudioApplication:
                 message = "媒体清单无法读取"
             raise ProjectStoreError(code, message) from exc
 
-    def media_manifest(self, project_id: str, request_id: str | None = None) -> dict[str, Any]:
+    def media_manifest(self, project_id: str, request_id: str | None = None) -> ManifestDocument:
         return self._read_inbox_manifest(project_id, request_id)[0]
 
-    def inbox_batch_plan(self, project_id: str, request_id: str | None = None) -> dict[str, Any]:
+    def inbox_batch_plan(self, project_id: str, request_id: str | None = None) -> JsonRecord:
         started = time.monotonic()
         manifest, digest = self._read_inbox_manifest(project_id, request_id, planning=True)
         try:
@@ -592,7 +629,7 @@ class StudioApplication:
             raise
 
     @staticmethod
-    def asset_library_statistics(index: Mapping[str, Any]) -> dict[str, Any]:
+    def asset_library_statistics(index: AssetIndex) -> JsonRecord:
         return {
             "schema_version": index["schema_version"],
             "revision": index["revision"],
@@ -605,7 +642,7 @@ class StudioApplication:
     def refresh_doctor(self):
         return self.diagnostics_coordinator.refresh(synchronous=False)
 
-    def diagnostics_projection(self, *, refresh=False) -> dict[str, Any]:
+    def diagnostics_projection(self, *, refresh=False) -> Report:
         return self.diagnostics_coordinator.projection(refresh=refresh, synchronous=False)
 
     def upstream_tasks_projection(self) -> list[dict[str, object]]:
@@ -738,7 +775,7 @@ class StudioApplication:
                     self._write_response(data, "body")
                     remaining -= len(data)
 
-            def log_message(self, fmt: str, *args: Any) -> None:
+            def log_message(self, fmt: str, *args: str | int | float) -> None:
                 sys.stderr.write("studio: " + fmt % args + "\n")
 
             def _send(self, status: int, body: bytes, content_type: str, headers: dict[str, str] | None = None) -> None:
@@ -809,7 +846,7 @@ class StudioApplication:
                 with self._open_source(path, start) as source:
                     self._stream_response(source, 206 if requested else 200, length, content_type, headers)
 
-            def _json(self, status: int, value: Any) -> None:
+            def _json(self, status: int, value: JsonValue) -> None:
                 save = getattr(self, "_save_receipt", None)
                 if save:
                     self._save_receipt = None
@@ -819,7 +856,7 @@ class StudioApplication:
             def _capture(self, save):
                 self._save_receipt = save
 
-            def _body(self) -> dict[str, Any]:
+            def _body(self) -> JsonRecord:
                 if self._request_body is not None:
                     return self._request_body
                 raw_length = self.headers.get("Content-Length", "0")

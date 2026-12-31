@@ -3,6 +3,23 @@
 from __future__ import annotations
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from typing import TypedDict
+
+    class Change(TypedDict):
+        line: int
+        before: str
+        after: str
+
+
+    class TargetMeta(TypedDict):
+        raw_paths: set[str]
+        sources: list[Path]
+        grace: int
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -20,7 +37,7 @@ from check_obsidian_doc_sync import load_contract, resolve_source_paths, resolve
 from runtime_paths import repository_root, obsidian_root
 
 
-def _changed_lines(source: str, rewritten: str) -> list[dict[str, Any]]:
+def _changed_lines(source: str, rewritten: str) -> list[Change]:
     if source == rewritten:
         return []
     old_lines = source.splitlines()
@@ -45,7 +62,7 @@ def _changed_lines(source: str, rewritten: str) -> list[dict[str, Any]]:
 
 def _resolve_only_targets(
     only: Sequence[str],
-    target_meta: dict[Path, dict[str, Any]],
+    target_meta: dict[Path, TargetMeta],
     vault: Path,
 ) -> list[Path]:
     all_targets = sorted(target_meta.keys())
@@ -89,7 +106,7 @@ def sync(
     evidence: Path | None,
     only: Sequence[str] | None = None,
     dry_run: bool = False,
-) -> list[str] | list[dict[str, Any]]:
+) -> list[str] | list[JsonRecord]:
     local = repository_root()
     contract = load_contract(local / "doc-sync-contract.json")
     defaults = contract.get("defaults", {})

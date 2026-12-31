@@ -7,6 +7,11 @@ from dataclasses import dataclass
 from enum import Enum
 from threading import RLock
 from typing import Protocol
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Literal
+
 
 
 # Keep this boundary identical to upstream_identity.RESULT_FIELDS.  The studio
@@ -70,13 +75,13 @@ class UpstreamReadback(Protocol):
 class SessionSnapshot:
     """Immutable, serializable local state with local capability always enabled."""
 
-    session_state: str
+    session_state: Literal["default", "unpaired", "unavailable", "unsupported", "paired", "revoked", "expired", "signed_out", "invalid"]
     local_features_available: bool
     upstream_features_available: bool
     upstream_principal_id: str | None
     roles: tuple[str, ...]
     revoked: bool | None
-    pairing_status: str | None
+    pairing_status: Literal["rejected", "unavailable", "unsupported", "paired"] | None
     session_ref: str | None
 
     def to_dict(self) -> dict[str, object]:
@@ -96,7 +101,7 @@ class SessionSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class _ValidatedPairing:
-    pairing_status: str
+    pairing_status: Literal["rejected", "unavailable", "unsupported", "paired"]
     upstream_principal_id: str | None
     roles: tuple[str, ...]
     revoked: bool | None

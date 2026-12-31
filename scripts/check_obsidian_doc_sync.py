@@ -11,6 +11,30 @@ from typing import Any
 from document_contract import missing_markers
 from runtime_paths import obsidian_root as default_obsidian_root
 from runtime_paths import repository_root as _repository_root
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import NotRequired, TypedDict
+
+    class Target(TypedDict):
+        path: str
+        markers: NotRequired[list[str]]
+        resolved_path: NotRequired[Path]
+
+
+    class SyncPair(TypedDict, total=False):
+        name: str
+        source_path: str
+        source_paths: list[str]
+        target_path: str
+        target_paths: list[str | Target]
+        mtime_grace_seconds: int
+
+
+    class SyncContract(TypedDict, total=False):
+        pairs: list[SyncPair]
+        mtime_grace_seconds: int
+
 
 
 def default_local_root() -> Path:
@@ -39,7 +63,7 @@ def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def normalize_targets(raw_targets: list[Any]) -> list[dict[str, Any]]:
+def normalize_targets(raw_targets: list[str | Target]) -> list[Target]:
     targets: list[dict[str, Any]] = []
     for raw_target in raw_targets:
         if isinstance(raw_target, str):
@@ -54,7 +78,7 @@ def normalize_targets(raw_targets: list[Any]) -> list[dict[str, Any]]:
     return targets
 
 
-def resolve_source_paths(pair: dict[str, Any], local_root: Path, obsidian_root: Path) -> list[Path]:
+def resolve_source_paths(pair: SyncPair, local_root: Path, obsidian_root: Path) -> list[Path]:
     raw_paths = pair.get("source_paths")
     if raw_paths is None:
         raw_paths = [pair.get("source_path")]
@@ -63,7 +87,7 @@ def resolve_source_paths(pair: dict[str, Any], local_root: Path, obsidian_root: 
     return [expand_contract_path(raw_path, local_root, obsidian_root) for raw_path in raw_paths]
 
 
-def resolve_target_paths(pair: dict[str, Any], local_root: Path, obsidian_root: Path) -> list[dict[str, Any]]:
+def resolve_target_paths(pair: SyncPair, local_root: Path, obsidian_root: Path) -> list[Target]:
     raw_targets = pair.get("target_paths")
     if raw_targets is None:
         raw_targets = [pair.get("target_path")]
@@ -75,7 +99,7 @@ def resolve_target_paths(pair: dict[str, Any], local_root: Path, obsidian_root: 
     return targets
 
 
-def load_contract(path: Path) -> dict[str, Any]:
+def load_contract(path: Path) -> SyncContract:
     if not path.exists():
         raise FileNotFoundError(f"missing doc sync contract: {path}")
     with path.open(encoding="utf-8") as handle:
@@ -105,7 +129,7 @@ def check_mtime(
 
 
 def check_pair(
-    pair: dict[str, Any],
+    pair: SyncPair,
     local_root: Path,
     obsidian_root: Path,
     default_fail_if_source_newer: bool,

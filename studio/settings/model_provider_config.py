@@ -12,6 +12,24 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Protocol
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Callable, TypedDict
+
+    class ProviderPayload(TypedDict, total=False):
+        id: str
+        config_id: str
+        provider: str
+        protocol: str
+        model: str
+        endpoint: str | None
+        reasoning_effort: str
+        secret_ref: str
+        has_secret_ref: bool
+        has_credential_ref: bool
+        capability: dict[str, str | None]
+
 
 
 if __package__:
@@ -323,7 +341,7 @@ class ModelProviderConfig:
         model: str | None = None,
         endpoint: str | None = None,
         secret_ref: str | None = None,
-        capability: CapabilityStatus | Mapping[str, Any] | None = None,
+        capability: CapabilityStatus | Mapping[str, str | None] | None = None,
         reasoning_effort: ReasoningEffort | str | None = None,
         *,
         config_id: str | None = None,
@@ -383,7 +401,7 @@ class ModelProviderConfig:
     def reasoning(self) -> str:
         return self.reasoning_effort.value
 
-    def with_capability(self, capability: CapabilityStatus | Mapping[str, Any]) -> "ModelProviderConfig":
+    def with_capability(self, capability: CapabilityStatus | Mapping[str, str | None]) -> "ModelProviderConfig":
         return ModelProviderConfig(
             id=self.id,
             provider=self.provider,
@@ -394,7 +412,7 @@ class ModelProviderConfig:
             reasoning_effort=self.reasoning_effort,
         )
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> ProviderPayload:
         return {
             "id": self.id,
             "provider": self.provider.value,
@@ -405,7 +423,7 @@ class ModelProviderConfig:
             "capability": self.capability.to_dict(),
         }
 
-    def to_public_dict(self) -> dict[str, Any]:
+    def to_public_dict(self) -> ProviderPayload:
         """Return a workbench-safe view without exposing even the reference."""
 
         return {
@@ -478,7 +496,7 @@ class ProviderExecutionConfig:
 
         return self._credential_ref
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> ProviderPayload:
         """Return options safe for logs, diagnostics, and executor selection."""
 
         return {
@@ -499,7 +517,7 @@ def validate_config(value: object) -> ModelProviderConfig:
     return ModelProviderConfig.from_dict(value)
 
 
-def serialize_config(value: object) -> dict[str, Any]:
+def serialize_config(value: object) -> ProviderPayload:
     return validate_config(value).to_dict()
 
 
@@ -527,7 +545,7 @@ def resolve_execution_config(value: object) -> ProviderExecutionConfig:
 
 
 class CapabilityProbe(Protocol):
-    def probe(self, config: ModelProviderConfig) -> CapabilityStatus | Mapping[str, Any]:
+    def probe(self, config: ModelProviderConfig) -> CapabilityStatus | Mapping[str, str | None]:
         """Return a status without receiving or returning a raw secret."""
 
 
@@ -552,9 +570,9 @@ def _normalize_probe_result(value: object) -> CapabilityStatus:
 
 def probe_capability(
     config: ModelProviderConfig,
-    capability_probe: CapabilityProbe | Any | None = None,
+    capability_probe: CapabilityProbe | Callable[[ModelProviderConfig], CapabilityStatus | Mapping[str, str | None]] | None = None,
     *,
-    probe: CapabilityProbe | Any | None = None,
+    probe: CapabilityProbe | Callable[[ModelProviderConfig], CapabilityStatus | Mapping[str, str | None]] | None = None,
 ) -> CapabilityStatus:
     """Probe through an injected object/callable, never through the network by default."""
 
@@ -746,9 +764,9 @@ class ModelProviderConfigStore:
     def probe(
         self,
         config_id: str,
-        capability_probe: CapabilityProbe | Any | None = None,
+        capability_probe: CapabilityProbe | Callable[[ModelProviderConfig], CapabilityStatus | Mapping[str, str | None]] | None = None,
         *,
-        probe: CapabilityProbe | Any | None = None,
+        probe: CapabilityProbe | Callable[[ModelProviderConfig], CapabilityStatus | Mapping[str, str | None]] | None = None,
     ) -> CapabilityStatus:
         config = self.get(config_id)
         status = probe_capability(config, capability_probe, probe=probe)
@@ -757,9 +775,9 @@ class ModelProviderConfigStore:
 
     def probe_all(
         self,
-        capability_probe: CapabilityProbe | Any | None = None,
+        capability_probe: CapabilityProbe | Callable[[ModelProviderConfig], CapabilityStatus | Mapping[str, str | None]] | None = None,
         *,
-        probe: CapabilityProbe | Any | None = None,
+        probe: CapabilityProbe | Callable[[ModelProviderConfig], CapabilityStatus | Mapping[str, str | None]] | None = None,
     ) -> dict[str, CapabilityStatus]:
         configs = self.load()
         statuses: dict[str, CapabilityStatus] = {}

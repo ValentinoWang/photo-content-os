@@ -12,6 +12,20 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 from scripts.media import write_json_atomic, write_text_atomic
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import NotRequired, TypedDict
+
+    class OnboardingView(TypedDict):
+        revision: NotRequired[int]
+        schema_version: str
+        current_step: str | None
+        completed: bool
+        local_features_available: bool
+        upstream_features_available: bool
+        steps: dict[str, dict[str, str | None]]
+
 
 
 if __package__:
@@ -252,7 +266,7 @@ class OnboardingState:
         updated[ONBOARDING_STEPS.index(resolved_step)] = replacement
         return OnboardingState(tuple(updated))
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> OnboardingView:
         return {
             "schema_version": SCHEMA_VERSION,
             "current_step": self.current_step.value if self.current_step else None,
@@ -392,7 +406,7 @@ class VersionedOnboardingStateStore:
             _reject("state_schema_invalid")
         return revision, OnboardingState.from_dict(payload["state"])
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self) -> OnboardingView:
         with self._lock:
             revision, state = self._load()
             return {"revision": revision, **state.to_dict()}
@@ -404,7 +418,7 @@ class VersionedOnboardingStateStore:
         *,
         expected_revision: int,
         reason_code: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> OnboardingView:
         if type(expected_revision) is not int or expected_revision < 1:
             _reject("revision_invalid")
         with self._lock:

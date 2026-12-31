@@ -7,17 +7,44 @@ from typing import Any
 from music_library.errors import MusicError
 from studio._project_paths import ProjectStoreError
 from studio.desk.sessions import DeskError
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+    from typing import NotRequired, TypedDict
+
+    class MusicContext(TypedDict):
+        returnTo: dict[str, str]
+        projectTitle: str
+        revision: int
+
+
+    class MusicList(TypedDict):
+        tracks: list[JsonRecord]
+        taxonomy: JsonRecord
+        registry_version: str | int | None
+        settings: JsonRecord
+        returnContext: NotRequired[MusicContext]
+
+
+    class Selection(TypedDict):
+        trackId: str | None
+        returnTo: dict[str, str]
+        cancelled: bool
+
 
 ALLOWED_SOURCES = frozenset({"cut", "direct", "plan"})
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,160}$")
 _RETURN_KEYS = frozenset({"screen", "projectId", "jobId", "draftKey"})
 
 
-def _error(status: int, code: str, message: str) -> tuple[int, dict[str, Any]]:
+def _error(status: int, code: str, message: str) -> tuple[int, JsonRecord]:
     return status, {"ok": False, "error": {"code": code, "message": message}}
 
 
-def _optional_id(value: Any, *, field: str) -> str | None:
+def _optional_id(value: str | None, *, field: str) -> str | None:
     if value is None or value == "":
         return None
     if not isinstance(value, str) or not _SAFE_ID_RE.fullmatch(value):
@@ -25,7 +52,7 @@ def _optional_id(value: Any, *, field: str) -> str | None:
     return value
 
 
-def validate_return_to(return_to: Any) -> dict[str, str]:
+def validate_return_to(return_to: dict[str, str] | None) -> dict[str, str]:
     """Accept only cut or direct return contexts with clean identifiers."""
     if not isinstance(return_to, dict):
         raise DeskError(422, "invalid_return_to", "返回位置不对，请从配乐卡点或脚本直出重新进来。")
@@ -48,7 +75,7 @@ def validate_return_to(return_to: Any) -> dict[str, str]:
     return normalized
 
 
-def _resolve_project_context(app: Any, return_to: dict[str, str], *, expected_revision: Any = None) -> dict[str, Any]:
+def _resolve_project_context(app: StudioApplication, return_to: dict[str, str], *, expected_revision: int | str | None = None) -> MusicContext:
     """Confirm the target project still exists and matches the caller's revision."""
     try:
         project = app.store.get_project(return_to["projectId"])
@@ -68,7 +95,7 @@ def _resolve_project_context(app: Any, return_to: dict[str, str], *, expected_re
     return {"returnTo": return_to, "projectTitle": title, "revision": live_revision}
 
 
-def _safe_settings(app: Any) -> dict[str, Any]:
+def _safe_settings(app: StudioApplication) -> JsonRecord:
     """Read music download settings without turning unreadable state into absent."""
     review_jobs = getattr(app, "review_jobs", None)
     if review_jobs is None:
@@ -87,7 +114,7 @@ def _safe_settings(app: Any) -> dict[str, Any]:
     return cleaned
 
 
-def music_list(app: Any, *, return_to: Any = None, expected_revision: Any = None) -> dict[str, Any]:
+def music_list(app: StudioApplication, *, return_to: dict[str, str] | None = None, expected_revision: int | str | None = None) -> MusicList:
     """Return the shared MediaReview.tracks payload plus settings and optional return context."""
     return_context = None
     if return_to is not None:
@@ -120,14 +147,14 @@ def music_list(app: Any, *, return_to: Any = None, expected_revision: Any = None
 
 
 def choose_track(
-    app: Any,
+    app: StudioApplication,
     *,
-    return_to: Any,
+    return_to: dict[str, str] | None,
     track_id: str | None = None,
     cancelled: bool = False,
-    expected_context: Any = None,
-    expected_revision: Any = None,
-) -> dict[str, Any]:
+    expected_context: dict[str, str] | None = None,
+    expected_revision: int | str | None = None,
+) -> Selection:
     """Validate selection or cancellation before returning to cut or direct."""
     normalized = validate_return_to(return_to)
     if expected_context is not None:
@@ -156,7 +183,7 @@ def choose_track(
     return {"trackId": cleaned_id, "returnTo": normalized, "cancelled": False}
 
 
-def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "music.list":
             data = music_list(

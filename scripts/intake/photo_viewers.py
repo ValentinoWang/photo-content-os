@@ -22,6 +22,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from types import FrameType
+
 
 @dataclass(frozen=True)
 class PhotoViewer:
@@ -524,7 +526,7 @@ def run_in_dir(
     prev_sigterm = None
     interrupted_flag = False
 
-    def _on_sigterm(_signum: int, _frame: Any) -> None:
+    def _on_sigterm(_signum: int, _frame: FrameType) -> None:
         nonlocal interrupted_flag
         interrupted_flag = True
         if proc is not None:

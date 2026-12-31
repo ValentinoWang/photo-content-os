@@ -5,6 +5,12 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import EDLClip, EDLDocument
+    from scripts.legacy_jianying.jianying_roughcut import DraftClip, MediaCandidate, ProjectPlan
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -26,7 +32,7 @@ from legacy_jianying.jianying_roughcut import (
 )
 
 
-def source_start_from_edl(selected: dict[str, Any], clip: dict[str, Any], required_duration: float) -> float:
+def source_start_from_edl(selected: MediaCandidate, clip: EDLClip, required_duration: float) -> float:
     """Use only an EDL-declared source offset; never infer one from an event."""
 
     raw_start = clip.get("source_start_sec")
@@ -57,11 +63,11 @@ def source_start_from_edl(selected: dict[str, Any], clip: dict[str, Any], requir
 
 
 def video_track_from_edl(
-    edl: dict[str, Any],
+    edl: EDLDocument,
     local_project_path: Path,
     *,
     allow_raw360_proxy: bool = False,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[DraftClip], list[DraftClip]]:
     video_clips: list[dict[str, Any]] = []
     text_clips: list[dict[str, Any]] = []
     clips = edl.get("clips")
@@ -135,7 +141,7 @@ def generate_plan(
     draft_name: str | None,
     *,
     allow_raw360_proxy: bool = False,
-) -> dict[str, Any]:
+) -> ProjectPlan:
     edl = load_json(edl_path)
     raw_local_project_path = str(edl.get("local_project_path") or "").strip()
     if raw_local_project_path:

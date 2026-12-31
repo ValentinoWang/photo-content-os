@@ -1,11 +1,17 @@
 """Shared schema for direct video jobs."""
 
+
 from typing import Any
 
 from studio.constants import SHOT_PROPERTIES, COLUMN_FIELDS, SHORT_FIELDS, HANDOFF_REF
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 
-def _direct_job_schema() -> dict[str, Any]:
+
+def _direct_job_schema() -> 'JsonRecord':
     text = {'type': ['string', 'null']}
     seconds = {'type': ['number', 'null']}
     check_item = {'type': 'object', 'required': ['code', 'message'], 'properties': {

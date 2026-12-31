@@ -5,6 +5,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -25,7 +30,7 @@ def json_parseable(path: Path) -> bool:
     return True
 
 
-def count_draft_segments(tracks: list[Any], *, track_type: str, track_name: str | None = None) -> int:
+def count_draft_segments(tracks: list[JsonRecord], *, track_type: str, track_name: str | None = None) -> int:
     for track in tracks:
         if not isinstance(track, dict) or track.get("type") != track_type:
             continue
@@ -35,7 +40,7 @@ def count_draft_segments(tracks: list[Any], *, track_type: str, track_name: str 
     return -1
 
 
-def require_video_render_fields(track: dict[str, Any]) -> None:
+def require_video_render_fields(track: JsonRecord) -> None:
     if track.get("name") != "":
         raise ContractError("main video track must use the default empty Jianying track name")
     if track.get("is_default_name") is not True:
@@ -63,7 +68,7 @@ def require_video_render_fields(track: dict[str, Any]) -> None:
             raise ContractError(f"video segment {index} source_timerange.start missing")
 
 
-def validate(plan_path: Path, result_path: Path, validation_output: Path | None) -> dict[str, Any]:
+def validate(plan_path: Path, result_path: Path, validation_output: Path | None) -> JsonRecord:
     plan = load_json(plan_path)
     result = load_yaml(result_path)
     draft_dir = Path(str(result.get("draft_dir", ""))).expanduser()
@@ -173,7 +178,7 @@ def validate(plan_path: Path, result_path: Path, validation_output: Path | None)
     return validation
 
 
-def write_review(path: Path, validation: dict[str, Any]) -> None:
+def write_review(path: Path, validation: JsonRecord) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     installed_dir = validation["jianying_installed_draft_dir"]
     if installed_dir and installed_dir == validation["draft_dir"]:

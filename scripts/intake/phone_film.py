@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 
 _REPO_ROOT = _Path(__file__).resolve().parents[2]
 _SCRIPTS_ROOT = _Path(__file__).resolve().parents[1]
@@ -39,6 +44,7 @@ from studio.roughcut.constants import (
     FILM_STATE_READY,
     FILM_VERSIONS_DIRNAME,
 )
+
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +158,7 @@ def _ensure_private_dir(path: Path) -> None:
     os.chmod(path, 0o700)
 
 
-def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
+def _write_private_json(path: Path, payload: JsonRecord) -> None:
     _ensure_private_dir(path.parent)
     write_json_atomic(path, payload, sort_keys=True, fsync=True, cleanup="error")
     os.chmod(path, 0o600)
@@ -177,7 +183,7 @@ def _result_payload(
     imported_at: str | None = None,
     authorization: str | None = None,
     limited: bool = False,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Build a privacy-clean public response (never includes paths, album names, or Photos IDs)."""
     return {
         "ok": ok,
@@ -247,7 +253,7 @@ def _validate_managed_film_file(
     state_dir: Path,
     project_id: str,
     version_id: str,
-    record: dict[str, Any],
+    record: JsonRecord,
 ) -> tuple[Path | None, str | None, int | None, str | None]:
     """Validate managed path (no traversal/symlinks) and video content (size + sha256)."""
     stored_raw = record.get("storedPath")
@@ -331,7 +337,7 @@ def _validate_final_film(
     state_dir: Path,
     project_id: str,
     requested_version_id: str | None,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+) -> tuple[JsonRecord | None, JsonRecord | None]:
     """Validate project, finalVersionId, version ownership, readiness, path, and content."""
     if not isinstance(project_id, str) or not film_store._SAFE_ID_RE.match(project_id):
         return None, _result_payload(ok=False, code="film_invalid")
@@ -439,7 +445,7 @@ def _validate_final_film(
     )
 
 
-def _load_import_ledger(ledger_path: Path) -> tuple[dict[str, Any] | None, str | None]:
+def _load_import_ledger(ledger_path: Path) -> tuple[JsonRecord | None, str | None]:
     """Load local private receipt/intent ledger. Missing != unreadable (BE-11)."""
     try:
         raw = ledger_path.read_text(encoding="utf-8")
@@ -490,7 +496,7 @@ def _read_intent_result_asset_id(intent_dir: Path) -> str | None:
 
 
 def _reconcile_pending_intent(
-    intent: dict[str, Any],
+    intent: JsonRecord,
     *,
     state_root: Path,
     build_root: Path | None,
@@ -561,7 +567,7 @@ def _reconcile_pending_intent(
     return "unknown", None, "import_outcome_unknown"
 
 
-def _cleanup_intent_dir(state_root: Path, intent: dict[str, Any] | None) -> None:
+def _cleanup_intent_dir(state_root: Path, intent: JsonRecord | None) -> None:
     if not isinstance(intent, dict):
         return
     intent_id = intent.get("intentId")
@@ -580,7 +586,7 @@ def import_final(
     launcher: photos_album_pull.HelperLauncher | None = None,
     prompt: bool = False,
     now_fn: Callable[[], datetime] = _now_local,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Explicitly import the current finalized film of a project into Mac Photos library.
 
     Validates project, finalVersionId, version ownership, readiness, managed path, and sha256.
@@ -910,7 +916,7 @@ def get_import_status(
     version_id: str | None = None,
     state_dir: str | Path | None = None,
     media_root: str | Path | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Read privacy-clean local import status for a project's finalized film."""
     if not isinstance(project_id, str) or not film_store._SAFE_ID_RE.match(project_id):
         return {"ok": False, "code": "film_invalid", "state": "invalid", "message": _safe_message("film_invalid")}

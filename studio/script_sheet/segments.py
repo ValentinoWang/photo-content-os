@@ -1,12 +1,18 @@
 """Pure functions for segment splitting, stable IDs, three-way merges, and diff runs."""
 from __future__ import annotations
 
+
 import copy
 import difflib
 import secrets
 from typing import Any, Callable, Sequence
 
 from studio.script_sheet.constants import CHARS_PER_SECOND, SEGMENT_ID_BYTES, SEGMENT_ID_PREFIX
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 
 
 def _make_id(used: set[str], id_factory: Callable[[], str] | None = None) -> str:
@@ -17,7 +23,7 @@ def _make_id(used: set[str], id_factory: Callable[[], str] | None = None) -> str
             return candidate
 
 
-def split_blocks(blocks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+def split_blocks(blocks: Sequence[JsonRecord]) -> list[JsonRecord]:
     """Split legacy multi-line blocks into one segment per non-empty line.
 
     The first segment in a block keeps the block's id and title; subsequent lines
@@ -54,7 +60,7 @@ def split_blocks(blocks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return segments
 
 
-def segments_to_blocks(segments: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+def segments_to_blocks(segments: Sequence[JsonRecord]) -> list[JsonRecord]:
     """Convert segment dicts into project_store block dicts (IDs stay out of body)."""
     return [
         {
@@ -68,11 +74,11 @@ def segments_to_blocks(segments: Sequence[dict[str, Any]]) -> list[dict[str, Any
 
 
 def carry_ids(
-    old: Sequence[dict[str, Any]],
+    old: Sequence[JsonRecord],
     texts: Sequence[str],
     *,
     id_factory: Callable[[], str] | None = None,
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     """Carry segment IDs across a whole-document rewrite.
 
     Unchanged lines keep their IDs. A single replaced line whose preceding and
@@ -119,7 +125,7 @@ def carry_ids(
     return result
 
 
-def _find_index(segments: Sequence[dict[str, Any]], seg_id: str) -> int:
+def _find_index(segments: Sequence[JsonRecord], seg_id: str) -> int:
     for idx, seg in enumerate(segments):
         if seg["id"] == seg_id:
             return idx
@@ -127,8 +133,8 @@ def _find_index(segments: Sequence[dict[str, Any]], seg_id: str) -> int:
 
 
 def _insert_position(
-    base: Sequence[dict[str, Any]],
-    result: Sequence[dict[str, Any]],
+    base: Sequence[JsonRecord],
+    result: Sequence[JsonRecord],
     after: str,
 ) -> int:
     if not after:
@@ -147,12 +153,12 @@ def _insert_position(
 
 
 def merge_changes(
-    base: Sequence[dict[str, Any]],
-    now: Sequence[dict[str, Any]],
-    changes: Sequence[dict[str, Any]],
+    base: Sequence[JsonRecord],
+    now: Sequence[JsonRecord],
+    changes: Sequence[JsonRecord],
     *,
     id_factory: Callable[[], str] | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[JsonRecord], list[JsonRecord]]:
     """Three-way merge `changes` (made against `base`) onto `now`.
 
     Supported change entries:
@@ -305,7 +311,7 @@ def merge_changes(
     return result, clashes
 
 
-def runs(old: str, new: str) -> list[dict[str, Any]]:
+def runs(old: str, new: str) -> list[JsonRecord]:
     """Split `new` into display spans marking added/replaced characters with `new: True`.
 
     Never returns character offsets because Python code points and JS UTF-16 lengths differ.

@@ -21,6 +21,12 @@ Public API:
     newest first. Raises ExportTicketError(503, "export_unreadable", ...) if unreadable.
 """
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
 
 import copy
 import fcntl
@@ -86,11 +92,11 @@ def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _tickets_dir(app: Any) -> Path:
+def _tickets_dir(app: StudioApplication) -> Path:
     return Path(app.store.state_dir) / TICKETS_DIRNAME
 
 
-def _ticket_path(app: Any, export_id: str) -> Path:
+def _ticket_path(app: StudioApplication, export_id: str) -> Path:
     return _tickets_dir(app) / f"{export_id}.json"
 
 
@@ -118,7 +124,7 @@ def _file_lock(lock_path: Path):
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _header_get(headers: Mapping[str, Any], name: str) -> str | None:
+def _header_get(headers: Mapping[str, JsonValue], name: str) -> str | None:
     if hasattr(headers, "get"):
         val = headers.get(name)
         if val is not None:
@@ -131,7 +137,7 @@ def _header_get(headers: Mapping[str, Any], name: str) -> str | None:
     return None
 
 
-def _is_printable_ascii_token(value: Any) -> bool:
+def _is_printable_ascii_token(value: str) -> bool:
     return (
         isinstance(value, str)
         and bool(value)
@@ -153,7 +159,7 @@ def _normalize_studio_origin(raw: str | None) -> str | None:
     return f"http://{host}:{port}"
 
 
-def _live_studio_origin(app: Any) -> str | None:
+def _live_studio_origin(app: StudioApplication) -> str | None:
     server = getattr(app, "server", None)
     addr = getattr(server, "server_address", None) if server is not None else None
     if isinstance(addr, (tuple, list)) and len(addr) >= 2:
@@ -167,7 +173,7 @@ def _live_studio_origin(app: Any) -> str | None:
     return _normalize_studio_origin(wf_origin)
 
 
-def _write_json_0600(path: Path, data: Mapping[str, Any]) -> None:
+def _write_json_0600(path: Path, data: Mapping[str, JsonValue]) -> None:
     write_json_atomic(
         path,
         dict(data),
@@ -184,7 +190,7 @@ def _write_json_0600(path: Path, data: Mapping[str, Any]) -> None:
     )
 
 
-def _read_ticket_file(path: Path) -> dict[str, Any] | None:
+def _read_ticket_file(path: Path) -> JsonRecord | None:
     try:
         st = os.lstat(path)
     except FileNotFoundError:
@@ -228,7 +234,7 @@ def _process_started_at(pid: int) -> str | None:
         return None
 
 
-def is_export_owner_alive(record: Mapping[str, Any]) -> bool | None:
+def is_export_owner_alive(record: Mapping[str, JsonValue]) -> bool | None:
     """Return True if the headless export owner process is alive, False if gone, None if unknown."""
     pid = record.get("pid")
     started_at = record.get("processStartedAt")
@@ -245,7 +251,7 @@ def is_export_owner_alive(record: Mapping[str, Any]) -> bool | None:
     return current == started_at
 
 
-def _public_ticket(record: Mapping[str, Any]) -> dict[str, Any]:
+def _public_ticket(record: Mapping[str, JsonValue]) -> JsonRecord:
     return {
         "exportId": record["exportId"],
         "projectId": record["projectId"],
@@ -320,7 +326,7 @@ def _allocate_output_path(parent_dir: Path, reserved: set[str]) -> Path:
     raise ExportTicketError(503, "export_unreadable", "当前目录待导出文件过多，请稍后再试")
 
 
-def _iter_ticket_paths(app: Any) -> list[Path]:
+def _iter_ticket_paths(app: StudioApplication) -> list[Path]:
     tdir = _tickets_dir(app)
     try:
         if not tdir.exists():
@@ -332,7 +338,7 @@ def _iter_ticket_paths(app: Any) -> list[Path]:
         raise ExportTicketError(503, "export_unreadable", "导出记录目录暂时读不到，请稍后再试") from exc
 
 
-def _manifest_matches_export(project_dir: str, ticket: Mapping[str, Any]) -> bool:
+def _manifest_matches_export(project_dir: str, ticket: Mapping[str, JsonValue]) -> bool:
     manifest_path = Path(project_dir) / RETURN_MANIFEST_NAME
     try:
         st = os.lstat(manifest_path)
@@ -357,7 +363,7 @@ def _manifest_matches_export(project_dir: str, ticket: Mapping[str, Any]) -> boo
 
 
 def _issue_export_locked(
-    app: Any,
+    app: StudioApplication,
     *,
     proj_dir: Path,
     project_id: str,
@@ -366,7 +372,7 @@ def _issue_export_locked(
     resolved_origin: str | None,
     headless: bool = False,
     write_manifest: bool = True,
-) -> dict[str, Any]:
+) -> JsonRecord:
     tdir = _tickets_dir(app)
     reserved: set[str] = set()
     for path in _iter_ticket_paths(app):
@@ -444,7 +450,7 @@ def _issue_export_locked(
 
 
 def issue_export(
-    app: Any,
+    app: StudioApplication,
     *,
     project_dir: str | Path,
     project_id: str,
@@ -453,7 +459,7 @@ def issue_export(
     studio_origin: str | None = None,
     headless: bool = False,
     write_manifest: bool = True,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Issue a new export ticket for a Concat or Kdenlive project directory.
 
     origin must be one of "cut", "speech", or "direct".
@@ -500,12 +506,12 @@ def issue_export(
 
 
 def fail_export(
-    app: Any,
+    app: StudioApplication,
     export_id: str,
     *,
     code: str,
     message: str,
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     """Mark an issued ticket as failed. Never mutates received, registered, or already-failed tickets."""
     if not isinstance(export_id, str) or not _EXPORT_ID_RE.match(export_id):
         raise ExportTicketError(403, "invalid_ticket", "导出号无效，先没动")
@@ -524,7 +530,7 @@ def fail_export(
         return _public_ticket(ticket)
 
 
-def _duplicate_response(ticket: dict[str, Any], st: os.stat_result) -> tuple[int, dict[str, Any]]:
+def _duplicate_response(ticket: JsonRecord, st: os.stat_result) -> tuple[int, JsonRecord]:
     recorded_size = ticket.get("byteSize")
     recorded_mtime = ticket.get("mtimeNs")
     recorded_inode = ticket.get("inode")
@@ -558,7 +564,7 @@ def _duplicate_response(ticket: dict[str, Any], st: os.stat_result) -> tuple[int
     }
 
 
-def _register_ticket(app: Any, export_id: str) -> dict[str, Any] | None:
+def _register_ticket(app: StudioApplication, export_id: str) -> JsonRecord | None:
     ticket_file = _ticket_path(app, export_id)
     with _file_lock(ticket_file.with_suffix(".lock")):
         ticket = _read_ticket_file(ticket_file)
@@ -651,7 +657,7 @@ def _register_ticket(app: Any, export_id: str) -> dict[str, Any] | None:
         return _public_ticket(current)
 
 
-def _spawn_registration(app: Any, export_id: str) -> threading.Thread:
+def _spawn_registration(app: StudioApplication, export_id: str) -> threading.Thread:
     key = f"{Path(app.store.state_dir).resolve()}::{export_id}"
     with _inflight_guard:
         existing = _inflight.get(key)
@@ -672,14 +678,14 @@ def _spawn_registration(app: Any, export_id: str) -> threading.Thread:
         return thread
 
 
-def _is_inflight(app: Any, export_id: str) -> bool:
+def _is_inflight(app: StudioApplication, export_id: str) -> bool:
     key = f"{Path(app.store.state_dir).resolve()}::{export_id}"
     with _inflight_guard:
         thread = _inflight.get(key)
         return thread is not None and thread.is_alive()
 
 
-def _wait_if_inflight(app: Any, export_id: str, timeout: float = 30.0) -> None:
+def _wait_if_inflight(app: StudioApplication, export_id: str, timeout: float = 30.0) -> None:
     key = f"{Path(app.store.state_dir).resolve()}::{export_id}"
     with _inflight_guard:
         thread = _inflight.get(key)
@@ -688,14 +694,14 @@ def _wait_if_inflight(app: Any, export_id: str, timeout: float = 30.0) -> None:
 
 
 def _accept_received(
-    app: Any,
+    app: StudioApplication,
     ticket_file: Path,
-    ticket: dict[str, Any],
+    ticket: JsonRecord,
     st: os.stat_result,
     *,
     synchronous: bool = False,
     defer_register: bool = False,
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, JsonRecord]:
     export_id = ticket["exportId"]
     ticket["state"] = "received"
     ticket["receivedAt"] = _now_iso()
@@ -760,7 +766,7 @@ def _accept_received(
     }
 
 
-def receive_export(app: Any, headers: Mapping[str, Any], body: Any) -> tuple[int, dict[str, Any]]:
+def receive_export(app: StudioApplication, headers: Mapping[str, JsonValue], body: Mapping[str, JsonValue]) -> tuple[int, JsonRecord]:
     """Verify a loopback Concat callback strictly against Studio's ticket ledger.
 
     Does not read .studio-return.json from the project folder and does not hash the
@@ -840,7 +846,7 @@ def _ffprobe_playable(path: Path) -> bool:
         return False
 
 
-def _refresh_manifest_origin(app: Any, ticket_file: Path, ticket: dict[str, Any], new_origin: str) -> bool:
+def _refresh_manifest_origin(app: StudioApplication, ticket_file: Path, ticket: JsonRecord, new_origin: str) -> bool:
     if ticket.get("studioOrigin") == new_origin:
         return False
     manifest_path = Path(ticket["projectDir"]) / RETURN_MANIFEST_NAME
@@ -882,14 +888,14 @@ def _refresh_manifest_origin(app: Any, ticket_file: Path, ticket: dict[str, Any]
 
 
 def resume_exports(
-    app: Any,
+    app: StudioApplication,
     *,
     project_id: str | None = None,
     probe_wait_seconds: float = _STABILITY_WAIT_SECONDS,
     synchronous: bool = False,
     refresh_origin: bool = True,
     probe_offline: bool = True,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Recover crashed/offline/unreadable exports and refresh studioOrigin on open issued tickets."""
     report: dict[str, Any] = {
         "refreshed": [],
@@ -1028,7 +1034,7 @@ def resume_exports(
     return report
 
 
-def tickets_for(app: Any, project_id: str) -> list[dict[str, Any]]:
+def tickets_for(app: StudioApplication, project_id: str) -> list[JsonRecord]:
     """Return public ticket entries for a project, newest first."""
     if not isinstance(project_id, str) or not _SAFE_PROJECT_ID_RE.match(project_id):
         raise ExportTicketError(403, "invalid_ticket", "作品标识无效，请重新打开作品")
@@ -1041,7 +1047,7 @@ def tickets_for(app: Any, project_id: str) -> list[dict[str, Any]]:
     return results
 
 
-def _issued_headless_exports(app: Any, project_id: str) -> list[dict[str, Any]]:
+def _issued_headless_exports(app: StudioApplication, project_id: str) -> list[JsonRecord]:
     """Return ownership summary for issued headless export tickets of a project."""
     if not isinstance(project_id, str) or not _SAFE_PROJECT_ID_RE.match(project_id):
         raise ExportTicketError(403, "invalid_ticket", "作品标识无效，请重新打开作品")
@@ -1064,7 +1070,7 @@ def _issued_headless_exports(app: Any, project_id: str) -> list[dict[str, Any]]:
     return results
 
 
-def active_headless_export(app: Any, project_id: str) -> dict[str, Any] | None:
+def active_headless_export(app: StudioApplication, project_id: str) -> JsonRecord | None:
     """Return {exportId, startedAt} for the newest live headless issued ticket, or None."""
     if not isinstance(project_id, str) or not _SAFE_PROJECT_ID_RE.match(project_id):
         raise ExportTicketError(403, "invalid_ticket", "作品标识无效，请重新打开作品")

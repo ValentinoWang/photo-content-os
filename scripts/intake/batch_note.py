@@ -3,8 +3,14 @@
 
 from __future__ import annotations
 
+
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
@@ -22,7 +28,7 @@ BATCH_NOTE_FILENAME = "batch-note.json"
 BATCH_NOTE_MARKDOWN = "batch-note.md"
 
 
-def _payload_digest(note: dict[str, Any]) -> str:
+def _payload_digest(note: JsonRecord) -> str:
     body = {k: v for k, v in note.items() if k != "digest"}
     return stable_json_hash(body)
 
@@ -37,13 +43,13 @@ def build_batch_note(
     place: str,
     scene: str,
     note: str,
-    mappings: list[dict[str, Any]],
-    skipped: list[dict[str, Any]],
+    mappings: list[JsonRecord],
+    skipped: list[JsonRecord],
     missing_copies: list[str],
-    authorization: dict[str, Any],
+    authorization: JsonRecord,
     index_revision: int | None = None,
     created_at: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Assemble an immutable digest-bound note describing one archived batch."""
     if not isinstance(batch_id, str) or not batch_id.strip():
         raise ValueError("batch_id must be a non-empty string")
@@ -77,7 +83,7 @@ def build_batch_note(
             "note": str(entry.get("note") or ""),
         })
 
-    payload: dict[str, Any] = {
+    payload: JsonRecord = {
         "schema_version": BATCH_NOTE_SCHEMA_VERSION,
         "batch_id": batch_id,
         "batch_revision": batch_revision,
@@ -107,7 +113,7 @@ def _md_cell(value: object) -> str:
     return str(value or "").replace("|", "\\|").replace("\r", " ").replace("\n", " ").strip()
 
 
-def render_batch_note_markdown(note: dict[str, Any]) -> str:
+def render_batch_note_markdown(note: JsonRecord) -> str:
     """Render operator-facing Chinese markdown without local absolute paths."""
     mode_label = "按计划改名" if note.get("renamed") else "保留原名（待补名）"
     missing = note.get("missing_copies") or []
@@ -155,7 +161,7 @@ def render_batch_note_markdown(note: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def write_batch_note(target_dir: Path, note: dict[str, Any]) -> tuple[Path, Path]:
+def write_batch_note(target_dir: Path, note: JsonRecord) -> tuple[Path, Path]:
     """Atomically write both JSON and Markdown batch notes into ``target_dir``."""
     directory = Path(target_dir)
     directory.mkdir(parents=True, exist_ok=True)
@@ -173,7 +179,7 @@ def write_batch_note(target_dir: Path, note: dict[str, Any]) -> tuple[Path, Path
     return json_path, md_path
 
 
-def read_batch_note(note_path: Path) -> dict[str, Any]:
+def read_batch_note(note_path: Path) -> JsonRecord:
     """Load and verify a persisted JSON batch note."""
     path = Path(note_path)
     if path.is_symlink():

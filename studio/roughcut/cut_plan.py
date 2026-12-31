@@ -30,6 +30,14 @@ from studio.roughcut.cloud_transcriber import (
 from studio.roughcut.constants import AUDIO_TRANSCRIPT
 from studio.roughcut.desk_steps import desk_steps
 from studio.roughcut.store import RoughcutError, digest, safe_path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.roughcut.application import RoughcutService
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 logger = logging.getLogger(__name__)
 
@@ -74,11 +82,11 @@ _HOOK_LOCK = threading.Lock()
 _HOOKED_STATES: dict[Path, Any] = {}
 
 
-def _failure(status: int, code: str, message: str) -> tuple[int, dict[str, Any]]:
+def _failure(status: int, code: str, message: str) -> tuple[int, JsonRecord]:
     return status, {"ok": False, "error": {"code": code, "message": message}}
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
@@ -105,14 +113,14 @@ def _cap_yuan(seconds: float, unit_price: float) -> float:
     return float(amount.quantize(Decimal("0.01"), rounding=ROUND_CEILING))
 
 
-def _take_seconds_value(take: Mapping[str, Any]) -> float:
+def _take_seconds_value(take: Mapping[str, JsonValue]) -> float:
     raw = take.get("seconds")
     if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw) and raw >= 0:
         return float(raw)
     return 0.0
 
 
-def _shot_duration_sec(shot: Mapping[str, Any]) -> float:
+def _shot_duration_sec(shot: Mapping[str, JsonValue]) -> float:
     if shot.get("kind") == "photo":
         return 2.5
     start = shot.get("start_sec")
@@ -125,7 +133,7 @@ def _shot_duration_sec(shot: Mapping[str, Any]) -> float:
     return 0.0
 
 
-def _failure_reason(failure: Mapping[str, Any] | None) -> dict[str, Any] | None:
+def _failure_reason(failure: Mapping[str, JsonValue] | None) -> JsonRecord | None:
     if not isinstance(failure, Mapping):
         return None
     code = str(failure.get("code") or "cut_unreadable")
@@ -154,7 +162,7 @@ def _failure_reason(failure: Mapping[str, Any] | None) -> dict[str, Any] | None:
     return {"code": code, "message": message, "actions": actions}
 
 
-def _stage_from_roughcut(rc_state: Mapping[str, Any]) -> str:
+def _stage_from_roughcut(rc_state: Mapping[str, JsonValue]) -> str:
     status = rc_state.get("status")
     plan = rc_state.get("plan")
     job = rc_state.get("job")
@@ -191,7 +199,7 @@ def _stage_from_roughcut(rc_state: Mapping[str, Any]) -> str:
     return "failed" if failure is not None else "ready"
 
 
-def _selected_shots(app: Any, project_id: str) -> list[dict[str, Any]]:
+def _selected_shots(app: StudioApplication, project_id: str) -> list[JsonRecord]:
     review = app.media_review.shots(project_id)
     rows = review.get("shots") if isinstance(review, Mapping) else None
     if not isinstance(rows, list):
@@ -216,7 +224,7 @@ def _selected_shots(app: Any, project_id: str) -> list[dict[str, Any]]:
     return result
 
 
-def _current_track(app: Any, rc_state: Mapping[str, Any]) -> dict[str, Any] | None:
+def _current_track(app: StudioApplication, rc_state: Mapping[str, JsonValue]) -> JsonRecord | None:
     playlist = (rc_state.get("selection") or {}).get("playlist") or []
     if not playlist:
         return None
@@ -257,7 +265,7 @@ def _current_track(app: Any, rc_state: Mapping[str, Any]) -> dict[str, Any] | No
     return {"trackId": track_id, "title": title or track_id, "revision": revision}
 
 
-def _active_job_view(service: Any, rc_state: Mapping[str, Any]) -> dict[str, Any] | None:
+def _active_job_view(service: RoughcutService, rc_state: Mapping[str, JsonValue]) -> JsonRecord | None:
     job_ref = rc_state.get("job")
     if not isinstance(job_ref, Mapping):
         return None
@@ -287,7 +295,7 @@ def _active_job_view(service: Any, rc_state: Mapping[str, Any]) -> dict[str, Any
     }
 
 
-def _speech_summary(service: Any, project_id: str, rc_state: Mapping[str, Any]) -> dict[str, Any]:
+def _speech_summary(service: RoughcutService, project_id: str, rc_state: Mapping[str, JsonValue]) -> JsonRecord:
     try:
         settings, _ = service._config()
         context = service._context(project_id, transcripts=True)
@@ -315,7 +323,7 @@ def _speech_summary(service: Any, project_id: str, rc_state: Mapping[str, Any]) 
         }
 
 
-def _extract_topic(project: Mapping[str, Any], workspace: Path | None) -> str | int | None:
+def _extract_topic(project: Mapping[str, JsonValue], workspace: Path | None) -> str | int | None:
     for key in ("topic", "topicId", "topic_id"):
         value = project.get(key)
         if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip():
@@ -336,7 +344,7 @@ def _extract_topic(project: Mapping[str, Any], workspace: Path | None) -> str | 
     return None
 
 
-def _clip_range_ms(clip: Mapping[str, Any]) -> tuple[int, int] | None:
+def _clip_range_ms(clip: Mapping[str, JsonValue]) -> tuple[int, int] | None:
     src_start = clip.get("source_start")
     src_end = clip.get("source_end")
     if (
@@ -417,7 +425,7 @@ def _media_asset_map(workspace: Path) -> tuple[dict[str, str], dict[str, str]]:
     return by_media, by_shot
 
 
-def _record_arrange_usage(app: Any, receipt: Mapping[str, Any]) -> None:
+def _record_arrange_usage(app: StudioApplication, receipt: Mapping[str, JsonValue]) -> None:
     """Replace this piece's entries in asset-library usage.used from the published plan."""
     job_id = receipt.get("jobId")
     if not isinstance(job_id, str) or not job_id:
@@ -533,7 +541,7 @@ def _record_arrange_usage(app: Any, receipt: Mapping[str, Any]) -> None:
             asset_library_index._write(idx_path, working)
 
 
-def register_usage_hook(app: Any) -> None:
+def register_usage_hook(app: StudioApplication) -> None:
     """Register the idempotent arrange completion listener for asset usage tracking."""
     state_dir = Path(app.store.state_dir).resolve()
     try:
@@ -550,7 +558,7 @@ def register_usage_hook(app: Any) -> None:
             return
         _HOOKED_STATES[state_dir] = ref
 
-    def _listener(receipt: Mapping[str, Any]) -> None:
+    def _listener(receipt: Mapping[str, JsonValue]) -> None:
         target = ref() if is_weak else ref
         if target is None:
             return
@@ -559,12 +567,12 @@ def register_usage_hook(app: Any) -> None:
     jobs.on_done(app, "arrange", "usage", _listener)
 
 
-def _service(app: Any):
+def _service(app: StudioApplication):
     register_usage_hook(app)
     return roughcut_application.for_application(app)
 
 
-def _source_matches_except_transcripts(binding: Mapping[str, Any], context: Mapping[str, Any]) -> bool:
+def _source_matches_except_transcripts(binding: Mapping[str, JsonValue], context: Mapping[str, JsonValue]) -> bool:
     return (
         binding.get("project_revision") == context["project"]["revision"]
         and binding.get("selection_digest") == context["summary"]["selection_digest"]
@@ -574,10 +582,10 @@ def _source_matches_except_transcripts(binding: Mapping[str, Any], context: Mapp
 
 
 def _resolve_transcribe_targets(
-    service: Any,
+    service: RoughcutService,
     project_id: str,
     requested_shot_ids: Sequence[str] | None,
-) -> tuple[dict[str, Any], dict[str, Any], list[str], list[str]]:
+) -> tuple[JsonRecord, JsonRecord, list[str], list[str]]:
     context = service._context(project_id, transcripts=True)
     record = service._current(project_id, context)
     published = record.get("published")
@@ -602,7 +610,7 @@ def _resolve_transcribe_targets(
     return context, record, shot_ids, media_ids
 
 
-def _map_draft_error(exc: RoughcutError) -> tuple[int, dict[str, Any]]:
+def _map_draft_error(exc: RoughcutError) -> tuple[int, JsonRecord]:
     code = exc.code
     if code == "project_not_found":
         return _failure(404, "project_not_found", "没找到这个作品")
@@ -624,7 +632,7 @@ def _map_draft_error(exc: RoughcutError) -> tuple[int, dict[str, Any]]:
     return _failure(503, "cut_unreadable", "配乐卡点没读到，请稍后再试")
 
 
-def _board_show_view(rc_state: Mapping[str, Any]) -> dict[str, Any] | None:
+def _board_show_view(rc_state: Mapping[str, JsonValue]) -> JsonRecord | None:
     plan = rc_state.get("plan")
     if not isinstance(plan, Mapping) or plan.get("schema_version") != "roughcut_board_plan_v1":
         return None
@@ -641,7 +649,7 @@ def _board_show_view(rc_state: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _handle_show(ctx: Any, op: str, value: dict[str, Any]):
+def _handle_show(ctx: RequestContext, op: str, value: JsonRecord):
     app = ctx.app
     project_id = value["projectId"]
     try:
@@ -697,7 +705,7 @@ def _handle_show(ctx: Any, op: str, value: dict[str, Any]):
         return _failure(503, "cut_unreadable", "配乐卡点没读到，请稍后再试")
 
 
-def _handle_draft(ctx: Any, op: str, value: dict[str, Any]):
+def _handle_draft(ctx: RequestContext, op: str, value: JsonRecord):
     app = ctx.app
     project_id = value["projectId"]
     try:
@@ -730,7 +738,7 @@ def _handle_draft(ctx: Any, op: str, value: dict[str, Any]):
         return _failure(503, "cut_unreadable", "配乐卡点没读到，请稍后再试")
 
 
-def _handle_preset(ctx: Any, op: str, value: dict[str, Any]):
+def _handle_preset(ctx: RequestContext, op: str, value: JsonRecord):
     app = ctx.app
     project_id = value["projectId"]
     name = value.get("name")
@@ -785,7 +793,7 @@ def _handle_preset(ctx: Any, op: str, value: dict[str, Any]):
         return _failure(503, "cut_unreadable", "我的剪法暂时没存上，请稍后再试")
 
 
-def _quote_transcribe(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
+def _quote_transcribe(app: StudioApplication, value: JsonRecord) -> JsonRecord | None:
     project_id = value["projectId"]
     try:
         app.store.get_project(project_id)
@@ -859,7 +867,7 @@ def _quote_transcribe(app: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _handle_transcribe(ctx: Any, op: str, value: dict[str, Any]):
+def _handle_transcribe(ctx: RequestContext, op: str, value: JsonRecord):
     app = ctx.app
     project_id = value["projectId"]
     unit_price = _unit_price_per_second()

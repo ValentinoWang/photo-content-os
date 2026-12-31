@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
@@ -31,6 +36,7 @@ from typing import Any
 from atomic_write import write_json_atomic
 from media import file_sha256, path_inside
 from runtime_paths import local_media_root
+
 
 DEFAULT_ALBUM = "进制作台"
 DEFAULT_LIMIT = 20
@@ -187,7 +193,7 @@ def is_disk_disconnected_error(exc: OSError, media_root: Path | None = None) -> 
 
 def write_json_checked(
     path: Path,
-    data: Any,
+    data: JsonValue,
     *,
     media_root: Path | None = None,
     volume_identity: tuple[Path, int] | None = None,
@@ -264,7 +270,7 @@ def _ledger_key(local_id: str, modification_date: str | None) -> str:
     return f"{local_id}||{modification_date or ''}"
 
 
-def _is_valid_inbox_relpath(rel: Any, media_root: Path) -> bool:
+def _is_valid_inbox_relpath(rel: JsonValue, media_root: Path) -> bool:
     if not isinstance(rel, str) or not rel or "\\" in rel or rel.startswith("/"):
         return False
     pure = PurePosixPath(rel)
@@ -377,7 +383,7 @@ def build_app(
     build_root: Path | None = None,
     swift_source: Path = SWIFT_SOURCE,
     info_plist: Path = INFO_PLIST_SOURCE,
-) -> dict[str, Any]:
+) -> JsonRecord:
     if sys.platform != "darwin":
         return {
             "ok": False,
@@ -563,7 +569,7 @@ def invoke_helper(
     build_root: Path | None = None,
     launcher: HelperLauncher | None = None,
     timeout: int | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     active_launcher = launcher or launch_helper_app
     app_path = (build_root or default_build_root()).expanduser().resolve() / APP_NAME
     if launcher is None:
@@ -623,7 +629,7 @@ def invoke_helper(
     return data
 
 
-def auth_failure_payload(authorization: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+def auth_failure_payload(authorization: str, extra: JsonRecord | None = None) -> JsonRecord:
     messages = {
         "not_determined": "尚未授予照片访问权限，请运行 status --prompt 完成授权。",
         "denied": "照片访问权限已被拒绝，请在系统设置→隐私与安全性→照片中开启完全访问。",
@@ -649,7 +655,7 @@ def check_status(
     prompt: bool = False,
     build_root: Path | None = None,
     launcher: HelperLauncher | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     with tempfile.TemporaryDirectory(prefix="photos-album-status-") as tmp:
         result_path = Path(tmp) / "status.json"
         args = ["--mode", "status", "--album", album, "--result", str(result_path)]
@@ -758,7 +764,7 @@ def acquire_file_lock(lock_path: Path):
         raise
 
 
-def _validate_file_record(frow: Any, media_root: Path) -> bool:
+def _validate_file_record(frow: JsonValue, media_root: Path) -> bool:
     if not isinstance(frow, dict):
         return False
     rel = frow.get("relativePath")
@@ -776,7 +782,7 @@ def _validate_file_record(frow: Any, media_root: Path) -> bool:
     return True
 
 
-def _load_ledger(ledger_path: Path, media_root: Path) -> tuple[dict[str, Any] | None, str | None]:
+def _load_ledger(ledger_path: Path, media_root: Path) -> tuple[JsonRecord | None, str | None]:
     if not check_media_root_connected(media_root):
         return None, "disk_disconnected"
     if ledger_path.is_symlink():
@@ -857,7 +863,7 @@ def _load_ledger(ledger_path: Path, media_root: Path) -> tuple[dict[str, Any] | 
     return raw, None
 
 
-def _prior_hashes_by_local_id(ledger: dict[str, Any]) -> dict[str, dict[str, str]]:
+def _prior_hashes_by_local_id(ledger: JsonRecord) -> dict[str, dict[str, str]]:
     """Map localIdentifier -> {sha256: relativePath} from existing ledger entries."""
     mapping: dict[str, dict[str, str]] = {}
     for entry in ledger.get("entries", {}).values():
@@ -919,7 +925,7 @@ def _probe_app_lock(run_dir: Path) -> str:
         os.close(fd)
 
 
-def _validate_commit_intent(intent: Any, run_dir: Path, media_root: Path) -> bool:
+def _validate_commit_intent(intent: JsonValue, run_dir: Path, media_root: Path) -> bool:
     if not isinstance(intent, dict):
         return False
     if type(intent.get("version")) is not int or intent.get("version") != INTENT_VERSION:
@@ -974,10 +980,10 @@ def _validate_commit_intent(intent: Any, run_dir: Path, media_root: Path) -> boo
 
 
 def _finish_intent(
-    intent: dict[str, Any],
+    intent: JsonRecord,
     media_root: Path,
     volume_identity: tuple[Path, int] | None,
-    ledger: dict[str, Any],
+    ledger: JsonRecord,
     ledger_path: Path,
     *,
     recovering: bool = False,
@@ -1031,12 +1037,12 @@ def _finish_intent(
 def _recover_staging_intents(
     staging_root: Path,
     media_root: Path,
-    ledger: dict[str, Any],
+    ledger: JsonRecord,
     ledger_path: Path,
     *,
     volume_identity: tuple[Path, int] | None = None,
     extra_volume_check: Callable[[], None] | None = None,
-) -> tuple[list[dict[str, Any]], str | None, str | None]:
+) -> tuple[list[JsonRecord], str | None, str | None]:
     """Forward-only recovery of owned run-* directories. Never deletes or overwrites inbox files."""
     actions: list[dict[str, Any]] = []
     if not staging_root.is_dir():
@@ -1095,7 +1101,7 @@ def _recover_staging_intents(
     return actions, None, None
 
 
-def _validate_original_filename(raw_name: Any) -> tuple[str | None, str | None]:
+def _validate_original_filename(raw_name: JsonValue) -> tuple[str | None, str | None]:
     """Validate originalFilename: reject separators/control chars; strip leading dots; reject if empty."""
     if not isinstance(raw_name, str) or not raw_name.strip():
         return None, "invalid_filename"
@@ -1117,8 +1123,8 @@ def _validate_original_filename(raw_name: Any) -> tuple[str | None, str | None]:
 
 def _evaluate_live_groups(
     is_live_photo: bool,
-    filtered_resources: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[str], str | None]:
+    filtered_resources: list[JsonRecord],
+) -> tuple[list[JsonRecord], list[str], str | None]:
     """Validate Live Photo original & edited groups.
 
     - Original half-pair -> fail entire item with live_pair_incomplete.
@@ -1150,7 +1156,7 @@ def _evaluate_live_groups(
     return filtered_resources, warnings, None
 
 
-def _pick_base_stem(resources: list[dict[str, Any]]) -> str:
+def _pick_base_stem(resources: list[JsonRecord]) -> str:
     by_type = {str(r.get("type", "")): r for r in resources}
     for rtype in PRIMARY_STEM_ORDER:
         if rtype in by_type:
@@ -1158,7 +1164,7 @@ def _pick_base_stem(resources: list[dict[str, Any]]) -> str:
     return Path(resources[0]["validatedFilename"]).stem
 
 
-def _asset_sort_key(asset: dict[str, Any], failures: dict[str, Any]) -> tuple[int, int, str, str]:
+def _asset_sort_key(asset: JsonRecord, failures: JsonRecord) -> tuple[int, int, str, str]:
     local_id = str(asset.get("localIdentifier", ""))
     mod = asset.get("modificationDate")
     key = _ledger_key(local_id, mod if isinstance(mod, str) else None)
@@ -1171,7 +1177,7 @@ def _asset_sort_key(asset: dict[str, Any], failures: dict[str, Any]) -> tuple[in
 
 
 def _record_item_failure(
-    ledger: dict[str, Any],
+    ledger: JsonRecord,
     ledger_path: Path,
     *,
     local_id: str,
@@ -1203,19 +1209,19 @@ def _record_item_failure(
 
 def _commit_single_item(
     *,
-    item: dict[str, Any],
+    item: JsonRecord,
     album: str,
     run_dir: Path,
     media_root: Path,
     inbox_batch_dir: Path,
-    ledger: dict[str, Any],
+    ledger: JsonRecord,
     ledger_path: Path,
     prior_hashes: dict[str, str],
     volume_identity: tuple[Path, int] | None = None,
     now_fn: Callable[[], datetime] = _now_local,
     on_before_ledger_write: Callable[[], None] | None = None,
     extra_volume_check: Callable[[], None] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     local_id = str(item.get("localIdentifier", ""))
     mod_date = item.get("modificationDate")
     mod_date_str = mod_date if isinstance(mod_date, str) else None
@@ -1357,7 +1363,7 @@ def _check_dual_disk_space(
     local_disk_path: Path | None,
     floor_bytes: int,
     free_bytes_fn: Callable[[Path], int | None],
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     """Verify external disk and optional local disk meet the free-space floor."""
     checks: list[tuple[str, Path, str, str]] = [
         ("external", external_root, "无法读取素材盘可用空间，已停止导出。", "磁盘可用空间低于底线，已停止拉取。"),
@@ -1394,11 +1400,11 @@ def _select_album_batch(
     album: str,
     limit: int,
     dry_run: bool,
-    ledger: dict[str, Any],
-    recovery_actions: list[dict[str, Any]],
+    ledger: JsonRecord,
+    recovery_actions: list[JsonRecord],
     build_root: Path | None,
     launcher: HelperLauncher | None,
-) -> tuple[list[dict[str, Any]] | None, dict[str, int], dict[str, Any] | None]:
+) -> tuple[list[JsonRecord] | None, dict[str, int], JsonRecord | None]:
     """List an album, filter pulled items, sort oldest-first, and apply limit/dry-run."""
     with tempfile.TemporaryDirectory(prefix="photos-album-list-") as tmp:
         list_result_path = Path(tmp) / "list.json"
@@ -1515,7 +1521,7 @@ def _select_album_batch(
 def _pull_core(
     *,
     album: str | None,
-    selected_items: list[dict[str, Any]] | None,
+    selected_items: list[JsonRecord] | None,
     source_label: str,
     limit: int | None,
     dry_run: bool,
@@ -1529,7 +1535,7 @@ def _pull_core(
     now_fn: Callable[[], datetime],
     on_before_ledger_write: Callable[[], None] | None,
     extra_volume_check: Callable[[], None] | None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Unified lock, recovery, space check, export, landing, and ledger update implementation."""
     selected_mode = selected_items is not None
     base_ctx: dict[str, Any] = {} if selected_mode else {"album": album}
@@ -1718,10 +1724,10 @@ def _pull_core(
             batch_meta_by_id = {a["localIdentifier"]: a for a in batch}
 
             def _with_mode_fields(
-                payload: dict[str, Any],
+                payload: JsonRecord,
                 *,
                 include_inbox: bool = False,
-            ) -> dict[str, Any]:
+            ) -> JsonRecord:
                 out = {**base_ctx, **payload, "recovered": recovery_actions}
                 if selected_mode:
                     out["already_pulled"] = already_pulled
@@ -2007,7 +2013,7 @@ def pull_album(
     free_bytes_fn: Callable[[Path], int | None] = disk_free_bytes,
     now_fn: Callable[[], datetime] = _now_local,
     on_before_ledger_write: Callable[[], None] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     if limit <= 0:
         return {"ok": False, "code": "invalid_argument", "message": "--limit 必须大于 0。"}
     if floor_bytes < 0:
@@ -2033,7 +2039,7 @@ def pull_album(
 
 def pull_selected_assets(
     *,
-    asset_items: list[dict[str, Any]],
+    asset_items: list[JsonRecord],
     source_label: str = "phone_selected",
     inbox_subdir: str | None = None,
     floor_bytes: int = DEFAULT_FLOOR_BYTES,
@@ -2045,7 +2051,7 @@ def pull_selected_assets(
     now_fn: Callable[[], datetime] = _now_local,
     on_before_ledger_write: Callable[[], None] | None = None,
     extra_volume_check: Callable[[], None] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Pull an exact set of Photos localIdentifiers to the selected external disk."""
     if floor_bytes < 0:
         return {"ok": False, "code": "invalid_argument", "message": "空间底线不能为负数。"}

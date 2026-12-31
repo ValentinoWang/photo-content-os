@@ -3,8 +3,14 @@
 
 from __future__ import annotations
 
+
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -63,9 +69,6 @@ else:
     )
 
 
-
-
-
 class PromoteError(Exception):
     """Raised when an Inbox batch cannot be promoted safely."""
 
@@ -86,7 +89,7 @@ def json_temp_path(path: Path) -> Path:
     return path.with_suffix(f"{path.suffix}.tmp")
 
 
-def write_json_cleanly(path: Path, data: Any) -> None:
+def write_json_cleanly(path: Path, data: JsonValue) -> None:
     """Use the shared atomic writer without leaving its fixed temp file on failure."""
 
     temporary = json_temp_path(path)
@@ -119,7 +122,7 @@ def write_text_atomic(path: Path, text: str) -> None:
         raise
 
 
-def read_json_object(path: Path, label: str) -> dict[str, Any]:
+def read_json_object(path: Path, label: str) -> JsonRecord:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -158,7 +161,7 @@ def move_path(source: Path, target: Path) -> Path:
     return target
 
 
-def resolve_project_dir(batch_dir: Path, workspace_root: Path) -> tuple[Path, dict[str, Any]]:
+def resolve_project_dir(batch_dir: Path, workspace_root: Path) -> tuple[Path, JsonRecord]:
     bootstrap = ensure_formal_project_for_batch(batch_dir, workspace_root=workspace_root)
     project_dir = Path(str(bootstrap["local_project_path"])).expanduser().resolve()
     if not project_dir.exists() or not project_dir.is_dir():
@@ -323,7 +326,7 @@ def write_promotion_record(
     batch_dir: Path,
     moved: list[dict[str, str]],
     archived_scaffold: list[str],
-    bootstrap: dict[str, Any],
+    bootstrap: JsonRecord,
 ) -> Path:
     record = {
         "spec_version": "openclaw_inbox_promotion_v0.1",
@@ -370,7 +373,7 @@ def append_project_log(project_dir: Path, batch_dir: Path, moved: list[dict[str,
     write_text_atomic(log_path, "\n".join(lines).rstrip() + "\n")
 
 
-def persist_journal(journal: dict[str, Any]) -> None:
+def persist_journal(journal: JsonRecord) -> None:
     journal_path = Path(str(journal["journal_path"]))
     write_json_cleanly(journal_path, journal)
 
@@ -387,7 +390,7 @@ def unlink_file(path: Path, errors: list[str], label: str) -> None:
         errors.append(f"cannot remove {label} {path}: {exc}")
 
 
-def rollback_transaction(journal: dict[str, Any]) -> list[str]:
+def rollback_transaction(journal: JsonRecord) -> list[str]:
     errors: list[str] = []
     journal_path = Path(str(journal["journal_path"]))
     record_path = Path(str(journal["promotion_record"]))
@@ -496,12 +499,12 @@ def discover_artifact(
     batch_dir: Path,
     suffix: str,
     label: str,
-) -> tuple[Path, dict[str, Any]] | None:
+) -> tuple[Path, JsonRecord] | None:
     project_root = workspace_root / "projects"
     if not project_root.is_dir():
         return None
     filename = f"{safe_slug(batch_dir.name, 80)}{suffix}"
-    matches: list[tuple[Path, dict[str, Any]]] = []
+    matches: list[tuple[Path, JsonRecord]] = []
     for path in sorted(project_root.rglob(filename)):
         data = read_json_object(path, label)
         if data.get("source_batch_path") == str(batch_dir):
@@ -531,11 +534,11 @@ def finalize_source_batch(batch_dir: Path) -> bool:
 
 def result_from_completed_record(
     record_path: Path,
-    record: dict[str, Any],
+    record: JsonRecord,
     *,
     batch_dir: Path,
     workspace_root: Path,
-) -> dict[str, Any]:
+) -> JsonRecord:
     if record.get("spec_version") != "openclaw_inbox_promotion_v0.1":
         raise PromoteError(f"unsupported promotion record version: {record_path}")
     if record.get("doc_type") != "openclaw_inbox_promotion" or record.get("status") != "promoted":
@@ -621,7 +624,7 @@ def result_from_completed_record(
 
 
 def validate_recovery_journal(
-    journal: dict[str, Any],
+    journal: JsonRecord,
     *,
     journal_path: Path,
     batch_dir: Path,
@@ -689,7 +692,7 @@ def validate_recovery_journal(
             raise PromoteError(f"promotion journal cannot remove the project root: {journal_path}")
 
 
-def recover_matching_journal(batch_dir: Path, workspace_root: Path) -> dict[str, Any] | None:
+def recover_matching_journal(batch_dir: Path, workspace_root: Path) -> JsonRecord | None:
     discovered = discover_artifact(
         workspace_root,
         batch_dir=batch_dir,
@@ -746,7 +749,7 @@ def recover_matching_journal(batch_dir: Path, workspace_root: Path) -> dict[str,
     return None
 
 
-def promote_batch(batch_dir: Path, workspace_root: Path) -> dict[str, Any]:
+def promote_batch(batch_dir: Path, workspace_root: Path) -> JsonRecord:
     batch_dir = batch_dir.expanduser().resolve()
     workspace_root = workspace_root.expanduser().resolve()
     assert_inbox_batch(batch_dir, workspace_root)
@@ -798,7 +801,7 @@ def promote_batch(batch_dir: Path, workspace_root: Path) -> dict[str, Any]:
         [Path(operation["target"]) for operation in plan] + [record_path, journal_path, log_path],
         project_dir,
     )
-    journal: dict[str, Any] = {
+    journal: JsonRecord = {
         "spec_version": PROMOTION_JOURNAL_VERSION,
         "doc_type": "openclaw_inbox_promotion_journal",
         "created_at": now_iso(),

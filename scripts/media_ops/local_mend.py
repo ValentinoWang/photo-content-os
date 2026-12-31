@@ -15,6 +15,15 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import BinaryIO
+    from PIL.Image import Image as PILImage
+    from PIL.PngImagePlugin import PngInfo
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+    from studio.routes import RequestContext
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 _REPO_ROOT_DIR = str(_Path(__file__).resolve().parents[2])
@@ -135,8 +144,8 @@ class _MendStopped(Exception):
 @dataclass(frozen=True)
 class _AssetInspection:
     asset_id: str
-    asset: dict[str, Any] | None
-    latest: dict[str, Any] | None
+    asset: JsonRecord | None
+    latest: JsonRecord | None
     ok: bool
     why: str | None
     notes: list[str]
@@ -318,7 +327,7 @@ def reset_filter_cache() -> None:
 # Paths, settings, and state persistence
 # ---------------------------------------------------------------------------
 
-def _state_dir(app: Any) -> Path:
+def _state_dir(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     state_dir = getattr(store, "state_dir", None)
     if state_dir is None:
@@ -326,7 +335,7 @@ def _state_dir(app: Any) -> Path:
     return Path(state_dir).expanduser().resolve()
 
 
-def _media_root(app: Any) -> Path:
+def _media_root(app: StudioApplication) -> Path:
     explicit = getattr(app, "media_root", None)
     if explicit is not None:
         return Path(explicit).expanduser().resolve()
@@ -334,39 +343,39 @@ def _media_root(app: Any) -> Path:
     return local_media_root().expanduser().resolve()
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
     return _state_dir(app) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _settings_path(app: Any) -> Path:
+def _settings_path(app: StudioApplication) -> Path:
     return _state_dir(app) / SETTINGS_RELPATH
 
 
-def _work_dir(app: Any) -> Path:
+def _work_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / WORK_DIR_NAME
 
 
-def _lock_path(app: Any) -> Path:
+def _lock_path(app: StudioApplication) -> Path:
     return _work_dir(app) / RUN_LOCK_NAME
 
 
-def _active_path(app: Any) -> Path:
+def _active_path(app: StudioApplication) -> Path:
     return _work_dir(app) / ACTIVE_RECORD_NAME
 
 
-def _key_record_path(app: Any, key: str) -> Path:
+def _key_record_path(app: StudioApplication, key: str) -> Path:
     digest = stable_json_hash(key)[:24]
     return _work_dir(app) / KEYS_SUBDIR / f"key-{digest}.json"
 
 
-def _default_tools_list() -> list[dict[str, Any]]:
+def _default_tools_list() -> list[JsonRecord]:
     return [dict(item) for item in DEFAULT_TOOLS]
 
 
-def _validate_tool_entry(raw: object) -> dict[str, Any]:
+def _validate_tool_entry(raw: object) -> JsonRecord:
     if not isinstance(raw, Mapping):
         raise LocalMendError(422, "invalid_parameters", "工具设置格式不对")
     tool_id = raw.get("id")
@@ -389,7 +398,7 @@ def _validate_tool_entry(raw: object) -> dict[str, Any]:
     return {"id": tool_id, "on": on, "amount": clean_amount}
 
 
-def _load_saved_tools(app: Any) -> list[dict[str, Any]]:
+def _load_saved_tools(app: StudioApplication) -> list[JsonRecord]:
     """Read `<state_dir>/settings/local-mend.json`; fail closed with 503 if unreadable."""
     path = _settings_path(app)
     try:
@@ -427,7 +436,7 @@ def _load_saved_tools(app: Any) -> list[dict[str, Any]]:
     return [merged[tid] for tid in TOOL_ORDER]
 
 
-def _read_json_optional(path: Path) -> dict[str, Any] | None:
+def _read_json_optional(path: Path) -> JsonRecord | None:
     try:
         st = path.lstat()
     except FileNotFoundError:
@@ -445,7 +454,7 @@ def _read_json_optional(path: Path) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) else None
 
 
-def _save_json(path: Path, payload: Mapping[str, Any]) -> None:
+def _save_json(path: Path, payload: Mapping[str, JsonValue]) -> None:
     try:
         write_json_atomic(
             path,
@@ -464,7 +473,7 @@ def _save_json(path: Path, payload: Mapping[str, Any]) -> None:
         raise LocalMendError(503, "settings_unreadable", "修复记录没存好，请再试一次") from exc
 
 
-def _current_running_job(app: Any) -> dict[str, str] | None:
+def _current_running_job(app: StudioApplication) -> JsonRecord | None:
     from studio.desk import jobs
 
     active = _read_json_optional(_active_path(app))
@@ -484,7 +493,7 @@ def _current_running_job(app: Any) -> dict[str, str] | None:
     return None
 
 
-def _decorate_tools(saved: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _decorate_tools(saved: list[JsonRecord]) -> list[JsonRecord]:
     ffmpeg_path = _ffmpeg_bin()
     has_ffmpeg = bool(ffmpeg_path)
     vidstab_ok, vidstab_why = _probe_vidstab_available(ffmpeg_path)
@@ -505,7 +514,7 @@ def _decorate_tools(saved: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def list_tools(app: Any) -> dict[str, Any]:
+def list_tools(app: StudioApplication) -> JsonRecord:
     """Return tool settings, availability, and currently running job (if any)."""
     saved = _load_saved_tools(app)
     return {
@@ -514,7 +523,7 @@ def list_tools(app: Any) -> dict[str, Any]:
     }
 
 
-def save_tools(app: Any, tools: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def save_tools(app: StudioApplication, tools: Sequence[Mapping[str, JsonValue]]) -> JsonRecord:
     """Validate and atomically persist tool settings."""
     if not isinstance(tools, Sequence) or isinstance(tools, (str, bytes)) or not tools:
         raise LocalMendError(422, "invalid_parameters", "请提供要保存的修复项目")
@@ -540,11 +549,11 @@ def save_tools(app: Any, tools: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 # Filter formulas (single source of truth for plan & execution)
 # ---------------------------------------------------------------------------
 
-def _effective_tools(saved: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def _effective_tools(saved: list[JsonRecord]) -> JsonRecord:
     return {item["id"]: item for item in saved}
 
 
-def _tool_is_active(entry: Mapping[str, Any] | None, *, is_video: bool, vidstab_ok: bool) -> bool:
+def _tool_is_active(entry: Mapping[str, JsonValue] | None, *, is_video: bool, vidstab_ok: bool) -> bool:
     if not entry or not entry.get("on"):
         return False
     tid = entry.get("id")
@@ -626,7 +635,7 @@ def _is_full_range(pix_fmt: str | None, color_range: str | None) -> bool:
 
 
 def _build_filter_chain(
-    tools_map: Mapping[str, Mapping[str, Any]],
+    tools_map: Mapping[str, Mapping[str, JsonValue]],
     *,
     is_video: bool,
     out_w: int,
@@ -661,7 +670,7 @@ def _build_filter_chain(
 # Source lookup & header-only / verified inspection (shared by check & run)
 # ---------------------------------------------------------------------------
 
-def _load_index_strict(app: Any) -> dict[str, Any]:
+def _load_index_strict(app: StudioApplication) -> JsonRecord:
     try:
         return asset_library_index.load_index(_index_path(app))
     except FileNotFoundError:
@@ -707,10 +716,10 @@ def _stat_file_no_hash(
 
 
 def _locate_original(
-    app: Any,
-    asset: dict[str, Any],
-    latest: dict[str, Any],
-    index: dict[str, Any],
+    app: StudioApplication,
+    asset: JsonRecord,
+    latest: JsonRecord,
+    index: JsonRecord,
     *,
     verify_hash: bool,
 ) -> tuple[Path | None, int, str | None, str | None]:
@@ -896,7 +905,7 @@ def _run_ffprobe_json(
     *,
     timeout: float | None,
     should_stop: ShouldStopFn | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     if timeout is not None and should_stop is None:
         proc = subprocess.run(
             cmd,
@@ -964,7 +973,7 @@ def _run_ffprobe_json(
     return payload
 
 
-def _read_temp_stderr_tail(err_file: Any, max_bytes: int = 800, max_chars: int = 300) -> str:
+def _read_temp_stderr_tail(err_file: BinaryIO, max_bytes: int = 800, max_chars: int = 300) -> str:
     try:
         err_file.seek(0, os.SEEK_END)
         size = err_file.tell()
@@ -975,7 +984,7 @@ def _read_temp_stderr_tail(err_file: Any, max_bytes: int = 800, max_chars: int =
         return ""
 
 
-def _has_header_nb_frames(payload: Mapping[str, Any]) -> bool:
+def _has_header_nb_frames(payload: Mapping[str, JsonValue]) -> bool:
     for s in payload.get("streams") or []:
         if not isinstance(s, Mapping) or s.get("codec_type") != "video":
             continue
@@ -993,7 +1002,7 @@ def _probe_video_header(
     count_packets: bool = False,
     force_count_packets: bool = False,
     should_stop: ShouldStopFn | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Run ffprobe to inspect video header; count packets only when header lacks nb_frames."""
     ffprobe = _ffprobe_bin()
     if not ffprobe:
@@ -1009,7 +1018,7 @@ def _probe_video_header(
     return _run_ffprobe_json(count_cmd, timeout=None, should_stop=should_stop)
 
 
-def _extract_video_info(payload: Mapping[str, Any], *, prefer_packets: bool = False) -> dict[str, Any]:
+def _extract_video_info(payload: Mapping[str, JsonValue], *, prefer_packets: bool = False) -> JsonRecord:
     streams = payload.get("streams") or []
     fmt = payload.get("format") or {}
     vstream: Mapping[str, Any] | None = None
@@ -1116,7 +1125,7 @@ def _extract_video_info(payload: Mapping[str, Any], *, prefer_packets: bool = Fa
     }
 
 
-def _has_heic_hdr_gainmap(img: Any) -> bool:
+def _has_heic_hdr_gainmap(img: PILImage) -> bool:
     info = getattr(img, "info", None)
     if not isinstance(info, Mapping):
         return False
@@ -1128,7 +1137,7 @@ def _has_heic_hdr_gainmap(img: Any) -> bool:
     return False
 
 
-def _probe_image_header(path: Path) -> dict[str, Any]:
+def _probe_image_header(path: Path) -> JsonRecord:
     """Read image header (dimensions, orientation, capture time, HDR gainmap) without decoding pixels."""
     from PIL import Image, UnidentifiedImageError
 
@@ -1168,7 +1177,7 @@ def _probe_image_header(path: Path) -> dict[str, Any]:
     }
 
 
-def _empty_failed_inspection(asset_id: str, why: str, asset: dict[str, Any] | None = None, latest: dict[str, Any] | None = None) -> _AssetInspection:
+def _empty_failed_inspection(asset_id: str, why: str, asset: JsonRecord | None = None, latest: JsonRecord | None = None) -> _AssetInspection:
     return _AssetInspection(
         asset_id=asset_id,
         asset=asset,
@@ -1213,10 +1222,10 @@ def _empty_failed_inspection(asset_id: str, why: str, asset: dict[str, Any] | No
 
 
 def _inspect_asset_plan(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
-    index: dict[str, Any],
-    tools_map: Mapping[str, Mapping[str, Any]],
+    index: JsonRecord,
+    tools_map: Mapping[str, Mapping[str, JsonValue]],
     *,
     verify_hash: bool,
     count_packets: bool,
@@ -1401,7 +1410,7 @@ def _validate_asset_ids(raw: object) -> list[str]:
     return out
 
 
-def _space_target_dir(app: Any) -> Path:
+def _space_target_dir(app: StudioApplication) -> Path:
     candidate = _media_root(app) / returned_media.REPAIRED_DIR
     while not candidate.exists():
         parent = candidate.parent
@@ -1411,7 +1420,7 @@ def _space_target_dir(app: Any) -> Path:
     return candidate
 
 
-def _free_bytes(app: Any) -> int:
+def _free_bytes(app: StudioApplication) -> int:
     try:
         return int(shutil.disk_usage(_space_target_dir(app)).free)
     except OSError as exc:
@@ -1433,7 +1442,7 @@ def _required_bytes_for_plans(plans: Sequence[_AssetInspection]) -> int:
     return total + SPACE_RESERVE_BYTES
 
 
-def check_autofix(app: Any, asset_ids: Sequence[str]) -> dict[str, Any]:
+def check_autofix(app: StudioApplication, asset_ids: Sequence[str]) -> JsonRecord:
     """Header-only preflight check matching the exact rules and wording of ``autofix``."""
     ids = _validate_asset_ids(asset_ids)
     saved = _load_saved_tools(app)
@@ -1569,7 +1578,7 @@ def _cmdline_matches_ffmpeg(argv: Sequence[str] | None, expected_exe: str, match
     return True
 
 
-def _build_ffmpeg_identity(pid: int, ffmpeg_bin: str, match_tokens: Sequence[str]) -> dict[str, Any]:
+def _build_ffmpeg_identity(pid: int, ffmpeg_bin: str, match_tokens: Sequence[str]) -> JsonRecord:
     return {
         "pid": int(pid),
         "pgid": int(pid),
@@ -1579,7 +1588,7 @@ def _build_ffmpeg_identity(pid: int, ffmpeg_bin: str, match_tokens: Sequence[str
     }
 
 
-def _kill_verified_ffmpeg_group(record: Mapping[str, Any]) -> bool:
+def _kill_verified_ffmpeg_group(record: Mapping[str, JsonValue]) -> bool:
     pid = record.get("pid")
     pgid_expected = record.get("pgid")
     started_expected = record.get("startedAt")
@@ -1659,7 +1668,7 @@ def _kill_verified_ffmpeg_group(record: Mapping[str, Any]) -> bool:
     return False
 
 
-def _kill_process_group(proc: subprocess.Popen[Any]) -> None:
+def _kill_process_group(proc: subprocess.Popen[bytes]) -> None:
     if proc.poll() is not None:
         return
     try:
@@ -1694,7 +1703,7 @@ def _run_ffmpeg_video(
     stderr_path: Path | None = None,
     on_percent: Callable[[int], None],
     should_stop: ShouldStopFn | None,
-    on_ffmpeg_start: Callable[[dict[str, Any]], None] | None = None,
+    on_ffmpeg_start: Callable[JsonRecord, None] | None = None,
     on_ffmpeg_end: Callable[[], None] | None = None,
     match_tokens: Sequence[str] = (),
 ) -> None:
@@ -1779,7 +1788,7 @@ def _run_ffmpeg_rawvideo_filter(
     vf: str,
     stderr_path: Path | None = None,
     should_stop: ShouldStopFn | None,
-    on_ffmpeg_start: Callable[[dict[str, Any]], None] | None = None,
+    on_ffmpeg_start: Callable[JsonRecord, None] | None = None,
     on_ffmpeg_end: Callable[[], None] | None = None,
 ) -> bytes:
     del stderr_path  # unused; stderr goes to an anonymous TemporaryFile
@@ -1983,7 +1992,7 @@ def _video_codec_args(plan: _AssetInspection, *, ffmpeg_path: str | None = None)
     return args
 
 
-def _extract_video_preview_rgb(ffmpeg_path: str, video_path: Path, duration_sec: float | None, width: int, height: int) -> Any:
+def _extract_video_preview_rgb(ffmpeg_path: str, video_path: Path, duration_sec: float | None, width: int, height: int) -> PILImage | None:
     from PIL import Image
 
     seek = max(0.0, (duration_sec or 0.0) * 0.5)
@@ -2071,15 +2080,15 @@ def _verify_video_output(
 
 def _process_video(
     plan: _AssetInspection,
-    tools_map: Mapping[str, Mapping[str, Any]],
+    tools_map: Mapping[str, Mapping[str, JsonValue]],
     *,
     work_path: Path,
     temp_dir: Path,
     on_percent: Callable[[int], None],
     should_stop: ShouldStopFn | None,
-    on_ffmpeg_start: Callable[[dict[str, Any]], None] | None = None,
+    on_ffmpeg_start: Callable[JsonRecord, None] | None = None,
     on_ffmpeg_end: Callable[[], None] | None = None,
-) -> tuple[Path, str, int, int, int | None, bool, Any]:
+) -> tuple[Path, str, int, int, int | None, bool, PILImage | None]:
     assert plan.src_path is not None and plan.out_width and plan.out_height
     ffmpeg_path = _ffmpeg_bin()
     if not ffmpeg_path:
@@ -2170,7 +2179,7 @@ def _process_video(
     return work_path, plan.ext, out_w, out_h, duration_ms, False, preview_rgb
 
 
-def _prepare_exif_for_upright(img: Any) -> bytes | None:
+def _prepare_exif_for_upright(img: PILImage) -> bytes | None:
     info = getattr(img, "info", None)
     raw_exif_present = bool(isinstance(info, Mapping) and info.get("exif"))
     try:
@@ -2197,13 +2206,13 @@ def _prepare_exif_for_upright(img: Any) -> bytes | None:
 
 
 def _save_image_atomic(
-    img: Any,
+    img: PILImage,
     dest_path: Path,
     *,
     ext: str,
     exif_bytes: bytes | None,
     icc_profile: bytes | None,
-    pnginfo: Any | None,
+    pnginfo: PngInfo | None,
 ) -> tuple[Path, str, bool]:
     """Encode image once to ``dest_path``. Falls back HEIC -> JPG with ``needs_relink=True``."""
     fmt_map = {
@@ -2216,7 +2225,7 @@ def _save_image_atomic(
     }
     target_fmt = fmt_map.get(ext, "JPEG")
 
-    def _encode_to(path: Path, fmt: str, target_img: Any) -> None:
+    def _encode_to(path: Path, fmt: str, target_img: PILImage) -> None:
         buf = io.BytesIO()
         kwargs: dict[str, Any] = {}
         if icc_profile:
@@ -2281,14 +2290,14 @@ def _verify_image_output(plan: _AssetInspection, out_path: Path, out_ext: str) -
 
 def _process_photo(
     plan: _AssetInspection,
-    tools_map: Mapping[str, Mapping[str, Any]],
+    tools_map: Mapping[str, Mapping[str, JsonValue]],
     *,
     work_path: Path,
     temp_dir: Path,
     should_stop: ShouldStopFn | None,
-    on_ffmpeg_start: Callable[[dict[str, Any]], None] | None = None,
+    on_ffmpeg_start: Callable[JsonRecord, None] | None = None,
     on_ffmpeg_end: Callable[[], None] | None = None,
-) -> tuple[Path, str, int, int, int | None, bool, Any]:
+) -> tuple[Path, str, int, int, int | None, bool, PILImage | None]:
     del temp_dir  # stderr uses an anonymous TemporaryFile
     from PIL import Image, ImageOps, UnidentifiedImageError
 
@@ -2377,7 +2386,7 @@ def _process_photo(
 # ---------------------------------------------------------------------------
 
 def _publish_result(
-    app: Any,
+    app: StudioApplication,
     plan: _AssetInspection,
     *,
     return_id: str,
@@ -2388,11 +2397,11 @@ def _publish_result(
     out_h: int,
     duration_ms: int | None,
     needs_relink: bool,
-    preview_rgb: Any,
+    preview_rgb: PILImage | None,
     project_id: str | None,
-    index: dict[str, Any],
-    usage_cache: dict[str, Any],
-) -> tuple[dict[str, Any], dict[str, Any]]:
+    index: JsonRecord,
+    usage_cache: JsonRecord,
+) -> tuple[JsonRecord, JsonRecord]:
     assert plan.asset is not None
     filename = Path(plan.filename).with_suffix(out_ext).name
     notes = list(plan.notes)
@@ -2481,7 +2490,7 @@ def _publish_result(
 # Locking, active-state cleanup, and boot recovery
 # ---------------------------------------------------------------------------
 
-def _acquire_run_lock(app: Any) -> int:
+def _acquire_run_lock(app: StudioApplication) -> int:
     lock_file = _lock_path(app)
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
@@ -2529,7 +2538,7 @@ def _safe_rmtree(path: Path | None) -> None:
         _LOGGER.warning("清理临时目录失败：%s", type(exc).__name__)
 
 
-def _cleanup_active_artifacts(active: Mapping[str, Any]) -> None:
+def _cleanup_active_artifacts(active: Mapping[str, JsonValue]) -> None:
     raw_temp = active.get("tempDir")
     if isinstance(raw_temp, str) and raw_temp:
         tp = Path(raw_temp)
@@ -2543,17 +2552,17 @@ def _cleanup_active_artifacts(active: Mapping[str, Any]) -> None:
                 _safe_unlink(p)
 
 
-def _write_active(app: Any, payload: Mapping[str, Any]) -> None:
+def _write_active(app: StudioApplication, payload: Mapping[str, JsonValue]) -> None:
     with _ACTIVE_LOCK:
         _save_json(_active_path(app), payload)
 
 
-def _clear_active(app: Any) -> None:
+def _clear_active(app: StudioApplication) -> None:
     with _ACTIVE_LOCK:
         _safe_unlink(_active_path(app))
 
 
-def _recover_interrupted(app: Any) -> dict[str, Any]:
+def _recover_interrupted(app: StudioApplication) -> JsonRecord:
     """Mark any dead-owner local-mend job interrupted, kill verified orphan ffmpeg, and delete temp files."""
     from studio.desk import jobs
 
@@ -2582,7 +2591,7 @@ def _recover_interrupted(app: Any) -> dict[str, Any]:
     return {"cleaned": cleaned, "killedFfmpeg": killed_ffmpeg}
 
 
-def footage_boot(app: Any) -> None:
+def footage_boot(app: StudioApplication) -> None:
     """Clean up leftover temp files from a killed mend job at server startup."""
     try:
         _recover_interrupted(app)
@@ -2595,16 +2604,16 @@ def footage_boot(app: Any) -> None:
 # ---------------------------------------------------------------------------
 
 def _run_batch(
-    app: Any,
+    app: StudioApplication,
     asset_ids: list[str],
     *,
-    tools_snapshot: list[dict[str, Any]],
+    tools_snapshot: list[JsonRecord],
     project_id: str | None,
     job_id: str,
     run_key: str,
     report_progress: ProgressFn | None = None,
     should_stop: ShouldStopFn | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     tools_map = _effective_tools(tools_snapshot)
     ffmpeg_path = _ffmpeg_bin()
     vidstab_ok, _ = _probe_vidstab_available(ffmpeg_path)
@@ -2666,11 +2675,11 @@ def _run_batch(
         }
         _write_active(app, active_state)
 
-        def _on_ffmpeg_start(identity: dict[str, Any], _state: dict[str, Any] = active_state) -> None:
+        def _on_ffmpeg_start(identity: JsonRecord, _state: JsonRecord = active_state) -> None:
             _state["ffmpeg"] = dict(identity)
             _write_active(app, _state)
 
-        def _on_ffmpeg_end(_state: dict[str, Any] = active_state) -> None:
+        def _on_ffmpeg_end(_state: JsonRecord = active_state) -> None:
             if _state.pop("ffmpeg", None) is not None:
                 try:
                     _write_active(app, _state)
@@ -2766,12 +2775,12 @@ def _run_batch(
 
 
 def autofix(
-    app: Any,
+    app: StudioApplication,
     asset_ids: Sequence[str],
     *,
     key: str,
     project_id: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Validate, preflight space, acquire machine lock, and launch background mend job."""
     from studio.desk import jobs
 
@@ -2846,7 +2855,7 @@ def autofix(
         os.close(lock_fd)
         raise
 
-    def report_progress(**progress: Any) -> None:
+    def report_progress(**progress: JsonValue) -> None:
         step = progress.pop("step", "正在修")
         last_progress.clear()
         last_progress.update(progress)
@@ -2923,7 +2932,7 @@ def autofix(
 # Desk bindings (all authorization: "browser")
 # ---------------------------------------------------------------------------
 
-def _handle_binding(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_binding(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "footage.mend.tools":
             data = list_tools(ctx.app)
@@ -2959,7 +2968,7 @@ def footage_bindings():
     revision = {"type": ["integer", "string"]}
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

@@ -9,6 +9,15 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Callable, Mapping, Protocol
+    from studio.project_store import ProjectStore
+    from scripts.json_types import JsonRecord, JsonValue
+
+    class RuntimeCatalog(Protocol):
+        manifest: Mapping[str, JsonValue]
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -123,8 +132,8 @@ class PhotoNodeRegistry:
     Missing scripts/functions block; there is no substitute backend.
     """
 
-    def __init__(self, catalog: Any, binding_path: Path | None, *, live: bool = False, binding_source: Any = None,
-                 refine_context: Any = None) -> None:
+    def __init__(self, catalog: RuntimeCatalog, binding_path: Path | None, *, live: bool = False, binding_source: Callable[[], Mapping[str, JsonValue]] | None = None,
+                 refine_context: Callable[..., Mapping[str, JsonValue]] | None = None) -> None:
         # ``binding_source`` returns the binding delivered for one job (installed Agent);
         # ``binding_path`` is the explicit local file used by existing tool callers.
         if (binding_path is None) == (binding_source is None):
@@ -140,7 +149,7 @@ class PhotoNodeRegistry:
         self.image_source = None
         self.image_manifest = None
 
-    def _binding(self) -> dict[str, Any]:
+    def _binding(self) -> JsonRecord:
         data = self.binding_source() if self.binding_source is not None else json.loads(self.binding_path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or set(data) != {"identity", "handoff_digest", "creative_store", "project_root", "steps", "candidate_ref", "source_refs"}:
             raise ProductContractError("photo_binding_rejected")
@@ -158,7 +167,7 @@ class PhotoNodeRegistry:
         return data
 
     @staticmethod
-    def _argument(value: Any, *, root: Path, handoff: dict[str, Any], output_root: Path, tts_path: Path | None = None) -> Any:
+    def _argument(value: JsonValue, *, root: Path, handoff: JsonRecord, output_root: Path, tts_path: Path | None = None) -> JsonValue:
         if value == "$handoff":
             return copy.deepcopy(handoff)
         if value == "$project_root":
@@ -186,7 +195,7 @@ class PhotoNodeRegistry:
             raise ProductContractError("photo_binding_rejected")
         return value
 
-    def _invoke(self, step: dict[str, Any], *, root: Path, handoff: dict[str, Any], output_root: Path, tts_path: Path | None = None) -> Any:
+    def _invoke(self, step: JsonRecord, *, root: Path, handoff: JsonRecord, output_root: Path, tts_path: Path | None = None) -> JsonValue:
         if not isinstance(step, dict) or set(step) != {"action", "function", "kwargs"} or not isinstance(step["action"], str) or step["action"] not in ENTRYPOINTS:
             raise ProductContractError("photo_binding_rejected")
         script = (SCRIPTS / ENTRYPOINTS[step["action"]]).resolve()
@@ -276,7 +285,7 @@ class PhotoNodeRegistry:
             raise ProductContractError("photo_execution_failed")
         return native
 
-    def _descriptor(self, workspace: Path, input_ref: str, handoff: dict) -> dict:
+    def _descriptor(self, workspace: Path, input_ref: str, handoff: JsonRecord) -> JsonRecord:
         from bridge.openclaw_product_contract import video_digest
         path = local_path(workspace, input_ref).with_name("video.json")
         descriptor = json.loads(path.read_text(encoding="utf-8"))
@@ -313,7 +322,7 @@ class PhotoNodeRegistry:
             raise ProductContractError('photo_shot_revision_rejected')
         return descriptor
 
-    def _load_direct_deliver(self, output_root: Path, binding: dict[str, Any], full_descriptor: dict[str, Any]) -> dict[str, Any] | None:
+    def _load_direct_deliver(self, output_root: Path, binding: JsonRecord, full_descriptor: JsonRecord) -> JsonRecord | None:
         """Load and verify <run>/direct-deliver.json; returns None when absent or for shot retries."""
         if {'retryShotId', 'renderShotIds'} & full_descriptor.keys():
             return None
@@ -471,7 +480,7 @@ class PhotoNodeRegistry:
                 raise ProductContractError('photo_execution_failed')
         return True
 
-    def execute(self, node: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, node: JsonRecord, context: JsonRecord) -> JsonRecord:
         NodeExecutionError = _component("node_registry", "NodeExecutionError")
 
         if node.get("type") != "edit.handoff" or node.get("version") != "1.0.0" or node.get("outputs") != ["handoff_manifest"]:
@@ -620,13 +629,13 @@ class PhotoNodeRegistry:
             self.descriptor = None
 
 
-def _runtime_builder(registry_for: Any, *, for_agent: bool):
+def _runtime_builder(registry_for: JsonValue, *, for_agent: bool):
     """Use the installed runtime's database, DAG and receipts unchanged."""
     PipelineRuntime = _component("pipeline_runtime", "PipelineRuntime")
     Outcome = _component("pipeline_runtime", "RuntimeOutcome")
 
     class PhotoRuntime(PipelineRuntime):
-        def _inputs(self, inputs: dict[str, Any]) -> dict[str, Any]:
+        def _inputs(self, inputs: JsonRecord) -> JsonRecord:
             # Agent hands the input_refs[0] descriptor in workspace_ref; the
             # existing handoff pipeline requires run_ref. Keep both identities.
             result = dict(inputs)
@@ -837,7 +846,7 @@ def runtime_factory(binding_path: Path, *, live: bool = False, for_agent: bool =
     return _runtime_builder(lambda catalog: PhotoNodeRegistry(catalog, binding_path, live=live), for_agent=for_agent)
 
 
-def installed_runtime_factory(store: Any, *, device_id: str, provider: Any = None, live: bool = False, media_root: Path | None = None):
+def installed_runtime_factory(store: ProjectStore, *, device_id: str, provider: str | None = None, live: bool = False, media_root: Path | None = None):
     """Factory for the installed Agent's watch.
 
     A formal video job arrives with the run binding the Studio port returned; its
@@ -847,7 +856,7 @@ def installed_runtime_factory(store: Any, *, device_id: str, provider: Any = Non
     """
     from media_ops.media_project_selection import delivered_context, resolve_run_binding
 
-    def create(workspace: Path, catalog: Any, *, run_binding: Any = None):
+    def create(workspace: Path, catalog: RuntimeCatalog, *, run_binding: Mapping[str, JsonValue] | None = None):
         manifest = getattr(catalog, "manifest", None)
         if not isinstance(manifest, dict) or _catalog_error(manifest, load_snapshot()):
             raise ProductContractError("catalog_mismatch", "runtime_catalog_invalid")
@@ -858,7 +867,7 @@ def installed_runtime_factory(store: Any, *, device_id: str, provider: Any = Non
             registry = _component("node_registry", "NodeRegistry")
             return runtime(workspace, catalog=catalog, node_registry=registry(catalog, provider=provider))
 
-        def source() -> dict[str, Any]:
+        def source() -> JsonRecord:
             return resolve_run_binding(run_binding, store=store, device_id=device_id, media_root=media_root)
 
         def refine_context(identity):

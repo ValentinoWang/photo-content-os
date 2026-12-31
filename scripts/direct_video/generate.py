@@ -16,6 +16,60 @@ import math
 import os
 from pathlib import Path
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import TranscriptDocument
+    from scripts.direct_video.layout import LayoutReport
+    from scripts.json_types import JsonRecord
+    from typing import Literal, TypedDict
+
+    class DirectShot(TypedDict, total=False):
+        shotId: str
+        dialogue: str
+        visual: str | None
+        subtitle: str | None
+        camera: str | None
+        audio: str | None
+        text: str | None
+        recipeId: str | None
+        bars: int | Literal["auto"]
+        estimatedSeconds: float
+        measuredSeconds: float | None
+        timingSource: str
+        status: Literal["queued", "writing", "written", "rendering", "rendered", "failed", "interrupted"]
+        failureCode: str | None
+        attempts: int
+        codeChars: int
+        posterRevision: int
+        checks: JsonRecord
+        currentVersion: int
+        versions: list[JsonRecord]
+        boxes: list[JsonRecord]
+        look: JsonRecord
+        sample: bool
+        fromDraft: bool
+
+
+    class DirectJob(TypedDict, total=False):
+        jobId: str
+        projectId: str
+        model: str
+        style: str
+        kind: Literal["promo", "talk"]
+        createdAt: str
+        updatedAt: str
+        status: Literal["designing", "writing", "rendering", "ready", "composing", "done", "failed"]
+        failureCode: str | None
+        shots: list[DirectShot]
+        design: JsonRecord
+        narration: JsonRecord
+        output: JsonRecord
+        promo: JsonRecord
+        _projectTitle: str
+        _workerPid: int
+        _awaitingInitialAlignment: bool
+
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
@@ -148,7 +202,7 @@ def _music_swap_journals(root: Path) -> list[Path]:
     return sorted(found)
 
 
-def _journal_owner_pid(path: Path, data: dict | None = None) -> int | None:
+def _journal_owner_pid(path: Path, data: JsonRecord | None = None) -> int | None:
     if isinstance(data, dict) and type(data.get('pid')) is int and data['pid'] > 0:
         return data['pid']
     match = _MUSIC_SWAP_PATTERN.match(path.name)
@@ -176,7 +230,7 @@ def dump(path: Path, value) -> None:
     atomic_bytes(path, (json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + '\n').encode())
 
 
-def validate_design(value: dict, shots: list[dict], *, library_recipe=False) -> dict:
+def validate_design(value: JsonRecord, shots: list[DirectShot], *, library_recipe=False) -> JsonRecord:
     if not isinstance(value, dict):
         raise DirectVideoError('design_invalid')
     palette = value.get('palette')
@@ -212,7 +266,7 @@ def validate_code(value) -> str:
     return code
 
 
-def parse_shots(body: dict) -> list[dict]:
+def parse_shots(body: JsonRecord) -> list[DirectShot]:
     if body.get('model', MODEL) != MODEL:
         raise DirectVideoError('model_invalid')
     if not isinstance(body.get('style', ''), str) or len(body.get('style', '')) > 4000:
@@ -274,7 +328,7 @@ def parse_shots(body: dict) -> list[dict]:
     return result
 
 
-def allocate_timing(shots: list[dict], duration: float, transcript: dict | None) -> tuple[list[float], str]:
+def allocate_timing(shots: list[DirectShot], duration: float, transcript: TranscriptDocument | None) -> tuple[list[float], str]:
     """Use only exact acoustic-token boundaries; otherwise label proportional time."""
     def key(text):
         return ''.join(c.casefold() for c in text if c.isalnum())
@@ -369,7 +423,7 @@ class Generator(StyleMixin, RevisionMixin):
             raise DirectVideoError('job_not_found')
         return path
 
-    def read(self, project_id: str, job_id: str) -> dict:
+    def read(self, project_id: str, job_id: str) -> DirectJob:
         with self.lock:
             try:
                 root = self.path(project_id, job_id)
@@ -398,7 +452,7 @@ class Generator(StyleMixin, RevisionMixin):
                 raise
             return False
 
-    def save(self, root: Path, job: dict, *, touch_updated_at=True) -> None:
+    def save(self, root: Path, job: DirectJob, *, touch_updated_at=True) -> None:
         if self._stopped(root):
             job.update(status='failed', failureCode='process_interrupted')
             if job['output']['status'] in ('composing', 'ready'):
@@ -408,13 +462,13 @@ class Generator(StyleMixin, RevisionMixin):
         dump(root / 'job.json', job)
         self._checkpoint(root, job)
 
-    def track_change(self, project_id: str, job_id: str) -> dict | None:
+    def track_change(self, project_id: str, job_id: str) -> JsonRecord | None:
         with self.lock:
             row = self._track_changes.get((project_id, job_id))
             return copy.deepcopy(row) if row is not None else None
 
     @staticmethod
-    def _preserve_initial_narration(root: Path, job: dict) -> None:
+    def _preserve_initial_narration(root: Path, job: DirectJob) -> None:
         if job['narration']['status'] != 'aligning':
             return
         job['narration']['status'] = 'invalid'
@@ -588,7 +642,7 @@ class Generator(StyleMixin, RevisionMixin):
                 and _path_digest(job_path) == job_orig_digest
             )
             if not job_matches:
-                def _entry_matches_original(entry: dict) -> bool:
+                def _entry_matches_original(entry: JsonRecord) -> bool:
                     target = (root / entry['target']).resolve()
                     if entry['existed']:
                         orig_digest = entry.get('origDigest')
@@ -658,7 +712,7 @@ class Generator(StyleMixin, RevisionMixin):
                 shutil.rmtree(stale, ignore_errors=True)
         return ok
 
-    def _ensure_no_pending_music_swap(self, root: Path, job: dict) -> bool:
+    def _ensure_no_pending_music_swap(self, root: Path, job: DirectJob) -> bool:
         had_journals = bool(_music_swap_journals(root))
         if not self._recover_music_swap(root, allow_self_pid=True):
             job.update(status='failed', failureCode='process_interrupted')
@@ -666,7 +720,7 @@ class Generator(StyleMixin, RevisionMixin):
             raise DirectVideoError('process_interrupted', message='上次换歌没退干净，请先检查。')
         return had_journals
 
-    def latest(self, project_id: str) -> dict | None:
+    def latest(self, project_id: str) -> DirectJob | None:
         if not SAFE_ID.fullmatch(project_id):
             raise DirectVideoError('job_not_found')
         with self.lock:
@@ -706,7 +760,7 @@ class Generator(StyleMixin, RevisionMixin):
                     self.active.discard(key)
         threading.Thread(target=run, daemon=True, name='direct-video-job').start()
 
-    def create(self, project_id: str, body: dict, *, background=True, draft=False, narration_path=None) -> dict:
+    def create(self, project_id: str, body: JsonRecord, *, background=True, draft=False, narration_path=None) -> DirectJob:
         rows = parse_shots(body)
         kind = body.get('kind', 'talk')
         promo = None
@@ -801,7 +855,7 @@ class Generator(StyleMixin, RevisionMixin):
             raise JobError('charge_unknown', 409)
         return job
 
-    def call(self, system: str, user: dict, *, image_paths=None):
+    def call(self, system: str, user: JsonRecord, *, image_paths=None):
         options = {'image_paths': image_paths} if image_paths else {}
         text = self.model_call(provider='claude_cli', model=MODEL, system_prompt=system,
                                user_prompt=json.dumps(user, ensure_ascii=False), **options)
@@ -818,7 +872,7 @@ class Generator(StyleMixin, RevisionMixin):
             events.append({'phase': phase, 'recordedAt': now(), **details})
             dump(path, events)
 
-    def timed_call(self, root: Path, phase: str, system: str, user: dict, *, image_paths=None, **details):
+    def timed_call(self, root: Path, phase: str, system: str, user: JsonRecord, *, image_paths=None, **details):
         started = time.perf_counter()
         status, code = 'passed', None
         probe = None
@@ -956,7 +1010,7 @@ class Generator(StyleMixin, RevisionMixin):
                 dump(path, (json.loads(path.read_text()) if path.exists() else []) + rows)
                 del self._dispatch_rows[root]
 
-    def render(self, root: Path, shot: dict) -> dict | None:
+    def render(self, root: Path, shot: DirectShot) -> LayoutReport | None:
         started = time.perf_counter()
         status = 'passed'
         receipt = {}
@@ -986,7 +1040,7 @@ class Generator(StyleMixin, RevisionMixin):
                         elapsedSeconds=round(time.perf_counter() - started, 3), **receipt)
 
     @staticmethod
-    def promo_seconds(root: Path, shot: dict) -> float:
+    def promo_seconds(root: Path, shot: DirectShot) -> float:
         """宣传片单镜渲染长度：定了小节就按小节；「自动」按镜头代码声明的 const D 补足整小节，没声明按 2 小节。
         合成时由 promo_plan 按同样规则重排，这里只管单镜预览和封面不被截短。"""
         bar = shot['barSeconds']
@@ -1000,7 +1054,7 @@ class Generator(StyleMixin, RevisionMixin):
         bars = max(1, math.ceil(declared / bar - 1e-9)) if declared else 2
         return round(bars * bar, 3)
 
-    def record_layout(self, root: Path, shot: dict, result: dict | None) -> None:
+    def record_layout(self, root: Path, shot: DirectShot, result: LayoutReport | None) -> None:
         if result is None:
             return
         dump(root / 'checks' / 'layout' / (shot['shotId'] + '.json'), result)
@@ -1079,7 +1133,7 @@ class Generator(StyleMixin, RevisionMixin):
             job.update(status='failed' if failed else 'ready', failureCode=failed['failureCode'] if failed else None)
             self.save(self.path(project_id, job_id), job)
 
-    def _shot_system_prompt(self, shot: dict, *, promo: bool) -> str:
+    def _shot_system_prompt(self, shot: DirectShot, *, promo: bool) -> str:
         return (
             '只输出 JSON {"code": "完整 HTML"}。严格遵守以下镜头规则，不改口播。'
             'visual 是编导写的画面；subtitle 是画面上要出现的字；camera 是景别 · 运镜（照着做；颜色、字号以全片设计为准）。'
@@ -1092,17 +1146,17 @@ class Generator(StyleMixin, RevisionMixin):
     def _shot_prompt_context(
         self,
         root: Path,
-        job: dict,
+        job: DirectJob,
         index: int,
         *,
-        design: dict,
+        design: JsonRecord,
         duration: float,
         timing_source: str,
         instruction: str | None = None,
-        promo_context: dict | None = None,
+        promo_context: JsonRecord | None = None,
         retry_errors: list | None = None,
         previous_code_path: Path | None = None,
-    ) -> tuple[dict, list[Path]]:
+    ) -> tuple[JsonRecord, list[Path]]:
         shot = job['shots'][index]
         sid = shot['shotId']
         context = {
@@ -1305,7 +1359,7 @@ class Generator(StyleMixin, RevisionMixin):
                     self.save(root, current)
                 return 'blocked' if getattr(exc, '_circuit_blocked', False) else 'failed'
 
-    def rewrite(self, project_id: str, job_id: str, sid: str, instruction: str | None = None, *, recipe_id=None) -> dict:
+    def rewrite(self, project_id: str, job_id: str, sid: str, instruction: str | None = None, *, recipe_id=None) -> DirectJob:
         if recipe_id is None and isinstance(instruction, str) and instruction.strip() and len(instruction) <= 200:
             return self.revise(project_id, job_id, sid, [{'text': instruction, 'own': True}])
         with self.lock:
@@ -1405,7 +1459,7 @@ class Generator(StyleMixin, RevisionMixin):
         finally:
             pending.unlink(missing_ok=True)
 
-    def narration(self, project_id, job_id, stream, length: int) -> dict:
+    def narration(self, project_id, job_id, stream, length: int) -> DirectJob:
         if type(length) is not int or not 0 < length <= 100 * 1024 * 1024:
             raise DirectVideoError('narration_invalid')
         with self.lock:
@@ -1436,14 +1490,14 @@ class Generator(StyleMixin, RevisionMixin):
     def _compute_track_plan(
         self,
         root: Path,
-        job: dict,
+        job: DirectJob,
         track_id: str,
         start_bar: int | None,
         expected_updated_at: str,
         *,
         expected_digest: str | None = None,
         ignore_active: bool = False,
-    ) -> dict:
+    ) -> JsonRecord:
         if expected_digest is None and expected_updated_at != job['updatedAt']:
             raise DirectVideoError('context_changed')
         if (not ignore_active and (job['projectId'], job['jobId']) in self.active) or process_alive(job.get('_workerPid')) or job['output']['status'] == 'composing':
@@ -1548,7 +1602,7 @@ class Generator(StyleMixin, RevisionMixin):
         expected_updated_at: str,
         *,
         expected_digest: str | None = None,
-    ) -> dict:
+    ) -> JsonRecord:
         with self.lock:
             job = self.read(project_id, job_id)
             root = self.path(project_id, job_id)
@@ -1562,7 +1616,7 @@ class Generator(StyleMixin, RevisionMixin):
             )
             return {k: v for k, v in plan.items() if k != 'beat'}
 
-    def _rewrite_staged_shot(self, root: Path, stage: Path, job: dict, index: int, new_seconds: float) -> tuple[str, dict]:
+    def _rewrite_staged_shot(self, root: Path, stage: Path, job: DirectJob, index: int, new_seconds: float) -> tuple[str, JsonRecord]:
         from direct_video import recipe_library
         shot = job['shots'][index]
         sid = shot['shotId']
@@ -1615,7 +1669,7 @@ class Generator(StyleMixin, RevisionMixin):
                 context['previousCode'] = value.get('code')
             raise DirectVideoError('generation_failed')
 
-    def _collect_swap_entries(self, root: Path, stage: Path, *, rewrite_set: set[str], render_set: set[str], new_versions: dict[str, int]) -> list[dict]:
+    def _collect_swap_entries(self, root: Path, stage: Path, *, rewrite_set: set[str], render_set: set[str], new_versions: dict[str, int]) -> list[JsonRecord]:
         """Build ordered list of all derived paths to swap for changed shots."""
         rels: list[str] = []
         for sid in sorted(rewrite_set | render_set):
@@ -1658,7 +1712,7 @@ class Generator(StyleMixin, RevisionMixin):
 
     def change_track(self, project_id: str, job_id: str, track_id: str, start_bar: int | None,
                      expected_updated_at: str, *, allow_rewrite: bool = False,
-                     should_stop=None, on_progress=None, expected_digest: str | None = None) -> tuple[dict, str]:
+                     should_stop=None, on_progress=None, expected_digest: str | None = None) -> tuple[DirectJob, str]:
         with self.lock:
             job = self.read(project_id, job_id)
             root = self.path(project_id, job_id)

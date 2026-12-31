@@ -1,5 +1,12 @@
 """Server-side 'talk to AI' for script, storyboard, and edit-plan sheets (S14)."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from types import ModuleType
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
 
 import copy
 import fcntl
@@ -87,11 +94,11 @@ def _validate_project_id(project_id: str) -> str:
     return pid
 
 
-def _asks_dir(app: Any) -> Path:
+def _asks_dir(app: StudioApplication) -> Path:
     return Path(app.store.state_dir) / ASKS_DIRNAME
 
 
-def _asks_path(app: Any, project_id: str) -> Path:
+def _asks_path(app: StudioApplication, project_id: str) -> Path:
     pid = _validate_project_id(project_id)
     base = _asks_dir(app).resolve()
     target = (base / f"{pid}.json").resolve()
@@ -111,7 +118,7 @@ def _mem_lock(state_dir: Path, project_id: str) -> threading.RLock:
 
 
 @contextmanager
-def _locked_asks(app: Any, project_id: str):
+def _locked_asks(app: StudioApplication, project_id: str):
     state_dir = Path(app.store.state_dir)
     pid = _validate_project_id(project_id)
     k = _state_key(state_dir, pid)
@@ -142,11 +149,11 @@ def _locked_asks(app: Any, project_id: str):
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _empty_store(project_id: str) -> dict[str, Any]:
+def _empty_store(project_id: str) -> JsonRecord:
     return {"schema": ASKS_SCHEMA, "projectId": project_id, "asks": []}
 
 
-def _read_asks(app: Any, project_id: str) -> dict[str, Any]:
+def _read_asks(app: StudioApplication, project_id: str) -> JsonRecord:
     path = _asks_path(app, project_id)
     if not path.exists():
         return _empty_store(project_id)
@@ -159,7 +166,7 @@ def _read_asks(app: Any, project_id: str) -> dict[str, Any]:
         raise ScriptSheetError(503, "asks_unreadable", "改稿记录读不出来，原文件已保留。") from exc
 
 
-def _write_asks(app: Any, project_id: str, data: dict[str, Any]) -> None:
+def _write_asks(app: StudioApplication, project_id: str, data: JsonRecord) -> None:
     write_json_atomic(
         _asks_path(app, project_id),
         data,
@@ -171,21 +178,21 @@ def _write_asks(app: Any, project_id: str, data: dict[str, Any]) -> None:
     )
 
 
-def _find_ask(data: dict[str, Any], ask_id: str) -> dict[str, Any] | None:
+def _find_ask(data: JsonRecord, ask_id: str) -> JsonRecord | None:
     for item in data.get("asks") or []:
         if isinstance(item, dict) and item.get("askId") == ask_id:
             return item
     return None
 
 
-def _latest_ask_for_page(data: dict[str, Any], page: str) -> dict[str, Any] | None:
+def _latest_ask_for_page(data: JsonRecord, page: str) -> JsonRecord | None:
     for item in reversed(data.get("asks") or []):
         if isinstance(item, dict) and item.get("page", "script") == page:
             return item
     return None
 
 
-def _is_live_ask(app: Any, project_id: str, rec: Mapping[str, Any]) -> bool:
+def _is_live_ask(app: StudioApplication, project_id: str, rec: Mapping[str, JsonValue]) -> bool:
     if rec.get("stopped") or rec.get("state") not in ("running", "ask", "cap"):
         return False
     ask_id = str(rec.get("askId") or "")
@@ -205,13 +212,13 @@ def _is_live_ask(app: Any, project_id: str, rec: Mapping[str, Any]) -> bool:
 
 
 def _find_active_ask(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    data: dict[str, Any],
+    data: JsonRecord,
     page: str,
     *,
     exclude_ask_id: str | None = None,
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     for item in reversed(data.get("asks") or []):
         if not isinstance(item, dict) or item.get("page", "script") != page:
             continue
@@ -271,7 +278,7 @@ def _to_desk_error(exc: ScriptSheetError) -> DeskError:
     return DeskError(exc.http_status, exc.code, exc.message)
 
 
-def _public_ai(record: Mapping[str, Any] | None, *, default_payer: str = "quota") -> dict[str, Any]:
+def _public_ai(record: Mapping[str, JsonValue] | None, *, default_payer: str = "quota") -> JsonRecord:
     if record is None:
         return {
             "state": "idle",
@@ -301,7 +308,7 @@ def _public_ai(record: Mapping[str, Any] | None, *, default_payer: str = "quota"
     }
 
 
-def _talk_now(record: Mapping[str, Any] | None) -> list[dict[str, str]]:
+def _talk_now(record: Mapping[str, JsonValue] | None) -> list[dict[str, str]]:
     if record is None:
         return []
     turns: list[dict[str, str]] = []
@@ -321,7 +328,7 @@ def _talk_now(record: Mapping[str, Any] | None) -> list[dict[str, str]]:
     return turns
 
 
-def _reference_texts_from_project(project: Mapping[str, Any], desk_copy: Mapping[str, Any] | None = None) -> list[str]:
+def _reference_texts_from_project(project: Mapping[str, JsonValue], desk_copy: Mapping[str, JsonValue] | None = None) -> list[str]:
     texts: list[str] = []
     title = str(project.get("title") or "").strip()
     if title:
@@ -345,9 +352,9 @@ def _reference_texts_from_project(project: Mapping[str, Any], desk_copy: Mapping
 
 def _source_texts_for_invented(
     say: str,
-    blocks: Sequence[Mapping[str, Any]],
-    project: Mapping[str, Any],
-    desk_copy: Mapping[str, Any] | None = None,
+    blocks: Sequence[Mapping[str, JsonValue]],
+    project: Mapping[str, JsonValue],
+    desk_copy: Mapping[str, JsonValue] | None = None,
 ) -> list[str]:
     sources = [str(say or "")]
     for blk in blocks:
@@ -357,7 +364,7 @@ def _source_texts_for_invented(
     return sources
 
 
-def _desk_context(app: Any, project_id: str) -> tuple[Any, dict[str, Any] | None]:
+def _desk_context(app: StudioApplication, project_id: str) -> tuple[JsonValue, JsonRecord | None]:
     """Return (source, desk_copy_snapshot_or_None). Handles `putState == 'created'` as local."""
     source = service.open_source(app, project_id)
     if isinstance(source, service.LocalSource):
@@ -371,13 +378,13 @@ def _desk_context(app: Any, project_id: str) -> tuple[Any, dict[str, Any] | None
 
 
 def _load_target_context(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     page: str,
     raw_targets: Sequence[str],
     *,
     require_desk: bool = False,
-) -> dict[str, Any]:
+) -> JsonRecord:
     if page not in PAGES:
         raise ScriptSheetError(400, "invalid_parameters", "页面名称无效。")
     try:
@@ -499,7 +506,7 @@ def _load_target_context(
     }
 
 
-def _build_local_quote(value: Mapping[str, Any]) -> dict[str, Any]:
+def _build_local_quote(value: Mapping[str, JsonValue]) -> JsonRecord:
     base_version = int(value["baseVersion"])
     targets = [str(t) for t in value["targets"]]
     say = str(value["say"])
@@ -514,7 +521,7 @@ def _build_local_quote(value: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _quote_ask(app: Any, value: dict) -> dict | None:
+def _quote_ask(app: StudioApplication, value: JsonRecord) -> JsonRecord | None:
     """`.quote` hook for `script.ask`.
 
     Returns `None` when connected to Planning Desk (Planning Desk owns pricing).
@@ -555,11 +562,11 @@ def _quote_ask(app: Any, value: dict) -> dict | None:
 
 
 def _normalize_desk_items(
-    raw_items: Sequence[Mapping[str, Any]],
+    raw_items: Sequence[Mapping[str, JsonValue]],
     expected_targets: Sequence[str],
     base_texts: Mapping[str, str],
     source_texts: Sequence[str],
-) -> list[dict[str, Any]] | None:
+) -> list[JsonRecord] | None:
     if not raw_items or not expected_targets:
         return None
     by_id: dict[str, str] = {}
@@ -587,13 +594,13 @@ def _normalize_desk_items(
 
 
 def _apply_desk_result(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     ask_id: str,
-    result: Mapping[str, Any],
+    result: Mapping[str, JsonValue],
     *,
     source_texts: Sequence[str],
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     """Persist a Planning Desk revise/ask_state result unless stopped. Returns updated record or None."""
     with _locked_asks(app, project_id):
         data = _read_asks(app, project_id)
@@ -643,7 +650,7 @@ def _apply_desk_result(
         return copy.deepcopy(rec)
 
 
-def _source_texts_for_record(app: Any, project_id: str, rec: Mapping[str, Any]) -> list[str]:
+def _source_texts_for_record(app: StudioApplication, project_id: str, rec: Mapping[str, JsonValue]) -> list[str]:
     try:
         project = app.store.get_project(project_id)
     except ProjectStoreError:
@@ -658,7 +665,7 @@ def _source_texts_for_record(app: Any, project_id: str, rec: Mapping[str, Any]) 
     return _source_texts_for_invented(str(rec.get("say") or ""), blocks, project, snap)
 
 
-def _poll_once(app: Any, project_id: str, ask_id: str) -> str:
+def _poll_once(app: StudioApplication, project_id: str, ask_id: str) -> str:
     """Perform one `DeskPort.ask_state` check. Returns current state string."""
     with _locked_asks(app, project_id):
         data = _read_asks(app, project_id)
@@ -698,7 +705,7 @@ def _poll_once(app: Any, project_id: str, ask_id: str) -> str:
     return str(updated["state"])
 
 
-def _start_poller(app: Any, project_id: str, ask_id: str) -> None:
+def _start_poller(app: StudioApplication, project_id: str, ask_id: str) -> None:
     key = _ask_key(app.store.state_dir, project_id, ask_id)
     with _GUARD:
         if key in _POLL_EVENTS:
@@ -731,7 +738,7 @@ def _start_poller(app: Any, project_id: str, ask_id: str) -> None:
     threading.Thread(target=loop, name=f"script-ask-poll-{ask_id[:12]}", daemon=True).start()
 
 
-def _stop_poller(app: Any, project_id: str, ask_id: str) -> None:
+def _stop_poller(app: StudioApplication, project_id: str, ask_id: str) -> None:
     key = _ask_key(app.store.state_dir, project_id, ask_id)
     with _GUARD:
         ev = _POLL_EVENTS.pop(key, None)
@@ -751,7 +758,7 @@ def _stop_all_for_tests() -> None:
         _QUOTE_FAILED_AT.clear()
 
 
-def _refresh_desk_quote(app: Any, project_id: str, work_id: str, base_version: int) -> None:
+def _refresh_desk_quote(app: StudioApplication, project_id: str, work_id: str, base_version: int) -> None:
     skey = _state_key(app.store.state_dir, project_id)
     try:
         quoted = dp.port_for(app).quote(work_id, "", (), base=base_version)
@@ -780,7 +787,7 @@ def _refresh_desk_quote(app: Any, project_id: str, work_id: str, base_version: i
             _QUOTE_INFLIGHT.discard(skey)
 
 
-def _maybe_refresh_desk_quote(app: Any, project_id: str, work_id: str, base_version: int, data: Mapping[str, Any]) -> None:
+def _maybe_refresh_desk_quote(app: StudioApplication, project_id: str, work_id: str, base_version: int, data: Mapping[str, JsonValue]) -> None:
     now_ts = time.time()
     cached = data.get("quote")
     if isinstance(cached, Mapping) and cached.get("workId") == work_id:
@@ -807,7 +814,7 @@ def _maybe_refresh_desk_quote(app: Any, project_id: str, work_id: str, base_vers
             _QUOTE_INFLIGHT.discard(skey)
 
 
-def _get_generate_text(app: Any):
+def _get_generate_text(app: StudioApplication):
     override = getattr(app, "script_ai_generate", None)
     if callable(override):
         return override
@@ -815,7 +822,7 @@ def _get_generate_text(app: Any):
 
 
 def _run_desk_ask(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     ask_id: str,
     work_id: str,
@@ -860,8 +867,8 @@ def _create_initial_record(
     payer: str,
     via: str | None,
     work_id: str | None,
-    selected_blocks: Sequence[Mapping[str, Any]],
-) -> dict[str, Any]:
+    selected_blocks: Sequence[Mapping[str, JsonValue]],
+) -> JsonRecord:
     now_iso = _now_iso()
     return {
         "askId": ask_id,
@@ -905,7 +912,7 @@ def _create_initial_record(
 
 
 def ask(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     *,
     ask_id: str,
@@ -916,7 +923,7 @@ def ask(
     by_hand: bool = False,
     force_local: bool = False,
     run_desk_async: bool = True,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Start a script AI ask (either Planning Desk or local quota model)."""
     with _locked_asks(app, project_id):
         data = _read_asks(app, project_id)
@@ -1063,7 +1070,7 @@ def ask(
         return {"askId": ask_id, "ai": _public_ai(cur), "talk": {"now": _talk_now(cur)}}
 
 
-def stop(app: Any, project_id: str, *, ask_id: str) -> dict[str, Any]:
+def stop(app: StudioApplication, project_id: str, *, ask_id: str) -> JsonRecord:
     """Stop an active ask; any late-arriving result will be discarded."""
     with _locked_asks(app, project_id):
         data = _read_asks(app, project_id)
@@ -1081,14 +1088,14 @@ def stop(app: Any, project_id: str, *, ask_id: str) -> dict[str, Any]:
 
 
 def use_items(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     *,
     ask_id: str,
-    items: Sequence[Mapping[str, Any]],
+    items: Sequence[Mapping[str, JsonValue]],
     base_version: int,
     actor: str = "ai",
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Apply accepted proposal items in one atomic version; detect moved segments."""
     if not items:
         raise ScriptSheetError(400, "invalid_parameters", "至少选一条。")
@@ -1322,16 +1329,16 @@ def use_items(
 
 
 def _diff_item_fields(
-    mod: Any,
+    mod: ModuleType,
     page: str,
     sid: str,
     base_body: str,
     cur_body: str,
-    new_value: Any,
+    new_value: JsonValue,
     *,
     base_title: str = "",
     cur_title: str = "",
-) -> dict[str, dict[str, Any]]:
+) -> dict[str, JsonRecord]:
     diff_fn = getattr(mod, "diff_ai_fields", None)
     if not callable(diff_fn):
         return {}
@@ -1340,7 +1347,7 @@ def _diff_item_fields(
     return diff_fn(base_body, cur_body, new_value, base_title=base_title, cur_title=cur_title)
 
 
-def attach_table_proposals(app: Any, project: dict[str, Any], page: str, sheet: dict[str, Any]) -> dict[str, Any]:
+def attach_table_proposals(app: StudioApplication, project: JsonRecord, page: str, sheet: JsonRecord) -> JsonRecord:
     """Attach `proposal` (dict or None) onto `board.shots[]` or `plan.rows[]` + `plan.facts.{subtitle,cover}`."""
     if page not in ("board", "plan"):
         return sheet
@@ -1443,7 +1450,7 @@ def attach_table_proposals(app: Any, project: dict[str, Any], page: str, sheet: 
     return sheet
 
 
-def _local_earlier_turns(data: Mapping[str, Any], page: str, latest: Mapping[str, Any] | None) -> list[dict[str, str]]:
+def _local_earlier_turns(data: Mapping[str, JsonValue], page: str, latest: Mapping[str, JsonValue] | None) -> list[dict[str, str]]:
     latest_id = latest.get("askId") if latest is not None else None
     turns: list[dict[str, str]] = []
     for rec in data.get("asks") or []:
@@ -1455,7 +1462,7 @@ def _local_earlier_turns(data: Mapping[str, Any], page: str, latest: Mapping[str
     return turns[-LOCAL_EARLIER_LIMIT:]
 
 
-def add_part(app: Any, project: dict[str, Any], page: str, sheet: dict[str, Any]) -> dict[str, Any]:
+def add_part(app: StudioApplication, project: JsonRecord, page: str, sheet: JsonRecord) -> JsonRecord:
     """Attach `ai`, `talk.now`, local `talk.earlier`, `script.segments[].proposal`, and `script.affects`."""
     project_id = str(project["id"])
     link = sheet.get("link") or {}
@@ -1543,7 +1550,7 @@ def add_part(app: Any, project: dict[str, Any], page: str, sheet: dict[str, Any]
     return sheet
 
 
-def resume_pending(app: Any, *, background: bool = True) -> dict[str, Any]:
+def resume_pending(app: StudioApplication, *, background: bool = True) -> JsonRecord:
     """Reconcile asks on restart without ever re-sending a paid model or revise call."""
     asks_dir = _asks_dir(app)
     polled: list[str] = []
@@ -1611,7 +1618,7 @@ def _failure(status: int, code: str, message: str):
     return status, {"ok": False, "error": {"code": code, "message": message}}
 
 
-def _handle_ask(ctx, op: str, value: dict):
+def _handle_ask(ctx, op: str, value: JsonRecord):
     app = ctx.app
     project_id = value["projectId"]
     # When runtime.py took the 428 approval path, current_execution() is set.
@@ -1642,7 +1649,7 @@ def _handle_ask(ctx, op: str, value: dict):
 _handle_ask.quote = _quote_ask  # type: ignore[attr-defined]
 
 
-def _handle_other(ctx, op: str, value: dict):
+def _handle_other(ctx, op: str, value: JsonRecord):
     app = ctx.app
     project_id = value["projectId"]
     try:

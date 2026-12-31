@@ -27,6 +27,13 @@ from scripts.intake import (
 )
 from studio.script_sheet.desk_port import DeskPort, active_footage_op
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
+
 LOGGER = logging.getLogger("intake.trip_text_jobs")
 
 # Polling, stopping, and schema constants (BE-39).
@@ -105,7 +112,7 @@ def _msg(key: str, fallback: str = "") -> str:
     return fallback or STATUS_MESSAGES.get(key, "状态未知。")
 
 
-def _now_utc(app: Any, now: datetime | None = None) -> datetime:
+def _now_utc(app: StudioApplication, now: datetime | None = None) -> datetime:
     val = now
     if val is None:
         clock: Callable[[], Any] | None = getattr(app, "trip_text_jobs_clock", None)
@@ -117,7 +124,7 @@ def _now_utc(app: Any, now: datetime | None = None) -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _parse_iso_utc(raw: Any) -> datetime | None:
+def _parse_iso_utc(raw: JsonValue) -> datetime | None:
     if type(raw) is not str or not raw.strip():
         return None
     text = raw.strip()
@@ -149,14 +156,14 @@ def _state_lock(state_dir: Path):
         archive_replica._release_flock(fd)
 
 
-def _read_json(path: Path, error_cls: type[Exception]) -> Any | None:
+def _read_json(path: Path, error_cls: type[Exception]) -> JsonValue | None:
     try:
         return trip_text_defaults._read_json_file(path)
     except trip_text_defaults._CacheCorruptedError as exc:
         raise error_cls(str(exc)) from exc
 
 
-def _load_boundary(state_dir: Path) -> dict[str, Any] | None:
+def _load_boundary(state_dir: Path) -> JsonRecord | None:
     raw = _read_json(_paths(state_dir)[1], _BoundaryCorruptedError)
     if raw is None:
         return None
@@ -181,7 +188,7 @@ def _load_boundary(state_dir: Path) -> dict[str, Any] | None:
     }
 
 
-def _load_jobs_state(state_dir: Path) -> dict[str, Any]:
+def _load_jobs_state(state_dir: Path) -> JsonRecord:
     raw = _read_json(_paths(state_dir)[2], _JobsStateCorruptedError)
     if raw is None:
         return {
@@ -236,7 +243,7 @@ def _load_jobs_state(state_dir: Path) -> dict[str, Any]:
     }
 
 
-def _assets_by_id(index: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+def _assets_by_id(index: Mapping[str, JsonValue]) -> dict[str, JsonRecord]:
     return {
         str(a.get("assetId") or a.get("asset_id")): a
         for a in (index.get("assets") or ())
@@ -244,7 +251,7 @@ def _assets_by_id(index: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def _collect_all_index_legacy(index: Mapping[str, Any]) -> tuple[set[str], set[str]]:
+def _collect_all_index_legacy(index: Mapping[str, JsonValue]) -> tuple[set[str], set[str]]:
     tids: set[str] = set(trip_text._group_trips(dict(index)).keys())
     fps: set[str] = set()
     for asset in index.get("assets") or ():
@@ -264,7 +271,7 @@ def _collect_all_index_legacy(index: Mapping[str, Any]) -> tuple[set[str], set[s
     return tids, fps
 
 
-def _is_legacy_trip(trip_id: str, group: Mapping[str, Any], boundary: Mapping[str, Any] | None, fp_by_id: Mapping[str, str]) -> bool:
+def _is_legacy_trip(trip_id: str, group: Mapping[str, JsonValue], boundary: Mapping[str, JsonValue] | None, fp_by_id: Mapping[str, str]) -> bool:
     if boundary is None or not boundary.get("initialized"):
         return True
     if trip_id in (boundary.get("legacyTripIds") or ()):
@@ -280,7 +287,7 @@ def _is_legacy_trip(trip_id: str, group: Mapping[str, Any], boundary: Mapping[st
     return False
 
 
-def _has_current_version_segments(row: Mapping[str, Any]) -> bool:
+def _has_current_version_segments(row: Mapping[str, JsonValue]) -> bool:
     raw = row.get("segments")
     if not isinstance(raw, list):
         return False
@@ -294,7 +301,7 @@ def _has_current_version_segments(row: Mapping[str, Any]) -> bool:
     return False
 
 
-def _evaluate_trip_readiness(group: Mapping[str, Any], assets_map: Mapping[str, Mapping[str, Any]], look_progress: dict[str, Any]) -> tuple[bool, str, str | None]:
+def _evaluate_trip_readiness(group: Mapping[str, JsonValue], assets_map: Mapping[str, Mapping[str, JsonValue]], look_progress: JsonRecord) -> tuple[bool, str, str | None]:
     entries = group.get("entries") or []
     if not entries:
         return False, "skipped", "all_rows_skipped"
@@ -326,7 +333,7 @@ def _evaluate_trip_readiness(group: Mapping[str, Any], assets_map: Mapping[str, 
     return True, "ready", None
 
 
-def _trip_content_sig(group: Mapping[str, Any], assets_map: Mapping[str, Mapping[str, Any]]) -> str:
+def _trip_content_sig(group: Mapping[str, JsonValue], assets_map: Mapping[str, Mapping[str, JsonValue]]) -> str:
     summary = [
         {
             "assetId": str(card.get("assetId") or ""), "version": row.get("version"),
@@ -342,12 +349,12 @@ def _trip_content_sig(group: Mapping[str, Any], assets_map: Mapping[str, Mapping
     return hashlib.sha256(json.dumps(summary, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def _same_identity(tstate: Mapping[str, Any], current_identity: Mapping[str, str] | None) -> bool:
+def _same_identity(tstate: Mapping[str, JsonValue], current_identity: Mapping[str, str] | None) -> bool:
     stored = tstate.get("deliveryIdentity") or (tstate["sent"].get("identity") if isinstance(tstate.get("sent"), Mapping) else None)
     return trip_text_send._same_delivery_identity(stored, current_identity)
 
 
-def _current_trip_fingerprints(group: Mapping[str, Any]) -> set[str]:
+def _current_trip_fingerprints(group: Mapping[str, JsonValue]) -> set[str]:
     fps: set[str] = set()
     for _card, row in group.get("entries") or ():
         fp = trip_text_send._valid_sha64(row.get("sha256") or row.get("source_sha256"))
@@ -356,7 +363,7 @@ def _current_trip_fingerprints(group: Mapping[str, Any]) -> set[str]:
     return fps
 
 
-def _sent_trip_fingerprints(tstate: Mapping[str, Any]) -> set[str]:
+def _sent_trip_fingerprints(tstate: Mapping[str, JsonValue]) -> set[str]:
     sent_rec = tstate.get("sent")
     if not isinstance(sent_rec, Mapping) or not isinstance(sent_rec.get("clips"), Mapping):
         return set()
@@ -370,9 +377,9 @@ def _sent_trip_fingerprints(tstate: Mapping[str, Any]) -> set[str]:
 
 
 def _unhandled_new_fingerprints(
-    group: Mapping[str, Any],
-    tstate: Mapping[str, Any],
-    job_rec: Mapping[str, Any] | None,
+    group: Mapping[str, JsonValue],
+    tstate: Mapping[str, JsonValue],
+    job_rec: Mapping[str, JsonValue] | None,
 ) -> set[str]:
     """Fingerprints in current visible clips absent from both last sent record and already-attempted set."""
     if tstate.get("sent") is None or tstate.get("selectionMode") != "auto":
@@ -389,7 +396,7 @@ def _unhandled_new_fingerprints(
     return cur_fps - sent_fps - handled_fps
 
 
-def _backfill_counts(batch: Mapping[str, Any] | None) -> dict[str, int]:
+def _backfill_counts(batch: Mapping[str, JsonValue] | None) -> dict[str, int]:
     counts = {"sent": 0, "skipped": 0, "retry": 0, "waiting": 0}
     if isinstance(batch, Mapping) and isinstance(batch.get("items"), Mapping):
         for entry in batch["items"].values():
@@ -399,7 +406,7 @@ def _backfill_counts(batch: Mapping[str, Any] | None) -> dict[str, int]:
     return counts
 
 
-def _record_idle_cache(app: Any, state_dir: Path, *, now_dt: datetime, next_due_at: datetime | None, has_immediate_work: bool, defaults_checked: bool) -> None:
+def _record_idle_cache(app: StudioApplication, state_dir: Path, *, now_dt: datetime, next_due_at: datetime | None, has_immediate_work: bool, defaults_checked: bool) -> None:
     _, bpath, spath = _paths(state_dir)
     with _WATCHERS_LOCK:
         prev = _IDLE_CACHE.get(state_dir)
@@ -415,7 +422,7 @@ def _record_idle_cache(app: Any, state_dir: Path, *, now_dt: datetime, next_due_
         }
 
 
-def _is_idle(app: Any, state_dir: Path, now_dt: datetime) -> bool:
+def _is_idle(app: StudioApplication, state_dir: Path, now_dt: datetime) -> bool:
     """Single in-memory idle gate: idle until files change, retry is due, or 10m defaults poll is due."""
     with _WATCHERS_LOCK:
         cached = _IDLE_CACHE.get(state_dir)
@@ -437,7 +444,7 @@ def _is_idle(app: Any, state_dir: Path, now_dt: datetime) -> bool:
     )
 
 
-def _persist_pause(state_dir: Path, reason: str, message: str, *, policy: Mapping[str, Any] | None = None) -> None:
+def _persist_pause(state_dir: Path, reason: str, message: str, *, policy: Mapping[str, JsonValue] | None = None) -> None:
     _, _, spath = _paths(state_dir)
     try:
         with _state_lock(state_dir):
@@ -453,7 +460,7 @@ def _persist_pause(state_dir: Path, reason: str, message: str, *, policy: Mappin
         LOGGER.warning("trip_text_jobs failed to persist pause reason=%s", reason)
 
 
-def _sync_boundary_locked(state_dir: Path, index: Mapping[str, Any], *, current_auto_send: bool, now_str: str) -> tuple[dict[str, Any], dict[str, Any]]:
+def _sync_boundary_locked(state_dir: Path, index: Mapping[str, JsonValue], *, current_auto_send: bool, now_str: str) -> tuple[JsonRecord, JsonRecord]:
     _, bpath, _ = _paths(state_dir)
     boundary, jobs_state = _load_boundary(state_dir), _load_jobs_state(state_dir)
     if boundary is None and jobs_state.get("boundaryExpected"):
@@ -481,7 +488,7 @@ def _sync_boundary_locked(state_dir: Path, index: Mapping[str, Any], *, current_
     return boundary, jobs_state
 
 
-def _refresh_backfill_items(batch: dict[str, Any], *, groups: Mapping[str, Any], readiness_by_tid: Mapping[str, tuple[bool, str, str | None]], tstates_by_tid: Mapping[str, tuple[dict[str, Any] | None, str | None]], current_identity: Mapping[str, str] | None, now_str: str) -> None:
+def _refresh_backfill_items(batch: JsonRecord, *, groups: Mapping[str, JsonValue], readiness_by_tid: Mapping[str, tuple[bool, str, str | None]], tstates_by_tid: Mapping[str, tuple[JsonRecord | None, str | None]], current_identity: Mapping[str, str] | None, now_str: str) -> None:
     for tid, entry in list(batch["items"].items()):
         cur = entry["status"]
         if cur in ("sent", "skipped"):
@@ -509,9 +516,9 @@ def _refresh_backfill_items(batch: dict[str, Any], *, groups: Mapping[str, Any],
 
 
 def _pick_candidates(
-    state_dir: Path, groups: Mapping[str, Any], boundary: Mapping[str, Any], jobs_state: Mapping[str, Any],
+    state_dir: Path, groups: Mapping[str, JsonValue], boundary: Mapping[str, JsonValue], jobs_state: Mapping[str, JsonValue],
     fp_by_id: Mapping[str, str], readiness_by_tid: Mapping[str, tuple[bool, str, str | None]],
-    content_sig_by_tid: Mapping[str, str], tstates_by_tid: Mapping[str, tuple[dict[str, Any] | None, str | None]],
+    content_sig_by_tid: Mapping[str, str], tstates_by_tid: Mapping[str, tuple[JsonRecord | None, str | None]],
     *, current_auto_send: bool, current_identity: Mapping[str, str] | None, now_dt: datetime,
 ) -> list[tuple[int, str, str]]:
     def _ready_free(tid: str, *, allow_new_clips: bool = False) -> bool:
@@ -561,11 +568,11 @@ def _pick_candidates(
 
 
 def _apply_delivery_outcome(
-    fresh_jobs: dict[str, Any],
+    fresh_jobs: JsonRecord,
     *,
     tid: str,
     origin: str,
-    result: Mapping[str, Any],
+    result: Mapping[str, JsonValue],
     content_sig: str,
     now_str: str,
     attempted_fps: set[str] | None = None,
@@ -606,7 +613,7 @@ def _apply_delivery_outcome(
             batch["finishedAt"] = now_str
 
 
-def run_once(app: Any, *, port: DeskPort | None = None, now: datetime | None = None, force: bool = False) -> dict[str, Any]:
+def run_once(app: StudioApplication, *, port: DeskPort | None = None, now: datetime | None = None, force: bool = False) -> JsonRecord:
     """Execute one delivery tick, sending at most one trip."""
     state_dir = trip_text._state_dir(app)
     _, _, spath = _paths(state_dir)
@@ -616,7 +623,7 @@ def run_once(app: Any, *, port: DeskPort | None = None, now: datetime | None = N
     if not force and _is_idle(app, state_dir, now_dt):
         return {"ran": False, "action": "idle", "moreWorkReady": False}
 
-    def _pause(reason: str, message: str = "", *, policy: Mapping[str, Any] | None = None, defaults_checked: bool = False) -> dict[str, Any]:
+    def _pause(reason: str, message: str = "", *, policy: Mapping[str, JsonValue] | None = None, defaults_checked: bool = False) -> JsonRecord:
         if reason != "jobs_state_unreadable":
             _persist_pause(state_dir, reason, _msg(reason, message), policy=policy)
         _record_idle_cache(app, state_dir, now_dt=now_dt, next_due_at=None, has_immediate_work=False, defaults_checked=defaults_checked)
@@ -722,7 +729,7 @@ def run_once(app: Any, *, port: DeskPort | None = None, now: datetime | None = N
     }
 
 
-def backfill(app: Any, *, now: datetime | None = None) -> dict[str, Any]:
+def backfill(app: StudioApplication, *, now: datetime | None = None) -> JsonRecord:
     """Fix currently eligible legacy trips into one batch (merging repeated clicks)."""
     state_dir = trip_text._state_dir(app)
     _, _, spath = _paths(state_dir)
@@ -782,7 +789,7 @@ def backfill(app: Any, *, now: datetime | None = None) -> dict[str, Any]:
     }
 
 
-def note_trip_withdrawn(app: Any, trip_id: str, *, now: datetime | None = None) -> None:
+def note_trip_withdrawn(app: StudioApplication, trip_id: str, *, now: datetime | None = None) -> None:
     """Best-effort sync of active backfill batch and idle cache after user withdraws a trip."""
     try:
         state_dir = trip_text._state_dir(app)
@@ -826,9 +833,9 @@ def note_trip_withdrawn(app: Any, trip_id: str, *, now: datetime | None = None) 
 
 
 def note_trip_delivery_result(
-    app: Any,
+    app: StudioApplication,
     trip_id: str,
-    result: Mapping[str, Any],
+    result: Mapping[str, JsonValue],
     *,
     now: datetime | None = None,
 ) -> None:
@@ -886,10 +893,10 @@ def note_trip_delivery_result(
 
 
 def _resolve_trip_status(
-    state_dir: Path, tid: str, scope: str, tstate: Mapping[str, Any], readiness: tuple[bool, str, str | None] | None,
-    jrec: Mapping[str, Any] | None, b_item: Mapping[str, Any] | None, *, in_backfill: bool, paused: bool,
+    state_dir: Path, tid: str, scope: str, tstate: Mapping[str, JsonValue], readiness: tuple[bool, str, str | None] | None,
+    jrec: Mapping[str, JsonValue] | None, b_item: Mapping[str, JsonValue] | None, *, in_backfill: bool, paused: bool,
     pause_reason: str | None, pause_message: str, auto_send: bool | None, has_unhandled_new: bool = False,
-) -> dict[str, Any]:
+) -> JsonRecord:
     origin = tstate.get("origin") or (jrec.get("origin") if isinstance(jrec, Mapping) else None)
     next_retry, retry_count = tstate.get("nextRetryAt"), int(tstate.get("retryCount") or 0)
     pending_new_batch = (
@@ -929,7 +936,7 @@ def _resolve_trip_status(
     return {"tripId": tid, "scope": scope, "step": step, "reason": reason, "message": msg, "origin": origin, "nextRetryAt": next_retry, "retryCount": retry_count, "inBackfill": in_backfill}
 
 
-def jobs_status(app: Any, *, now: datetime | None = None, index: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def jobs_status(app: StudioApplication, *, now: datetime | None = None, index: Mapping[str, JsonValue] | None = None) -> JsonRecord:
     """Read-only status snapshot: autoSend state plus each trip's step and reason."""
     state_dir = trip_text._state_dir(app)
     _ = _now_utc(app, now)
@@ -1022,7 +1029,7 @@ def jobs_status(app: Any, *, now: datetime | None = None, index: Mapping[str, An
     }
 
 
-def _wait_sliced(app: Any, state_dir: Path, stop_event: threading.Event, wake_event: threading.Event, spath: Path, last_sig: tuple[int, int] | None, *, short_delay: float | None = None) -> None:
+def _wait_sliced(app: StudioApplication, state_dir: Path, stop_event: threading.Event, wake_event: threading.Event, spath: Path, last_sig: tuple[int, int] | None, *, short_delay: float | None = None) -> None:
     started = time.monotonic()
     while not stop_event.is_set() and state_dir.exists():
         if wake_event.is_set():
@@ -1040,7 +1047,7 @@ def _wait_sliced(app: Any, state_dir: Path, stop_event: threading.Event, wake_ev
             return
 
 
-def _watcher_loop(app: Any, lock_fd: int, state_dir: Path, stop_event: threading.Event, wake_event: threading.Event) -> None:
+def _watcher_loop(app: StudioApplication, lock_fd: int, state_dir: Path, stop_event: threading.Event, wake_event: threading.Event) -> None:
     _, _, spath = _paths(state_dir)
     try:
         _wait_sliced(app, state_dir, stop_event, wake_event, spath, archive_replica._stat_sig(spath))
@@ -1062,7 +1069,7 @@ def _watcher_loop(app: Any, lock_fd: int, state_dir: Path, stop_event: threading
                     _WATCHERS.pop(state_dir, None)
 
 
-def footage_boot(app: Any) -> None:
+def footage_boot(app: StudioApplication) -> None:
     """Start at most one background trip-text delivery watcher per state_dir."""
     try:
         state_dir = trip_text._state_dir(app)
@@ -1095,7 +1102,7 @@ def footage_boot(app: Any) -> None:
         LOGGER.exception("trip_text_jobs footage_boot failed")
 
 
-def stop_watcher(app: Any) -> None:
+def stop_watcher(app: StudioApplication) -> None:
     """Signal the background trip-text watcher for app's state_dir to stop and wait up to 2s."""
     state_dir = trip_text._state_dir(app)
     with _WATCHERS_LOCK:

@@ -10,6 +10,11 @@ import math
 from html.parser import HTMLParser
 from pathlib import Path
 import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 
 if __package__:
     from .constants import (
@@ -55,7 +60,7 @@ def _px_declarations(declarations: str) -> dict[str, float | None]:
     return values
 
 
-def _canvas_size(style_blocks: list[str], roots: list[dict]) -> tuple[float, float] | None:
+def _canvas_size(style_blocks: list[str], roots: list[JsonRecord]) -> tuple[float, float] | None:
     dimensions = {'width': set(), 'height': set()}
     root_styles = [attrs.get('style') or '' for attrs in roots]
     for sheet in style_blocks:
@@ -123,7 +128,7 @@ class _ShotMarkup(HTMLParser):
             self.marks.update(re.findall(r'[？！]', data))
 
 
-def _aesthetic_warnings(markup: _ShotMarkup, duration: float, height: float | None) -> list[dict]:
+def _aesthetic_warnings(markup: _ShotMarkup, duration: float, height: float | None) -> list[JsonRecord]:
     warnings = []
 
     def warn(code, message):
@@ -164,7 +169,7 @@ def _aesthetic_warnings(markup: _ShotMarkup, duration: float, height: float | No
     return warnings
 
 
-def lint(code: str, dialogue: str, duration: float, canvas: tuple[int, int] | None = None) -> dict:
+def lint(code: str, dialogue: str, duration: float, canvas: tuple[int, int] | None = None) -> dict[str, list[JsonRecord]]:
     errors, warnings = [], []
 
     def error(key, message):

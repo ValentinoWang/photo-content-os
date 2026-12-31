@@ -26,6 +26,89 @@ import subprocess
 import sys
 import threading
 import xml.parsers.expat
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonValue
+    from studio.server import StudioApplication
+    from studio.settings.archive_location_config import DiskProbe, VolumeProbe
+    from typing import Literal, NotRequired, Protocol, TypedDict, Unpack
+
+    class ReadbackSource(Protocol):
+        def readback(self, location: LocationRecord) -> bool | ReadbackResult: ...
+
+
+    class NewLocation(TypedDict):
+        location_id: str
+        display_name: str
+        location_ref: str
+        media_manifest: Sequence[MediaManifestEntry | Mapping[str, str]]
+        observed_at: NotRequired[str | datetime | None]
+
+
+    class LocationPayload(TypedDict):
+        location_id: str
+        display_name: str
+        location_ref: str
+        media_manifest: list[dict[str, str]]
+        observed_at: str
+        readback_state: Literal["unknown", "verified", "failed"]
+        readback_at: str | None
+        readback_error: str | None
+
+
+    class ArchivePayload(TypedDict):
+        schema_version: int
+        lifecycle: str
+        locations: list[LocationPayload]
+
+
+    class Bindings(TypedDict):
+        schema_version: int
+        revision: int
+        bindings: dict[str, dict[str, str | int | None]]
+
+
+    class DiskSpace(Protocol):
+        @property
+        def free(self) -> int: ...
+
+
+    class VolumeSample(TypedDict, total=False):
+        volumeId: str
+        volume_id: str
+        online: bool
+        availableBytes: int
+        available_bytes: int
+
+
+    VolumeProbe = Callable[[Path], str | VolumeSample | None]
+    DiskProbe = Callable[[Path], DiskSpace | Mapping[str, int]]
+
+
+    class LocalVolume(TypedDict):
+        label: str
+        volumeId: str
+        online: bool
+        availableBytes: int | None
+
+
+    class LocationView(LocalVolume):
+        id: str
+        volumeChanged: bool
+        status: Literal["volume_changed", "online", "offline"]
+        readbackState: str
+        readbackAt: str | None
+        observedAt: str
+
+
+    class ResolvedLocations(TypedDict):
+        locations: list[LocationView]
+        revision: int
+        lifecycle: str
+        local: LocalVolume
+        location: NotRequired[LocationView | None]
+
 
 
 logger = logging.getLogger(__name__)
@@ -211,7 +294,7 @@ def _coerce_readback_state(value: object) -> ReadbackState:
         raise ArchiveLocationConfigError("invalid_readback_state", "readback state is invalid") from exc
 
 
-def _strict_keys(data: Mapping[str, Any], expected: set[str], *, code: str) -> None:
+def _strict_keys(data: Mapping[str, JsonValue], expected: set[str], *, code: str) -> None:
     unknown = set(data) - expected
     if unknown:
         _reject(code, "record contains unknown fields")
@@ -357,7 +440,7 @@ class LocationRecord:
             readback_error=data["readback_error"],
         )
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> LocationPayload:
         return {
             "location_id": self.location_id,
             "display_name": self.display_name,
@@ -418,7 +501,7 @@ class ArchiveLocationConfig:
             locations=tuple(LocationRecord.from_dict(item) for item in raw_locations),
         )
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> ArchivePayload:
         return {
             "schema_version": self.schema_version,
             "lifecycle": self.lifecycle.value,
@@ -438,7 +521,7 @@ class ArchiveLocationConfig:
         location_id: str,
         display_name: str,
         location_ref: str,
-        media_manifest: Sequence[MediaManifestEntry | Mapping[str, Any]],
+        media_manifest: Sequence[MediaManifestEntry | Mapping[str, str]],
         observed_at: str | datetime | None = None,
     ) -> "ArchiveLocationConfig":
         safe_id = _safe_id(location_id, code="invalid_location_id")
@@ -465,7 +548,7 @@ class ArchiveLocationConfig:
     def with_readback(
         self,
         location_id: str,
-        reader: ReadbackReader | Any,
+        reader: ReadbackReader | ReadbackSource,
         *,
         checked_at: str | datetime | None = None,
     ) -> "ArchiveLocationConfig":
@@ -491,7 +574,7 @@ class ArchiveLocationConfig:
         locations = tuple(updated if item.location_id == current.location_id else item for item in self.locations)
         return replace(self, locations=locations)
 
-def _readback_result(reader: ReadbackReader | Any, location: LocationRecord) -> ReadbackResult:
+def _readback_result(reader: ReadbackReader | ReadbackSource, location: LocationRecord) -> ReadbackResult:
     callback = reader if callable(reader) else getattr(reader, "readback", None)
     if not callable(callback):
         _reject("invalid_readback_reader", "readback reader must be callable")
@@ -539,7 +622,7 @@ class ArchiveLocationConfigStore:
             raise ArchiveLocationConfigError("invalid_json", "configuration JSON is invalid") from exc
         return ArchiveLocationConfig.from_dict(data)
 
-    def save(self, config: ArchiveLocationConfig | Mapping[str, Any]) -> None:
+    def save(self, config: ArchiveLocationConfig | ArchivePayload) -> None:
         if isinstance(config, Mapping):
             config = ArchiveLocationConfig.from_dict(config)
         if not isinstance(config, ArchiveLocationConfig):
@@ -559,7 +642,7 @@ class ArchiveLocationConfigStore:
         self.save(config)
         return config
 
-    def add_location(self, **kwargs: Any) -> ArchiveLocationConfig:
+    def add_location(self, **kwargs: Unpack[NewLocation]) -> ArchiveLocationConfig:
         updated = self.load().add_location(**kwargs)
         self.save(updated)
         return updated
@@ -572,7 +655,7 @@ class ArchiveLocationConfigStore:
     def readback_location(
         self,
         location_id: str,
-        reader: ReadbackReader | Any,
+        reader: ReadbackReader | ReadbackSource,
         *,
         checked_at: str | datetime | None = None,
     ) -> ArchiveLocationConfig:
@@ -590,7 +673,7 @@ def load_config(work_dir: str | os.PathLike[str]) -> ArchiveLocationConfig:
 
 def save_config(
     work_dir: str | os.PathLike[str],
-    config: ArchiveLocationConfig | Mapping[str, Any],
+    config: ArchiveLocationConfig | ArchivePayload,
 ) -> None:
     ArchiveLocationConfigStore(work_dir).save(config)
 
@@ -649,7 +732,7 @@ _FORBIDDEN_REGISTER_FIELDS = frozenset({
 _VOLUME_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 
-def _extract_store_and_app(app_or_store: Any) -> tuple[ArchiveLocationConfigStore, Any | None]:
+def _extract_store_and_app(app_or_store: StudioApplication | ArchiveLocationConfigStore) -> tuple[ArchiveLocationConfigStore, StudioApplication | None]:
     if isinstance(app_or_store, ArchiveLocationConfigStore):
         return app_or_store, None
     store = getattr(app_or_store, "archive_location_store", None)
@@ -664,7 +747,7 @@ def _bindings_path(store: ArchiveLocationConfigStore) -> Path:
     return store.work_dir / BINDINGS_FILE_NAME
 
 
-def _load_bindings(store: ArchiveLocationConfigStore) -> dict[str, Any]:
+def _load_bindings(store: ArchiveLocationConfigStore) -> Bindings:
     path = _bindings_path(store)
     try:
         if path.is_symlink():
@@ -693,7 +776,7 @@ def _load_bindings(store: ArchiveLocationConfigStore) -> dict[str, Any]:
     }
 
 
-def _save_bindings(store: ArchiveLocationConfigStore, payload: Mapping[str, Any]) -> None:
+def _save_bindings(store: ArchiveLocationConfigStore, payload: Bindings) -> None:
     store._ensure_work_dir()
     path = _bindings_path(store)
     try:
@@ -846,7 +929,7 @@ def _native_volume_id(path: Path) -> str | None:
 
 
 def _enumerate_mount_points(
-    app: Any | None = None,
+    app: StudioApplication | None = None,
     mount_roots: Sequence[Path] | None = None,
 ) -> list[Path]:
     configured_roots = mount_roots if mount_roots is not None else (
@@ -919,9 +1002,9 @@ def _locate_relocated_path(
     bound_volume_id: str,
     mount_rel_path: object,
     *,
-    app: Any | None = None,
-    volume_probe: Callable[[Path], Any] | None = None,
-    disk_usage: Callable[[Path], Any] | None = None,
+    app: StudioApplication | None = None,
+    volume_probe: VolumeProbe | None = None,
+    disk_usage: DiskProbe | None = None,
     mount_roots: Sequence[Path] | None = None,
     skip_path: Path | None = None,
 ) -> tuple[Path | None, str | None, int | None]:
@@ -951,8 +1034,8 @@ def _locate_relocated_path(
 def _probe_path_volume(
     path: Path,
     *,
-    volume_probe: Callable[[Path], Any] | None = None,
-    disk_usage: Callable[[Path], Any] | None = None,
+    volume_probe: VolumeProbe | None = None,
+    disk_usage: DiskProbe | None = None,
 ) -> tuple[bool, str | None, int | None]:
     """Return ``(online, volume_id, available_bytes)`` without modifying files."""
     if volume_probe is not None:
@@ -978,7 +1061,7 @@ def _probe_path_volume(
     return True, _native_volume_id(path), _safe_free_bytes(path, disk_usage)
 
 
-def _safe_free_bytes(path: Path, disk_usage: Callable[[Path], Any] | None = None) -> int | None:
+def _safe_free_bytes(path: Path, disk_usage: DiskProbe | None = None) -> int | None:
     probe = path
     try:
         while not probe.exists() and probe.parent != probe:
@@ -994,7 +1077,7 @@ def _safe_free_bytes(path: Path, disk_usage: Callable[[Path], Any] | None = None
     return None
 
 
-def _resolve_local_root(app: Any | None, local_root: Path | str | None = None) -> Path | None:
+def _resolve_local_root(app: StudioApplication | None, local_root: Path | str | None = None) -> Path | None:
     if local_root is not None:
         return Path(local_root).expanduser()
     if app is not None:
@@ -1010,9 +1093,9 @@ def _resolve_local_root(app: Any | None, local_root: Path | str | None = None) -
 
 
 def _candidate_root_for_location(
-    app: Any | None,
+    app: StudioApplication | None,
     location_id: str,
-    binding: Mapping[str, Any] | None,
+    binding: Mapping[str, str | int | None] | None,
 ) -> Path | None:
     # Never call app.resolve_archive_location here to avoid mutual recursion.
     if app is not None:
@@ -1026,12 +1109,12 @@ def _candidate_root_for_location(
 
 
 def _resolve_binding_live(
-    app: Any | None,
+    app: StudioApplication | None,
     location_id: str,
-    binding: Mapping[str, Any] | None,
+    binding: Mapping[str, str | int | None] | None,
     *,
-    volume_probe: Callable[[Path], Any] | None = None,
-    disk_usage: Callable[[Path], Any] | None = None,
+    volume_probe: VolumeProbe | None = None,
+    disk_usage: DiskProbe | None = None,
     mount_roots: Sequence[Path] | None = None,
 ) -> tuple[Path | None, bool, bool, str | None, int | None]:
     """Return ``(resolved_path, online, volume_changed, actual_volume_id, available_bytes)``."""
@@ -1078,10 +1161,10 @@ def _resolve_binding_live(
 
 
 def resolve_archive_location_path(
-    app_or_store: Any,
+    app_or_store: StudioApplication | ArchiveLocationConfigStore,
     location_id: str,
     *,
-    volume_probe: Callable[[Path], Any] | None = None,
+    volume_probe: VolumeProbe | None = None,
     mount_roots: Sequence[Path] | None = None,
 ) -> Path | None:
     """Resolve a registered archive location to its live directory, or ``None``."""
@@ -1116,12 +1199,12 @@ def resolve_archive_location_path(
 
 
 def resolve_locations(
-    app_or_store: Any,
+    app_or_store: StudioApplication | ArchiveLocationConfigStore,
     *,
-    volume_probe: Callable[[Path], Any] | None = None,
-    disk_usage: Callable[[Path], Any] | None = None,
+    volume_probe: VolumeProbe | None = None,
+    disk_usage: DiskProbe | None = None,
     local_root: Path | str | None = None,
-) -> dict[str, Any]:
+) -> ResolvedLocations:
     """Return live status for all registered archive locations without leaking host paths."""
     store, app = _extract_store_and_app(app_or_store)
     effective_probe = volume_probe or (getattr(app, "archive_volume_probe", None) if app is not None else None)
@@ -1146,7 +1229,7 @@ def resolve_locations(
             disk_usage=effective_usage,
         )
 
-    items: list[dict[str, Any]] = []
+    items: list[LocationView] = []
     for loc in config.locations:
         binding = bindings.get(loc.location_id)
         bound_volume_id = str(binding.get("volume_id") or "") if binding else ""
@@ -1193,20 +1276,20 @@ def _folder_key(path: Path) -> str:
 
 
 def register_location(
-    app_or_store: Any,
+    app_or_store: StudioApplication | ArchiveLocationConfigStore,
     *,
     folder_ref: object = None,
     volume_id: object = None,
     revision: object = None,
     label: object = None,
     is_browser: bool = False,
-    volume_probe: Callable[[Path], Any] | None = None,
-    folder_resolver: Callable[[Any, str], Path] | None = None,
-    disk_usage: Callable[[Path], Any] | None = None,
+    volume_probe: VolumeProbe | None = None,
+    folder_resolver: Callable[[StudioApplication | ArchiveLocationConfigStore, str], Path] | None = None,
+    disk_usage: DiskProbe | None = None,
     local_root: Path | str | None = None,
     observed_at: str | datetime | None = None,
-    extra_fields: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
+    extra_fields: Mapping[str, JsonValue] | None = None,
+) -> ResolvedLocations:
     """Register one physical archive location from a browser-granted folderRef."""
     if not is_browser:
         _reject("browser_required", "请在本机工作台中添加存放位置")

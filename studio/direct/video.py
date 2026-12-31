@@ -1,6 +1,7 @@
 """Studio adapter for persisted local direct-video jobs; no provider processes."""
 from __future__ import annotations
 
+
 import copy
 import json
 from pathlib import Path
@@ -9,6 +10,11 @@ import re
 from direct_video.generate import DirectVideoError, Generator
 from studio.project_store import ProjectStoreError
 from studio.direct.handoff_contract import read_handoff, handoff_identity, handoff_projection, image_path, local_file, newer_handoff
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 
 if __package__:
     from ..constants import (
@@ -41,7 +47,7 @@ def redact(value):
     return value
 
 
-def projection(job: dict | None, *, current_handoff=None) -> dict | None:
+def projection(job: JsonRecord | None, *, current_handoff=None) -> JsonRecord | None:
     if job is None:
         return None
     result = {k: copy.deepcopy(job[k]) for k in JOB_FIELDS}

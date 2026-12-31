@@ -9,6 +9,20 @@ from pathlib import Path
 from typing import Any
 
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import EDLDocument
+    from scripts.json_types import JsonRecord
+    from typing import Literal, TypedDict
+
+    class BridgeView(TypedDict):
+        schema_version: str
+        status: Literal["unavailable", "invalid", "valid", "missing"]
+        source: dict[str, str | int | None]
+        content: EDLDocument | None
+        validation: dict[str, str]
+
 
 if __package__:
     from .constants import (
@@ -68,7 +82,7 @@ class EDLBridgeError(ValueError):
     code: str
     message: str
     http_status: int
-    state: dict[str, Any]
+    state: BridgeView
 
     def __str__(self) -> str:
         return f"{self.code}: {self.message}"
@@ -80,7 +94,7 @@ class _DeclaredSchemaError(ValueError):
         super().__init__(code)
 
 
-def _source_identity(digest: str | None, size_bytes: int | None = None) -> dict[str, Any]:
+def _source_identity(digest: str | None, size_bytes: int | None = None) -> dict[str, str | int | None]:
     source: dict[str, Any] = {
         "authority_file": AUTHORITY_FILE,
         "content_digest": digest,
@@ -95,9 +109,9 @@ def bridge_state(
     *,
     digest: str | None = None,
     size_bytes: int | None = None,
-    content: dict[str, Any] | None = None,
+    content: EDLDocument | None = None,
     validation_code: str | None = None,
-) -> dict[str, Any]:
+) -> BridgeView:
     validation: dict[str, Any] = {"status": status, "validator": VALIDATOR}
     if validation_code:
         validation["code"] = validation_code
@@ -160,7 +174,7 @@ def _raise_contract_invalid(
     )
 
 
-def _declared_schema_error(raw: dict[str, Any]) -> str | None:
+def _declared_schema_error(raw: JsonRecord) -> str | None:
     required = EDL_REQUIRED_FIELDS
     if "provenance" not in raw:
         required = EDL_SCRIPT_REQUIRED_FIELDS
@@ -185,7 +199,7 @@ def _declared_schema_error(raw: dict[str, Any]) -> str | None:
     return None
 
 
-def read_edl_bridge(workspace: Path) -> dict[str, Any]:
+def read_edl_bridge(workspace: Path) -> BridgeView:
     """Read one workspace file, hash its exact bytes, and validate its content."""
     try:
         root = Path(workspace).expanduser().resolve()

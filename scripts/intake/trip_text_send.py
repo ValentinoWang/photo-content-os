@@ -54,6 +54,14 @@ from studio.script_sheet.desk_port import (
     try_begin_footage_op,
 )
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
+
 _log = logging.getLogger("intake.trip_text_send")
 _sha64_re = re.compile(ASSET_LIBRARY_INDEX_SHA256_PATTERN.pattern, re.IGNORECASE)
 
@@ -73,20 +81,20 @@ _RETRY_AFTER_KEYS = (
 _PREEMPT_WAIT_EXTRA_SECONDS = 5.0
 
 
-def _norm_orientation(raw: Any) -> str | None:
+def _norm_orientation(raw: JsonValue) -> str | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     canon = text_search._canon_orientation(raw)
     return canon if canon in FOOTAGE_ALLOWED_ORIENTATIONS else None
 
 
-def _norm_duration_ms(raw: Any) -> int | None:
+def _norm_duration_ms(raw: JsonValue) -> int | None:
     if type(raw) is int and raw > 0:
         return raw
     return None
 
 
-def _valid_sha64(raw: Any) -> str | None:
+def _valid_sha64(raw: JsonValue) -> str | None:
     if not isinstance(raw, str):
         return None
     clean = raw.strip().lower()
@@ -95,7 +103,7 @@ def _valid_sha64(raw: Any) -> str | None:
     return None
 
 
-def _asset_fingerprints_by_id(index: Mapping[str, Any]) -> dict[str, str]:
+def _asset_fingerprints_by_id(index: Mapping[str, JsonValue]) -> dict[str, str]:
     """Map every assetId in the index (including superseded originals) to its 64-hex sha256."""
     result: dict[str, str] = {}
     for asset in index.get("assets") or []:
@@ -120,7 +128,7 @@ def _asset_fingerprints_by_id(index: Mapping[str, Any]) -> dict[str, str]:
     return result
 
 
-def _parent_asset_id(card: Mapping[str, Any]) -> str | None:
+def _parent_asset_id(card: Mapping[str, JsonValue]) -> str | None:
     if card.get("partNo") and card.get("sourceAssetId"):
         return str(card["sourceAssetId"])
     if card.get("originalAssetId"):
@@ -229,7 +237,7 @@ def _map_desk_error(exc: DeskPortError, *, for_withdraw: bool = False) -> trip_t
     return trip_text.TripTextError(502, "send_unsure", "不确定传完没有，再传一次不会重复。")
 
 
-def _expected_send_shape(view: Mapping[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+def _expected_send_shape(view: Mapping[str, JsonValue]) -> tuple[str, list[JsonRecord]]:
     expected_name = (view.get("name") or "").strip() or trip_text._default_trip_title(
         str((view.get("trip") or {}).get("date") or "")
     )
@@ -250,9 +258,9 @@ def _expected_send_shape(view: Mapping[str, Any]) -> tuple[str, list[dict[str, A
 
 def _matches_expected(
     req_name: str,
-    req_clips: Sequence[Mapping[str, Any]],
+    req_clips: Sequence[Mapping[str, JsonValue]],
     expected_name: str,
-    expected_clips: Sequence[Mapping[str, Any]],
+    expected_clips: Sequence[Mapping[str, JsonValue]],
 ) -> bool:
     if req_name != expected_name:
         return False
@@ -281,12 +289,12 @@ def _matches_expected(
 def _build_cli_payload_from_clips(
     trip_id: str,
     title: str,
-    clips_src: Sequence[Mapping[str, Any]],
-    group: Mapping[str, Any],
-    index: Mapping[str, Any],
+    clips_src: Sequence[Mapping[str, JsonValue]],
+    group: Mapping[str, JsonValue],
+    index: Mapping[str, JsonValue],
     *,
     only_picked: bool,
-) -> tuple[dict[str, Any], dict[str, dict[str, str]], dict[str, str]]:
+) -> tuple[JsonRecord, dict[str, dict[str, str]], dict[str, str]]:
     """Build exact mediapilot footage send JSON payload (strict keys, zero path/place leakage)."""
     cards_by_key: dict[tuple[str, int], dict[str, Any]] = {}
     for card, row in group.get("entries") or []:
@@ -365,10 +373,10 @@ def _build_cli_payload_from_clips(
 def _build_cli_payload(
     trip_id: str,
     title: str,
-    view: Mapping[str, Any],
-    group: Mapping[str, Any],
-    index: Mapping[str, Any],
-) -> tuple[dict[str, Any], dict[str, dict[str, str]], dict[str, str]]:
+    view: Mapping[str, JsonValue],
+    group: Mapping[str, JsonValue],
+    index: Mapping[str, JsonValue],
+) -> tuple[JsonRecord, dict[str, dict[str, str]], dict[str, str]]:
     """Build exact mediapilot footage send JSON payload from picked rows."""
     return _build_cli_payload_from_clips(
         trip_id,
@@ -381,8 +389,8 @@ def _build_cli_payload(
 
 
 def _resolve_clip_source_path(
-    app: Any,
-    index: Mapping[str, Any],
+    app: StudioApplication,
+    index: Mapping[str, JsonValue],
     asset_id: str,
     version: int,
     sha256: str,
@@ -503,11 +511,11 @@ def _resolve_clip_source_path(
 
 
 def _attach_thumbnails(
-    app: Any,
+    app: StudioApplication,
     trip_id: str,
-    index: Mapping[str, Any],
-    cli_payload: dict[str, Any],
-    selected_clips: Sequence[Mapping[str, Any]],
+    index: Mapping[str, JsonValue],
+    cli_payload: JsonRecord,
+    selected_clips: Sequence[Mapping[str, JsonValue]],
     *,
     with_thumb: bool,
 ) -> tuple[int, int, list[dict[str, str]]]:
@@ -587,7 +595,7 @@ def _attach_thumbnails(
     return attached, omitted, failures
 
 
-def _selection_fingerprint(selection: Mapping[str, Any]) -> tuple[Any, ...]:
+def _selection_fingerprint(selection: Mapping[str, JsonValue]) -> tuple[JsonValue, ...]:
     clips_sig: list[tuple[Any, ...]] = []
     for clip in selection.get("clips") or []:
         rows_sig = tuple(
@@ -610,8 +618,8 @@ def _selection_fingerprint(selection: Mapping[str, Any]) -> tuple[Any, ...]:
 
 
 def _legacy_sent_matches_payload(
-    sent_rec: Mapping[str, Any] | None,
-    cli_payload: Mapping[str, Any],
+    sent_rec: Mapping[str, JsonValue] | None,
+    cli_payload: Mapping[str, JsonValue],
     *,
     has_thumbs: bool,
 ) -> bool:
@@ -655,8 +663,8 @@ def _legacy_sent_matches_payload(
 
 
 def _same_delivery_identity(
-    stored: Mapping[str, Any] | None,
-    current: Mapping[str, Any] | None,
+    stored: Mapping[str, JsonValue] | None,
+    current: Mapping[str, JsonValue] | None,
 ) -> bool:
     if stored is None or current is None:
         return True
@@ -664,10 +672,10 @@ def _same_delivery_identity(
 
 
 def _prior_sent_thumb_meta(
-    state: Mapping[str, Any],
+    state: Mapping[str, JsonValue],
     *,
     identity: Mapping[str, str] | None,
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     """Return prior sent text/thumbnail metadata when identity matches and optional metadata fields exist."""
     sent_rec = state.get("sent")
     if not isinstance(sent_rec, Mapping):
@@ -704,8 +712,8 @@ def _prior_sent_thumb_meta(
 
 
 def _already_sent_payload(
-    state: Mapping[str, Any],
-    cli_payload: Mapping[str, Any],
+    state: Mapping[str, JsonValue],
+    cli_payload: Mapping[str, JsonValue],
     payload_digest: str,
     *,
     has_thumbs: bool,
@@ -725,7 +733,7 @@ def _already_sent_payload(
     return _legacy_sent_matches_payload(sent_rec, cli_payload, has_thumbs=has_thumbs)
 
 
-def _clear_sending_best_effort(app: Any, trip_id: str, *, expected_token: str | None = None) -> None:
+def _clear_sending_best_effort(app: StudioApplication, trip_id: str, *, expected_token: str | None = None) -> None:
     try:
         with trip_text._trip_lock(app, trip_id):
             fresh = trip_text._read_trip_state(app, trip_id)
@@ -741,7 +749,7 @@ def _clear_sending_best_effort(app: Any, trip_id: str, *, expected_token: str | 
 
 
 def _persist_delivery_failure_best_effort(
-    app: Any,
+    app: StudioApplication,
     trip_id: str,
     *,
     expected_token: str | None,
@@ -794,7 +802,7 @@ def _persist_delivery_failure_best_effort(
         return 0, next_retry_at
 
 
-def _clear_stale_retry_best_effort(app: Any, trip_id: str) -> None:
+def _clear_stale_retry_best_effort(app: StudioApplication, trip_id: str) -> None:
     try:
         with trip_text._trip_lock(app, trip_id):
             fresh, existed = trip_text._read_trip_state_with_meta(app, trip_id)
@@ -819,11 +827,11 @@ def _clear_stale_retry_best_effort(app: Any, trip_id: str) -> None:
 
 
 def _commit_send_receipt(
-    app: Any,
+    app: StudioApplication,
     trip_id: str,
     *,
     state_dir: Path,
-    receipt: Mapping[str, Any],
+    receipt: Mapping[str, JsonValue],
     expected_name: str,
     sent_clips_meta: dict[str, dict[str, str]],
     sent_rows_meta: dict[str, str],
@@ -837,7 +845,7 @@ def _commit_send_receipt(
     omitted_thumb_count: int = 0,
     identity: dict[str, str] | None = None,
     respect_withdraw: bool = False,
-) -> tuple[bool, dict[str, Any] | None]:
+) -> tuple[bool, JsonRecord | None]:
     """Atomically commit `sent` and clear `sending` when our op_token is still authoritative.
 
     Returns ``(committed, fresh_state)``. Returns ``(False, None)`` when a withdraw or newer
@@ -897,22 +905,22 @@ def _commit_send_receipt(
 
 
 def _send_via_port(
-    app: Any,
+    app: StudioApplication,
     trip_id: str,
-    cli_payload: Mapping[str, Any],
+    cli_payload: Mapping[str, JsonValue],
     *,
     port: DeskPort | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     desk = port if port is not None else port_for(app)
     return desk.footage_send(cli_payload)
 
 
-def link_state(app: Any) -> dict[str, str]:
+def link_state(app: StudioApplication) -> dict[str, str]:
     state = port_for(app).footage_state()
     return {"state": state}
 
 
-def send_trip(app: Any, trip_id: str, name: str, clips_req: list[dict[str, Any]]) -> dict[str, Any]:
+def send_trip(app: StudioApplication, trip_id: str, name: str, clips_req: list[JsonRecord]) -> JsonRecord:
     trip_text._trip_state_path(app, trip_id)
     if not isinstance(name, str) or not isinstance(clips_req, list):
         raise trip_text.TripTextError(422, "invalid_parameters", "请检查要传的内容。")
@@ -1027,12 +1035,12 @@ def send_trip(app: Any, trip_id: str, name: str, clips_req: list[dict[str, Any]]
 
 
 def deliver_trip(
-    app: Any,
+    app: StudioApplication,
     trip_id: str,
     origin: str = "auto",
     *,
     port: DeskPort | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Background delivery entrypoint: defaults -> selection -> thumbnails -> dedup -> re-check -> send.
 
     Shares locking, `sending` placeholder, DeskPort transmission, reconciliation, and atomic
@@ -1670,7 +1678,7 @@ def deliver_trip(
         end_footage_op(state_dir, trip_id)
 
 
-def withdraw_trip(app: Any, trip_id: str) -> dict[str, Any]:
+def withdraw_trip(app: StudioApplication, trip_id: str) -> JsonRecord:
     trip_text._trip_state_path(app, trip_id)
     state_dir = trip_text._state_dir(app)
     preempted = False
@@ -1758,7 +1766,7 @@ def _map_detail_error(exc: DeskPortError) -> trip_text.TripTextError:
     return trip_text.TripTextError(502, "desk_failed", "读取已传内容失败，请稍后再试。")
 
 
-def _local_frame_context(app: Any) -> tuple[dict[str, Any] | None, dict[str, Path], list[Path], list[Path]]:
+def _local_frame_context(app: StudioApplication) -> tuple[JsonRecord | None, dict[str, Path], list[Path], list[Path]]:
     try:
         index = trip_text._load_index(app)
     except (trip_text.TripTextError, asset_library_index.AssetIndexError, OSError):
@@ -1782,7 +1790,7 @@ def _local_frame_context(app: Any) -> tuple[dict[str, Any] | None, dict[str, Pat
     return index, roots_by_name, project_roots, fallback_roots
 
 
-def _line_frame_ms(line: Mapping[str, Any], duration_ms: int | None) -> int | None:
+def _line_frame_ms(line: Mapping[str, JsonValue], duration_ms: int | None) -> int | None:
     start_ms = line.get("startMs")
     end_ms = line.get("endMs")
     best_ms = line.get("bestMs")
@@ -1799,7 +1807,7 @@ def _line_frame_ms(line: Mapping[str, Any], duration_ms: int | None) -> int | No
     return chosen
 
 
-def sent_detail(app: Any, trip_id: str, *, port: DeskPort | None = None) -> dict[str, Any]:
+def sent_detail(app: StudioApplication, trip_id: str, *, port: DeskPort | None = None) -> JsonRecord:
     """Fetch the actual sent trip content from Planning Desk, pairing local frame URLs only when local media exists."""
     trip_text._trip_state_path(app, trip_id)
     desk = port if port is not None else port_for(app)
@@ -1881,10 +1889,10 @@ def sent_detail(app: Any, trip_id: str, *, port: DeskPort | None = None) -> dict
 
 
 def reconcile_sent(
-    app: Any,
+    app: StudioApplication,
     trip_id: str,
-    group: Mapping[str, Any] | None,
-    expected_sending: Mapping[str, Any],
+    group: Mapping[str, JsonValue] | None,
+    expected_sending: Mapping[str, JsonValue],
     *,
     allow_active_op: bool = False,
     ignore_cooldown: bool = False,
@@ -2019,7 +2027,7 @@ def reconcile_sent(
         return False
 
 
-def show_trip(app: Any, trip_id: str) -> dict[str, Any]:
+def show_trip(app: StudioApplication, trip_id: str) -> JsonRecord:
     """Reconcile any leftover `sending` marker when no in-process op is active, then return local trip view."""
     trip_text._trip_state_path(app, trip_id)
     state = trip_text._read_trip_state(app, trip_id)
@@ -2031,7 +2039,7 @@ def show_trip(app: Any, trip_id: str) -> dict[str, Any]:
     return trip_text.show_trip(app, trip_id)
 
 
-def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "trip_text.show":
             return 200, {"ok": True, "data": show_trip(ctx.app, value["tripId"])}
@@ -2064,7 +2072,7 @@ def footage_bindings():
     }
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

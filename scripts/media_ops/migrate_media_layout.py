@@ -3,6 +3,10 @@
 from __future__ import annotations
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -23,7 +27,7 @@ def _write_report(path: Path, text: str) -> None:
     write_text_atomic(path, text, mode=mode, encoding=None, create_parent=False, cleanup='always')
 
 
-def mapped_path(path: Path, moves: dict[Path, Path]) -> Path:
+def mapped_path(path: Path, moves: JsonRecord) -> Path:
     seen = set()
     while True:
         if path in seen:
@@ -35,7 +39,7 @@ def mapped_path(path: Path, moves: dict[Path, Path]) -> Path:
         path = moves[source] / path.relative_to(source)
 
 
-def inventory(roots: list[Path]) -> dict[str, dict[str, object]]:
+def inventory(roots: list[Path]) -> JsonRecord:
     result = {}
     for root in roots:
         for path in sorted(root.rglob('*')):
@@ -50,7 +54,7 @@ def inventory(roots: list[Path]) -> dict[str, dict[str, object]]:
     return result
 
 
-def apply_plan(plan: dict, *, execute: bool, evidence: Path) -> dict:
+def apply_plan(plan: JsonRecord, *, execute: bool, evidence: Path) -> JsonRecord:
     moves = [(Path(m['from']), Path(m['to'])) for m in plan['moves']]
     if len({str(s) for s, _ in moves}) != len(moves) or len({str(d) for _, d in moves}) != len(moves):
         raise ValueError('duplicate source or target')

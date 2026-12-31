@@ -33,6 +33,11 @@ from urllib.parse import urlsplit
 from media import utc_now_iso as _now_iso
 from ..cache import read_json, write_json
 from ..errors import MusicError
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 
 
 # Official WaveSpeed ACE-Step 1.5 REST schema (llms.txt):
@@ -358,7 +363,7 @@ def default_http_call(
         session.close()
 
 
-def _parse_json_response(response: HTTPResponse, provider_label: str) -> dict:
+def _parse_json_response(response: HTTPResponse, provider_label: str) -> JsonRecord:
     try:
         parsed = json.loads(response.body.decode('utf-8'))
     except (UnicodeError, ValueError) as exc:
@@ -368,7 +373,7 @@ def _parse_json_response(response: HTTPResponse, provider_label: str) -> dict:
     return parsed
 
 
-def _extract_error_detail(payload: dict | None, fallback_text: str) -> str:
+def _extract_error_detail(payload: JsonRecord | None, fallback_text: str) -> str:
     if isinstance(payload, dict):
         parts = []
         for container in (payload, payload.get('data'), payload.get('output')):
@@ -384,7 +389,7 @@ def _extract_error_detail(payload: dict | None, fallback_text: str) -> str:
     return snippet[:200] or '服务未返回具体原因'
 
 
-def _contains_access_denied(status: int, payload: dict | None, raw_text: str) -> bool:
+def _contains_access_denied(status: int, payload: JsonRecord | None, raw_text: str) -> bool:
     if status == 403:
         return True
     haystacks = [raw_text]
@@ -570,7 +575,7 @@ def _bailian_submit_url(workspace_id: str | None = None, base_url: str | None = 
     return BAILIAN_DEFAULT_SUBMIT_URL
 
 
-def _extract_bailian_audio_url(output: dict) -> str | None:
+def _extract_bailian_audio_url(output: JsonRecord) -> str | None:
     audio = output.get('audio')
     if isinstance(audio, dict):
         url = audio.get('url')
@@ -587,7 +592,7 @@ def _extract_bailian_audio_url(output: dict) -> str | None:
     return None
 
 
-def _extract_bailian_billed_seconds(payload: dict) -> float | None:
+def _extract_bailian_billed_seconds(payload: JsonRecord) -> float | None:
     usage = payload.get('usage')
     if isinstance(usage, dict):
         duration = usage.get('duration')

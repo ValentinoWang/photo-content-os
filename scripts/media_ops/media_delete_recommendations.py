@@ -9,6 +9,10 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -84,7 +88,7 @@ def _validate_relative_path(value: object) -> str:
     return value
 
 
-def _validate_evidence(item: Mapping[str, Any]) -> dict[str, Any]:
+def _validate_evidence(item: Mapping[str, JsonValue]) -> JsonRecord:
     if not isinstance(item, Mapping):
         _reject("invalid_evidence", "evidence must be an object")
     media_id = item.get("media_id")
@@ -122,7 +126,7 @@ def _validate_evidence(item: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _validate_reason(value: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+def _validate_reason(value: Mapping[str, JsonValue]) -> tuple[str, JsonRecord]:
     reason = value.get("reason")
     if reason not in REASON_LABELS:
         _reject("invalid_reason", "candidate reason is not one of the four supported machine reasons")
@@ -164,7 +168,7 @@ def _validate_reason(value: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     return str(reason), normalized
 
 
-def candidate_number_for_evidence(evidence: Mapping[str, Any]) -> str:
+def candidate_number_for_evidence(evidence: Mapping[str, JsonValue]) -> str:
     """Return the stable candidate number for the complete immutable evidence."""
 
     normalized = _validate_evidence(evidence)
@@ -177,7 +181,7 @@ def candidate_number_for_evidence(evidence: Mapping[str, Any]) -> str:
     return f"DEL-{digest[:20]}"
 
 
-def _manifest_items(manifest: Mapping[str, Any]) -> Sequence[Mapping[str, Any]]:
+def _manifest_items(manifest: Mapping[str, JsonValue]) -> Sequence[Mapping[str, JsonValue]]:
     if not isinstance(manifest, Mapping):
         _reject("invalid_manifest", "manifest must be an object")
     if "items" not in manifest:
@@ -191,7 +195,7 @@ def _manifest_items(manifest: Mapping[str, Any]) -> Sequence[Mapping[str, Any]]:
     return items
 
 
-def generate_delete_recommendations(manifest: Mapping[str, Any]) -> list[dict[str, Any]]:
+def generate_delete_recommendations(manifest: Mapping[str, JsonValue]) -> list[JsonRecord]:
     """Generate deterministic review candidates for four machine-verifiable reasons."""
 
     items = list(_manifest_items(manifest))
@@ -288,7 +292,7 @@ def generate_delete_recommendations(manifest: Mapping[str, Any]) -> list[dict[st
     return recommendations
 
 
-def _candidate_number(candidate: Mapping[str, Any]) -> str:
+def _candidate_number(candidate: Mapping[str, JsonValue]) -> str:
     number = candidate.get("candidate_number")
     candidate_id = candidate.get("candidate_id")
     if number is None:
@@ -300,7 +304,7 @@ def _candidate_number(candidate: Mapping[str, Any]) -> str:
     return number
 
 
-def _validate_candidate(candidate: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+def _validate_candidate(candidate: Mapping[str, JsonValue]) -> tuple[str, JsonRecord]:
     if not isinstance(candidate, Mapping):
         _reject("invalid_candidate", "each candidate must be an object")
     evidence = _validate_evidence(candidate)
@@ -339,11 +343,11 @@ def _operation_timestamp(operation_time: str | datetime | None) -> str:
 
 
 def confirm_delete_selection(
-    candidates: Sequence[Mapping[str, Any]],
+    candidates: Sequence[Mapping[str, JsonValue]],
     selected_candidate_numbers: Iterable[str],
     *,
     operation_time: str | datetime | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Confirm an explicit subset while retaining its manifest evidence.
 
     The returned snapshot is data-only. No candidate path is opened or acted on.

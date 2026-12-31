@@ -1,5 +1,11 @@
 """Storyboard-ordered roughcut arrangement without music beat snapping."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
 
 import copy
 import math
@@ -88,7 +94,7 @@ _FALLBACK_REASONS: dict[str, str] = {
 }
 
 
-def _clean_text(value: Any) -> str | None:
+def _clean_text(value: JsonValue) -> str | None:
     if isinstance(value, str):
         text = value.strip()
         if text:
@@ -96,11 +102,11 @@ def _clean_text(value: Any) -> str | None:
     return None
 
 
-def _is_int(value: Any) -> bool:
+def _is_int(value: JsonValue) -> bool:
     return type(value) is int
 
 
-def _valid_span_ms(obj: Any) -> tuple[int, int] | None:
+def _valid_span_ms(obj: JsonValue) -> tuple[int, int] | None:
     if not isinstance(obj, Mapping):
         return None
     start_ms = obj.get("startMs")
@@ -110,7 +116,7 @@ def _valid_span_ms(obj: Any) -> tuple[int, int] | None:
     return None
 
 
-def _storyboard_seconds_ms(row: Mapping[str, Any]) -> int:
+def _storyboard_seconds_ms(row: Mapping[str, JsonValue]) -> int:
     raw = row.get("seconds")
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         return 0
@@ -119,7 +125,7 @@ def _storyboard_seconds_ms(row: Mapping[str, Any]) -> int:
     return int(round(float(raw) * 1000))
 
 
-def _shot_no(row: Mapping[str, Any], fallback: int) -> int:
+def _shot_no(row: Mapping[str, JsonValue], fallback: int) -> int:
     raw = row.get("no")
     if _is_int(raw) and raw >= 1:
         return raw
@@ -130,7 +136,7 @@ def _shot_no(row: Mapping[str, Any], fallback: int) -> int:
     return fallback
 
 
-def _has_unresolved_conflict(row: Mapping[str, Any]) -> bool:
+def _has_unresolved_conflict(row: Mapping[str, JsonValue]) -> bool:
     if row.get("conflict"):
         return True
     if row.get("syncStatus") in ("conflict", "conflict_pending"):
@@ -138,7 +144,7 @@ def _has_unresolved_conflict(row: Mapping[str, Any]) -> bool:
     return False
 
 
-def _shot_has_web_selection_or_invalidation(row: Mapping[str, Any]) -> bool:
+def _shot_has_web_selection_or_invalidation(row: Mapping[str, JsonValue]) -> bool:
     if _clean_text(row.get("footageBindingId")) is not None:
         return True
     if _clean_text(row.get("footageInvalidReason")) is not None:
@@ -157,7 +163,7 @@ def _shot_has_web_selection_or_invalidation(row: Mapping[str, Any]) -> bool:
     return False
 
 
-def _read_board_safe(app: Any, project_id: str, *, project: dict[str, Any] | None = None) -> dict[str, Any]:
+def _read_board_safe(app: StudioApplication, project_id: str, *, project: JsonRecord | None = None) -> JsonRecord:
     reader = getattr(app, "read_storyboard_shots", None)
     if not callable(reader):
         raise RoughcutError("roughcut_state_unreadable")
@@ -167,7 +173,7 @@ def _read_board_safe(app: Any, project_id: str, *, project: dict[str, Any] | Non
     return dict(board)
 
 
-def detect_board_default(app: Any, project_id: str, *, project: dict[str, Any] | None = None) -> bool:
+def detect_board_default(app: StudioApplication, project_id: str, *, project: JsonRecord | None = None) -> bool:
     """Return True if an untouched project should default to board arrangement."""
     proj = project
     if proj is None:
@@ -191,9 +197,9 @@ def detect_board_default(app: Any, project_id: str, *, project: dict[str, Any] |
 
 
 def _find_version_object(
-    asset_entry: Mapping[str, Any],
+    asset_entry: Mapping[str, JsonValue],
     requested_version: int | None,
-) -> tuple[int, Mapping[str, Any]] | None:
+) -> tuple[int, Mapping[str, JsonValue]] | None:
     versions = asset_entry.get("versions")
     if isinstance(versions, list) and versions:
         if requested_version is not None:
@@ -218,7 +224,7 @@ def _find_version_object(
     return actual, asset_entry
 
 
-def _infer_media_kind(asset_entry: Mapping[str, Any], ver_obj: Mapping[str, Any], path: Path) -> str:
+def _infer_media_kind(asset_entry: Mapping[str, JsonValue], ver_obj: Mapping[str, JsonValue], path: Path) -> str:
     for obj in (ver_obj, asset_entry):
         mtype = str(obj.get("media_type") or obj.get("mediaType") or obj.get("type") or "").strip().lower()
         if mtype in ("image", "photo"):
@@ -239,7 +245,7 @@ def _reason_and_action(code: str, row_note: str | None) -> tuple[str, str]:
     return _FALLBACK_REASONS["missing"], action
 
 
-def _gap_duration_ms(row: Mapping[str, Any], *, reason_code: str) -> int:
+def _gap_duration_ms(row: Mapping[str, JsonValue], *, reason_code: str) -> int:
     selected_span = _valid_span_ms(row.get("selectedSpan"))
     asset_span = _valid_span_ms(row.get("asset"))
     own_span = _valid_span_ms(row.get("ownFootage"))
@@ -257,8 +263,8 @@ def _gap_duration_ms(row: Mapping[str, Any], *, reason_code: str) -> int:
 
 
 def _authorized_roots_for_version(
-    app: Any,
-    ver_obj: Mapping[str, Any],
+    app: StudioApplication,
+    ver_obj: Mapping[str, JsonValue],
     *,
     media_root: Path | None,
     workspace: Path | None,
@@ -294,7 +300,7 @@ def _media_key(asset_id: str, version: int) -> str:
     return f"{cleaned}_v{version}"
 
 
-def _read_handoff_identity(app: Any, project_id: str) -> tuple[str | None, int | None]:
+def _read_handoff_identity(app: StudioApplication, project_id: str) -> tuple[str | None, int | None]:
     try:
         delivered = bool(has_delivered_record(app.store, project_id, device_id=None))
     except _HANDOFF_READ_ERRORS as exc:
@@ -320,7 +326,7 @@ def _read_handoff_identity(app: Any, project_id: str) -> tuple[str | None, int |
     return job_id, handoff_rev
 
 
-def _validate_own_footage_shape(raw: Any) -> str | None:
+def _validate_own_footage_shape(raw: JsonValue) -> str | None:
     """Return None if ownFootage is valid 4-key object, else 'invalid'."""
     if not isinstance(raw, Mapping):
         return "invalid"
@@ -341,8 +347,8 @@ def compile_board_plan(
     *,
     board_version: int,
     handoff_job_id: str | None,
-    items: list[dict[str, Any]],
-) -> dict[str, Any]:
+    items: list[JsonRecord],
+) -> JsonRecord:
     """Pure, deterministic storyboard timeline compiler using integer millisecond accumulation."""
     ordered = sorted(items, key=lambda item: (int(item["no"]), str(item["shot_id"])))
     cursor_ms = 0
@@ -518,9 +524,9 @@ def _make_gap_item(
     plan_item_ref: str | None,
     footage_binding_id: str | None,
     title: str,
-    row: Mapping[str, Any],
+    row: Mapping[str, JsonValue],
     reason_code: str,
-) -> dict[str, Any]:
+) -> JsonRecord:
     row_note = _clean_text(row.get("note"))
     reason, action = _reason_and_action(reason_code, row_note)
     return {
@@ -538,12 +544,12 @@ def _make_gap_item(
 
 
 def build_board_context(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     *,
-    project: dict[str, Any] | None = None,
+    project: JsonRecord | None = None,
     workspace: Path | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Read storyboard once, resolve exact local versions/paths, and compile board plan."""
     board = _read_board_safe(app, project_id, project=project)
     try:

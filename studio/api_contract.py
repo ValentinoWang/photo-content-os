@@ -11,6 +11,19 @@ from studio.desk.registry import CATALOG_PATH, RUN_PATH, Registry
 from studio.direct.revision_contract import SHOT_PROPERTIES, operation_contract, routes
 from studio.direct.job_schema import _direct_job_schema
 from studio.direct import handoff_contract as direct_handoff_contract, style_contract as direct_style_contract
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from typing import TypedDict
+
+    class OpenApiDocument(TypedDict):
+        openapi: str
+        info: dict[str, str]
+        servers: list[dict[str, str]]
+        paths: dict[str, JsonRecord]
+        components: JsonRecord
+
 
 if __package__:
     from .constants import (
@@ -168,7 +181,7 @@ def is_registered_route(method: str, path: str) -> bool:
     return match_route(method, path) is not None
 
 
-def _response(description: str = "Successful local response") -> dict[str, Any]:
+def _response(description: str = "Successful local response") -> JsonRecord:
     return {
         "description": description,
         "content": {"application/json": {"schema": {"type": "object", "required": ["ok"]}}},
@@ -217,7 +230,7 @@ def _desk_contract(operation, commands):
         responses[status]["content"]["application/json"]["schema"] = alternatives(schemas)
 
 
-def _operation(spec: dict[str, object], commands=()) -> dict[str, Any]:
+def _operation(spec: dict[str, object], commands=()) -> JsonRecord:
     operation: dict[str, Any] = {
         "operationId": spec["operation_id"],
         "summary": spec["summary"],
@@ -451,14 +464,14 @@ def _work_delete_operation(operation, name):
     operation['responses']['403'] = _response('Invalid CSRF token or forbidden origin')
 
 
-def _path_parameters(path: str) -> list[dict[str, Any]]:
+def _path_parameters(path: str) -> list[JsonRecord]:
     return [
         {"name": name, "in": "path", "required": True, "schema": {"type": "string"}}
         for name in re.findall(r"\{([A-Za-z][A-Za-z0-9]*)\}", path)
     ]
 
 
-def build_openapi(registry: Registry | None = None) -> dict[str, Any]:
+def build_openapi(registry: Registry | None = None) -> OpenApiDocument:
     if registry is None:
         registry = Registry()
         desk_routes.register(registry)

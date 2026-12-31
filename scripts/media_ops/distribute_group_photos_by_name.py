@@ -5,6 +5,10 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -74,7 +78,7 @@ def resolve_photo(project: Path, distribution_root: Path, value: str) -> Path:
     return path
 
 
-def _target_state(target: Path, source: Path, project: Path, reserved: dict[Path, Path]) -> str:
+def _target_state(target: Path, source: Path, project: Path, reserved: JsonRecord) -> str:
     if not inside(target, project):
         raise RuntimeError(f"distribution target escapes project: {target}")
     if target in reserved:
@@ -86,7 +90,7 @@ def _target_state(target: Path, source: Path, project: Path, reserved: dict[Path
     return "different"
 
 
-def unique_target(target_dir: Path, source: Path, project: Path, reserved: dict[Path, Path] | None = None) -> Path:
+def unique_target(target_dir: Path, source: Path, project: Path, reserved: JsonRecord | None = None) -> Path:
     reserved = reserved if reserved is not None else {}
     target = target_dir / source.name
     state = _target_state(target, source, project, reserved)
@@ -102,7 +106,7 @@ def unique_target(target_dir: Path, source: Path, project: Path, reserved: dict[
     return target
 
 
-def read_rows(mapping_path: Path) -> list[dict[str, str]]:
+def read_rows(mapping_path: Path) -> list[JsonRecord]:
     if not mapping_path.exists():
         raise FileNotFoundError(f"mapping CSV not found: {mapping_path}")
     with mapping_path.open("r", encoding="utf-8-sig", newline="") as f:
@@ -126,7 +130,7 @@ def ensure_distribution_scaffold(distribution_root: Path) -> None:
         atomic_write_text(readme_path, README_TEMPLATE, encoding="utf-8")
 
 
-def append_log(distribution_root: Path, entries: list[dict[str, str]], dry_run: bool) -> None:
+def append_log(distribution_root: Path, entries: list[JsonRecord], dry_run: bool) -> None:
     if dry_run or not entries:
         return
     log_path = distribution_root / "distribution-log.md"
@@ -161,7 +165,7 @@ def distribute(
     mapping: str | None,
     output_dir: str | None,
     dry_run: bool = True,
-) -> list[dict[str, str]]:
+) -> list[JsonRecord]:
     project = project_path(project_dir)
     distribution_root = project / DISTRIBUTION_DIR
     if not inside(distribution_root, project):

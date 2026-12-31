@@ -4,6 +4,12 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from datetime import tzinfo
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 _REPO_ROOT_DIR = str(_Path(__file__).resolve().parents[2])
@@ -41,6 +47,7 @@ from intake import photos_album_pull, photos_triage
 from media import file_sha256, image_info_for_image
 from media_ops import scan_media_manifest
 from runtime_paths import local_media_root
+
 
 SUPPORTED_PHOTO_EXTS = frozenset({".jpg", ".jpeg", ".heic", ".png"})
 MAX_PREVIEW_LONG_EDGE = 1600
@@ -243,7 +250,7 @@ def _render_preview_jpeg(src_path: Path, dest_path: Path) -> tuple[int, int, int
 
 
 def _resolve_capture_time(
-    probe: Mapping[str, Any],
+    probe: Mapping[str, JsonValue],
     mtime_dt: datetime,
 ) -> tuple[str, str]:
     """Return (creationDate_iso, creationDateSource) preferring EXIF then file mtime."""
@@ -344,8 +351,8 @@ def _preflight_walk_folder(root_folder: Path) -> tuple[list[Path], int, bool]:
 def _probe_folder_photos(
     root_folder: Path,
     *,
-    local_tz: Any,
-) -> tuple[list[dict[str, Any]], int]:
+    local_tz: tzinfo,
+) -> tuple[list[JsonRecord], int]:
     """Scan folder photos reusing scan_media_manifest.scan_folder and media.file_sha256."""
     candidates, unreadable_count, has_hazard = _preflight_walk_folder(root_folder)
     candidate_set = {p.resolve() for p in candidates}
@@ -439,8 +446,8 @@ def _probe_folder_photos(
 def verify_folder_batch_hashes(
     batch_dir: Path,
     *,
-    batch: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
+    batch: Mapping[str, JsonValue] | None = None,
+) -> JsonRecord:
     """Re-verify SHA-256 of every source file recorded in a local_folder batch (read-only)."""
     if batch is None:
         loaded, err = photos_triage._load_batch_file(batch_dir)
@@ -503,14 +510,14 @@ def scan_photo_folder(
     title: str | None = None,
     limit: int = photos_triage.DEFAULT_SCAN_LIMIT,
     exclude_local_ids: Collection[str] | None = None,
-    model_opinions: Mapping[str, Mapping[str, Any]] | None = None,
+    model_opinions: Mapping[str, Mapping[str, JsonValue]] | None = None,
     model_name: str | None = None,
     floor_bytes: int = photos_album_pull.DEFAULT_FLOOR_BYTES,
     media_root: str | Path | None = None,
     free_bytes_fn: Callable[[Path], int | None] = photos_album_pull.disk_free_bytes,
     now_fn: Callable[[], datetime] = photos_triage._now_local,
     batch_id: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Scan a read-only local Mac folder and produce a photos_triage batch with sourceKind=local_folder."""
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         return {"ok": False, "code": "invalid_argument", "message": "--limit 必须是大于 0 的整数。"}
@@ -616,7 +623,7 @@ def scan_photo_folder(
                 "pixelHeight": rep["pixel_height"],
             })
 
-        def _entry_sort_key(e: Mapping[str, Any]) -> tuple[datetime, str]:
+        def _entry_sort_key(e: Mapping[str, JsonValue]) -> tuple[datetime, str]:
             dt = photos_triage._parse_datetime(e.get("creationDate"))
             return (dt if dt is not None else datetime.min.replace(tzinfo=timezone.utc), str(e["localIdentifier"]))
 

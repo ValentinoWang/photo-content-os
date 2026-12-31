@@ -1,6 +1,7 @@
 """Shared film verification checks for manual, direct, and native returns."""
 from __future__ import annotations
 
+
 import json
 import logging
 import math
@@ -9,6 +10,11 @@ import subprocess
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable, Mapping
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +40,7 @@ def _check_entry(
     error_codes: list[str] | None = None,
     at_seconds: float | None = None,
     action_label: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     item: dict[str, Any] = {
         "id": check_id,
         "title": FILM_CHECK_TITLES[check_id],
@@ -59,7 +65,7 @@ def _count_srt_cues(text: str) -> int:
     return sum(1 for block in blocks if "-->" in block)
 
 
-def _read_plan(plan: Mapping[str, Any] | None, plan_ref: Path | None) -> tuple[dict[str, Any] | None, str | None]:
+def _read_plan(plan: Mapping[str, JsonValue] | None, plan_ref: Path | None) -> tuple[JsonRecord | None, str | None]:
     if plan is not None:
         return dict(plan), None
     if plan_ref is None:
@@ -98,11 +104,11 @@ def _detect_black_frames(video: Path) -> str:
 
 def evaluate_plan_tracks(
     source_kind: str,
-    plan: Mapping[str, Any] | None,
+    plan: Mapping[str, JsonValue] | None,
     *,
     duration_seconds: float | None = None,
     subtitle_text: str | None = None,
-) -> dict[str, dict[str, Any]]:
+) -> dict[str, JsonRecord]:
     """Cross-check route-specific tracks without guessing missing plan evidence."""
     result: dict[str, dict[str, Any]] = {}
     if not plan:
@@ -240,16 +246,16 @@ def evaluate_plan_tracks(
 
 
 def build_checks_list(
-    inspected: Mapping[str, Any],
+    inspected: Mapping[str, JsonValue],
     *,
     source_kind: str,
-    plan: Mapping[str, Any] | None = None,
+    plan: Mapping[str, JsonValue] | None = None,
     plan_error: str | None = None,
-    video_meta: Mapping[str, Any] | None = None,
+    video_meta: Mapping[str, JsonValue] | None = None,
     black_frame_status: str | None = None,
     subtitle_text: str | None = None,
-    audio_note: Mapping[str, Any] | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    audio_note: Mapping[str, JsonValue] | None = None,
+) -> tuple[list[JsonRecord], JsonRecord]:
     """Build ordered 5-item checks[] plus structured summary metadata."""
     groups = {row["check"]: row for row in inspected.get("checks", []) if isinstance(row, Mapping)}
     meta = dict(video_meta or {})
@@ -438,7 +444,7 @@ def build_checks_list(
     return checks_list, summary
 
 
-def extract_video_meta(video: Path, probe: Callable[[Path], Mapping[str, Any]] | None = None) -> dict[str, Any]:
+def extract_video_meta(video: Path, probe: Callable[[Path], Mapping[str, JsonValue]] | None = None) -> JsonRecord:
     """Read basic video metadata using ffprobe; never raise on unreadable files."""
     if probe is None:
         from edit_backends.editors.kdenlive_render import probe_media
@@ -499,7 +505,7 @@ def extract_video_meta(video: Path, probe: Callable[[Path], Mapping[str, Any]] |
     return meta
 
 
-def _as_nonneg_float(value: Any) -> float | None:
+def _as_nonneg_float(value: int | float | str | None) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
     if not isinstance(value, (int, float, str)):
@@ -528,7 +534,7 @@ def _normalize_starts(raw_values: list[float], duration_seconds: float | None = 
 
 
 def extract_shot_starts(
-    plan: Mapping[str, Any] | None,
+    plan: Mapping[str, JsonValue] | None,
     *,
     duration_seconds: float | None = None,
 ) -> list[float] | None:
@@ -582,13 +588,13 @@ def run_film_checks(
     video: Path,
     *,
     source_kind: str,
-    plan: Mapping[str, Any] | None = None,
+    plan: Mapping[str, JsonValue] | None = None,
     plan_ref: Path | None = None,
     original_hashes: Mapping[Path, str] | None = None,
-    inspector: Callable[..., Mapping[str, Any]] | None = None,
-    probe: Callable[[Path], Mapping[str, Any]] | None = None,
+    inspector: Callable[..., Mapping[str, JsonValue]] | None = None,
+    probe: Callable[[Path], Mapping[str, JsonValue]] | None = None,
     check_black_frames: bool = False,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Run unified checks for any film entry (manual / direct / native)."""
     loaded_plan, plan_error = _read_plan(plan, plan_ref)
     if inspector is None:

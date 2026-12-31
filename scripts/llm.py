@@ -22,6 +22,18 @@ from pathlib import Path
 from typing import Any, Callable
 
 import yaml
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from typing import Protocol
+
+    from studio.settings.active_model import ModelChoice
+
+
+    class ModelResponse(Protocol):
+        def model_dump(self) -> JsonRecord: ...
+
 
 if __package__:
     from .constants import (
@@ -162,13 +174,13 @@ def extract_quota_retry_at(detail: str) -> datetime | None:
     return None
 
 
-def register_studio_choice_reader(reader: Callable[[], dict[str, Any] | None] | None) -> None:
+def register_studio_choice_reader(reader: Callable[[], ModelChoice | None] | None) -> None:
     """Register the Studio process's active model reader. Pass None to clear."""
     global _STUDIO_CHOICE_READER
     _STUDIO_CHOICE_READER = reader
 
 
-def _studio_choice() -> dict[str, Any]:
+def _studio_choice() -> ModelChoice | dict[str, str]:
     if _STUDIO_CHOICE_READER is None:
         return {}
     value = _STUDIO_CHOICE_READER()
@@ -271,7 +283,7 @@ def bounded_prompt_text(text: str, max_chars: int = MAX_PROMPT_SUMMARY_CHARS, *,
     return text[:prefix_budget].rstrip() + "\n" + marker
 
 
-def parse_markdown_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+def parse_markdown_frontmatter(text: str) -> tuple[JsonRecord, str]:
     """Parse a Markdown YAML frontmatter block and return metadata plus body."""
     lines = text.splitlines(keepends=True)
     if not lines or lines[0].rstrip("\r\n") != "---":
@@ -291,7 +303,7 @@ def parse_markdown_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     return metadata, "".join(lines[closing_index + 1 :])
 
 
-def parse_markdown_frontmatter_or_empty(text: str) -> dict[str, Any]:
+def parse_markdown_frontmatter_or_empty(text: str) -> JsonRecord:
     """Parse Markdown YAML frontmatter, returning {} when it is missing or malformed.
 
     Thin wrapper around the strict parse_markdown_frontmatter() for call sites that
@@ -304,7 +316,7 @@ def parse_markdown_frontmatter_or_empty(text: str) -> dict[str, Any]:
     return metadata
 
 
-def load_markdown_frontmatter(path: Path, *, error: type[Exception]) -> dict[str, Any]:
+def load_markdown_frontmatter(path: Path, *, error: type[Exception]) -> JsonRecord:
     """Read `path` and parse its YAML frontmatter, raising `error` on any failure.
 
     Thin wrapper around the strict parse_markdown_frontmatter() for call sites that
@@ -320,14 +332,14 @@ def load_markdown_frontmatter(path: Path, *, error: type[Exception]) -> dict[str
     return metadata
 
 
-def render_markdown_frontmatter(metadata: dict[str, Any], body: str) -> str:
+def render_markdown_frontmatter(metadata: JsonRecord, body: str) -> str:
     """Render one canonical frontmatter fence without altering the Markdown body."""
     frontmatter = yaml.safe_dump(metadata, allow_unicode=True, sort_keys=False).rstrip()
     clean_body = body.lstrip("\r\n")
     return f"---\n{frontmatter}\n---\n\n{clean_body}"
 
 
-def parse_json_response(text: str, *, salvage: bool = False, require: type | None = None) -> Any:
+def parse_json_response(text: str, *, salvage: bool = False, require: type | None = None) -> JsonValue:
     """Parse raw JSON or one optional outer JSON Markdown code fence.
 
     Default (salvage=False) is the original strict contract, unchanged:
@@ -400,7 +412,7 @@ def _label_value(line: str, labels: tuple[str, ...]) -> str | None:
     return None
 
 
-def load_creator_context(project: Path, *, brief_text: str = "") -> dict[str, Any]:
+def load_creator_context(project: Path, *, brief_text: str = "") -> JsonRecord:
     """Read only explicit project profile fields; never infer a persona from media names."""
     sources: list[str] = []
     readme = project / "readme.md"
@@ -511,7 +523,7 @@ def isolated_user_context(user_prompt: str) -> str:
     )
 
 
-def response_text(response: Any) -> str:
+def response_text(response: JsonRecord | ModelResponse) -> str:
     direct = getattr(response, "output_text", None)
     if isinstance(direct, str) and direct.strip():
         return direct.strip()
@@ -525,7 +537,7 @@ def response_text(response: Any) -> str:
 
     texts: list[str] = []
 
-    def walk(value: Any) -> None:
+    def walk(value: JsonValue) -> None:
         if isinstance(value, dict):
             if value.get("type") in {"output_text", "text"} and isinstance(value.get("text"), str):
                 texts.append(value["text"])

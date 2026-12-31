@@ -17,6 +17,13 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Literal
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+    from studio.routes import RequestContext
 
 _SCRIPTS_ROOT_DIR = str(Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in sys.path:
@@ -86,7 +93,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def _state_dir(app: Any) -> Path:
+def _state_dir(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     state_dir = getattr(store, "state_dir", None)
     if state_dir is None:
@@ -94,32 +101,32 @@ def _state_dir(app: Any) -> Path:
     return Path(state_dir) / "archive-renames"
 
 
-def _plans_dir(app: Any) -> Path:
+def _plans_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / "plans"
 
 
-def _keys_dir(app: Any) -> Path:
+def _keys_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / "keys"
 
 
-def _plan_path(app: Any, plan_id: str) -> Path:
+def _plan_path(app: StudioApplication, plan_id: str) -> Path:
     if not isinstance(plan_id, str) or not _SAFE_ID_RE.fullmatch(plan_id):
         raise ArchiveRenameError(409, "stale_plan", "改名方案编号不对，请重新 preview。")
     return _plans_dir(app) / f"{plan_id}.json"
 
 
-def _journal_path(app: Any, rename_id: str) -> Path:
+def _journal_path(app: StudioApplication, rename_id: str) -> Path:
     if not isinstance(rename_id, str) or not _SAFE_ID_RE.fullmatch(rename_id):
         raise ArchiveRenameError(404, "asset_not_found", "没找到这条改名记录。")
     return _state_dir(app) / f"{rename_id}.json"
 
 
-def _key_map_path(app: Any, raw_key: str) -> Path:
+def _key_map_path(app: StudioApplication, raw_key: str) -> Path:
     digest = stable_json_hash(["archive-rename-key", raw_key])[:24]
     return _keys_dir(app) / f"{digest}.json"
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
@@ -130,14 +137,14 @@ def _index_path(app: Any) -> Path:
     return Path(state_dir) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _local_root(app: Any) -> Path:
+def _local_root(app: StudioApplication) -> Path:
     explicit = getattr(app, "media_root", None)
     if explicit is not None:
         return Path(explicit).expanduser().resolve(strict=False)
     return local_media_root().expanduser().resolve(strict=False)
 
 
-def _external_root_status(app: Any, location_id: str) -> tuple[Path | None, str]:
+def _external_root_status(app: StudioApplication, location_id: str) -> tuple[Path | None, str]:
     """Return ``(path, status)`` where status is ``online`` | ``offline`` | ``unreadable``."""
     if not location_id or location_id == "local":
         return _local_root(app), "online"
@@ -184,7 +191,7 @@ def _external_root_status(app: Any, location_id: str) -> tuple[Path | None, str]
     return (resolved, "online") if resolved is not None else (None, "offline")
 
 
-def _external_root(app: Any, location_id: str) -> Path | None:
+def _external_root(app: StudioApplication, location_id: str) -> Path | None:
     path, status = _external_root_status(app, location_id)
     if status == "unreadable":
         raise ArchiveRenameError(503, "disk_unreadable", "外接盘登记读坏了，没法确认盘插没插。")
@@ -192,7 +199,7 @@ def _external_root(app: Any, location_id: str) -> Path | None:
 
 
 @contextmanager
-def _op_lock(app: Any):
+def _op_lock(app: StudioApplication):
     lock_path = _state_dir(app) / _OP_LOCK_NAME
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -210,7 +217,7 @@ def _op_lock(app: Any):
             pass
 
 
-def _read_json_file(path: Path, *, error_code: str = "index_unreadable", message: str = "记录损坏，读不到。") -> dict[str, Any]:
+def _read_json_file(path: Path, *, error_code: str = "index_unreadable", message: str = "记录损坏，读不到。") -> JsonRecord:
     if path.is_symlink():
         raise ArchiveRenameError(503, error_code, message)
     try:
@@ -228,7 +235,7 @@ def _read_json_file(path: Path, *, error_code: str = "index_unreadable", message
     return data
 
 
-def _write_json_file(path: Path, payload: Mapping[str, Any]) -> None:
+def _write_json_file(path: Path, payload: Mapping[str, JsonValue]) -> None:
     try:
         write_json_atomic(path, dict(payload), random_temp=True, fsync=True, cleanup="error", allow_nan=False)
     except OSError as exc:
@@ -236,11 +243,11 @@ def _write_json_file(path: Path, payload: Mapping[str, Any]) -> None:
 
 
 def _load_index(
-    app: Any,
+    app: StudioApplication,
     *,
     allow_missing: bool = False,
     missing_error: tuple[int, str, str] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     idx_path = _index_path(app)
     try:
         raw = asset_library_index._read(idx_path)
@@ -294,18 +301,18 @@ def _validate_filename(name: object) -> str:
     return cleaned
 
 
-def _latest_version(asset: Mapping[str, Any]) -> Mapping[str, Any]:
+def _latest_version(asset: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
     versions = asset.get("versions")
     if isinstance(versions, list) and versions and isinstance(versions[-1], Mapping):
         return versions[-1]
     return {}
 
 
-def _asset_id(asset: Mapping[str, Any]) -> str:
+def _asset_id(asset: Mapping[str, JsonValue]) -> str:
     return str(asset.get("assetId") or asset.get("asset_id") or "")
 
 
-def _asset_title(asset: Mapping[str, Any]) -> str:
+def _asset_title(asset: Mapping[str, JsonValue]) -> str:
     raw = str(asset.get("title") or "").strip()
     if raw:
         return raw
@@ -313,13 +320,13 @@ def _asset_title(asset: Mapping[str, Any]) -> str:
     return Path(rel).stem if rel else _asset_id(asset)
 
 
-def _frame_url(asset: Mapping[str, Any]) -> str:
+def _frame_url(asset: Mapping[str, JsonValue]) -> str:
     aid = _asset_id(asset)
     version = int(asset.get("version") or _latest_version(asset).get("version") or 1)
     return f"/api/footage/frame/{_ZERO_SCAN_ID}/{aid}?v={version}&w=640"
 
 
-def _local_rel_path(asset: Mapping[str, Any]) -> str:
+def _local_rel_path(asset: Mapping[str, JsonValue]) -> str:
     rel = str(asset.get("source_relative_path") or "").strip()
     if rel:
         return rel
@@ -330,12 +337,12 @@ def _local_rel_path(asset: Mapping[str, Any]) -> str:
     return ""
 
 
-def _entry_primary_loc_id(entry: Mapping[str, Any]) -> str:
+def _entry_primary_loc_id(entry: Mapping[str, JsonValue]) -> str:
     loc_id = str(entry.get("primaryLocId") or "").strip()
     return loc_id if loc_id else "local"
 
 
-def _asset_primary_location(asset: Mapping[str, Any], local_root: Path) -> str:
+def _asset_primary_location(asset: Mapping[str, JsonValue], local_root: Path) -> str:
     """Return ``local`` unless the asset has no local copy and its original lives on an external disk."""
     latest = _latest_version(asset)
     locs = [loc for loc in (latest.get("locations") or ()) if isinstance(loc, Mapping) and loc.get("path")]
@@ -358,10 +365,10 @@ def _asset_primary_location(asset: Mapping[str, Any], local_root: Path) -> str:
 
 
 def _resolve_entry_root(
-    app: Any,
-    entry: Mapping[str, Any],
+    app: StudioApplication,
+    entry: Mapping[str, JsonValue],
     local_root: Path,
-    ext_status_cache: dict[str, tuple[Path | None, str]] | None = None,
+    ext_status_cache: JsonRecord | None = None,
 ) -> tuple[Path | None, str]:
     loc_id = _entry_primary_loc_id(entry)
     if loc_id == "local":
@@ -380,7 +387,7 @@ def _split_edited_suffix(stem: str) -> tuple[str, str]:
     return stem, ""
 
 
-def _dir_casefold_map(directory: Path, cache: dict[Path, dict[str, list[str]]]) -> dict[str, list[str]]:
+def _dir_casefold_map(directory: Path, cache: JsonRecord) -> JsonRecord:
     resolved = directory.resolve(strict=False)
     if resolved in cache:
         return cache[resolved]
@@ -395,13 +402,13 @@ def _dir_casefold_map(directory: Path, cache: dict[Path, dict[str, list[str]]]) 
     return mapping
 
 
-def _invalidate_dir_cache(directory: Path, cache: dict[Path, dict[str, list[str]]]) -> None:
+def _invalidate_dir_cache(directory: Path, cache: JsonRecord) -> None:
     cache.pop(directory.resolve(strict=False), None)
 
 
 def _exists_case_insensitive(
     target_path: Path,
-    cache: dict[Path, dict[str, list[str]]] | None = None,
+    cache: JsonRecord | None = None,
 ) -> bool:
     if target_path.exists() or target_path.is_symlink():
         return True
@@ -435,7 +442,7 @@ def _rename_no_overwrite(
     src: Path,
     dst: Path,
     *,
-    cache: dict[Path, dict[str, list[str]]] | None = None,
+    cache: JsonRecord | None = None,
 ) -> None:
     """Same-disk atomic rename that never overwrites (including case-only collisions).
 
@@ -513,14 +520,14 @@ def _is_raw_pair_sibling(a: Path, b: Path) -> bool:
 
 
 def _discover_group_assets(
-    primary_asset: dict[str, Any],
+    primary_asset: JsonRecord,
     *,
     local_root: Path,
-    assets_by_id: dict[str, dict[str, Any]],
-    assets_by_dir_stem: dict[tuple[str, str], list[dict[str, Any]]],
-    assets_by_dir_live: dict[tuple[str, str], list[dict[str, Any]]],
-    children_by_orig: dict[str, list[dict[str, Any]]],
-) -> list[dict[str, Any]]:
+    assets_by_id: JsonRecord,
+    assets_by_dir_stem: JsonRecord,
+    assets_by_dir_live: JsonRecord,
+    children_by_orig: JsonRecord,
+) -> list[JsonRecord]:
     """Collect all assets belonging to the same media group (Live, RAW+JPG, 360/LRV, edited)."""
     visited: dict[str, dict[str, Any]] = {}
     queue: list[dict[str, Any]] = [primary_asset]
@@ -623,7 +630,7 @@ def _discover_group_assets(
     )
 
 
-def _extract_date_and_place(asset: Mapping[str, Any], rel_path: str) -> tuple[str, str]:
+def _extract_date_and_place(asset: Mapping[str, JsonValue], rel_path: str) -> tuple[str, str]:
     posix = PurePosixPath(rel_path)
     stem, _ = _split_edited_suffix(Path(posix.name).stem)
     date_part = ""
@@ -659,13 +666,7 @@ def _extract_date_and_place(asset: Mapping[str, Any], rel_path: str) -> tuple[st
     return naming._part(date_part), naming._part(place_part)
 
 
-def _build_index_lookups(index: Mapping[str, Any]) -> tuple[
-    dict[str, dict[str, Any]],
-    dict[tuple[str, str], list[dict[str, Any]]],
-    dict[tuple[str, str], list[dict[str, Any]]],
-    dict[str, list[dict[str, Any]]],
-    dict[str, list[dict[str, Any]]],
-]:
+def _build_index_lookups(index: Mapping[str, JsonValue]) -> tuple[JsonRecord, JsonRecord, JsonRecord, JsonRecord, JsonRecord]:
     assets_by_id: dict[str, dict[str, Any]] = {}
     assets_by_dir_stem: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     assets_by_dir_live: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -698,7 +699,7 @@ def _build_index_lookups(index: Mapping[str, Any]) -> tuple[
     return assets_by_id, assets_by_dir_stem, assets_by_dir_live, children_by_orig, assets_by_dir
 
 
-def _member_original_name(asset: Mapping[str, Any], current_name: str) -> str | None:
+def _member_original_name(asset: Mapping[str, JsonValue], current_name: str) -> str | None:
     raw = asset.get("originalFilename")
     if isinstance(raw, str) and raw.strip():
         return raw.strip()
@@ -710,7 +711,7 @@ def _member_original_name(asset: Mapping[str, Any], current_name: str) -> str | 
 
 
 def _lookup_original_title(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
     current_rel: str,
     target_rel: str,
@@ -777,7 +778,7 @@ def _lookup_original_title(
     return found_title
 
 
-def _location_summary(app: Any) -> dict[str, dict[str, Any]] | None:
+def _location_summary(app: StudioApplication) -> JsonRecord | None:
     try:
         info = resolve_locations(app)
     except (ArchiveLocationConfigError, OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
@@ -790,7 +791,7 @@ def _location_summary(app: Any) -> dict[str, dict[str, Any]] | None:
     return out
 
 
-def plan_names(app: Any, items: Sequence[Mapping[str, Any]], *, mode: str) -> dict[str, Any]:
+def plan_names(app: StudioApplication, items: Sequence[Mapping[str, JsonValue]], *, mode: str) -> JsonRecord:
     """Build a validated rename plan without modifying files or the index."""
     if mode not in _VALID_MODES:
         raise ArchiveRenameError(422, "invalid_name", "改名方式不对，请重新选择。")
@@ -1153,7 +1154,7 @@ def plan_names(app: Any, items: Sequence[Mapping[str, Any]], *, mode: str) -> di
     }
 
 
-def _entry_group_key(entry: Mapping[str, Any]) -> str:
+def _entry_group_key(entry: Mapping[str, JsonValue]) -> str:
     explicit = entry.get("groupKey")
     if isinstance(explicit, str) and explicit.strip():
         return explicit.strip()
@@ -1162,7 +1163,7 @@ def _entry_group_key(entry: Mapping[str, Any]) -> str:
     return f"{entry.get('dirRel', '')}:{stem_base.casefold()}"
 
 
-def _group_entries(entries: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, Any]]]]:
+def _group_entries(entries: list[JsonRecord]) -> list[tuple[str, list[JsonRecord]]]:
     order: list[str] = []
     grouped: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
@@ -1175,7 +1176,7 @@ def _group_entries(entries: list[dict[str, Any]]) -> list[tuple[str, list[dict[s
 
 
 def _build_plan_entry(
-    asset: Mapping[str, Any],
+    asset: Mapping[str, JsonValue],
     dir_rel: str,
     from_name: str,
     to_name: str,
@@ -1184,7 +1185,7 @@ def _build_plan_entry(
     *,
     group_key: str | None = None,
     primary_loc_id: str = "local",
-) -> dict[str, Any]:
+) -> JsonRecord:
     latest = _latest_version(asset)
     aid = _asset_id(asset)
     entry: dict[str, Any] = {
@@ -1259,10 +1260,10 @@ def _update_manifest_file(
 
 
 def _apply_index_updates(
-    app: Any,
-    entries: list[dict[str, Any]],
+    app: StudioApplication,
+    entries: list[JsonRecord],
     *,
-    disk_results: dict[str, dict[str, str]],
+    disk_results: JsonRecord,
     direction: str = "apply",
 ) -> None:
     """Atomically update title, source_relative_path, and locations[].path/pendingPath in index.
@@ -1354,12 +1355,12 @@ def _left_on_temp_message(from_name: str, temp_name: str) -> str:
 
 
 def _make_left_on_temp_record(
-    entry: Mapping[str, Any],
+    entry: Mapping[str, JsonValue],
     *,
     scope: str,
     location_id: str,
     temp_name: str,
-) -> dict[str, str]:
+) -> JsonRecord:
     return {
         "assetId": str(entry["assetId"]),
         "scope": scope,
@@ -1373,7 +1374,7 @@ def _make_left_on_temp_record(
     }
 
 
-def _append_left_on_temp(records: list[dict[str, str]], rec: dict[str, str]) -> None:
+def _append_left_on_temp(records: list[JsonRecord], rec: JsonRecord) -> None:
     key = (rec["scope"], rec["locationId"], rec["fromRel"], rec["tempName"])
     for existing in records:
         if (
@@ -1386,7 +1387,7 @@ def _append_left_on_temp(records: list[dict[str, str]], rec: dict[str, str]) -> 
     records.append(rec)
 
 
-def _is_safe_temp_name(name: Any) -> bool:
+def _is_safe_temp_name(name: JsonValue) -> bool:
     return (
         isinstance(name, str)
         and name.startswith(".rns-")
@@ -1406,7 +1407,7 @@ def _entry_root_online(root: Path | None) -> bool:
 
 
 def _remove_left_on_temp(
-    records: list[dict[str, str]],
+    records: list[JsonRecord],
     *,
     scope: str,
     location_id: str,
@@ -1428,7 +1429,7 @@ def _remove_left_on_temp(
 
 
 def _append_pending_manifest(
-    pending: list[dict[str, Any]],
+    pending: list[JsonRecord],
     location_id: str,
     dir_rel: str,
     replacements: list[tuple[str, str, str]],
@@ -1451,11 +1452,11 @@ def _append_pending_manifest(
 
 
 def _flush_pending_manifests(
-    app: Any,
-    pending: list[dict[str, Any]],
+    app: StudioApplication,
+    pending: list[JsonRecord],
     local_root: Path,
-    ext_status_cache: dict[str, tuple[Path | None, str]],
-) -> tuple[list[dict[str, Any]], bool, bool]:
+    ext_status_cache: JsonRecord,
+) -> tuple[list[JsonRecord], bool, bool]:
     """Retry pending archive_manifest.json updates.
 
     Returns ``(remaining, has_unreadable, any_offline)``.
@@ -1501,13 +1502,13 @@ def _flush_pending_manifests(
 
 
 def _rename_external_two_phase(
-    app: Any,
-    entries: list[dict[str, Any]],
+    app: StudioApplication,
+    entries: list[JsonRecord],
     rename_id: str,
     location_id: str,
     ext_root: Path,
-    dir_cache: dict[Path, dict[str, list[str]]],
-) -> tuple[dict[str, str], bool, list[dict[str, str]]]:
+    dir_cache: JsonRecord,
+) -> tuple[JsonRecord, bool, list[JsonRecord]]:
     """Rename entries on an online external disk using 2-phase temp->final.
 
     Same-disk rename does not copy bytes: verifies (size, mtime_ns) match before skipping
@@ -1520,7 +1521,7 @@ def _rename_external_two_phase(
     manifest_unreadable = False
     left_on_temp: list[dict[str, str]] = []
 
-    def _rollback_ext_staged(group: list[tuple[dict[str, Any], Path, Path, Path]]) -> None:
+    def _rollback_ext_staged(group: list[tuple[JsonRecord, Path, Path, Path]]) -> None:
         for e, old_p, tmp_p, _new_p in group:
             try:
                 if tmp_p.is_file() and not tmp_p.is_symlink():
@@ -1692,11 +1693,11 @@ def _continuation_rename_id(rename_id: str, seq: int = 0) -> str:
     return f"{prefix}-w-{digest}"
 
 
-def _entry_ids_set(entries: Sequence[Mapping[str, Any]]) -> set[str]:
+def _entry_ids_set(entries: Sequence[Mapping[str, JsonValue]]) -> set[str]:
     return {str(e["assetId"]) for e in entries if isinstance(e, Mapping) and e.get("assetId")}
 
 
-def _collect_undone_ids(app: Any, journal: Mapping[str, Any]) -> set[str]:
+def _collect_undone_ids(app: StudioApplication, journal: Mapping[str, JsonValue]) -> set[str]:
     """Collect asset IDs already undone for this journal or its parent/root chain."""
     undone_ids = {
         str(x) for x in (journal.get("undoneAssetIds") or ()) if isinstance(x, str) and x
@@ -1740,11 +1741,11 @@ def _collect_undone_ids(app: Any, journal: Mapping[str, Any]) -> set[str]:
 
 
 def _split_waiting_continuation(
-    app: Any,
-    journal: dict[str, Any],
-    waiting_entries: list[dict[str, Any]],
-    left_on_temp: list[dict[str, str]],
-    pending_manifests: list[dict[str, Any]],
+    app: StudioApplication,
+    journal: JsonRecord,
+    waiting_entries: list[JsonRecord],
+    left_on_temp: list[JsonRecord],
+    pending_manifests: list[JsonRecord],
 ) -> str:
     """Persist waiting entries into an idempotent continuation journal and strip their pending items from parent.
 
@@ -1905,7 +1906,7 @@ def _split_waiting_continuation(
     return chosen_id
 
 
-def _record_undo_on_original(app: Any, undo_journal: dict[str, Any]) -> None:
+def _record_undo_on_original(app: StudioApplication, undo_journal: JsonRecord) -> None:
     """Persist undoneAssetIds (and undone state when complete) back onto the reverted journal."""
     reverts_id = undo_journal.get("revertsRenameId")
     if not isinstance(reverts_id, str) or not reverts_id:
@@ -1947,14 +1948,14 @@ def _record_undo_on_original(app: Any, undo_journal: dict[str, Any]) -> None:
 
 
 def _rollback_group_local(
-    group_entries: list[dict[str, Any]],
+    group_entries: list[JsonRecord],
     local_root: Path,
-    dir_cache: dict[Path, dict[str, list[str]]],
+    dir_cache: JsonRecord,
     moved_this_run: set[str],
-    entry_root_fn: Callable[[Mapping[str, Any]], Path | None] | None = None,
+    entry_root_fn: Callable[[Mapping[str, JsonValue]], Path | None] | None = None,
     *,
     touched_ids: set[str] | None = None,
-) -> list[dict[str, str]]:
+) -> list[JsonRecord]:
     """Restore a group's staged/moved primary files to their original names without deleting unique data."""
     left_on_temp: list[dict[str, str]] = []
     for entry in reversed(group_entries):
@@ -2028,7 +2029,7 @@ def _rollback_group_local(
     return left_on_temp
 
 
-def _waiting_files_count(journal: Mapping[str, Any]) -> int:
+def _waiting_files_count(journal: Mapping[str, JsonValue]) -> int:
     waiting_files = int(journal.get("waitingFiles") or 0)
     if waiting_files == 0 and journal.get("diskOffline"):
         waiting_ids = {
@@ -2058,11 +2059,11 @@ def _waiting_files_count(journal: Mapping[str, Any]) -> int:
     return waiting_files
 
 
-def _waiting_disk_count(journal: Mapping[str, Any]) -> int:
+def _waiting_disk_count(journal: Mapping[str, JsonValue]) -> int:
     return int(journal.get("waitingDisk") or 0)
 
 
-def _journal_output(journal: Mapping[str, Any], direction: str) -> dict[str, Any]:
+def _journal_output(journal: Mapping[str, JsonValue], direction: str) -> JsonRecord:
     waiting_files = _waiting_files_count(journal)
     waiting_disk = _waiting_disk_count(journal)
     if direction == "undo":
@@ -2098,20 +2099,20 @@ def _journal_output(journal: Mapping[str, Any], direction: str) -> dict[str, Any
 
 
 def _execute_journal(
-    app: Any,
-    journal: dict[str, Any],
+    app: StudioApplication,
+    journal: JsonRecord,
     *,
     _after_phase: Callable[[str], None] | None = None,
     _report_progress: Callable[..., None] | None = None,
     _should_stop: Callable[[], bool] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Advance a rename journal through planned -> temp -> final -> indexed -> done idempotently."""
     rename_id = journal["renameId"]
     jpath = _journal_path(app, rename_id)
     local_root = _local_root(app)
     ext_status_cache: dict[str, tuple[Path | None, str]] = {}
 
-    def _entry_root(entry: Mapping[str, Any]) -> Path | None:
+    def _entry_root(entry: Mapping[str, JsonValue]) -> Path | None:
         root, _status = _resolve_entry_root(app, entry, local_root, ext_status_cache)
         return root
 
@@ -2134,12 +2135,12 @@ def _execute_journal(
             _report_progress(done=done, total=total, step=step)
 
     def _skip_group(
-        g_entries: list[dict[str, Any]],
+        g_entries: list[JsonRecord],
         code: str,
         message: str,
         *,
-        exec_state: str = "skipped",
-        left_items: Sequence[dict[str, str]] | None = None,
+        exec_state: Literal['skipped', 'stopped'] = "skipped",
+        left_items: Sequence[JsonRecord] | None = None,
     ) -> None:
         left_by_id = {r["assetId"]: r for r in (left_items or ())}
         for e in g_entries:
@@ -2161,7 +2162,7 @@ def _execute_journal(
                     "message": message,
                 })
 
-    def _cleanup_residual_temps(target_entries: list[dict[str, Any]]) -> bool:
+    def _cleanup_residual_temps(target_entries: list[JsonRecord]) -> bool:
         """Clean up residual .rns- temp files. Returns True if any entry's disk was offline."""
         saw_offline = False
         for entry in target_entries:
@@ -2745,7 +2746,7 @@ def _execute_journal(
     return _journal_output(journal, direction)
 
 
-def _recover_left_on_temp(app: Any, journal: dict[str, Any]) -> None:
+def _recover_left_on_temp(app: StudioApplication, journal: JsonRecord) -> None:
     """Retry restoring files left on .rns- temp names once their original names are free."""
     pending = journal.get("leftOnTemp")
     if not isinstance(pending, list) or not pending:
@@ -2807,7 +2808,7 @@ def _recover_left_on_temp(app: Any, journal: dict[str, Any]) -> None:
         _write_json_file(_journal_path(app, journal["renameId"]), journal)
 
 
-def _resume_journal(app: Any, rename_id: str) -> dict[str, Any]:
+def _resume_journal(app: StudioApplication, rename_id: str) -> JsonRecord:
     jpath = _journal_path(app, rename_id)
     journal = _read_json_file(jpath)
     needs_orig_record = (
@@ -2834,7 +2835,7 @@ def _resume_journal(app: Any, rename_id: str) -> dict[str, Any]:
     return _journal_output(journal, str(journal.get("direction") or "apply"))
 
 
-def _prepare_disk_actions(index_assets: dict[str, dict[str, Any]], entries: list[dict[str, Any]], *, direction: str) -> None:
+def _prepare_disk_actions(index_assets: JsonRecord, entries: list[JsonRecord], *, direction: str) -> None:
     for entry in entries:
         asset = index_assets.get(entry["assetId"])
         if asset is None:
@@ -2859,14 +2860,14 @@ def _prepare_disk_actions(index_assets: dict[str, dict[str, Any]], entries: list
 
 
 def apply_names(
-    app: Any,
+    app: StudioApplication,
     plan_id: str,
     *,
     key: str,
     _after_phase: Callable[[str], None] | None = None,
     _report_progress: Callable[..., None] | None = None,
     _should_stop: Callable[[], bool] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Execute a previously planned rename with 2-phase crash safety and idempotency."""
     if not isinstance(key, str) or not key.strip():
         raise ArchiveRenameError(422, "invalid_name", "缺少操作编号。")
@@ -3023,14 +3024,14 @@ def apply_names(
 
 
 def undo_names(
-    app: Any,
+    app: StudioApplication,
     rename_id: str,
     *,
     asset_ids: Sequence[str] | None = None,
     _after_phase: Callable[[str], None] | None = None,
     _report_progress: Callable[..., None] | None = None,
     _should_stop: Callable[[], bool] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Undo an entire rename batch or a subset of assets (expanding to full groups)."""
     with _op_lock(app):
         jpath = _journal_path(app, rename_id)
@@ -3102,7 +3103,7 @@ def undo_names(
         seen_chain: set[str] = {rename_id}
         cont_queue: list[str] = []
 
-        def _enqueue_continuations(parent_id: str, doc: Mapping[str, Any]) -> None:
+        def _enqueue_continuations(parent_id: str, doc: Mapping[str, JsonValue]) -> None:
             for raw_cid in (doc.get("continuationRenameId"), *(doc.get("continuationRenameIds") or ())):
                 if isinstance(raw_cid, str) and raw_cid and raw_cid not in seen_chain and raw_cid not in cont_queue:
                     cont_queue.append(raw_cid)
@@ -3171,7 +3172,7 @@ def undo_names(
                 for e in candidate_all
                 if e["assetId"] in wanted
             }
-            def _matches(e: Mapping[str, Any]) -> bool:
+            def _matches(e: Mapping[str, JsonValue]) -> bool:
                 return (
                     e["assetId"] in wanted
                     or _entry_group_key(e) in touched_group_keys
@@ -3331,7 +3332,7 @@ def undo_names(
         )
 
 
-def find_moved(app: Any, *, folder: str | None = None) -> dict[str, Any]:
+def find_moved(app: StudioApplication, *, folder: str | None = None) -> JsonRecord:
     """Recognize archived files renamed directly on disk (Finder) by size then SHA-256."""
     index = _load_index(app, allow_missing=True)
     local_root = _local_root(app)
@@ -3455,7 +3456,7 @@ def find_moved(app: Any, *, folder: str | None = None) -> dict[str, Any]:
     return {"found": found, "unsure": unsure, "missing": missing}
 
 
-def _journal_needs_recovery(data: Any) -> bool:
+def _journal_needs_recovery(data: JsonValue) -> bool:
     if not isinstance(data, dict) or not isinstance(data.get("renameId"), str):
         return False
     if data.get("phase") in _ACTIVE_STATES:
@@ -3472,7 +3473,7 @@ def _journal_needs_recovery(data: Any) -> bool:
     )
 
 
-def resume_unfinished_journals(app: Any) -> bool:
+def resume_unfinished_journals(app: StudioApplication) -> bool:
     """Resume unfinished rename journals without blocking if the rename lock is held.
 
     Returns ``True`` when the lock was busy so the caller can retry on the next tick.
@@ -3532,7 +3533,7 @@ def resume_unfinished_journals(app: Any) -> bool:
     return had_busy
 
 
-def _run_boot_recovery(app: Any, lock_fd: int) -> None:
+def _run_boot_recovery(app: StudioApplication, lock_fd: int) -> None:
     try:
         rdir = _state_dir(app)
         if rdir.is_dir():
@@ -3560,7 +3561,7 @@ def _run_boot_recovery(app: Any, lock_fd: int) -> None:
             pass
 
 
-def footage_boot(app: Any) -> None:
+def footage_boot(app: StudioApplication) -> None:
     """Resume any unfinished archive rename journals on a single background thread."""
     try:
         rdir = _state_dir(app)
@@ -3603,12 +3604,12 @@ def footage_boot(app: Any) -> None:
 
 
 def _launch_background_job(
-    app: Any,
+    app: StudioApplication,
     *,
     input_revision: int,
     total: int,
     step_label: str,
-    worker: Callable[[Callable[..., None]], dict[str, Any]],
+    worker: Callable[[Callable[..., None]], JsonRecord],
     fallback_error_code: str = "index_unreadable",
     fallback_error_message: str = "操作没有完成，原来的文件没有丢",
 ) -> str:
@@ -3630,7 +3631,7 @@ def _launch_background_job(
         },
     )
 
-    def report_progress(**progress: Any) -> None:
+    def report_progress(**progress: JsonValue) -> None:
         step = progress.pop("step", step_label)
         last_progress.clear()
         last_progress.update(progress)
@@ -3676,7 +3677,7 @@ def _launch_background_job(
     return job_id
 
 
-def _launch_apply_job(app: Any, plan_id: str, raw_key: str) -> str:
+def _launch_apply_job(app: StudioApplication, plan_id: str, raw_key: str) -> str:
     ppath = _plan_path(app, plan_id)
     if not ppath.is_file():
         raise ArchiveRenameError(409, "stale_plan", "没找到这份改名方案，请重新生成。")
@@ -3694,7 +3695,7 @@ def _launch_apply_job(app: Any, plan_id: str, raw_key: str) -> str:
     )
 
 
-def _launch_undo_job(app: Any, rename_id: str, asset_ids: Sequence[str] | None) -> str:
+def _launch_undo_job(app: StudioApplication, rename_id: str, asset_ids: Sequence[str] | None) -> str:
     jpath = _journal_path(app, rename_id)
     if not jpath.is_file():
         raise ArchiveRenameError(404, "asset_not_found", "没找到这条改名记录。")
@@ -3710,7 +3711,7 @@ def _launch_undo_job(app: Any, rename_id: str, asset_ids: Sequence[str] | None) 
     )
 
 
-def _launch_found_job(app: Any, *, folder: str | None) -> str:
+def _launch_found_job(app: StudioApplication, *, folder: str | None) -> str:
     _load_index(app, allow_missing=True)
     return _launch_background_job(
         app,
@@ -3722,7 +3723,7 @@ def _launch_found_job(app: Any, *, folder: str | None) -> str:
     )
 
 
-def _launch_plan_found_job(app: Any, items: Sequence[Mapping[str, Any]]) -> str:
+def _launch_plan_found_job(app: StudioApplication, items: Sequence[Mapping[str, JsonValue]]) -> str:
     index = _load_index(app, missing_error=(404, "asset_not_found", "素材库里还没有入库的素材"))
     return _launch_background_job(
         app,
@@ -3734,7 +3735,7 @@ def _launch_plan_found_job(app: Any, items: Sequence[Mapping[str, Any]]) -> str:
     )
 
 
-def _handle_binding(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_binding(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "footage.rename.plan":
             if value["mode"] == "found":
@@ -3769,7 +3770,7 @@ def footage_bindings():
     revision = {"type": ["integer", "string"]}
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

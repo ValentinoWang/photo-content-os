@@ -8,6 +8,10 @@ import json
 from pathlib import Path
 import shutil
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 SYSTEM = Path(__file__).resolve().parents[3]
 for directory in (SYSTEM, SYSTEM / "scripts"):
@@ -27,12 +31,12 @@ def _write_receipt(path: Path, text: str) -> None:
                       mode=target.stat().st_mode if target.exists() else None)
 
 
-def schema_digest(schema: dict) -> str:
+def schema_digest(schema: JsonRecord) -> str:
     return hashlib.sha256(json.dumps(schema, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def prepare_package(*, source: Path, subtitles: Path, animations: list[Path], suggestions: Path,
-                    output_dir: Path, project_id: str, project_revision: int) -> dict:
+                    output_dir: Path, project_id: str, project_revision: int) -> JsonRecord:
     if not isinstance(project_id, str) or not project_id.strip() or type(project_revision) is not int or project_revision < 1:
         raise ValueError("handoff_project_identity_invalid")
     output_dir = output_dir.expanduser().resolve()
@@ -74,7 +78,7 @@ def prepare_package(*, source: Path, subtitles: Path, animations: list[Path], su
     return manifest
 
 
-def resolve_arguments(template, inputs: dict, results: dict):
+def resolve_arguments(template, inputs: JsonRecord, results: JsonRecord):
     if isinstance(template, dict):
         if set(template) == {"$input"}:
             return inputs[template["$input"]]
@@ -89,7 +93,7 @@ def resolve_arguments(template, inputs: dict, results: dict):
     return template
 
 
-def validate_arguments(schema: dict, arguments: dict):
+def validate_arguments(schema: JsonRecord, arguments: JsonRecord):
     # Use the full JSON Schema validator; do not invent a subset of MCP schemas.
     from jsonschema.validators import validator_for
     def reject_external_refs(value):
@@ -108,8 +112,8 @@ def validate_arguments(schema: dict, arguments: dict):
     validator(schema).validate(arguments)
 
 
-def execute_handoff(package: Path, *, adapter: dict | None = None, live: bool = False,
-                    session_factory=LocalMcpSession) -> dict:
+def execute_handoff(package: Path, *, adapter: JsonRecord | None = None, live: bool = False,
+                    session_factory=LocalMcpSession) -> JsonRecord:
     package = package.resolve()
     manifest_path = package / "handoff.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

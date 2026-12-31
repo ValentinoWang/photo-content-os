@@ -10,6 +10,11 @@ import shutil
 from typing import Any, Callable, Mapping
 
 from bridge.openclaw_product_contract import ProductContractError, assert_compatible
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from studio.project_store import ProjectStore
+    from scripts.json_types import JsonRecord, JsonValue
 
 
 def _probe_media_binary(executable: str) -> tuple[bool, str | None, bool, str]:
@@ -30,7 +35,7 @@ def _probe_media_binary(executable: str) -> tuple[bool, str | None, bool, str]:
     return True, None, True, "command_probe"
 
 
-def build_video_tools_report(*, device_id: str | None = None) -> dict[str, Any]:
+def build_video_tools_report(*, device_id: str | None = None) -> JsonRecord:
     """Build a fresh UTC video_tools report by probing local ffmpeg and ffprobe.
 
     Never raises so Agent heartbeats cannot fail on an unhandled probe error.
@@ -88,7 +93,7 @@ def build_video_tools_report(*, device_id: str | None = None) -> dict[str, Any]:
     }
 
 
-def _component(module: str, name: str) -> Any:
+def _component(module: str, name: str) -> JsonValue:
     try:
         component = getattr(import_module(f"mediapilot.{module}"), name)
     except (ImportError, AttributeError, OSError) as exc:
@@ -119,10 +124,10 @@ def _capabilities() -> list[str]:
     return [capability]
 
 
-def installed_port(store: Any, *, device_id: str, workspace: Path,
+def installed_port(store: ProjectStore, *, device_id: str, workspace: Path,
                    callbacks: Mapping[str, Callable] | None = None,
-                   wheel_metadata: metadata.Distribution | None = None, provider: Any = None,
-                   live: bool = False, media_root: Path | None = None) -> dict[str, Any]:
+                   wheel_metadata: metadata.Distribution | None = None, provider: str | None = None,
+                   live: bool = False, media_root: Path | None = None) -> JsonRecord:
     """Bind the Agent's StudioPort (including authorized returns) and RuntimeFactory."""
     verified = assert_compatible(wheel_metadata=wheel_metadata)
     capabilities = _capabilities()

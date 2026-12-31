@@ -23,6 +23,10 @@ from creative.audio_plan import reject_audio_request
 from ..interface import BackendError, CloseResult, Description, Probe
 from . import kdenlive_render as planning
 from .otio_kdenlive import FPS, frames, sha256_file, write_json
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 # These bridges use the editor's own store, commands, import and render pipeline.
 # They are materialized beside its dependencies, never imported from Media.
@@ -258,11 +262,11 @@ class Backend:
         suggestions_path: Path,
         output_dir: Path,
         subtitles: Path | None = None,
-        animations: list[dict] | None = None,
+        animations: list[JsonRecord] | None = None,
         project_id: str = "spoken-test",
         project_revision: int = 1,
         timeout_seconds: float = 300,
-    ) -> dict:
+    ) -> JsonRecord:
         output_dir = output_dir.expanduser().resolve()
         if output_dir.exists():
             raise BackendError("output_directory_already_exists")
@@ -806,7 +810,7 @@ class Backend:
         except ValueError:
             raise BackendError("openchatcut_tool_reply_invalid")
 
-    def open_for_refine(self, *, project_dir: Path) -> dict:
+    def open_for_refine(self, *, project_dir: Path) -> JsonRecord:
         if self._session:
             raise BackendError("openchatcut_refine_session_already_open")
         self._closed = None
@@ -942,7 +946,7 @@ class Backend:
                 pass
             raise
 
-    def read_back(self, *, project_dir: Path) -> dict:
+    def read_back(self, *, project_dir: Path) -> JsonRecord:
         binding = json.loads(
             (project_dir.resolve() / "openchatcut-project.json").read_text()
         )

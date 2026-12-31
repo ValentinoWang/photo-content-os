@@ -12,6 +12,61 @@ from studio._project_paths import ProjectStoreError, read_json
 from studio.desk import approvals
 from studio.roughcut import desk_steps, film_store
 from studio.settings.desk_device import _OP_LABELS
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+    from typing import Literal, TypedDict
+
+    class PendingAsk(TypedDict):
+        askId: str
+        state: Literal["pending"]
+        requestId: str | None
+        op: str | None
+        targets: list[JsonRecord]
+
+
+    class WorkPiece(TypedDict, total=False):
+        id: str
+        status: Literal["running", "confirmed", "partial", "review", "not_started"]
+        videos: int
+        photos: int
+        pending: bool
+        selected: int
+        versions: int
+        sourceMode: str
+
+
+    class WorkJob(TypedDict):
+        state: Literal["queued", "running", "stopping", "stopped", "failed", "interrupted", "done"] | None
+
+
+    class ShotReview(TypedDict):
+        selected: list[str]
+        confirmed: bool
+        partial: bool
+
+
+    class NextAction(TypedDict):
+        screen: str
+        projectId: str
+        action: str
+        count: int | None
+
+
+    class WorkFacts(TypedDict):
+        step: int | None
+        waiting: bool
+        running: bool
+        fromDesk: bool
+        note: str
+        videos: int | None
+        photos: int | None
+        films: int | None
+        filmSec: int | None
+        cutSec: int | None
+
 
 STATUS_UNREADABLE_NOTE = "状态没读到"
 _VALID_WORK_STATES = frozenset({"running", "confirmed", "partial", "review", "not_started"})
@@ -20,19 +75,19 @@ _VALID_JOB_STATES = frozenset(
 )
 
 
-def _require_text(value: Any) -> str:
+def _require_text(value: JsonValue) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError("invalid status text")
     return value
 
 
-def _nonneg_int(value: Any) -> int | None:
+def _nonneg_int(value: JsonValue) -> int | None:
     if type(value) is int and value >= 0:
         return value
     return None
 
 
-def _rounded_pos_sec(value: Any) -> int | None:
+def _rounded_pos_sec(value: JsonValue) -> int | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     if not math.isfinite(value) or value <= 0:
@@ -40,7 +95,7 @@ def _rounded_pos_sec(value: Any) -> int | None:
     return max(1, int(round(value))) if value < 0.5 else int(round(value))
 
 
-def unreadable_work_facts(*, from_desk: bool = False) -> dict[str, Any]:
+def unreadable_work_facts(*, from_desk: bool = False) -> WorkFacts:
     """Return a fail-closed facts payload when a work's base record cannot be read."""
     return {
         "step": None,
@@ -56,7 +111,7 @@ def unreadable_work_facts(*, from_desk: bool = False) -> dict[str, Any]:
     }
 
 
-def read_pending_asks(state_dir: Path | None) -> list[dict[str, Any]]:
+def read_pending_asks(state_dir: Path | None) -> list[PendingAsk]:
     """Read live pending approval records, preserving op and targets for work matching."""
     if state_dir is None:
         return []
@@ -66,7 +121,7 @@ def read_pending_asks(state_dir: Path | None) -> list[dict[str, Any]]:
     except FileNotFoundError:
         return []
     now = utc_now_datetime().timestamp()
-    result: list[dict[str, Any]] = []
+    result: list[PendingAsk] = []
     for path in paths:
         if path.suffix != ".json":
             continue
@@ -92,7 +147,7 @@ def read_pending_asks(state_dir: Path | None) -> list[dict[str, Any]]:
     return result
 
 
-def find_pending_ask(asks: list[dict[str, Any]] | None, project_id: str) -> dict[str, Any] | None:
+def find_pending_ask(asks: list[PendingAsk] | None, project_id: str) -> PendingAsk | None:
     """Return the first live pending ask targeting project_id, if any."""
     if not isinstance(asks, list):
         return None
@@ -119,7 +174,7 @@ _ASK_OP_STEP_PREFIXES = (
 )
 
 
-def _ask_op_step(op: Any) -> int:
+def _ask_op_step(op: str | None) -> int:
     if not isinstance(op, str):
         return 0
     for prefix, step_no in _ASK_OP_STEP_PREFIXES:
@@ -128,14 +183,14 @@ def _ask_op_step(op: Any) -> int:
     return 0
 
 
-def ask_op_label(op: Any) -> str:
+def ask_op_label(op: str | None) -> str:
     """Map an ask operation name to its Chinese user-facing action name."""
     if isinstance(op, str) and op in _OP_LABELS:
         return _OP_LABELS[op]
     return "继续"
 
 
-def read_films_summary(app: Any, project_id: str) -> tuple[int | None, int | None, bool]:
+def read_films_summary(app: StudioApplication, project_id: str) -> tuple[int | None, int | None, bool]:
     """Read (film_count, latest_duration_sec, unreadable) via desk_steps._read_films."""
     store = getattr(app, "store", None)
     state_dir = getattr(store, "state_dir", None)
@@ -152,7 +207,7 @@ def read_films_summary(app: Any, project_id: str) -> tuple[int | None, int | Non
     return int(film_count), _rounded_pos_sec(raw_dur), False
 
 
-def read_cut_sec(app: Any, project_id: str) -> tuple[int | None, bool]:
+def read_cut_sec(app: StudioApplication, project_id: str) -> tuple[int | None, bool]:
     """Read roughcut published plan duration in seconds without loading shots.json."""
     store = getattr(app, "store", None)
     state_dir = getattr(store, "state_dir", None)
@@ -180,19 +235,19 @@ def read_cut_sec(app: Any, project_id: str) -> tuple[int | None, bool]:
 
 
 def evaluate_work(
-    piece: dict[str, Any],
-    review: dict[str, Any] | None,
-    job: dict[str, Any] | None,
+    piece: WorkPiece,
+    review: ShotReview | None,
+    job: WorkJob | None,
     versions: int | None,
-    handoff: dict[str, Any] | None,
+    handoff: JsonRecord | None,
     *,
-    pending_ask: dict[str, Any] | None = None,
+    pending_ask: PendingAsk | None = None,
     from_desk: bool = False,
     films: int | None = None,
     film_sec: int | None = None,
     cut_sec: int | None = None,
     unreadable: frozenset[str] = frozenset(),
-) -> tuple[str, int, dict[str, Any], dict[str, Any]]:
+) -> tuple[str, int, NextAction, WorkFacts]:
     """Compute (group, step, next_action, facts) with one shared precedence table."""
     status = piece["status"]
     if status not in _VALID_WORK_STATES:
@@ -321,7 +376,7 @@ def evaluate_work(
     if "piece" in unreadable or "review" in unreadable or (unreadable & depends_on):
         note = STATUS_UNREADABLE_NOTE
 
-    facts = {
+    facts: WorkFacts = {
         "step": number,
         "waiting": waiting,
         "running": running,
@@ -333,7 +388,7 @@ def evaluate_work(
         "filmSec": out_film_sec,
         "cutSec": out_cut_sec,
     }
-    action = {
+    action: NextAction = {
         "screen": screen,
         "projectId": pid,
         "action": action_text,
@@ -343,16 +398,16 @@ def evaluate_work(
 
 
 def project_work_facts(
-    app: Any,
-    piece: dict[str, Any],
+    app: StudioApplication,
+    piece: WorkPiece,
     *,
-    review: dict[str, Any] | None = None,
-    job: dict[str, Any] | None = None,
-    handoff: dict[str, Any] | None = None,
-    asks: list[dict[str, Any]] | None = None,
+    review: ShotReview | None = None,
+    job: WorkJob | None = None,
+    handoff: JsonRecord | None = None,
+    asks: list[PendingAsk] | None = None,
     from_desk: bool = False,
     unreadable: set[str] | frozenset[str] = frozenset(),
-) -> tuple[str, int, dict[str, Any], dict[str, Any]]:
+) -> tuple[str, int, NextAction, WorkFacts]:
     """Load film and cut metadata for one work and evaluate through evaluate_work."""
     pid = piece["id"]
     flags = set(unreadable)
@@ -383,12 +438,12 @@ def facts_for_unconnected(
     project_id: str,
     source_mode: str,
     from_desk: bool,
-    asks: list[dict[str, Any]] | None = None,
-    handoff: dict[str, Any] | None = None,
+    asks: list[PendingAsk] | None = None,
+    handoff: JsonRecord | None = None,
     unreadable: set[str] | frozenset[str] = frozenset(),
-) -> dict[str, Any]:
+) -> WorkFacts:
     """Compute facts for a work without a connected legacy workspace."""
-    piece = {
+    piece: WorkPiece = {
         "id": project_id,
         "status": "not_started",
         "videos": 0,

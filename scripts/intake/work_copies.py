@@ -19,6 +19,13 @@ Key guarantees:
    absent data (fail-closed, BE-11).
 """
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 import sys as _sys
 from pathlib import Path as _Path
@@ -171,7 +178,7 @@ def _check_stop(should_stop: ShouldStopFn | None) -> bool:
         return False
 
 
-def _state_dir(app: Any) -> Path:
+def _state_dir(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     state_dir = getattr(store, "state_dir", None)
     if state_dir is None:
@@ -179,23 +186,23 @@ def _state_dir(app: Any) -> Path:
     return Path(state_dir).expanduser().resolve()
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
     return _state_dir(app) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _journal_dir(app: Any) -> Path:
+def _journal_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / JOURNAL_SUBDIR
 
 
-def _journal_path(app: Any, key: str) -> Path:
+def _journal_path(app: StudioApplication, key: str) -> Path:
     digest = stable_json_hash(key)[:24]
     return _journal_dir(app) / f"op-{digest}.json"
 
 
-def _save_json(path: Path, data: Mapping[str, Any]) -> None:
+def _save_json(path: Path, data: Mapping[str, JsonValue]) -> None:
     write_json_atomic(
         path,
         dict(data),
@@ -210,7 +217,7 @@ def _save_json(path: Path, data: Mapping[str, Any]) -> None:
 
 
 @contextmanager
-def _state_lock(app: Any):
+def _state_lock(app: StudioApplication):
     with asset_library_index._locked(_state_dir(app) / _LOCK_SUBPATH):
         yield
 
@@ -233,7 +240,7 @@ def _map_take_error(exc: take_assets.TakeAssetsError) -> WorkCopiesError:
     return WorkCopiesError(status, code, exc.message)
 
 
-def _get_project_and_workspace(app: Any, project_id: str) -> tuple[dict[str, Any], Path]:
+def _get_project_and_workspace(app: StudioApplication, project_id: str) -> tuple[JsonRecord, Path]:
     if not isinstance(project_id, str) or not project_id.strip():
         raise WorkCopiesError(404, "project_not_found", "找不到这件作品")
     try:
@@ -244,7 +251,7 @@ def _get_project_and_workspace(app: Any, project_id: str) -> tuple[dict[str, Any
         raise _map_take_error(exc) from exc
 
 
-def _resolve_local_root(app: Any) -> Path:
+def _resolve_local_root(app: StudioApplication) -> Path:
     explicit = getattr(app, "media_root", None)
     if explicit is not None:
         return Path(explicit).expanduser().resolve()
@@ -252,7 +259,7 @@ def _resolve_local_root(app: Any) -> Path:
     return local_media_root().resolve()
 
 
-def _load_index_strict(app: Any) -> dict[str, Any]:
+def _load_index_strict(app: StudioApplication) -> JsonRecord:
     path = _index_path(app)
     try:
         return asset_library_index.load_index(path)
@@ -264,18 +271,18 @@ def _load_index_strict(app: Any) -> dict[str, Any]:
         raise WorkCopiesError(503, "usage_unreadable", "素材索引读不到，先没动") from exc
 
 
-def _load_usage_strict(workspace: Path) -> tuple[bool, dict[str, Any]]:
+def _load_usage_strict(workspace: Path) -> tuple[bool, JsonRecord]:
     try:
         return project_usage.load_material_usage(workspace)
     except project_usage.UsageUnreadable as exc:
         raise WorkCopiesError(503, "usage_unreadable", "作品素材清单读不到，先没动") from exc
 
 
-def _empty_cleared_doc() -> dict[str, Any]:
+def _empty_cleared_doc() -> JsonRecord:
     return {"schema": CLEARED_COPIES_SCHEMA, "revision": 0, "items": []}
 
 
-def _validate_cleared_doc(raw: object) -> dict[str, Any]:
+def _validate_cleared_doc(raw: object) -> JsonRecord:
     if not isinstance(raw, dict):
         raise WorkCopiesError(503, "copies_unreadable", "清理清单格式不对，先没动")
     if type(raw.get("schema")) is not int or raw["schema"] != CLEARED_COPIES_SCHEMA:
@@ -286,7 +293,7 @@ def _validate_cleared_doc(raw: object) -> dict[str, Any]:
     items = raw.get("items")
     if not isinstance(items, list):
         raise WorkCopiesError(503, "copies_unreadable", "清理清单格式不对，先没动")
-    validated_items: list[dict[str, Any]] = []
+    validated_items: list[JsonRecord] = []
     for entry in items:
         if not isinstance(entry, dict):
             raise WorkCopiesError(503, "copies_unreadable", "清理清单格式不对，先没动")
@@ -313,7 +320,7 @@ def _validate_cleared_doc(raw: object) -> dict[str, Any]:
     return {"schema": CLEARED_COPIES_SCHEMA, "revision": revision, "items": validated_items}
 
 
-def _load_cleared_copies(workspace: Path) -> tuple[bool, dict[str, Any]]:
+def _load_cleared_copies(workspace: Path) -> tuple[bool, JsonRecord]:
     path = workspace / CLEARED_COPIES_RELPATH
     try:
         st = path.lstat()
@@ -332,11 +339,11 @@ def _load_cleared_copies(workspace: Path) -> tuple[bool, dict[str, Any]]:
     return True, _validate_cleared_doc(raw)
 
 
-def _save_cleared_copies(workspace: Path, doc: Mapping[str, Any]) -> None:
+def _save_cleared_copies(workspace: Path, doc: Mapping[str, JsonValue]) -> None:
     _save_json(workspace / CLEARED_COPIES_RELPATH, doc)
 
 
-def _current_revision(usage_doc: Mapping[str, Any], cleared_doc: Mapping[str, Any]) -> int:
+def _current_revision(usage_doc: Mapping[str, JsonValue], cleared_doc: Mapping[str, JsonValue]) -> int:
     return int(usage_doc.get("revision") or 0) + int(cleared_doc.get("revision") or 0)
 
 
@@ -348,7 +355,7 @@ def _revision_matches(supplied: object, current: int) -> bool:
     return False
 
 
-def _load_location_info_map(app: Any) -> dict[str, dict[str, Any]]:
+def _load_location_info_map(app: StudioApplication) -> dict[str, JsonRecord]:
     has_store = getattr(app, "archive_location_store", None) is not None
     has_settings = getattr(app, "settings_dir", None) is not None
     if not has_store and not has_settings:
@@ -370,10 +377,10 @@ def _load_location_info_map(app: Any) -> dict[str, dict[str, Any]]:
 
 
 def _resolve_disk_root_and_status(
-    app: Any,
+    app: StudioApplication,
     location_id: str,
     local_root: Path,
-    loc_info_map: Mapping[str, Mapping[str, Any]],
+    loc_info_map: Mapping[str, Mapping[str, JsonValue]],
 ) -> tuple[Path | None, bool, str]:
     """Return ``(root_or_none, online_bool, display_label)``."""
     if not location_id or location_id == "local":
@@ -399,7 +406,7 @@ def _resolve_disk_root_and_status(
     return None, False, label
 
 
-def _asset_title(asset: Mapping[str, Any] | None, rel_path: str, asset_id: str) -> str:
+def _asset_title(asset: Mapping[str, JsonValue] | None, rel_path: str, asset_id: str) -> str:
     if isinstance(asset, Mapping):
         title = asset.get("title")
         if isinstance(title, str) and title.strip():
@@ -409,7 +416,7 @@ def _asset_title(asset: Mapping[str, Any] | None, rel_path: str, asset_id: str) 
     return asset_id
 
 
-def _asset_version_number(asset: Mapping[str, Any] | None) -> int:
+def _asset_version_number(asset: Mapping[str, JsonValue] | None) -> int:
     if not isinstance(asset, Mapping):
         return 1
     versions = asset.get("versions")
@@ -421,7 +428,7 @@ def _asset_version_number(asset: Mapping[str, Any] | None) -> int:
     return 1
 
 
-def _candidate_locations(asset: Mapping[str, Any], index: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _candidate_locations(asset: Mapping[str, JsonValue], index: Mapping[str, JsonValue]) -> list[JsonRecord]:
     versions = asset.get("versions") or []
     latest = versions[-1] if versions and isinstance(versions[-1], Mapping) else {}
     raw_locs = list(latest.get("locations") or asset.get("locations") or [])
@@ -462,7 +469,7 @@ def _candidate_locations(asset: Mapping[str, Any], index: Mapping[str, Any]) -> 
     return candidates
 
 
-def _is_project_busy(app: Any, project_id: str, workspace: Path) -> bool:
+def _is_project_busy(app: StudioApplication, project_id: str, workspace: Path) -> bool:
     hook = getattr(app, "is_project_busy", None)
     if callable(hook):
         try:
@@ -568,17 +575,17 @@ def _resolve_copy_path(workspace: Path, rel_path: str) -> Path | None:
 
 
 def _inspect_archive_for_copy(
-    app: Any,
-    asset: Mapping[str, Any] | None,
+    app: StudioApplication,
+    asset: Mapping[str, JsonValue] | None,
     expected_sha: str,
     expected_size: int | None,
     copy_st: os.stat_result | None,
     local_root: Path,
-    loc_info_map: Mapping[str, Mapping[str, Any]],
-    index: Mapping[str, Any],
+    loc_info_map: Mapping[str, Mapping[str, JsonValue]],
+    index: Mapping[str, JsonValue],
     *,
     verify_hashes: bool,
-) -> tuple[bool, str | None, str | None, list[dict[str, Any]]]:
+) -> tuple[bool, str | None, str | None, list[JsonRecord]]:
     """Verify archive copies (metadata-only when ``verify_hashes=False``) and volume separation."""
     if asset is None:
         return False, "not_archived", REASON_TEXT["not_archived"], []
@@ -590,7 +597,7 @@ def _inspect_archive_for_copy(
     if not candidates:
         return False, "not_archived", REASON_TEXT["not_archived"], []
 
-    archive_entries: dict[str, dict[str, Any]] = {}
+    archive_entries: dict[str, JsonRecord] = {}
     verified_diff_vol = False
     verified_same_vol = False
     changed = False
@@ -676,18 +683,18 @@ def _inspect_archive_for_copy(
 
 
 def _evaluate_usage_item(
-    app: Any,
-    usage_item: Mapping[str, Any],
+    app: StudioApplication,
+    usage_item: Mapping[str, JsonValue],
     workspace: Path,
-    index: Mapping[str, Any],
+    index: Mapping[str, JsonValue],
     local_root: Path,
-    loc_info_map: Mapping[str, Mapping[str, Any]],
+    loc_info_map: Mapping[str, Mapping[str, JsonValue]],
     project_docs: Sequence[tuple[str, str]],
     had_unreadable_doc: bool,
     busy: bool,
     *,
     verify_hashes: bool,
-) -> dict[str, Any]:
+) -> JsonRecord:
     aid = str(usage_item["assetId"])
     rel = str(usage_item["relPath"])
     expected_sha = str(usage_item["sha256"])
@@ -770,14 +777,14 @@ def _evaluate_usage_item(
 
 
 def _need_disk_label(
-    app: Any,
-    entry: Mapping[str, Any],
-    index: Mapping[str, Any],
+    app: StudioApplication,
+    entry: Mapping[str, JsonValue],
+    index: Mapping[str, JsonValue],
     local_root: Path,
-    loc_info_map: Mapping[str, Mapping[str, Any]],
+    loc_info_map: Mapping[str, Mapping[str, JsonValue]],
 ) -> str | None:
     asset = asset_library_index.get_asset(dict(index), str(entry["assetId"]))
-    candidates: list[dict[str, Any]] = []
+    candidates: list[JsonRecord] = []
     if asset is not None:
         candidates = [
             loc for loc in _candidate_locations(asset, index)
@@ -804,7 +811,7 @@ def _need_disk_label(
     return offline_labels[0] if offline_labels else None
 
 
-def _compute_remind(project: Mapping[str, Any], frees_bytes: int, now_dt: datetime | None = None) -> dict[str, Any] | None:
+def _compute_remind(project: Mapping[str, JsonValue], frees_bytes: int, now_dt: datetime | None = None) -> JsonRecord | None:
     if frees_bytes <= 0:
         return None
     publishing = project.get("publishing")
@@ -828,11 +835,11 @@ def _compute_remind(project: Mapping[str, Any], frees_bytes: int, now_dt: dateti
     return None
 
 
-def _public_plan_item(evaluated: Mapping[str, Any]) -> dict[str, Any]:
+def _public_plan_item(evaluated: Mapping[str, JsonValue]) -> JsonRecord:
     return {k: v for k, v in evaluated.items() if not k.startswith("_")}
 
 
-def plan_clear(app: Any, project_id: str) -> dict[str, Any]:
+def plan_clear(app: StudioApplication, project_id: str) -> JsonRecord:
     """Read-only metadata-only plan of copies eligible for clearing vs already cleared.
 
     Never reads media file contents or computes SHA-256 hashes.
@@ -846,13 +853,13 @@ def plan_clear(app: Any, project_id: str) -> dict[str, Any]:
     project_docs, had_unreadable_doc = _scan_project_files(workspace)
     busy = _is_project_busy(app, str(project["id"]), workspace)
 
-    cleared_by_key: dict[tuple[str, str], dict[str, Any]] = {
+    cleared_by_key: dict[tuple[str, str], JsonRecord] = {
         (row["assetId"], row["relPath"]): row
         for row in cleared_doc["items"]
     }
 
-    items_out: list[dict[str, Any]] = []
-    cleared_out: list[dict[str, Any]] = []
+    items_out: list[JsonRecord] = []
+    cleared_out: list[JsonRecord] = []
 
     for usage_item in usage_doc["items"]:
         key = (str(usage_item["assetId"]), str(usage_item["relPath"]))
@@ -927,7 +934,7 @@ def _validate_key(key: object) -> str:
     return key.strip()
 
 
-def _load_journal_optional(path: Path) -> dict[str, Any] | None:
+def _load_journal_optional(path: Path) -> JsonRecord | None:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -939,7 +946,7 @@ def _load_journal_optional(path: Path) -> dict[str, Any] | None:
     return raw
 
 
-def _journal_entries(journal: Mapping[str, Any], cleared_items: Sequence[Mapping[str, Any]], receipt_id: str | None = None) -> list[tuple[str, str]]:
+def _journal_entries(journal: Mapping[str, JsonValue], cleared_items: Sequence[Mapping[str, JsonValue]], receipt_id: str | None = None) -> list[tuple[str, str]]:
     raw_entries = journal.get("entries")
     if isinstance(raw_entries, list) and raw_entries:
         result: list[tuple[str, str]] = []
@@ -961,16 +968,16 @@ def _journal_entries(journal: Mapping[str, Any], cleared_items: Sequence[Mapping
 
 
 def _run_clear_journal(
-    app: Any,
+    app: StudioApplication,
     workspace: Path,
     project_id: str,
     jpath: Path,
-    journal: dict[str, Any],
+    journal: JsonRecord,
     *,
     after_step: StepHook | None = None,
     report_progress: ProgressFn | None = None,
     should_stop: ShouldStopFn | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     local_root = _resolve_local_root(app)
     loc_info_map = _load_location_info_map(app)
     index = _load_index_strict(app)
@@ -979,17 +986,17 @@ def _run_clear_journal(
     project_docs, had_unreadable_doc = _scan_project_files(workspace)
     busy = _is_project_busy(app, project_id, workspace)
 
-    usage_by_key: dict[tuple[str, str], dict[str, Any]] = {
+    usage_by_key: dict[tuple[str, str], JsonRecord] = {
         (str(u["assetId"]), str(u["relPath"])): u for u in usage_doc["items"]
     }
-    cleared_list: list[dict[str, Any]] = cleared_doc["items"]
-    cleared_by_key: dict[tuple[str, str], dict[str, Any]] = {
+    cleared_list: list[JsonRecord] = cleared_doc["items"]
+    cleared_by_key: dict[tuple[str, str], JsonRecord] = {
         (row["assetId"], row["relPath"]): row for row in cleared_list
     }
     receipt_id = str(journal["receiptId"])
     entries = _journal_entries(journal, cleared_list, receipt_id=receipt_id)
-    cleared_out: list[dict[str, Any]] = list(journal.get("cleared") or [])
-    skipped_out: list[dict[str, Any]] = list(journal.get("skipped") or [])
+    cleared_out: list[JsonRecord] = list(journal.get("cleared") or [])
+    skipped_out: list[JsonRecord] = list(journal.get("skipped") or [])
     done_keys = {(str(x["assetId"]), str(x["relPath"])) for x in cleared_out}
     skipped_keys = {(str(x["assetId"]), str(x.get("relPath") or "")) for x in skipped_out}
     freed_bytes = int(journal.get("freedBytes") or 0)
@@ -1008,7 +1015,7 @@ def _run_clear_journal(
     )
     stopped = False
 
-    def _drop_planned_row(pair: tuple[str, str], row: dict[str, Any]) -> None:
+    def _drop_planned_row(pair: tuple[str, str], row: JsonRecord) -> None:
         if row in cleared_list:
             cleared_list.remove(row)
         cleared_by_key.pop(pair, None)
@@ -1201,7 +1208,7 @@ def _run_clear_journal(
         if dirty:
             _save_cleared_copies(workspace, cleared_doc)
 
-        result: dict[str, Any] = {
+        result: JsonRecord = {
             "receiptId": receipt_id,
             "cleared": cleared_out,
             "skipped": skipped_out,
@@ -1232,7 +1239,7 @@ def _run_clear_journal(
 
 
 def clear_copies(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     asset_ids: Sequence[str],
     *,
@@ -1241,7 +1248,7 @@ def clear_copies(
     _after_step: StepHook | None = None,
     _report_progress: ProgressFn | None = None,
     _should_stop: ShouldStopFn | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Re-verify selected project copies under lock, write manifest first, then unlink directly."""
     selected_ids = _validate_asset_ids(asset_ids)
     assert selected_ids is not None
@@ -1319,12 +1326,12 @@ def clear_copies(
         busy = _is_project_busy(app, pid, workspace)
 
         # Group ALL usage entries by assetId so duplicate copies of one asset are all included.
-        usage_by_id: dict[str, list[dict[str, Any]]] = {}
+        usage_by_id: dict[str, list[JsonRecord]] = {}
         for u in usage_doc["items"]:
             usage_by_id.setdefault(str(u["assetId"]), []).append(u)
 
-        planned_rows: list[dict[str, Any]] = []
-        skipped: list[dict[str, Any]] = []
+        planned_rows: list[JsonRecord] = []
+        skipped: list[JsonRecord] = []
         receipt_id = f"wc-{uuid.uuid4().hex[:16]}"
         cleared_by_key = {(r["assetId"], r["relPath"]): r for r in cleared_doc["items"]}
 
@@ -1412,12 +1419,12 @@ def clear_copies(
 
 
 def _offline_disk_labels_for_asset(
-    app: Any,
-    asset: Mapping[str, Any] | None,
-    row: Mapping[str, Any],
-    index: Mapping[str, Any],
+    app: StudioApplication,
+    asset: Mapping[str, JsonValue] | None,
+    row: Mapping[str, JsonValue],
+    index: Mapping[str, JsonValue],
     local_root: Path,
-    loc_info_map: Mapping[str, Mapping[str, Any]],
+    loc_info_map: Mapping[str, Mapping[str, JsonValue]],
 ) -> tuple[list[str], int]:
     """Return ``(offline_labels, online_location_count)`` for non-cloud locations."""
     offline_labels: list[str] = []
@@ -1444,12 +1451,12 @@ def _offline_disk_labels_for_asset(
 
 
 def _classify_restore_source_error(
-    app: Any,
-    asset: Mapping[str, Any] | None,
-    row: Mapping[str, Any],
-    index: Mapping[str, Any],
+    app: StudioApplication,
+    asset: Mapping[str, JsonValue] | None,
+    row: Mapping[str, JsonValue],
+    index: Mapping[str, JsonValue],
     local_root: Path,
-    loc_info_map: Mapping[str, Mapping[str, Any]],
+    loc_info_map: Mapping[str, Mapping[str, JsonValue]],
     exc: take_assets.TakeAssetsError,
 ) -> tuple[str, str]:
     """Distinguish ``source_offline`` (disk missing) from ``archive_changed`` (disk online, file bad/gone)."""
@@ -1463,7 +1470,7 @@ def _classify_restore_source_error(
     return "archive_changed", REASON_TEXT["archive_changed_restore"]
 
 
-def _asset_for_restore_lookup(asset: Mapping[str, Any], expected_sha: str, expected_version: int | None) -> Mapping[str, Any]:
+def _asset_for_restore_lookup(asset: Mapping[str, JsonValue], expected_sha: str, expected_version: int | None) -> Mapping[str, JsonValue]:
     versions = asset.get("versions") or []
     if not versions:
         return asset
@@ -1579,16 +1586,16 @@ def _copy_file_verified_no_overwrite(
 
 
 def _run_restore_journal(
-    app: Any,
+    app: StudioApplication,
     workspace: Path,
     jpath: Path,
-    journal: dict[str, Any],
+    journal: JsonRecord,
     *,
     after_step: StepHook | None = None,
     raise_on_offline: bool = True,
     report_progress: ProgressFn | None = None,
     should_stop: ShouldStopFn | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     local_root = _resolve_local_root(app)
     loc_info_map = _load_location_info_map(app)
     index = _load_index_strict(app)
@@ -1597,8 +1604,8 @@ def _run_restore_journal(
     cleared_by_key = {(row["assetId"], row["relPath"]): row for row in cleared_list}
     receipt_id = str(journal["receiptId"])
     entries = _journal_entries(journal, cleared_list)
-    restored_out: list[dict[str, Any]] = list(journal.get("restored") or [])
-    skipped_out: list[dict[str, Any]] = list(journal.get("skipped") or [])
+    restored_out: list[JsonRecord] = list(journal.get("restored") or [])
+    skipped_out: list[JsonRecord] = list(journal.get("skipped") or [])
     done_keys = {(str(x["assetId"]), str(x["relPath"])) for x in restored_out}
     skipped_keys = {(str(x["assetId"]), str(x.get("relPath") or "")) for x in skipped_out}
     offline_errors: list[str] = []
@@ -1802,7 +1809,7 @@ def _run_restore_journal(
             after_step("after_mark_restored", aid)
 
     if stopped:
-        result: dict[str, Any] = {
+        result: JsonRecord = {
             "receiptId": receipt_id,
             "restored": restored_out,
             "skipped": skipped_out,
@@ -1833,7 +1840,7 @@ def _run_restore_journal(
 
 
 def restore_copies(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     asset_ids: Sequence[str] | None = None,
     *,
@@ -1841,7 +1848,7 @@ def restore_copies(
     _after_step: StepHook | None = None,
     _report_progress: ProgressFn | None = None,
     _should_stop: ShouldStopFn | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Restore cleared copies back to their exact original paths using current index locations."""
     selected_ids = _validate_asset_ids(asset_ids, allow_none=True)
     clean_key = _validate_key(key)
@@ -1869,12 +1876,12 @@ def restore_copies(
             )
 
         _, cleared_doc = _load_cleared_copies(workspace)
-        skipped: list[dict[str, Any]] = []
-        target_rows: list[dict[str, Any]] = []
+        skipped: list[JsonRecord] = []
+        target_rows: list[JsonRecord] = []
         if selected_ids is None:
             target_rows = [row for row in cleared_doc["items"] if row["state"] == "cleared"]
         else:
-            cleared_by_id: dict[str, list[dict[str, Any]]] = {}
+            cleared_by_id: dict[str, list[JsonRecord]] = {}
             for row in cleared_doc["items"]:
                 if row["state"] == "cleared":
                     cleared_by_id.setdefault(row["assetId"], []).append(row)
@@ -1910,7 +1917,7 @@ def restore_copies(
         )
 
 
-def _precheck_restore_online(app: Any, project_id: str, asset_ids: Sequence[str] | None) -> tuple[int, list[dict[str, Any]]]:
+def _precheck_restore_online(app: StudioApplication, project_id: str, asset_ids: Sequence[str] | None) -> tuple[int, list[JsonRecord]]:
     """Fast metadata-only pre-check before starting the background restore job.
 
     Raises 409 ``source_offline`` when there are cleared targets and NONE of them
@@ -1969,7 +1976,7 @@ def _has_active_journals(jdir: Path) -> bool:
     return False
 
 
-def _run_boot_recovery(app: Any, lock_fd: int) -> None:
+def _run_boot_recovery(app: StudioApplication, lock_fd: int) -> None:
     try:
         jdir = _journal_dir(app)
         if not jdir.is_dir():
@@ -2003,7 +2010,7 @@ def _run_boot_recovery(app: Any, lock_fd: int) -> None:
             pass
 
 
-def footage_boot(app: Any) -> None:
+def footage_boot(app: StudioApplication) -> None:
     """Return within 1s and start at most one background daemon thread guarded by a file lock."""
     try:
         jdir = _journal_dir(app)
@@ -2035,13 +2042,13 @@ def footage_boot(app: Any) -> None:
         _LOGGER.warning("作品副本开机恢复启动跳过：%s", type(exc).__name__)
 
 
-def _evict_job_record_path(app: Any, key: str) -> Path:
+def _evict_job_record_path(app: StudioApplication, key: str) -> Path:
     digest = stable_json_hash(key)[:24]
     return _journal_dir(app) / f"evict-job-{digest}.json"
 
 
 def _precheck_evict_locked(
-    app: Any,
+    app: StudioApplication,
     workspace: Path,
     project_id: str,
     selected_ids: Sequence[str],
@@ -2064,7 +2071,7 @@ def _precheck_evict_locked(
 
     project_docs, had_unreadable_doc = _scan_project_files(workspace)
     busy = _is_project_busy(app, project_id, workspace)
-    usage_by_id: dict[str, list[dict[str, Any]]] = {}
+    usage_by_id: dict[str, list[JsonRecord]] = {}
     for u in usage_doc["items"]:
         usage_by_id.setdefault(str(u["assetId"]), []).append(u)
 
@@ -2097,7 +2104,7 @@ def _precheck_evict_locked(
 
 
 def _launch_evict_job(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     asset_ids: Sequence[str],
     *,
@@ -2140,7 +2147,7 @@ def _launch_evict_job(
         execution_id = uuid.uuid4().hex
         job_id = "desk-" + execution_id
         args = dict(kind="desk", inputRevision=revision, key=execution_id, jobId=job_id)
-        last_progress: dict[str, Any] = {
+        last_progress: JsonRecord = {
             "done": 0, "total": total, "bytesDone": 0, "bytesTotal": bytes_total,
         }
         initial_step = f"正在清第 1 个，一共 {total} 个" if total > 0 else "准备清理"
@@ -2163,7 +2170,7 @@ def _launch_evict_job(
             "jobId": job_id,
         })
 
-    def report_progress(**progress: Any) -> None:
+    def report_progress(**progress: JsonValue) -> None:
         step = progress.pop("step", "正在移走")
         last_progress.clear()
         last_progress.update(progress)
@@ -2218,7 +2225,7 @@ def _launch_evict_job(
     return job_id
 
 
-def _launch_restore_job(app: Any, project_id: str, asset_ids: Sequence[str] | None, raw_key: str) -> str:
+def _launch_restore_job(app: StudioApplication, project_id: str, asset_ids: Sequence[str] | None, raw_key: str) -> str:
     from studio.desk import jobs
 
     revision, target_rows = _precheck_restore_online(app, project_id, asset_ids)
@@ -2227,7 +2234,7 @@ def _launch_restore_job(app: Any, project_id: str, asset_ids: Sequence[str] | No
     execution_id = uuid.uuid4().hex
     job_id = "desk-" + execution_id
     args = dict(kind="desk", inputRevision=revision, key=execution_id, jobId=job_id)
-    last_progress: dict[str, Any] = {
+    last_progress: JsonRecord = {
         "done": 0, "total": total, "bytesDone": 0, "bytesTotal": bytes_total,
     }
     jobs.start_job(
@@ -2242,7 +2249,7 @@ def _launch_restore_job(app: Any, project_id: str, asset_ids: Sequence[str] | No
         },
     )
 
-    def report_progress(**progress: Any) -> None:
+    def report_progress(**progress: JsonValue) -> None:
         step = progress.pop("step", "正在放回")
         last_progress.clear()
         last_progress.update(progress)
@@ -2296,7 +2303,7 @@ def _launch_restore_job(app: Any, project_id: str, asset_ids: Sequence[str] | No
     return job_id
 
 
-def _handle_binding(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_binding(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "footage.copies.show":
             data = plan_clear(ctx.app, value["projectId"])
@@ -2346,7 +2353,7 @@ def footage_bindings():
     revision = {"type": ["integer", "string"]}
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

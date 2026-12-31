@@ -5,6 +5,10 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -31,7 +35,7 @@ else:
     )
 
 
-def format_dimensions(item: dict[str, object]) -> str:
+def format_dimensions(item: JsonRecord) -> str:
     width = item.get("width")
     height = item.get("height")
     if width and height:
@@ -39,7 +43,7 @@ def format_dimensions(item: dict[str, object]) -> str:
     return "未知"
 
 
-def collect_issues(manifest: dict[str, object]) -> list[tuple[dict[str, object], dict[str, str]]]:
+def collect_issues(manifest: JsonRecord) -> list[tuple[JsonRecord, JsonRecord]]:
     collected: list[tuple[dict[str, object], dict[str, str]]] = []
     for item in manifest["items"]:
         if "decision_issues" not in item:
@@ -58,7 +62,7 @@ def collect_issues(manifest: dict[str, object]) -> list[tuple[dict[str, object],
     )
 
 
-def write_report(project: Path, issues: list[tuple[dict[str, object], dict[str, str]]]) -> Path:
+def write_report(project: Path, issues: list[tuple[JsonRecord, JsonRecord]]) -> Path:
     report = analysis_dir(project) / "media-decision-warnings.md"
     report.parent.mkdir(parents=True, exist_ok=True)
 

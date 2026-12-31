@@ -5,6 +5,11 @@ import os
 import tempfile
 from pathlib import Path
 from typing import Any, Callable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonValue
+
 
 
 def _atomic_temp_path(path: Path, *, hidden_temp: bool) -> Path:
@@ -15,7 +20,7 @@ def _atomic_temp_path(path: Path, *, hidden_temp: bool) -> Path:
 
 def write_json_atomic(
     path: Path,
-    data: Any,
+    data: JsonValue | Callable[[], JsonValue],
     *,
     sort_keys: bool = False,
     hidden_temp: bool = False,

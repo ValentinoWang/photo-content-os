@@ -8,6 +8,12 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from scripts.video_render.multi_shot import RenderManifest
+
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -15,7 +21,7 @@ from video_render.compose import run_ffmpeg
 from video_render.multi_shot import RenderError, load_manifest, owned_workspace, render_shots, sha256, write_json
 
 
-def teaching_clips(manifest_path: Path, output: Path, *, transparent: bool = False, on_event=None, render_shot_ids: list[str] | None = None, retry_shot_id: str | None = None) -> dict:
+def teaching_clips(manifest_path: Path, output: Path, *, transparent: bool = False, on_event=None, render_shot_ids: list[str] | None = None, retry_shot_id: str | None = None) -> JsonRecord:
     manifest = load_manifest(manifest_path)
     with owned_workspace(output, Path(manifest['assets_dir']), 'teaching') as workspace:
         try:
@@ -26,7 +32,7 @@ def teaching_clips(manifest_path: Path, output: Path, *, transparent: bool = Fal
             raise
 
 
-def _teaching_clips(manifest: dict, output: Path, *, transparent: bool, on_event, render_shot_ids: list[str] | None = None, retry_shot_id: str | None = None) -> dict:
+def _teaching_clips(manifest: RenderManifest, output: Path, *, transparent: bool, on_event, render_shot_ids: list[str] | None = None, retry_shot_id: str | None = None) -> JsonRecord:
     output = output.resolve()
     state = render_shots(manifest, output / 'render', transparent=transparent, on_event=on_event, render_shot_ids=render_shot_ids, retry_shot_id=retry_shot_id)
     result = {'status': 'running', 'clips': [], 'shots': state['shots']}

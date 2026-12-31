@@ -18,8 +18,13 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Sequence, TYPE_CHECKING
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+    from PIL.Image import Image as PILImage
 
 from studio.script_sheet.constants import (
     DESK_WHOAMI_COMMAND,
@@ -190,8 +195,8 @@ class DeskPortError(RuntimeError):
         code: str = "desk_error",
         retry: str | None = None,
         exit_code: int | None = None,
-        data: dict[str, Any] | None = None,
-        next_steps: list[dict[str, Any]] | None = None,
+        data: JsonRecord | None = None,
+        next_steps: list[JsonRecord] | None = None,
     ) -> None:
         super().__init__(say)
         self.code = code
@@ -224,8 +229,8 @@ class DeskChanged(DeskPortError):
         code: str = "version_changed",
         retry: str | None = "reread",
         exit_code: int | None = None,
-        data: dict[str, Any] | None = None,
-        next_steps: list[dict[str, Any]] | None = None,
+        data: JsonRecord | None = None,
+        next_steps: list[JsonRecord] | None = None,
         conflicts: list[dict[str, str | None]] | None = None,
         current_segments: list[dict[str, str]] | None = None,
         current_version: int | None = None,
@@ -365,7 +370,7 @@ def _stat_sig(path_str: str | None) -> tuple[str, int, int] | None:
         return None
 
 
-def _command_signature(command: Sequence[str]) -> tuple[Any, ...]:
+def _command_signature(command: Sequence[str]) -> tuple[JsonValue, ...]:
     cmd_tuple = tuple(command)
     if not cmd_tuple:
         return (cmd_tuple, None, None)
@@ -404,7 +409,7 @@ def _unsupported_stderr(returncode: int, stdout: str, stderr: str) -> bool:
     )
 
 
-def _normalize_service_origin(raw: Any) -> str | None:
+def _normalize_service_origin(raw: JsonValue) -> str | None:
     if not isinstance(raw, str):
         return None
     text = raw.strip()
@@ -416,7 +421,7 @@ def _normalize_service_origin(raw: Any) -> str | None:
     return text.rstrip("/")
 
 
-def _extract_service_origin(data: Mapping[str, Any]) -> str | None:
+def _extract_service_origin(data: Mapping[str, JsonValue]) -> str | None:
     for key in ("service", "origin", "service_origin", "serviceOrigin", "web_base", "webBase", "api_base", "apiBase", "base_url", "baseUrl", "server", "endpoint"):
         origin = _normalize_service_origin(data.get(key))
         if origin is not None:
@@ -424,7 +429,7 @@ def _extract_service_origin(data: Mapping[str, Any]) -> str | None:
     return None
 
 
-def validate_footage_defaults(raw: Any) -> dict[str, Any]:
+def validate_footage_defaults(raw: JsonValue) -> JsonRecord:
     """Strictly validate the 5-key footage defaults object."""
     if not isinstance(raw, dict):
         raise DeskUnreadable("策划台返回的默认设置不是对象", code="invalid_defaults")
@@ -453,7 +458,7 @@ def validate_footage_defaults(raw: Any) -> dict[str, Any]:
     return out
 
 
-def _validate_whoami(raw: Any) -> dict[str, str | None]:
+def _validate_whoami(raw: JsonValue) -> dict[str, str | None]:
     if not isinstance(raw, dict):
         raise DeskUnreadable("策划台返回的登录身份不是对象", code="invalid_whoami")
     user_id = raw.get("user_id")
@@ -469,13 +474,13 @@ def _validate_whoami(raw: Any) -> dict[str, str | None]:
     }
 
 
-def _validate_nonneg_int(value: Any, *, field: str) -> int:
+def _validate_nonneg_int(value: JsonValue, *, field: str) -> int:
     if type(value) is not int or value < 0:
         raise DeskUnreadable(f"策划台返回的 {field} 不合法", code=f"invalid_{field}")
     return value
 
 
-def _validate_count_or_list(value: Any, *, field: str) -> int | list[Any]:
+def _validate_count_or_list(value: JsonValue, *, field: str) -> int | list[JsonValue]:
     if value is None:
         return 0
     if type(value) is int and value >= 0:
@@ -485,7 +490,7 @@ def _validate_count_or_list(value: Any, *, field: str) -> int | list[Any]:
     raise DeskUnreadable(f"策划台返回的 {field} 不合法", code=f"invalid_{field}")
 
 
-def canonical_footage_json(payload: Mapping[str, Any]) -> bytes:
+def canonical_footage_json(payload: Mapping[str, JsonValue]) -> bytes:
     """Return canonical UTF-8 JSON bytes for a footage send payload (used for sizing & digesting)."""
     return json.dumps(
         payload,
@@ -496,12 +501,12 @@ def canonical_footage_json(payload: Mapping[str, Any]) -> bytes:
     ).encode("utf-8")
 
 
-def footage_payload_digest(payload: Mapping[str, Any]) -> str:
+def footage_payload_digest(payload: Mapping[str, JsonValue]) -> str:
     """Return the SHA-256 hex digest covering the complete ordered payload including thumbnails."""
     return hashlib.sha256(canonical_footage_json(payload)).hexdigest()
 
 
-def footage_text_shape_digest(obj: Mapping[str, Any]) -> str:
+def footage_text_shape_digest(obj: Mapping[str, JsonValue]) -> str:
     """Return a SHA-256 hex digest over tripId, title, clips, and text line digests (legacy text-only match)."""
     norm_clips: list[dict[str, Any]] = []
     for c in obj.get("clips") or []:
@@ -535,7 +540,7 @@ def footage_text_shape_digest(obj: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
-def _validate_footage_receipt(raw: Any, *, expected_trip_id: str | None = None) -> dict[str, Any]:
+def _validate_footage_receipt(raw: JsonValue, *, expected_trip_id: str | None = None) -> JsonRecord:
     if not isinstance(raw, dict):
         raise DeskUnreadable("策划台返回的回执不是对象", code="invalid_receipt")
     trip_id = _validate_nonempty_str(raw.get("tripId"), field="receipt.tripId")
@@ -559,7 +564,7 @@ def _validate_footage_receipt(raw: Any, *, expected_trip_id: str | None = None) 
     return out
 
 
-def _validate_footage_show(data: dict[str, Any], *, expected_trip_id: str) -> dict[str, Any]:
+def _validate_footage_show(data: JsonRecord, *, expected_trip_id: str) -> JsonRecord:
     trip_id = _validate_nonempty_str(data.get("tripId"), field="tripId")
     if trip_id != expected_trip_id:
         raise DeskUnreadable("策划台返回的趟号不一致", code="mismatched_trip_id")
@@ -704,7 +709,7 @@ def _validate_footage_show(data: dict[str, Any], *, expected_trip_id: str) -> di
     return out_show
 
 
-def _line_thumb_sha256(b64: Any) -> str | None:
+def _line_thumb_sha256(b64: str) -> str | None:
     if not isinstance(b64, str) or not b64:
         return None
     try:
@@ -714,7 +719,7 @@ def _line_thumb_sha256(b64: Any) -> str | None:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _footage_matches_payload(shown: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
+def _footage_matches_payload(shown: Mapping[str, JsonValue], payload: Mapping[str, JsonValue]) -> bool:
     if shown.get("tripId") != payload.get("tripId"):
         return False
     shown_digest = shown.get("payloadDigest")
@@ -758,7 +763,7 @@ def _footage_matches_payload(shown: Mapping[str, Any], payload: Mapping[str, Any
     if payload_has_thumbs and not shown_has_b64 and not shown_has_thumb_digest:
         return False
 
-    def _norm(clips: Sequence[Mapping[str, Any]], *, is_shown: bool) -> list[tuple[Any, ...]]:
+    def _norm(clips: Sequence[Mapping[str, JsonValue]], *, is_shown: bool) -> list[tuple[JsonValue, ...]]:
         out: list[tuple[Any, ...]] = []
         for c in clips:
             people = c.get("people") or None
@@ -791,7 +796,7 @@ def _default_command() -> list[str]:
     return [sys.executable, "-m", "mediapilot.cli"]
 
 
-def _normalize_command(raw: Any) -> list[str]:
+def _normalize_command(raw: JsonValue) -> list[str]:
     if raw is None:
         return _default_command()
     if isinstance(raw, (list, tuple)):
@@ -803,14 +808,14 @@ def _normalize_command(raw: Any) -> list[str]:
     raise TypeError("planning_command must be a sequence of strings, a path, or None")
 
 
-def _parse_json_strict(text: str) -> Any:
-    def _reject_constant(token: str) -> Any:
+def _parse_json_strict(text: str) -> JsonValue:
+    def _reject_constant(token: str) -> JsonValue:
         raise ValueError(f"invalid JSON constant: {token}")
 
     return json.loads(text, parse_constant=_reject_constant)
 
 
-def _validate_version(value: Any, *, field: str = "version") -> int:
+def _validate_version(value: JsonValue, *, field: str = "version") -> int:
     if type(value) is int:
         if value >= 0:
             return value
@@ -824,13 +829,13 @@ def _validate_version(value: Any, *, field: str = "version") -> int:
     raise DeskUnreadable(f"策划台返回的 {field} 不合法", code="invalid_version")
 
 
-def _validate_optional_version(value: Any, *, field: str = "finalVersion") -> int | None:
+def _validate_optional_version(value: JsonValue, *, field: str = "finalVersion") -> int | None:
     if value is None:
         return None
     return _validate_version(value, field=field)
 
 
-def _body_version(data: Mapping[str, Any], *, field: str = "version") -> int:
+def _body_version(data: Mapping[str, JsonValue], *, field: str = "version") -> int:
     """Read document body revision from ``creativeRevision`` first, falling back to ``version``."""
     raw = data.get("creativeRevision")
     if raw is None:
@@ -838,7 +843,7 @@ def _body_version(data: Mapping[str, Any], *, field: str = "version") -> int:
     return _validate_version(raw, field=field)
 
 
-def _extract_candidate_revision(candidate: Any) -> int | None:
+def _extract_candidate_revision(candidate: JsonValue) -> int | None:
     if not isinstance(candidate, Mapping):
         return None
     raw = candidate.get("candidateRevision")
@@ -847,7 +852,7 @@ def _extract_candidate_revision(candidate: Any) -> int | None:
     return _validate_version(raw, field="candidate.candidateRevision")
 
 
-def _sanitize_create_title(title: Any) -> str:
+def _sanitize_create_title(title: JsonValue) -> str:
     raw = "" if title is None else str(title)
     cleaned = "".join(
         " " if (ch in ("\r", "\n") or unicodedata.category(ch) in {"Cc", "Zl", "Zp"}) else ch
@@ -879,13 +884,13 @@ def _build_revise_instruction(
     )
 
 
-def _validate_nonempty_str(value: Any, *, field: str) -> str:
+def _validate_nonempty_str(value: JsonValue, *, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise DeskUnreadable(f"策划台返回的 {field} 为空或不合法", code=f"invalid_{field}")
     return value
 
 
-def _validate_optional_str(value: Any, *, field: str) -> str | None:
+def _validate_optional_str(value: JsonValue, *, field: str) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
@@ -893,7 +898,7 @@ def _validate_optional_str(value: Any, *, field: str) -> str | None:
     return value
 
 
-def _validate_money(value: Any, *, field: str) -> str | None:
+def _validate_money(value: JsonValue, *, field: str) -> str | None:
     if value is None:
         return None
     if isinstance(value, str):
@@ -908,7 +913,7 @@ def _validate_money(value: Any, *, field: str) -> str | None:
     raise DeskUnreadable(f"策划台返回的 {field} 不合法", code=f"invalid_{field}")
 
 
-def _validate_segments(raw: Any) -> list[dict[str, str]]:
+def _validate_segments(raw: JsonValue) -> list[dict[str, str]]:
     if not isinstance(raw, list):
         raise DeskUnreadable("策划台返回的段列表不合法", code="invalid_segments")
     seen: set[str] = set()
@@ -929,7 +934,7 @@ def _validate_segments(raw: Any) -> list[dict[str, str]]:
     return result
 
 
-def _validate_added(raw: Any, *, edit_count: int) -> list[dict[str, Any]]:
+def _validate_added(raw: JsonValue, *, edit_count: int) -> list[JsonRecord]:
     if raw is None:
         return []
     if not isinstance(raw, list):
@@ -948,7 +953,7 @@ def _validate_added(raw: Any, *, edit_count: int) -> list[dict[str, Any]]:
     return out
 
 
-def _validate_conflicts(raw: Any) -> list[dict[str, str | None]]:
+def _validate_conflicts(raw: JsonValue) -> list[dict[str, str | None]]:
     if raw is None:
         return []
     if not isinstance(raw, list):
@@ -966,7 +971,7 @@ def _validate_conflicts(raw: Any) -> list[dict[str, str | None]]:
     return conflicts
 
 
-def _validate_versions(raw: Any) -> tuple[list[dict[str, Any]], int | None]:
+def _validate_versions(raw: JsonValue) -> tuple[list[JsonRecord], int | None]:
     if raw is None:
         return [], None
     if not isinstance(raw, list):
@@ -996,7 +1001,7 @@ def _validate_versions(raw: Any) -> tuple[list[dict[str, Any]], int | None]:
     return result, final_version
 
 
-def _validate_ref(raw: Any, *, default_kind: str | None = None) -> dict[str, str | None]:
+def _validate_ref(raw: JsonValue, *, default_kind: str | None = None) -> dict[str, str | None]:
     if not isinstance(raw, dict):
         raise DeskUnreadable("策划台返回的参考不合法", code="invalid_ref")
     raw_id = raw.get("id") or raw.get("publicResourceId") or raw.get("publicSourceId")
@@ -1012,7 +1017,7 @@ def _validate_ref(raw: Any, *, default_kind: str | None = None) -> dict[str, str
     }
 
 
-def _parse_show_ref_tolerant(raw: Any) -> dict[str, str | None] | None:
+def _parse_show_ref_tolerant(raw: JsonValue) -> dict[str, str | None] | None:
     if not isinstance(raw, dict):
         return None
     ref_id: str | None = None
@@ -1043,7 +1048,7 @@ def _parse_show_ref_tolerant(raw: Any) -> dict[str, str | None] | None:
     }
 
 
-def _validate_refs(raw: Any) -> tuple[list[dict[str, str | None]] | None, str | None]:
+def _validate_refs(raw: JsonValue) -> tuple[list[dict[str, str | None]] | None, str | None]:
     """Return ``(refs, refsError)``. Never turn ``{"error": ...}`` into an empty list."""
     if raw is None:
         return [], None
@@ -1066,7 +1071,7 @@ def _validate_refs(raw: Any) -> tuple[list[dict[str, str | None]] | None, str | 
     return out, None
 
 
-def _validate_conversation_turns(data: dict[str, Any]) -> list[dict[str, Any]]:
+def _validate_conversation_turns(data: JsonRecord) -> list[JsonRecord]:
     session = data.get("session")
     if session is None:
         return []
@@ -1085,7 +1090,7 @@ def _validate_conversation_turns(data: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def _validate_nods(raw: Any) -> list[dict[str, Any]]:
+def _validate_nods(raw: JsonValue) -> list[JsonRecord]:
     if raw is None:
         return []
     if not isinstance(raw, list):
@@ -1108,7 +1113,7 @@ def _validate_nods(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
-def _extract_candidate_items(candidate: Any, raw_items: Any) -> list[dict[str, str]]:
+def _extract_candidate_items(candidate: JsonValue, raw_items: JsonValue) -> list[dict[str, str]]:
     """Return candidate segment items strictly as ``{id, text}`` (never trust model ``invented``)."""
     source = raw_items
     if source is None and isinstance(candidate, dict):
@@ -1135,7 +1140,7 @@ def _extract_candidate_items(candidate: Any, raw_items: Any) -> list[dict[str, s
     return items
 
 
-def _prepare_image_thumbnail(item: Mapping[str, Any]) -> dict[str, Any]:
+def _prepare_image_thumbnail(item: Mapping[str, JsonValue]) -> JsonRecord:
     """Validate, strip metadata, and re-encode image reference to <=800px and <=256KB."""
     from PIL import Image, ImageOps
 
@@ -1198,7 +1203,7 @@ def _prepare_image_thumbnail(item: Mapping[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def _encode_within_budget(img: Any, mime: str, max_edge: int, max_bytes: int) -> tuple[bytes, str, int, int]:
+def _encode_within_budget(img: PILImage, mime: str, max_edge: int, max_bytes: int) -> tuple[bytes, str, int, int]:
     from PIL import Image
 
     work = img.copy()
@@ -1259,11 +1264,11 @@ def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
 
 
 def _validate_writeback_side(
-    raw: Any,
+    raw: JsonValue,
     *,
     side: str,
     allow_binding_id: bool,
-) -> dict[str, Any]:
+) -> JsonRecord:
     err_code = f"invalid_writeback_{side}"
     if not isinstance(raw, dict):
         raise DeskUnreadable("策划台返回的冲突详情不合法", code=err_code)
@@ -1336,7 +1341,7 @@ def _validate_writeback_side(
     return out
 
 
-def _validate_writeback_result(data: dict[str, Any], *, expected_refs: set[str]) -> dict[str, Any]:
+def _validate_writeback_result(data: JsonRecord, *, expected_refs: set[str]) -> JsonRecord:
     if set(data.keys()) != {"applied", "skipped", "conflicts"}:
         raise DeskUnreadable("策划台写回结果字段不合法", code="invalid_writeback_result")
     raw_applied = data["applied"]
@@ -1347,7 +1352,7 @@ def _validate_writeback_result(data: dict[str, Any], *, expected_refs: set[str])
 
     seen_refs: set[str] = set()
 
-    def _claim_ref(raw_ref: Any, err_code: str) -> str:
+    def _claim_ref(raw_ref: JsonValue, err_code: str) -> str:
         if not isinstance(raw_ref, str) or not raw_ref.strip() or raw_ref.strip() != raw_ref:
             raise DeskUnreadable("策划台写回结果里的镜头行号不合法", code=err_code)
         if raw_ref not in expected_refs:
@@ -1412,11 +1417,11 @@ class DeskPort:
         self,
         args: Sequence[str],
         *,
-        payload: Mapping[str, Any] | None = None,
+        payload: Mapping[str, JsonValue] | None = None,
         allow_waiting_exit: bool = False,
         timeout: float | None = None,
         footage: bool = False,
-    ) -> tuple[dict[str, Any], int]:
+    ) -> tuple[JsonRecord, int]:
         argv = [*self.command, *args]
         stdin_text: str | None = None
         if payload is not None:
@@ -1497,7 +1502,7 @@ class DeskPort:
             raise DeskUnreadable(f"策划台返回异常退出码 {returncode}", code="unexpected_exit", exit_code=returncode, next_steps=parsed_next)
         return envelope, returncode
 
-    def _raise_footage_error(self, envelope: dict[str, Any], returncode: int, next_steps: list[dict[str, Any]]) -> None:
+    def _raise_footage_error(self, envelope: JsonRecord, returncode: int, next_steps: list[JsonRecord]) -> None:
         raw_err = envelope.get("error")
         if not isinstance(raw_err, dict):
             raise DeskUnreadable("策划台报错格式不合法", code="invalid_error", exit_code=returncode, next_steps=next_steps)
@@ -1529,7 +1534,7 @@ class DeskPort:
             raise DeskAway(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
         raise DeskFailed(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
 
-    def _raise_error(self, envelope: dict[str, Any], returncode: int, next_steps: list[dict[str, Any]]) -> None:
+    def _raise_error(self, envelope: JsonRecord, returncode: int, next_steps: list[JsonRecord]) -> None:
         raw_err = envelope.get("error")
         if not isinstance(raw_err, dict):
             raise DeskUnreadable("策划台报错格式不合法", code="invalid_error", exit_code=returncode, next_steps=next_steps)
@@ -1577,13 +1582,13 @@ class DeskPort:
             raise DeskAway(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
         raise DeskUnreadable(say, code=code, retry=retry, exit_code=returncode, data=data, next_steps=next_steps)
 
-    def _require_data(self, envelope: dict[str, Any], returncode: int) -> dict[str, Any]:
+    def _require_data(self, envelope: JsonRecord, returncode: int) -> JsonRecord:
         data = envelope.get("data")
         if not isinstance(data, dict):
             raise DeskUnreadable("策划台返回的 data 不是对象", code="invalid_data", exit_code=returncode)
         return data
 
-    def show(self, work: str, version: int | None = None) -> dict[str, Any]:
+    def show(self, work: str, version: int | None = None) -> JsonRecord:
         args = [*_CMDS["show"], str(work)]
         if version is not None:
             args.extend([CLI_CONTRACT["version_flag"], str(version)])
@@ -1616,8 +1621,8 @@ class DeskPort:
         self,
         work: str,
         base: int,
-        edits: Sequence[Mapping[str, Any]],
-    ) -> dict[str, Any]:
+        edits: Sequence[Mapping[str, JsonValue]],
+    ) -> JsonRecord:
         args = [
             *_CMDS["patch"],
             str(work),
@@ -1646,7 +1651,7 @@ class DeskPort:
         say: str = "",
         targets: Sequence[str] = (),
         base: int | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         del targets
         args = [*_CMDS["quote"], str(work)]
         # Read-only works quote has no --based-on. Check the quoted revision on receipt.
@@ -1681,13 +1686,13 @@ class DeskPort:
             "autoCostMode": _validate_optional_str(auto_mode_raw, field="autoCostMode"),
         }
 
-    def _finish_revise(self, work: str, normalized: dict[str, Any]) -> dict[str, Any]:
+    def _finish_revise(self, work: str, normalized: JsonRecord) -> JsonRecord:
         result = self._hydrate_candidate_items(work, normalized)
         if result["reply"] == _CANDIDATE_READBACK_FAILED_REPLY and not (result["openUrl"] or "").strip():
             result["reply"] = "AI 改好了，正文暂时没读回来。请到策划台查看候选稿。"
         return result
 
-    def _hydrate_candidate_items(self, work: str, normalized: dict[str, Any]) -> dict[str, Any]:
+    def _hydrate_candidate_items(self, work: str, normalized: JsonRecord) -> JsonRecord:
         if normalized["state"] != "done" or normalized["items"]:
             return normalized
         # Only retry the read. The write may already have been billed.
@@ -1708,7 +1713,7 @@ class DeskPort:
         normalized.update(state="failed", items=[], reply=_CANDIDATE_READBACK_FAILED_REPLY)
         return normalized
 
-    def _normalize_revise(self, envelope: dict[str, Any], returncode: int) -> dict[str, Any]:
+    def _normalize_revise(self, envelope: JsonRecord, returncode: int) -> JsonRecord:
         raw_data = envelope.get("data")
         data = raw_data if isinstance(raw_data, dict) else {}
         waiting = envelope.get("waiting") if isinstance(envelope.get("waiting"), dict) else {}
@@ -1740,13 +1745,13 @@ class DeskPort:
             )
         )
 
-        def _safe_money(raw: Any, *, field: str) -> str | None:
+        def _safe_money(raw: JsonValue, *, field: str) -> str | None:
             try:
                 return _validate_money(raw, field=field)
             except DeskUnreadable:
                 return None
 
-        def _safe_opt_str(raw: Any) -> str | None:
+        def _safe_opt_str(raw: JsonValue) -> str | None:
             return raw if isinstance(raw, str) else None
 
         actual_cny = _safe_money(actual_cny_raw, field="actual_cny")
@@ -1816,7 +1821,7 @@ class DeskPort:
         say: str,
         targets: Sequence[str],
         by_hand: bool = False,
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         target_ids = [str(t) for t in targets]
         shown = self.show(work, version=base)
         if shown["version"] != base:
@@ -1840,7 +1845,7 @@ class DeskPort:
             normalized["openUrl"] = shown["openUrl"]
         return self._finish_revise(work, normalized)
 
-    def ask_state(self, work: str, pending_id: str) -> dict[str, Any]:
+    def ask_state(self, work: str, pending_id: str) -> JsonRecord:
         shown = self.show(work)
         nod = next((n for n in shown["nods"] if n["pending_id"] == pending_id), None)
         if nod is None:
@@ -1876,7 +1881,7 @@ class DeskPort:
         }
         return self._finish_revise(work, normalized)
 
-    def add_ref(self, work: str, item: Mapping[str, Any]) -> dict[str, str | None]:
+    def add_ref(self, work: str, item: Mapping[str, JsonValue]) -> dict[str, str | None]:
         kind = item.get("kind")
         is_image = kind == "image" or any(k in item for k in ("path", "imagePath", "dataBytes", "dataBase64"))
         if not is_image:
@@ -1925,9 +1930,9 @@ class DeskPort:
     def create(
         self,
         title: str,
-        segments: Sequence[Any],
+        segments: Sequence[JsonValue],
         request_ref: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         account_id = self._resolve_single_account()
         create_payload: dict[str, Any] = {"title": _sanitize_create_title(title)}
         if request_ref is not None and str(request_ref).strip():
@@ -1973,7 +1978,7 @@ class DeskPort:
             "openUrl": open_url,
         }
 
-    def handoff(self, work: str) -> dict[str, Any]:
+    def handoff(self, work: str) -> JsonRecord:
         args = [*_CMDS["handoff"], str(work)]
         envelope, returncode = self._run(args)
         data = self._require_data(envelope, returncode)
@@ -2016,11 +2021,11 @@ class DeskPort:
         self,
         work: str,
         handoff_job_id: str,
-        items: Sequence[Mapping[str, Any]],
+        items: Sequence[Mapping[str, JsonValue]],
         *,
         account_id: str | None = None,
         timeout: float | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         """Write manual shot-footage edits back to a delivered work via handoff draft."""
         work_id = _validate_nonempty_str(work, field="work")
         if not isinstance(handoff_job_id, str) or not handoff_job_id.strip() or handoff_job_id.strip() != handoff_job_id:
@@ -2098,7 +2103,7 @@ class DeskPort:
         trip_id: str,
         fingerprint: str,
         *,
-        shown: Mapping[str, Any] | None = None,
+        shown: Mapping[str, JsonValue] | None = None,
         expected_revision: int | None = None,
         timeout: float | None = None,
     ) -> str:
@@ -2156,7 +2161,7 @@ class DeskPort:
 
     def _probe_cli_capabilities(
         self,
-        sig: tuple[Any, ...],
+        sig: tuple[JsonValue, ...],
         *,
         timeout: float | None = None,
         cache_unreadable: bool = True,
@@ -2221,27 +2226,27 @@ class DeskPort:
                 _capability_cache[sig] = result
         return result
 
-    def _probe_footage_capability(self, sig: tuple[Any, ...], *, timeout: float | None = None) -> bool:
+    def _probe_footage_capability(self, sig: tuple[JsonValue, ...], *, timeout: float | None = None) -> bool:
         _, caps, _ = self._probe_cli_capabilities(sig, timeout=timeout)
         return caps is not None and FOOTAGE_CAPABILITY in caps
 
-    def _probe_footage_defaults_capability(self, sig: tuple[Any, ...], *, timeout: float | None = None) -> bool:
+    def _probe_footage_defaults_capability(self, sig: tuple[JsonValue, ...], *, timeout: float | None = None) -> bool:
         _, caps, _ = self._probe_cli_capabilities(sig, timeout=timeout)
         return caps is not None and FOOTAGE_DEFAULTS_CAPABILITY in caps
 
-    def _ensure_footage_supported(self, *, timeout: float | None = None) -> tuple[Any, ...]:
+    def _ensure_footage_supported(self, *, timeout: float | None = None) -> tuple[JsonValue, ...]:
         sig = _command_signature(self.command)
         if not self._probe_footage_capability(sig, timeout=timeout):
             raise DeskUnsupported("策划台还收不了文字，请先升级策划台。", code="desk_unsupported")
         return sig
 
-    def _ensure_footage_defaults_supported(self, *, timeout: float | None = None) -> tuple[Any, ...]:
+    def _ensure_footage_defaults_supported(self, *, timeout: float | None = None) -> tuple[JsonValue, ...]:
         sig = _command_signature(self.command)
         if not self._probe_footage_defaults_capability(sig, timeout=timeout):
             raise DeskUnsupported("策划台命令行版本太旧，还读不到默认设置，请先升级。", code="desk_unsupported")
         return sig
 
-    def _handle_waiting_exit(self, envelope: dict[str, Any], returncode: int) -> None:
+    def _handle_waiting_exit(self, envelope: JsonRecord, returncode: int) -> None:
         if returncode != 4:
             return
         if envelope.get("ok") is False:
@@ -2297,7 +2302,7 @@ class DeskPort:
                 identity["service"] = cached[2]
         return identity
 
-    def footage_defaults(self, *, timeout: float | None = None) -> dict[str, Any]:
+    def footage_defaults(self, *, timeout: float | None = None) -> JsonRecord:
         """Read admin-configured footage defaults via `footage defaults --json`."""
         total_budget = self._footage_timeout(FOOTAGE_DEFAULTS_TIMEOUT_SECONDS, timeout)
         deadline = time.monotonic() + total_budget
@@ -2317,7 +2322,7 @@ class DeskPort:
         data = self._require_data(envelope, returncode)
         return validate_footage_defaults(data)
 
-    def _invalidate_link_cache(self, sig: tuple[Any, ...]) -> None:
+    def _invalidate_link_cache(self, sig: tuple[JsonValue, ...]) -> None:
         with _footage_cache_lock:
             _link_state_cache.pop(sig, None)
 
@@ -2325,7 +2330,7 @@ class DeskPort:
         """Clear cached link state for this port's CLI command."""
         self._invalidate_link_cache(_command_signature(self.command))
 
-    def _set_link_cache(self, sig: tuple[Any, ...], state: str) -> None:
+    def _set_link_cache(self, sig: tuple[JsonValue, ...], state: str) -> None:
         with _footage_cache_lock:
             _link_state_cache[sig] = (state, time.monotonic())
 
@@ -2371,7 +2376,7 @@ class DeskPort:
         self._set_link_cache(sig, state)
         return state
 
-    def footage_show(self, trip_id: str, *, timeout: float | None = None) -> dict[str, Any] | None:
+    def footage_show(self, trip_id: str, *, timeout: float | None = None) -> JsonRecord | None:
         total_budget = self._footage_timeout(FOOTAGE_SHOW_TIMEOUT_SECONDS, timeout)
         deadline = time.monotonic() + total_budget
         self._ensure_footage_supported(timeout=total_budget)
@@ -2389,7 +2394,7 @@ class DeskPort:
             return None
         return _validate_footage_show(raw_data, expected_trip_id=str(trip_id))
 
-    def footage_send(self, payload: Mapping[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
+    def footage_send(self, payload: Mapping[str, JsonValue], *, timeout: float | None = None) -> JsonRecord:
         sig = self._ensure_footage_supported()
         trip_id = str(payload.get("tripId") or "")
         try:
@@ -2428,7 +2433,7 @@ class DeskPort:
         self._set_link_cache(sig, "ready")
         return {"state": "done", "receipt": receipt}
 
-    def footage_withdraw(self, trip_id: str, *, timeout: float | None = None) -> dict[str, Any]:
+    def footage_withdraw(self, trip_id: str, *, timeout: float | None = None) -> JsonRecord:
         sig = self._ensure_footage_supported()
         try:
             envelope, returncode = self._run(
@@ -2469,7 +2474,7 @@ class DeskPort:
         return {"state": "done", "alreadyWithdrawn": already}
 
 
-def port_for(app: Any) -> DeskPort:
+def port_for(app: StudioApplication) -> DeskPort:
     """Return a DeskPort bound to ``app.planning_command`` (or default mediapilot CLI)."""
     cmd = getattr(app, "planning_command", None)
     return DeskPort(cmd)

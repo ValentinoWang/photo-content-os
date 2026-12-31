@@ -16,6 +16,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 _REPO_ROOT_DIR = str(_Path(__file__).resolve().parents[2])
@@ -56,6 +61,7 @@ from studio.script_sheet.desk_port import (
     DeskPortError,
     DeskRefused,
 )
+
 
 logger = logging.getLogger("intake.phone_sync")
 
@@ -170,7 +176,7 @@ class _SyncStateError(Exception):
         self.code = code
 
 
-def _safe_message(code: str, raw: Any = None) -> str:
+def _safe_message(code: str, raw: JsonValue = None) -> str:
     if code in _SAFE_CODE_MESSAGES:
         return _SAFE_CODE_MESSAGES[code]
     return phone_port.sanitize_error_say(raw, fallback="同步操作未完成。")
@@ -197,7 +203,7 @@ def _inflight_guard(*parts: str) -> Iterator[bool]:
                 _inflight_keys.discard(key)
 
 
-def _ensure_sync_dirs(sync_root: Path, media_root: Path, vol_identity: Any) -> None:
+def _ensure_sync_dirs(sync_root: Path, media_root: Path, vol_identity: tuple[Path, int]) -> None:
     try:
         photos_album_pull.verify_volume_identity(media_root, vol_identity)
         for sub in (sync_root, sync_root / "locks", sync_root / "batches", sync_root / "decisions"):
@@ -208,7 +214,7 @@ def _ensure_sync_dirs(sync_root: Path, media_root: Path, vol_identity: Any) -> N
         raise
 
 
-def _write_sync_json(path: Path, payload: Mapping[str, Any], *, media_root: Path, vol_identity: Any) -> None:
+def _write_sync_json(path: Path, payload: Mapping[str, JsonValue], *, media_root: Path, vol_identity: tuple[Path, int]) -> None:
     try:
         photos_album_pull.write_json_checked(path, dict(payload), media_root=media_root, volume_identity=vol_identity)
         os.chmod(path, 0o600)
@@ -218,7 +224,7 @@ def _write_sync_json(path: Path, payload: Mapping[str, Any], *, media_root: Path
         raise _SyncStateError("no_space") from exc
 
 
-def _read_sync_json_strict(path: Path, *, root_dir: Path) -> dict[str, Any] | None:
+def _read_sync_json_strict(path: Path, *, root_dir: Path) -> JsonRecord | None:
     """Read a persisted sync JSON file, strictly separating absent vs unreadable (BE-11)."""
     if path.is_symlink():
         raise _SyncStateError("sync_state_unreadable")
@@ -235,7 +241,7 @@ def _read_sync_json_strict(path: Path, *, root_dir: Path) -> dict[str, Any] | No
     return raw
 
 
-def _read_batch_index(sync_root: Path, batch_id: str) -> dict[str, Any] | None:
+def _read_batch_index(sync_root: Path, batch_id: str) -> JsonRecord | None:
     batches_dir = sync_root / "batches"
     if not batches_dir.exists():
         return None
@@ -254,7 +260,7 @@ def _read_batch_index(sync_root: Path, batch_id: str) -> dict[str, Any] | None:
     return data
 
 
-def _read_decision_receipt(sync_root: Path, batch_id: str, decision_id: str) -> dict[str, Any] | None:
+def _read_decision_receipt(sync_root: Path, batch_id: str, decision_id: str) -> JsonRecord | None:
     dec_dir = sync_root / "decisions"
     if not dec_dir.exists():
         return None
@@ -279,7 +285,7 @@ def _read_decision_receipt(sync_root: Path, batch_id: str, decision_id: str) -> 
     return data
 
 
-def _load_pack_mapping_by_batch(media_root: Path, batch_id: str) -> tuple[dict[str, Any] | None, str | None]:
+def _load_pack_mapping_by_batch(media_root: Path, batch_id: str) -> tuple[JsonRecord | None, str | None]:
     """Load private per-trip pack mapping from phone-packs/by-batch/<batchId>.json (BE-11)."""
     by_batch_dir = phone_pack._pack_state_root(media_root) / "by-batch"
     mapping_path = by_batch_dir / f"{batch_id}.json"
@@ -326,7 +332,7 @@ def _load_pack_mapping_by_batch(media_root: Path, batch_id: str) -> tuple[dict[s
     return data, None
 
 
-def _compute_decision_digest(items: Sequence[Mapping[str, Any]]) -> str:
+def _compute_decision_digest(items: Sequence[Mapping[str, JsonValue]]) -> str:
     ordered = sorted(
         (
             {"itemId": r["itemId"], "tier": r["tier"], "reason": r["reason"], "reviewed": r["reviewed"], "toEdit": bool(r["toEdit"])}
@@ -337,7 +343,7 @@ def _compute_decision_digest(items: Sequence[Mapping[str, Any]]) -> str:
     return hashlib.sha256(phone_pack._canonical_json_bytes(ordered)).hexdigest()
 
 
-def _receipt_state_digest(receipt: Mapping[str, Any]) -> str:
+def _receipt_state_digest(receipt: Mapping[str, JsonValue]) -> str:
     """Canonical digest of stage progress & reportable outputs; any change invalidates prior delivery."""
     snap = {
         "stages": {k: bool(receipt["stages"].get(k, False)) for k in (
@@ -353,7 +359,7 @@ def _receipt_state_digest(receipt: Mapping[str, Any]) -> str:
     return hashlib.sha256(phone_pack._canonical_json_bytes(snap)).hexdigest()
 
 
-def _order_originals(originals: Sequence[Mapping[str, Any]], ordinal_by_item_id: Mapping[str, int]) -> list[dict[str, str]]:
+def _order_originals(originals: Sequence[Mapping[str, JsonValue]], ordinal_by_item_id: Mapping[str, int]) -> list[dict[str, str]]:
     dedup = {
         row["itemId"]: row["state"]
         for row in originals
@@ -366,7 +372,7 @@ def _order_skipped(entries: Mapping[str, str], ordinal_by_item_id: Mapping[str, 
     return [{"itemId": iid, "reason": entries[iid]} for iid in sorted(entries, key=lambda x: (ordinal_by_item_id.get(x, 10**9), x))]
 
 
-def _build_result_payload(receipt: Mapping[str, Any], *, status_override: str | None = None) -> dict[str, Any]:
+def _build_result_payload(receipt: Mapping[str, JsonValue], *, status_override: str | None = None) -> JsonRecord:
     payload = {
         "batchId": receipt["batchId"],
         "decisionId": receipt["decisionId"],
@@ -380,7 +386,7 @@ def _build_result_payload(receipt: Mapping[str, Any], *, status_override: str | 
     return phone_port.validate_photo_result_payload(payload)
 
 
-def _public_stage_view(receipt: Mapping[str, Any] | None) -> dict[str, bool]:
+def _public_stage_view(receipt: Mapping[str, JsonValue] | None) -> dict[str, bool]:
     st = receipt["stages"] if receipt is not None else {}
     return {
         "decisionsRecorded": bool(st.get("decisionsRecorded", False)),
@@ -394,7 +400,7 @@ def _public_stage_view(receipt: Mapping[str, Any] | None) -> dict[str, bool]:
     }
 
 
-def _public_snapshot(receipt: Mapping[str, Any]) -> dict[str, Any]:
+def _public_snapshot(receipt: Mapping[str, JsonValue]) -> JsonRecord:
     return {
         "batchId": receipt["batchId"],
         "decisionId": receipt["decisionId"],
@@ -413,9 +419,9 @@ def _batch_outcome(
     status: str,
     code: str,
     already_done: bool = False,
-    receipt: Mapping[str, Any] | None = None,
+    receipt: Mapping[str, JsonValue] | None = None,
     error_type: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     out: dict[str, Any] = {
         "batchId": batch_id,
         "decisionId": decision_id,
@@ -432,7 +438,7 @@ def _batch_outcome(
     return out
 
 
-def _verify_existing_submission_matches(existing_path: Path, expected_rows: Sequence[Mapping[str, Any]]) -> bool:
+def _verify_existing_submission_matches(existing_path: Path, expected_rows: Sequence[Mapping[str, JsonValue]]) -> bool:
     try:
         doc = json.loads(existing_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
@@ -450,7 +456,7 @@ def _verify_existing_submission_matches(existing_path: Path, expected_rows: Sequ
 
 
 def _collect_album_skips(
-    album_raw: Mapping[str, Any],
+    album_raw: Mapping[str, JsonValue],
     local_to_item_id: Mapping[str, str],
     skipped_map: dict[str, str],
 ) -> None:
@@ -460,7 +466,7 @@ def _collect_album_skips(
                 skipped_map[local_to_item_id[lid]] = reason
 
 
-def _extract_album_summary(album_raw: Mapping[str, Any]) -> dict[str, int]:
+def _extract_album_summary(album_raw: Mapping[str, JsonValue]) -> dict[str, int]:
     return {
         "added": int(album_raw.get("added_count", 0)),
         "skippedExisting": int(album_raw.get("skipped_existing_count", 0)),
@@ -471,7 +477,7 @@ def _extract_album_summary(album_raw: Mapping[str, Any]) -> dict[str, int]:
 
 
 def _compute_final_status(
-    receipt: Mapping[str, Any],
+    receipt: Mapping[str, JsonValue],
     *,
     good_target_count: int,
     cut_target_count: int,
@@ -507,11 +513,11 @@ def _compute_final_status(
 
 def _save_receipt(
     sync_root: Path,
-    receipt: dict[str, Any],
-    batch_index: dict[str, Any],
+    receipt: JsonRecord,
+    batch_index: JsonRecord,
     *,
     media_root: Path,
-    vol_identity: Any,
+    vol_identity: tuple[Path, int],
     now_iso: str,
     delivered_status: str | None = None,
     delivered_payload_digest: str | None = None,
@@ -558,8 +564,8 @@ def _save_receipt(
 
 
 def _deliver_final_report(
-    receipt: dict[str, Any],
-    batch_index: dict[str, Any],
+    receipt: JsonRecord,
+    batch_index: JsonRecord,
     *,
     good_target_count: int,
     cut_target_count: int,
@@ -567,12 +573,12 @@ def _deliver_final_report(
     source_kind: str = photos_triage.SOURCE_KIND_ICLOUD,
     port: phone_port.PhonePort,
     root: Path,
-    vol_identity: Any,
+    vol_identity: tuple[Path, int],
     sync_root: Path,
     timeout: float | None,
     now_fn: Callable[[], datetime],
-    on_stage: Callable[[str, dict[str, Any]], None] | None,
-) -> dict[str, Any]:
+    on_stage: Callable[[str, JsonRecord], None] | None,
+) -> JsonRecord:
     """Recompute final status from current stages, deliver reportPhotoResult, and persist receipt."""
     batch_id = receipt["batchId"]
     decision_id = receipt["decisionId"]
@@ -648,13 +654,13 @@ def _deliver_final_report(
 
 
 def _process_single_decision(
-    decision: Mapping[str, Any],
+    decision: Mapping[str, JsonValue],
     *,
-    live_account: Mapping[str, Any],
-    transfer_info: Mapping[str, Any] | None,
+    live_account: Mapping[str, JsonValue],
+    transfer_info: Mapping[str, JsonValue] | None,
     port: phone_port.PhonePort,
     root: Path,
-    vol_identity: Any,
+    vol_identity: tuple[Path, int],
     sync_root: Path,
     originals_state_dir: Path | None,
     originals_media_root: Path | None,
@@ -668,9 +674,9 @@ def _process_single_decision(
     free_bytes_fn: Callable[[Path], int | None],
     timeout: float | None,
     now_fn: Callable[[], datetime],
-    on_stage: Callable[[str, dict[str, Any]], None] | None,
+    on_stage: Callable[[str, JsonRecord], None] | None,
     on_before_ledger_write: Callable[[], None] | None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     batch_id = str(decision["batchId"])
     decision_id = str(decision["decisionId"])
     revision = int(decision["revision"])
@@ -678,7 +684,7 @@ def _process_single_decision(
     account_key = str(live_account["accountKey"])
     decision_digest = _compute_decision_digest(dec_items)
 
-    def _reject(code: str, *, receipt_obj: Mapping[str, Any] | None = None, error_type: str | None = None) -> dict[str, Any]:
+    def _reject(code: str, *, receipt_obj: Mapping[str, JsonValue] | None = None, error_type: str | None = None) -> JsonRecord:
         return _batch_outcome(
             batch_id=batch_id,
             decision_id=decision_id,
@@ -1116,15 +1122,15 @@ def _sync_response(
     ok: bool,
     code: str,
     account_key: str | None = None,
-    batches: list[dict[str, Any]] | None = None,
+    batches: list[JsonRecord] | None = None,
     completed: int = 0,
     partial: int = 0,
     failed: int = 0,
     already_done: int = 0,
     error_type: str | None = None,
     retry: str | None = None,
-    raw_say: Any = None,
-) -> dict[str, Any]:
+    raw_say: JsonValue = None,
+) -> JsonRecord:
     rows = batches or []
     res: dict[str, Any] = {
         "ok": ok,
@@ -1162,9 +1168,9 @@ def sync_once(
     free_bytes_fn: Callable[[Path], int | None] = photos_album_pull.disk_free_bytes,
     timeout: float | None = None,
     now_fn: Callable[[], datetime] = photos_triage._now_local,
-    on_stage: Callable[[str, dict[str, Any]], None] | None = None,
+    on_stage: Callable[[str, JsonRecord], None] | None = None,
     on_before_ledger_write: Callable[[], None] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Run one serialized Mac sync pass: fetch confirmed decisions, apply albums, drain toEdit originals, and report."""
     root = local_media_root(media_root)
     vol_identity, vol_err = photos_album_pull.capture_volume_identity(root)
@@ -1258,7 +1264,7 @@ def sync_once(
             )
 
 
-def _invalid_loop_result(max_runs: Any) -> dict[str, Any]:
+def _invalid_loop_result(max_runs: JsonValue) -> JsonRecord:
     return {
         "ok": False,
         "code": "invalid_argument",
@@ -1279,8 +1285,8 @@ def sync_loop(
     stop_on_auth_error: bool = True,
     sleep_fn: Callable[[float], None] = time.sleep,
     monotonic_fn: Callable[[], float] = time.monotonic,
-    **sync_kwargs: Any,
-) -> dict[str, Any]:
+    **sync_kwargs: JsonValue | Path | phone_port.PhonePort | photos_album_pull.HelperLauncher | phone_originals.VolumeProbeFn | Callable[[Path], int | None] | Callable[[], datetime] | Callable[[str, JsonRecord], None] | Callable[[], None],
+) -> JsonRecord:
     """Bounded periodic decision polling loop (never unbounded)."""
     bad_runs = type(max_runs) is not int or max_runs < 1 or max_runs > MAX_POLL_RUNS
     bad_interval = (

@@ -17,6 +17,21 @@ from contextlib import contextmanager
 from video_render.compose import compose, concat_schedule, run_ffmpeg
 from video_render.multi_shot import RenderError, load_manifest, owned_workspace, render_shots, sha256, write_json
 from direct_video.layout import inspect_layout
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import TranscriptDocument
+    from scripts.direct_video.generate import DirectJob, DirectShot
+    from scripts.direct_video.layout import LayoutReport
+    from scripts.json_types import JsonRecord
+    from scripts.video_render.multi_shot import RenderManifest
+    from typing import TypedDict
+
+    class Composition(TypedDict):
+        durationSeconds: float
+        frames: int
+        checks: JsonRecord
+
 
 if __package__:
     from .constants import (
@@ -34,12 +49,12 @@ else:
 
 
 class OutputCheckError(RenderError):
-    def __init__(self, checks: dict):
+    def __init__(self, checks: JsonRecord):
         super().__init__('output_check_failed', 'Output checks failed')
         self.checks = checks
 
 
-def _checks_ok(checks: dict, *, narrated: bool) -> bool:
+def _checks_ok(checks: JsonRecord, *, narrated: bool) -> bool:
     if checks.get('playable') != 'pass' or checks.get('frameCount') != 'pass' or checks.get('blackFrames') != 'pass':
         return False
     if not narrated:
@@ -82,7 +97,7 @@ def atomic_bytes(path: Path, data: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def manifest(root: Path, shots: list[dict]) -> dict:
+def manifest(root: Path, shots: list[DirectShot]) -> RenderManifest:
     font = os.environ.get('DIRECT_VIDEO_FONT') or str(Path('/System/Library/Fonts/STHeiti Medium.ttc'))
     job_path = root / 'job.json'
     job = json.loads(job_path.read_text()) if job_path.exists() else {}
@@ -112,7 +127,7 @@ def _shot_lock(root: Path, sid: str):
         yield
 
 
-def _cache_evidence(cache: Path, sid: str, shot: dict, loaded: dict, state: dict) -> dict:
+def _cache_evidence(cache: Path, sid: str, shot: DirectShot, loaded: JsonRecord, state: JsonRecord) -> JsonRecord:
     """Supplement the renderer's byte checks with file identity and exact timing."""
     entry = state['shots'][0]
     if state['status'] != 'completed' or entry['id'] != sid or entry['status'] != 'completed':
@@ -162,7 +177,7 @@ def _boundary_check(frame_root: Path, sid: str, count: int) -> None:
 
 
 class LocalMedia:
-    def render(self, root: Path, shot: dict) -> dict:
+    def render(self, root: Path, shot: DirectShot) -> LayoutReport:
         sid = shot['shotId']
         if not isinstance(sid, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', sid):
             raise RenderError('invalid_input', 'Invalid shot ID')
@@ -205,7 +220,7 @@ class LocalMedia:
                 evidence_path.unlink(missing_ok=True)
             return self._render_derivatives(root, shot, frames)
 
-    def _render_derivatives(self, root: Path, shot: dict, frames: int) -> dict:
+    def _render_derivatives(self, root: Path, shot: DirectShot, frames: int) -> LayoutReport:
         sid = shot['shotId']
         source = root / 'cache' / sid / sid / 'frames' / f'frame-{min(frames - 1, int(.8 * frames)):06d}.png'
         from video_tools.video_derivatives import jpeg_frame
@@ -228,7 +243,7 @@ class LocalMedia:
         self.encode_clip(root, shot)
         return inspect_layout(poster)
 
-    def encode_clip(self, root: Path, shot: dict) -> Path:
+    def encode_clip(self, root: Path, shot: DirectShot) -> Path:
         sid = shot['shotId']
         count = max(1, round((shot['measuredSeconds'] or shot['estimatedSeconds']) * FPS))
         frames = root / 'cache' / sid / sid / 'frames'
@@ -251,14 +266,14 @@ class LocalMedia:
             pending.unlink(missing_ok=True)
         return target
 
-    def review_frames(self, root: Path, shot: dict) -> list[Path]:
+    def review_frames(self, root: Path, shot: DirectShot) -> list[Path]:
         return [root / 'review-frames' / shot['shotId'] / f'{n}.jpg' for n in (3, 6, 9)]
 
-    def transcribe(self, path: Path) -> dict:
+    def transcribe(self, path: Path) -> TranscriptDocument:
         from pipeline.transcribe_audio import DEFAULT_FUNASR_MODEL, FunASRProvider
         return FunASRProvider(DEFAULT_FUNASR_MODEL).transcribe(path, language='zh')
 
-    def compose(self, root: Path, job: dict) -> dict:
+    def compose(self, root: Path, job: DirectJob) -> Composition:
         value = manifest(root, job['shots'])
         promo = job.get('_promoComposition')
         if promo:

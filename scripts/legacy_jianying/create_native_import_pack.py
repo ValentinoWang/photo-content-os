@@ -10,6 +10,12 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from scripts.legacy_jianying.jianying_roughcut import DraftClip, ProjectPlan
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -44,7 +50,7 @@ else:
     )
 
 
-def sec(value: Any) -> float:
+def sec(value: str | int | float) -> float:
     """Validate a non-negative, finite seconds value.
 
     Reuses edl_contract.parse_seconds for the float/finite/non-negative
@@ -75,7 +81,7 @@ def srt_time(value: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
 
 
-def slug_text(value: Any) -> str:
+def slug_text(value: str | int | float) -> str:
     text = str(value or "").strip()
     text = re.sub(r"[\\/:*?\"<>|]", "_", text)
     text = re.sub(r"\s+", "_", text)
@@ -86,7 +92,7 @@ def time_label(seconds: float) -> str:
     return f"{int(round(seconds)):03d}"
 
 
-def safe_clip_name(index: int, clip: dict[str, Any]) -> str:
+def safe_clip_name(index: int, clip: DraftClip) -> str:
     start = sec(clip.get("timeline_start_sec", 0.0))
     end = start + sec(clip["duration_sec"])
     purpose = slug_text(clip.get("purpose", "clip"))
@@ -145,7 +151,7 @@ def heic_proxy(source: Path, output: Path) -> Path:
     return proxy
 
 
-def render_clip(source: Path, output: Path, clip: dict[str, Any], width: int, height: int, fps: int, *, raw360_lens: str = "right") -> None:
+def render_clip(source: Path, output: Path, clip: DraftClip, width: int, height: int, fps: int, *, raw360_lens: str = "right") -> None:
     duration = sec(clip["duration_sec"])
     source_start = sec(clip.get("source_start_sec", 0.0))
     source = heic_proxy(source, output)
@@ -218,7 +224,7 @@ def render_clip(source: Path, output: Path, clip: dict[str, Any], width: int, he
     run_ffmpeg(args)
 
 
-def write_srt(path: Path, text_clips: list[dict[str, Any]]) -> int:
+def write_srt(path: Path, text_clips: list[DraftClip]) -> int:
     lines: list[str] = []
     index = 1
     for clip in text_clips:
@@ -341,7 +347,7 @@ def write_readme(
     atomic_write_text(path, text, encoding="utf-8")
 
 
-def copy_optional_bgm(plan: dict[str, Any], audio_dir: Path) -> str:
+def copy_optional_bgm(plan: ProjectPlan, audio_dir: Path) -> str:
     bgm = plan.get("bgm")
     if not isinstance(bgm, dict):
         return ""
@@ -356,7 +362,7 @@ def copy_optional_bgm(plan: dict[str, Any], audio_dir: Path) -> str:
     return str(target)
 
 
-def create_package(plan_path: Path, output_root: Path, result_output: Path | None, allow_replace: bool) -> dict[str, Any]:
+def create_package(plan_path: Path, output_root: Path, result_output: Path | None, allow_replace: bool) -> JsonRecord:
     plan = load_json(plan_path)
     if plan.get("doc_type") != "jianying_draft_plan":
         raise ContractError("plan.doc_type must be jianying_draft_plan")

@@ -20,6 +20,60 @@ from contextlib import contextmanager
 from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import SpokenSegment, TranscriptDocument, WordTiming
+    from scripts.json_types import JsonValue
+    from typing import Literal, Protocol, TypedDict
+
+    class Take(TypedDict, total=False):
+        no: int
+        sha256: str
+        path: str | Path
+        seconds: float
+        startMs: float | None
+        endMs: float | None
+
+
+    class PreparedSound(TypedDict):
+        path: str
+        seconds: float
+        bytes: int
+        codec: str
+
+
+    class Receipt(TypedDict):
+        schema: int
+        key: str
+        sha256: str
+        startMs: float | None
+        endMs: float | None
+        model: str
+        state: Literal["submitting", "submitted", "unknown", "failed", "done"]
+        taskId: str | None
+        seconds: float
+        cost: float
+        submittedAt: str
+        doneAt: str | None
+        error: str | None
+
+
+    class Quote(TypedDict):
+        takes: int
+        seconds: float
+        minutes: int
+        cap: float
+        keys: list[str]
+        unknown: list[str]
+        reask: list[str]
+        reaskTokens: dict[str, str]
+
+
+    class SpeechProvider(Protocol):
+        def submit(self, audio_path: Path, *, language: str) -> str: ...
+        def fetch(self, task_id: str, *, language: str, should_stop: Callable[[], bool] | None) -> TranscriptDocument: ...
+
 
 _SCRIPTS_ROOT_DIR = str(Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in sys.path:
@@ -64,7 +118,7 @@ class SpeechJobError(RuntimeError):
         super().__init__(message or code)
 
 
-def _ms_number(value: Any, name: str) -> float | None:
+def _ms_number(value: JsonValue, name: str) -> float | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
@@ -72,7 +126,7 @@ def _ms_number(value: Any, name: str) -> float | None:
     return float(value)
 
 
-def _ms_token(value: Any, *, default: str) -> str:
+def _ms_token(value: JsonValue, *, default: str) -> str:
     if value is None:
         return default
     number = _ms_number(value, "range boundary")
@@ -82,7 +136,7 @@ def _ms_token(value: Any, *, default: str) -> str:
     return f"{number:.3f}".rstrip("0").rstrip(".")
 
 
-def take_key(take: Mapping[str, Any]) -> str:
+def take_key(take: Take) -> str:
     """Compute the 32-hex content identity for a take (or slice of a take)."""
     if not isinstance(take, Mapping):
         raise SpeechJobError("sound_failed", "take must be a mapping")
@@ -187,11 +241,11 @@ def _encode_audio(
 
 
 def prepare_sound(
-    take: Mapping[str, Any],
+    take: Take,
     out_dir: Path | str,
     *,
     should_stop: Callable[[], bool] | None = None,
-) -> dict[str, Any]:
+) -> PreparedSound:
     """Verify source hash and extract 16 kHz mono audio within the 20 MB budget.
 
     Uses WAV up to 10 minutes, FLAC if it fits in 20 MB, otherwise 32 kbps Opus.
@@ -289,7 +343,7 @@ def _transcript_path(receipts_dir: Path, key: str) -> Path:
     return receipts_dir / f"{key}.transcript.json"
 
 
-def read_receipt(receipts_dir: Path | str, key: str) -> dict[str, Any] | None:
+def read_receipt(receipts_dir: Path | str, key: str) -> Receipt | None:
     path = _receipt_path(Path(receipts_dir), key)
     try:
         raw = path.read_text(encoding="utf-8")
@@ -298,7 +352,7 @@ def read_receipt(receipts_dir: Path | str, key: str) -> dict[str, Any] | None:
     except (OSError, UnicodeError) as exc:
         raise SpeechJobError("receipt_unreadable") from exc
     try:
-        data = json.loads(raw)
+        data: Receipt = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise SpeechJobError("receipt_unreadable") from exc
     if not isinstance(data, dict):
@@ -313,7 +367,7 @@ def read_receipt(receipts_dir: Path | str, key: str) -> dict[str, Any] | None:
     return data
 
 
-def is_charged_unusable_receipt(receipt: Mapping[str, Any] | None) -> bool:
+def is_charged_unusable_receipt(receipt: Receipt | None) -> bool:
     """Return True when a failed receipt represents a paid task whose output cannot be used."""
     return bool(
         isinstance(receipt, Mapping)
@@ -322,7 +376,7 @@ def is_charged_unusable_receipt(receipt: Mapping[str, Any] | None) -> bool:
     )
 
 
-def charged_attempt_token(receipt: Mapping[str, Any] | None) -> str:
+def charged_attempt_token(receipt: Receipt | None) -> str:
     """Return a deterministic token identifying one charged-but-unusable failed attempt."""
     if not isinstance(receipt, Mapping):
         return ""
@@ -335,10 +389,10 @@ def charged_attempt_token(receipt: Mapping[str, Any] | None) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def _read_transcript(receipts_dir: Path, key: str) -> dict[str, Any]:
+def _read_transcript(receipts_dir: Path, key: str) -> TranscriptDocument:
     path = _transcript_path(receipts_dir, key)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data: TranscriptDocument = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise SpeechJobError("receipt_unreadable") from exc
     if not isinstance(data, dict) or not isinstance(data.get("segments"), list):
@@ -346,7 +400,7 @@ def _read_transcript(receipts_dir: Path, key: str) -> dict[str, Any]:
     return data
 
 
-def _write_receipt(receipts_dir: Path, receipt: dict[str, Any]) -> None:
+def _write_receipt(receipts_dir: Path, receipt: Receipt) -> None:
     write_json_atomic(
         _receipt_path(receipts_dir, receipt["key"]),
         receipt,
@@ -357,7 +411,7 @@ def _write_receipt(receipts_dir: Path, receipt: dict[str, Any]) -> None:
     )
 
 
-def _write_transcript(receipts_dir: Path, key: str, document: dict[str, Any]) -> None:
+def _write_transcript(receipts_dir: Path, key: str, document: TranscriptDocument) -> None:
     write_json_atomic(
         _transcript_path(receipts_dir, key),
         document,
@@ -412,7 +466,7 @@ def _is_take_locked(receipts_dir: Path, key: str) -> bool:
         os.close(fd)
 
 
-def _take_seconds(take: Mapping[str, Any]) -> float | None:
+def _take_seconds(take: Take) -> float | None:
     raw = take.get("seconds")
     if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
         return float(raw) if raw > 0.0 else None
@@ -424,7 +478,7 @@ def _take_seconds(take: Mapping[str, Any]) -> float | None:
     return None
 
 
-def quote(takes: Sequence[Mapping[str, Any]], receipts_dir: Path | str) -> dict[str, Any]:
+def quote(takes: Sequence[Take], receipts_dir: Path | str) -> Quote:
     """Quote unsubmitted takes without touching the network or modifying receipts."""
     root = Path(receipts_dir)
     seen: set[str] = set()
@@ -475,8 +529,8 @@ def quote(takes: Sequence[Mapping[str, Any]], receipts_dir: Path | str) -> dict[
     }
 
 
-def _new_receipt(take: Mapping[str, Any], key: str, seconds: float, *, state: str, task_id: str | None = None,
-                 error: str | None = None) -> dict[str, Any]:
+def _new_receipt(take: Take, key: str, seconds: float, *, state: Literal["submitting", "submitted", "unknown", "failed", "done"], task_id: str | None = None,
+                 error: str | None = None) -> Receipt:
     return {
         "schema": RECEIPT_SCHEMA,
         "key": key,
@@ -495,11 +549,11 @@ def _new_receipt(take: Mapping[str, Any], key: str, seconds: float, *, state: st
 
 
 def _shift_and_clamp_document(
-    document: dict[str, Any],
+    document: TranscriptDocument,
     *,
     start_ms: float | None,
     end_ms: float | None,
-) -> dict[str, Any]:
+) -> TranscriptDocument:
     offset = (start_ms / 1000.0) if start_ms is not None else 0.0
     upper = (end_ms / 1000.0) if end_ms is not None else None
 
@@ -511,20 +565,20 @@ def _shift_and_clamp_document(
             shifted = round(upper, 3)
         return shifted
 
-    segments: list[dict[str, Any]] = []
-    all_words: list[dict[str, Any]] = []
+    segments: list[SpokenSegment] = []
+    all_words: list[WordTiming] = []
     for seg in document.get("segments") or []:
         seg_start = shift_time(float(seg["start_sec"]))
         seg_end = shift_time(float(seg["end_sec"]))
         if seg_end < seg_start:
             seg_end = seg_start
-        seg_words: list[dict[str, Any]] = []
+        seg_words: list[WordTiming] = []
         for word in seg.get("words") or []:
             w_start = shift_time(float(word["start"]))
             w_end = shift_time(float(word["end"]))
             if w_end <= w_start:
                 continue
-            shifted_word = {"start": w_start, "end": w_end, "text": word["text"]}
+            shifted_word: WordTiming = {"start": w_start, "end": w_end, "text": word["text"]}
             seg_words.append(shifted_word)
             all_words.append(shifted_word)
         if seg_words:
@@ -534,7 +588,7 @@ def _shift_and_clamp_document(
     return {**document, "segments": segments, "words": all_words}
 
 
-def _check_no_secret(payload: Any, provider: Any) -> None:
+def _check_no_secret(payload: JsonValue, provider: SpeechProvider) -> None:
     secret = getattr(provider, "api_key", None)
     if isinstance(secret, str) and secret:
         serialized = json.dumps(payload, ensure_ascii=False)
@@ -543,15 +597,15 @@ def _check_no_secret(payload: Any, provider: Any) -> None:
 
 
 def transcribe_take(
-    take: Mapping[str, Any],
-    sound: Mapping[str, Any],
+    take: Take,
+    sound: PreparedSound,
     receipts_dir: Path | str,
     *,
-    provider: Any = None,
+    provider: SpeechProvider = None,
     allowed: bool,
     ack_double: bool = False,
     should_stop: Callable[[], bool] | None = None,
-) -> dict[str, Any]:
+) -> TranscriptDocument:
     """Transcribe a prepared take with crash-safe, single-charge receipt bookkeeping."""
     key = take_key(take)
     root = Path(receipts_dir)

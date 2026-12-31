@@ -9,6 +9,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Literal
+    from scripts.json_types import JsonRecord, JsonValue
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -78,7 +83,7 @@ class QueueError(Exception):
     """Raised when a queue task cannot be safely processed."""
 
 
-def idempotency_key(task: dict[str, Any], creation_run_id: str) -> str:
+def idempotency_key(task: JsonRecord, creation_run_id: str) -> str:
     source = task.get("source_agent_task") if isinstance(task.get("source_agent_task"), dict) else {}
     value = (
         task.get("idempotency_key")
@@ -91,7 +96,7 @@ def idempotency_key(task: dict[str, Any], creation_run_id: str) -> str:
     return value.strip()
 
 
-def result_idempotency_key(task: dict[str, Any], creation_run_id: str) -> str:
+def result_idempotency_key(task: JsonRecord, creation_run_id: str) -> str:
     """Keep malformed tasks diagnosable while still writing a blocked result."""
 
     try:
@@ -100,7 +105,7 @@ def result_idempotency_key(task: dict[str, Any], creation_run_id: str) -> str:
         return creation_run_id
 
 
-def source_identity(task: dict[str, Any]) -> dict[str, Any]:
+def source_identity(task: JsonRecord) -> JsonRecord:
     source = task.get("source_agent_task") if isinstance(task.get("source_agent_task"), dict) else {}
     identity: dict[str, Any] = {}
     for key in (
@@ -150,7 +155,7 @@ def ensure_queue_dirs(config: QueueConfig) -> None:
         path.mkdir(parents=True, exist_ok=True)
 
 
-def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+def atomic_write_json(path: Path, data: JsonRecord) -> None:
     write_json_atomic(path, data, hidden_temp=True)
 
 
@@ -158,7 +163,7 @@ def task_manifest_path(path: Path) -> Path:
     return path / "manifest.json" if path.is_dir() else path
 
 
-def load_json(path: Path) -> dict[str, Any]:
+def load_json(path: Path) -> JsonRecord:
     return read_json_object(task_manifest_path(path), error=QueueError, label="task JSON")
 
 
@@ -171,7 +176,7 @@ def validate_creation_run_id(value: object) -> str:
     return creation_run_id
 
 
-def validate_task_type(task: dict[str, Any]) -> str:
+def validate_task_type(task: JsonRecord) -> str:
     task_type = task.get("task_type")
     if task_type not in SUPPORTED_TASK_TYPES:
         expected = ", ".join(sorted(SUPPORTED_TASK_TYPES))
@@ -179,7 +184,7 @@ def validate_task_type(task: dict[str, Any]) -> str:
     return str(task_type)
 
 
-def optional_text(task: dict[str, Any], key: str) -> str:
+def optional_text(task: JsonRecord, key: str) -> str:
     value = task.get(key, "")
     if value is None:
         return ""
@@ -188,7 +193,7 @@ def optional_text(task: dict[str, Any], key: str) -> str:
     return value.strip()
 
 
-def requested_outputs(task: dict[str, Any]) -> tuple[list[str], list[str]]:
+def requested_outputs(task: JsonRecord) -> tuple[list[str], list[str]]:
     raw = task.get("requested_outputs", [])
     if raw is None:
         return [], []
@@ -208,7 +213,7 @@ def requested_outputs(task: dict[str, Any]) -> tuple[list[str], list[str]]:
     return outputs, warnings
 
 
-def local_batch_raw_value(task: dict[str, Any]) -> Any:
+def local_batch_raw_value(task: JsonRecord) -> JsonValue:
     raw = task.get("local_batch_path") or task.get("mac_local_batch_path_hint")
     if raw:
         return raw
@@ -218,11 +223,11 @@ def local_batch_raw_value(task: dict[str, Any]) -> Any:
     return None
 
 
-def has_local_batch_reference(task: dict[str, Any]) -> bool:
+def has_local_batch_reference(task: JsonRecord) -> bool:
     return bool(local_batch_raw_value(task) or optional_text(task, "batch_id"))
 
 
-def default_local_batch_path_from_batch_id(task: dict[str, Any], config: QueueConfig) -> Path | None:
+def default_local_batch_path_from_batch_id(task: JsonRecord, config: QueueConfig) -> Path | None:
     batch_id = optional_text(task, "batch_id")
     if not batch_id:
         return None
@@ -232,7 +237,7 @@ def default_local_batch_path_from_batch_id(task: dict[str, Any], config: QueueCo
     return (config.inbox_root / batch_id).resolve()
 
 
-def read_json_quiet(path: Path) -> dict[str, Any] | None:
+def read_json_quiet(path: Path) -> JsonRecord | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -240,7 +245,7 @@ def read_json_quiet(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def find_existing_linked_batch(task: dict[str, Any], config: QueueConfig, creation_run_id: str) -> Path | None:
+def find_existing_linked_batch(task: JsonRecord, config: QueueConfig, creation_run_id: str) -> Path | None:
     inbox_root = config.inbox_root.resolve()
     if not inbox_root.exists():
         return None
@@ -273,7 +278,7 @@ def find_existing_linked_batch(task: dict[str, Any], config: QueueConfig, creati
     return None
 
 
-def resolve_local_batch_path(task: dict[str, Any], config: QueueConfig, creation_run_id: str) -> tuple[Path, list[str]]:
+def resolve_local_batch_path(task: JsonRecord, config: QueueConfig, creation_run_id: str) -> tuple[Path, list[str]]:
     raw = local_batch_raw_value(task)
     warnings: list[str] = []
 
@@ -302,7 +307,7 @@ def resolve_local_batch_path(task: dict[str, Any], config: QueueConfig, creation
     return batch, warnings
 
 
-def cloud_prefill_block(task: dict[str, Any], batch_dir: Path) -> str:
+def cloud_prefill_block(task: JsonRecord, batch_dir: Path) -> str:
     source_task = task.get("source_agent_task") if isinstance(task.get("source_agent_task"), dict) else {}
     task_id = str(source_task.get("task_id") or task.get("creation_run_id") or "")
     task_type = str(source_task.get("task_type") or task.get("task_type") or "")
@@ -334,7 +339,7 @@ requested_outputs：
 """
 
 
-def batch_note_text(task: dict[str, Any], batch_dir: Path) -> str:
+def batch_note_text(task: JsonRecord, batch_dir: Path) -> str:
     source_task = task.get("source_agent_task") if isinstance(task.get("source_agent_task"), dict) else {}
     task_id = str(source_task.get("task_id") or task.get("creation_run_id") or "")
     topic = optional_text(task, "topic") or optional_text(task, "batch_id") or batch_dir.name
@@ -398,7 +403,7 @@ Obsidian 项目ID：
 """
 
 
-def insert_cloud_prefill_if_missing(note_path: Path, task: dict[str, Any], batch_dir: Path) -> bool:
+def insert_cloud_prefill_if_missing(note_path: Path, task: JsonRecord, batch_dir: Path) -> bool:
     try:
         text = note_path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -419,7 +424,7 @@ def insert_cloud_prefill_if_missing(note_path: Path, task: dict[str, Any], batch
     return True
 
 
-def ensure_local_batch_shell(task: dict[str, Any], config: QueueConfig, creation_run_id: str) -> tuple[Path, list[str]]:
+def ensure_local_batch_shell(task: JsonRecord, config: QueueConfig, creation_run_id: str) -> tuple[Path, list[str]]:
     batch, warnings = resolve_local_batch_path(task, config, creation_run_id)
     if not batch.exists():
         try:
@@ -474,7 +479,7 @@ def move_task_file(task_path: Path, dest_dir: Path) -> Path:
     return destination
 
 
-def markdown_info(task: dict[str, Any], task_path: Path) -> dict[str, Any]:
+def markdown_info(task: JsonRecord, task_path: Path) -> JsonRecord:
     markdown_file = optional_text(task, "markdown_file")
     if not markdown_file:
         return {}
@@ -505,7 +510,7 @@ def markdown_info(task: dict[str, Any], task_path: Path) -> dict[str, Any]:
     }
 
 
-def update_markdown_location(info: dict[str, Any], moved_task_path: Path) -> dict[str, Any]:
+def update_markdown_location(info: JsonRecord, moved_task_path: Path) -> JsonRecord:
     if not info:
         return {}
     updated = dict(info)
@@ -515,16 +520,16 @@ def update_markdown_location(info: dict[str, Any], moved_task_path: Path) -> dic
 
 def build_link(
     *,
-    task: dict[str, Any],
+    task: JsonRecord,
     task_path: Path,
     processed_task_path: Path | None,
     batch_dir: Path,
     creation_run_id: str,
     outputs: list[str],
     warnings: list[str],
-    cloud_markdown: dict[str, Any] | None = None,
-    local_project: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+    cloud_markdown: JsonRecord | None = None,
+    local_project: JsonRecord | None = None,
+) -> JsonRecord:
     batch_note = batch_dir / BATCH_NOTE_NAME
     return {
         **source_identity(task),
@@ -559,13 +564,13 @@ def build_link(
 
 def build_status(
     *,
-    status: str,
+    status: Literal['linked', 'blocked'],
     creation_run_id: str,
     result_path: Path,
     detail: str = "",
     outputs: list[str] | None = None,
     warnings: list[str] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     return {
         "spec_version": STATUS_SPEC_VERSION,
         "doc_type": "openclaw_local_batch_status",
@@ -582,7 +587,7 @@ def build_status(
 
 def success_result(
     *,
-    task: dict[str, Any],
+    task: JsonRecord,
     task_type: str,
     creation_run_id: str,
     batch_dir: Path,
@@ -592,9 +597,9 @@ def success_result(
     moved_task_path: Path,
     outputs: list[str],
     warnings: list[str],
-    cloud_markdown: dict[str, Any] | None = None,
-    local_project: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+    cloud_markdown: JsonRecord | None = None,
+    local_project: JsonRecord | None = None,
+) -> JsonRecord:
     batch_note = batch_dir / BATCH_NOTE_NAME
     identity = source_identity(task)
     return {
@@ -647,14 +652,14 @@ def success_result(
 
 def blocked_result(
     *,
-    task: dict[str, Any],
+    task: JsonRecord,
     task_path: Path,
     creation_run_id: str,
     reason: str,
     result_path: Path,
     moved_task_path: Path | None,
     status_path: Path | None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     identity = source_identity(task)
     return {
         "spec_version": RESULT_SPEC_VERSION,
@@ -688,7 +693,7 @@ def blocked_result(
     }
 
 
-def process_task(task_path: Path, config: QueueConfig) -> dict[str, Any]:
+def process_task(task_path: Path, config: QueueConfig) -> JsonRecord:
     ensure_queue_dirs(config)
     task: dict[str, Any] = {}
     creation_run_id = f"invalid_{safe_slug(task_path.stem, 96)}"
@@ -814,7 +819,7 @@ def process_task(task_path: Path, config: QueueConfig) -> dict[str, Any]:
         return result
 
 
-def process_pending(config: QueueConfig) -> list[dict[str, Any]]:
+def process_pending(config: QueueConfig) -> list[JsonRecord]:
     results: list[dict[str, Any]] = []
     for path in task_files(config):
         results.append(process_task(path, config))
@@ -845,7 +850,7 @@ def print_legacy_route_warning(config: QueueConfig) -> None:
     )
 
 
-def print_results(results: list[dict[str, Any]], config: QueueConfig) -> None:
+def print_results(results: list[JsonRecord], config: QueueConfig) -> None:
     if not results:
         print(f"没有待处理任务：{config.cloud_to_mac}")
         return

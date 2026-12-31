@@ -1,5 +1,12 @@
 """Read-only header and five-step progress projection for the material editing desk."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from studio.media_review import MediaReview
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
 
 from datetime import datetime
 import logging
@@ -21,7 +28,7 @@ _UNREADABLE_NOTE = "没读到"
 _ROUGH_BUSY_STATUSES = frozenset({"queued", "arranging", "stopping"})
 
 
-def _safe_thumb(url: Any) -> str | None:
+def _safe_thumb(url: str) -> str | None:
     if isinstance(url, str) and url.startswith("/") and not url.startswith("//"):
         return url
     return None
@@ -37,7 +44,7 @@ def _assets_note(videos: int, photos: int) -> tuple[str, bool]:
     return "还没有素材", False
 
 
-def _read_manifest_only(review: Any, project_id: str) -> tuple[dict[str, int], str | None, str | None]:
+def _read_manifest_only(review: MediaReview, project_id: str) -> tuple[dict[str, int], str | None, str | None]:
     """Read manifest and display names without touching shots.json or output folders."""
     root = Path(review.workspace(project_id))
     title: str | None = None
@@ -74,7 +81,7 @@ def _read_manifest_only(review: Any, project_id: str) -> tuple[dict[str, int], s
 
 
 def _assets_step(
-    app: Any, project: dict[str, Any], project_id: str
+    app: StudioApplication, project: JsonRecord, project_id: str
 ) -> tuple[str, bool, bool, str | None, str | None, str | None]:
     """Return (note, done, unreadable, title_override, workspace_label_override, thumb)."""
     review = getattr(app, "media_review", None)
@@ -100,7 +107,7 @@ def _assets_step(
         return _UNREADABLE_NOTE, False, True, None, None, None
 
 
-def _first_selected_thumb(shots_list: list[Any]) -> str | None:
+def _first_selected_thumb(shots_list: list[JsonValue]) -> str | None:
     for row in shots_list:
         if not isinstance(row, dict) or row.get("status") != "selected":
             continue
@@ -113,7 +120,7 @@ def _first_selected_thumb(shots_list: list[Any]) -> str | None:
     return None
 
 
-def _shots_step(app: Any, project: dict[str, Any], project_id: str) -> tuple[str, bool, bool, str | None]:
+def _shots_step(app: StudioApplication, project: JsonRecord, project_id: str) -> tuple[str, bool, bool, str | None]:
     """Return (note, done, unreadable, thumb)."""
     connected = bool((project.get("local_workspace") or {}).get("connected"))
     if not connected:
@@ -153,7 +160,7 @@ def _shots_step(app: Any, project: dict[str, Any], project_id: str) -> tuple[str
     return "还没挑", False, False, None
 
 
-def _song_done_note(plan: Any) -> str | None:
+def _song_done_note(plan: JsonValue) -> str | None:
     if not isinstance(plan, dict):
         return None
     songs = plan.get("songs")
@@ -165,7 +172,7 @@ def _song_done_note(plan: Any) -> str | None:
     return None
 
 
-def _format_export_time(film_record: dict[str, Any] | None) -> str:
+def _format_export_time(film_record: JsonRecord | None) -> str:
     if not isinstance(film_record, dict):
         return "已导出"
     raw = film_record.get("createdAt") or film_record.get("importedAt") or film_record.get("checkedAt")
@@ -187,8 +194,8 @@ def _format_export_time(film_record: dict[str, Any] | None) -> str:
 
 def _edit_step_from(
     draft_status: str | None,
-    current_plan_revision: Any,
-    latest_film: dict[str, Any] | None,
+    current_plan_revision: JsonValue,
+    latest_film: JsonRecord | None,
 ) -> tuple[str, bool]:
     latest_rev = latest_film.get("revision") if isinstance(latest_film, dict) else None
     has_film_rev = latest_rev is not None and latest_rev != "" and not isinstance(latest_rev, bool)
@@ -207,14 +214,14 @@ def _edit_step_from(
     return "还没开始", False
 
 
-def _has_selected_music(selection: Any) -> bool:
+def _has_selected_music(selection: JsonRecord) -> bool:
     if not isinstance(selection, dict):
         return False
     playlist = selection.get("playlist")
     return isinstance(playlist, list) and len(playlist) > 0
 
 
-def _is_board_mode_data(selection: Any, plan: Any, mode: Any = None) -> bool:
+def _is_board_mode_data(selection: JsonRecord, plan: JsonRecord, mode: str | None = None) -> bool:
     if mode == "board":
         return True
     if isinstance(selection, dict) and selection.get("mode") == "board":
@@ -225,8 +232,8 @@ def _is_board_mode_data(selection: Any, plan: Any, mode: Any = None) -> bool:
 
 
 def _board_cut_step(
-    status: Any,
-    plan: Any,
+    status: str,
+    plan: JsonRecord,
     *,
     published: bool,
 ) -> tuple[str, bool, bool, str | None]:
@@ -252,8 +259,8 @@ def _board_cut_step(
 
 
 def _cut_edit_from_record(
-    record: dict[str, Any] | None,
-    latest_film: dict[str, Any] | None,
+    record: JsonRecord | None,
+    latest_film: JsonRecord | None,
 ) -> tuple[tuple[str, bool, bool, str | None], tuple[str, bool, bool]]:
     """Derive cut and edit steps directly from persisted roughcut store state."""
     if record is None:
@@ -296,10 +303,10 @@ def _cut_edit_from_record(
 
 
 def _cut_and_edit_steps(
-    app: Any,
-    project: dict[str, Any],
+    app: StudioApplication,
+    project: JsonRecord,
     project_id: str,
-    latest_film: dict[str, Any] | None,
+    latest_film: JsonRecord | None,
 ) -> tuple[tuple[str, bool, bool, str | None], tuple[str, bool, bool], bool]:
     """Return ((cut_note, cut_done, cut_bad, cut_done_note), (edit_note, edit_done, edit_bad), is_board)."""
     connected = bool((project.get("local_workspace") or {}).get("connected"))
@@ -354,8 +361,8 @@ def _cut_and_edit_steps(
 
 
 def _read_films(
-    app: Any, project_id: str
-) -> tuple[dict[str, Any] | None, int, str | None, str | None, bool, bool]:
+    app: StudioApplication, project_id: str
+) -> tuple[JsonRecord | None, int, str | None, str | None, bool, bool]:
     """Return (latest_film, count, film_label, film_thumb, unreadable, final_matches)."""
     try:
         state_dir = app.store.state_dir
@@ -413,7 +420,7 @@ def _read_films(
     return current, count, label, film_thumb, False, final_matches
 
 
-def desk_steps(app: Any, project: dict[str, Any]) -> dict[str, Any]:
+def desk_steps(app: StudioApplication, project: JsonRecord) -> JsonRecord:
     """Return the shared desk header and five-step progress projection without raising."""
     project_id = str(project.get("id") or "")
     raw_title = project.get("title") if isinstance(project.get("title"), str) else ""

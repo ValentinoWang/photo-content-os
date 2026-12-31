@@ -22,6 +22,10 @@ from .kdenlive_render import plan_ranges, probe_media, remap_span, seconds, srt_
 from .otio_kdenlive import sha256_file, write_json
 from ..precut import executable_cuts
 from ..constants import FPS, FPS_TOLERANCE, HDR_TRANSFERS, MIN_CAPTION_SECONDS, MIN_RETAINED_SECONDS
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 
 _PROJECT = "concat-project"
@@ -29,14 +33,14 @@ _RECEIPT = "render-result.json"
 _LOG = "concat-mcp.jsonl"
 
 
-def _video_stream(path: Path) -> dict:
+def _video_stream(path: Path) -> JsonRecord:
     video = next((row for row in probe_media(path)["streams"] if row.get("codec_type") == "video"), None)
     if not video:
         raise BackendError("source_video_missing")
     return video
 
 
-def _video_rate(video: dict) -> Fraction | None:
+def _video_rate(video: JsonRecord) -> Fraction | None:
     for key in ("avg_frame_rate", "r_frame_rate"):
         try:
             rate = Fraction(str(video.get(key)))
@@ -47,7 +51,7 @@ def _video_rate(video: dict) -> Fraction | None:
     return None
 
 
-def _create_project(mcp, project: Path, video: dict, rate: Fraction) -> dict:
+def _create_project(mcp, project: Path, video: JsonRecord, rate: Fraction) -> JsonRecord:
     width, height = _display_dimensions(video)
     return mcp.call("project_create", {
         "location": str(project.parent), "name": project.name,
@@ -56,7 +60,7 @@ def _create_project(mcp, project: Path, video: dict, rate: Fraction) -> dict:
     })
 
 
-def _check_project_rate(state: dict, expected: float | None = None) -> float:
+def _check_project_rate(state: JsonRecord, expected: float | None = None) -> float:
     project = state.get("project")
     fps = project.get("fps") if isinstance(project, dict) else None
     if type(fps) not in (float, int) or not math.isfinite(fps) or fps <= 0:
@@ -82,7 +86,7 @@ def _require_app(app: Path):
         raise BackendError("concat_app_not_executable")
 
 
-def _display_dimensions(video: dict) -> tuple[int, int]:
+def _display_dimensions(video: JsonRecord) -> tuple[int, int]:
     width, height = video["width"], video["height"]
     rotation = None
     for side in video.get("side_data_list") or ():
@@ -98,8 +102,8 @@ def _display_dimensions(video: dict) -> tuple[int, int]:
     return (height, width) if angle in (90, 270) else (width, height)
 
 
-def _timeline(state: dict, source: Path, annotation_track: str | None = None,
-              video_track: str | None = None) -> dict:
+def _timeline(state: JsonRecord, source: Path, annotation_track: str | None = None,
+              video_track: str | None = None) -> JsonRecord:
     timeline = state["timeline"]
     media = {row["id"]: Path(row["path"]) for row in state["media"]}
     clips = sorted(timeline["clips"], key=lambda clip: clip["start"])
@@ -125,7 +129,7 @@ def _timeline(state: dict, source: Path, annotation_track: str | None = None,
             "duration": timeline["duration"], "fps": state["project"]["fps"]}
 
 
-def _map_captions(cues: list[tuple[float, float, str]], ranges: list[dict], fps: float = FPS) -> list[dict]:
+def _map_captions(cues: list[tuple[float, float, str]], ranges: list[JsonRecord], fps: float = FPS) -> list[JsonRecord]:
     mapped = sorted(
         (
             {"start": a, "end": b, "text": text}
@@ -147,7 +151,7 @@ def _map_captions(cues: list[tuple[float, float, str]], ranges: list[dict], fps:
     return [cue for cue in merged if cue["end"] - cue["start"] >= MIN_CAPTION_SECONDS - 1e-9]
 
 
-def _write_captions(path: Path, captions: list[dict]) -> Path | None:
+def _write_captions(path: Path, captions: list[JsonRecord]) -> Path | None:
     if not captions:
         return None
     atomic_write_text(path, "\n\n".join(
@@ -156,7 +160,7 @@ def _write_captions(path: Path, captions: list[dict]) -> Path | None:
     return path
 
 
-def _source_ranges(suggestions: dict, executable: list[dict], length: float, fps: float) -> list[dict]:
+def _source_ranges(suggestions: JsonRecord, executable: list[JsonRecord], length: float, fps: float) -> list[JsonRecord]:
     # Validate cut coordinates before scaling into the shared planner's fixed clock.
     # One planner frame then represents exactly one source frame.
     scale = fps / FPS
@@ -172,8 +176,8 @@ def _source_ranges(suggestions: dict, executable: list[dict], length: float, fps
     return _retained_ranges([{k: v / scale for k, v in row.items()} for row in ranges], fps=fps)
 
 
-def _retained_ranges(ranges: list[dict], min_seconds: float = MIN_RETAINED_SECONDS, *,
-                     fps: float = FPS) -> list[dict]:
+def _retained_ranges(ranges: list[JsonRecord], min_seconds: float = MIN_RETAINED_SECONDS, *,
+                     fps: float = FPS) -> list[JsonRecord]:
     min_frames = math.ceil(min_seconds * fps - 1e-9)
     kept, output = [], 0
     for span in sorted(ranges, key=lambda row: row["source_start"]):
@@ -187,7 +191,7 @@ def _retained_ranges(ranges: list[dict], min_seconds: float = MIN_RETAINED_SECON
     return kept
 
 
-def _removed_ranges(ranges: list[dict], duration: float, fps: float = FPS) -> list[tuple[int, int]]:
+def _removed_ranges(ranges: list[JsonRecord], duration: float, fps: float = FPS) -> list[tuple[int, int]]:
     cuts = []
     cursor = 0
     total = round(duration * fps)
@@ -201,7 +205,7 @@ def _removed_ranges(ranges: list[dict], duration: float, fps: float = FPS) -> li
     return cuts
 
 
-def _cut_source(call, state: dict, cuts: list[tuple[int, int]], duration: float, fps: float = FPS):
+def _cut_source(call, state: JsonRecord, cuts: list[tuple[int, int]], duration: float, fps: float = FPS):
     total = round(duration * fps)
     for frame in sorted({frame for cut in cuts for frame in cut} - {0, total}):
         clips = state["timeline"]["clips"]
@@ -221,7 +225,7 @@ def _cut_source(call, state: dict, cuts: list[tuple[int, int]], duration: float,
         call("clips_remove", clipIds=clip_ids, ripple=True)
 
 
-def _add_overlays(call, animations: list[dict], suggestions: dict, ranges: list[dict],
+def _add_overlays(call, animations: list[JsonRecord], suggestions: JsonRecord, ranges: list[JsonRecord],
                   source_length: float, width: int, height: int, track: str | None, fps: float = FPS):
     for animation in animations:
         path = Path(animation["path"]).expanduser().resolve()
@@ -267,7 +271,7 @@ def _add_overlays(call, animations: list[dict], suggestions: dict, ranges: list[
             track = None
 
 
-def _delivery_spec(requested: dict | None, video: dict, fps: float) -> dict | None:
+def _delivery_spec(requested: JsonRecord | None, video: JsonRecord, fps: float) -> JsonRecord | None:
     if requested is None:
         from video_tools.video_subtitles import _requires_hdr
         if not _requires_hdr(video):
@@ -279,7 +283,7 @@ def _delivery_spec(requested: dict | None, video: dict, fps: float) -> dict | No
     return requested
 
 
-def _build_sources_receipt(media_rows: list[dict], *, project_dir: Path | None = None) -> list[dict]:
+def _build_sources_receipt(media_rows: list[JsonRecord], *, project_dir: Path | None = None) -> list[JsonRecord]:
     """Record stable mediaId/path/sha256/size fingerprints for every used file."""
     from pipeline.shot_segments import cached_sha256
 
@@ -312,7 +316,7 @@ def _build_sources_receipt(media_rows: list[dict], *, project_dir: Path | None =
     return entries
 
 
-def _export_options(spec: dict, fps: float) -> dict:
+def _export_options(spec: JsonRecord, fps: float) -> JsonRecord:
     if not isinstance(spec, dict):
         raise BackendError("concat_delivery_spec_invalid")
     rate, hdr = spec.get("fps"), spec.get("hdr")
@@ -329,7 +333,7 @@ def _export_options(spec: dict, fps: float) -> dict:
     return {"rateNum": frac.numerator, "rateDen": frac.denominator, "hdr": hdr, "tenBit": depth == 10}
 
 
-def _verify_export(output: Path, fps: float, spec: dict | None) -> None:
+def _verify_export(output: Path, fps: float, spec: JsonRecord | None) -> None:
     from video_tools.video_subtitles import _bit_depth
     try:
         stream = _video_stream(output)
@@ -349,8 +353,8 @@ def _verify_export(output: Path, fps: float, spec: dict | None) -> None:
             raise BackendError("concat_export_color_mismatch")
 
 
-def _export(mcp: ConcatMCP, project: Path, output: Path, state: dict, timeout: float,
-            delivery_spec: dict | None = None) -> dict:
+def _export(mcp: ConcatMCP, project: Path, output: Path, state: JsonRecord, timeout: float,
+            delivery_spec: JsonRecord | None = None) -> JsonRecord:
     fps = _check_project_rate(state)
     args = {"path": str(project), "output": str(output), "width": state["project"]["width"],
             "height": state["project"]["height"]}
@@ -372,7 +376,7 @@ def _export(mcp: ConcatMCP, project: Path, output: Path, state: dict, timeout: f
     raise BackendError("concat_timeout:export_wait")
 
 
-def _edl_cues(edl: dict, key: str, duration: float) -> list[dict]:
+def _edl_cues(edl: JsonRecord, key: str, duration: float) -> list[JsonRecord]:
     cues = edl.get(key, [])
     if not isinstance(cues, list):
         raise BackendError(f"concat_{key}_invalid")
@@ -384,7 +388,7 @@ def _edl_cues(edl: dict, key: str, duration: float) -> list[dict]:
     return sorted(cues, key=lambda cue: cue["start"])
 
 
-def _add_annotations(mcp, call, output_dir: Path, cues: list[dict]) -> dict:
+def _add_annotations(mcp, call, output_dir: Path, cues: list[JsonRecord]) -> JsonRecord:
     # Only use title_add when the server declares track placement and nested style fields.
     style = {"color": "#FFFF00", "offsetY": -0.35, "fontSize": 0.05}
     if hasattr(mcp, "_request"):
@@ -411,7 +415,7 @@ def _add_annotations(mcp, call, output_dir: Path, cues: list[dict]) -> dict:
             "reason": "concat_top_yellow_title_track_unsupported"}
 
 
-def _check_text_track(actual: list[dict], expected: list[dict], fps: float, key: str) -> None:
+def _check_text_track(actual: list[JsonRecord], expected: list[JsonRecord], fps: float, key: str) -> None:
     if len(actual) != len(expected) or any(
             row.get("text") != cue["text"] or any(
                 not abs(row[k] - cue[k]) <= 1 / fps + 1e-4 for k in ("start", "end"))
@@ -514,7 +518,7 @@ def _focus_existing_window(app: Path, pid: int | None) -> None:
                    check=True, capture_output=True, text=True, timeout=15)
 
 
-def _owned_project(directory: Path) -> tuple[Path, dict]:
+def _owned_project(directory: Path) -> tuple[Path, JsonRecord]:
     directory = directory.expanduser().resolve()
     if directory.name == _PROJECT:
         directory = directory.parent
@@ -529,7 +533,7 @@ def _owned_project(directory: Path) -> tuple[Path, dict]:
     return project, receipt
 
 
-def _read_timeline(mcp: ConcatMCP, project: Path, *, readonly: bool = False) -> dict:
+def _read_timeline(mcp: ConcatMCP, project: Path, *, readonly: bool = False) -> JsonRecord:
     if readonly:
         try:
             state = mcp.call("timeline_read", {"path": str(project), "readonly": True})
@@ -568,7 +572,7 @@ def _place_trimmed_clip(call, *, media_id: str, media_duration: float, track_id:
 
 
 def _apply_duck_keyframes(call, *, clip_id: str, timeline_start: float, duration: float,
-                          base_volume: float, duck_regions: list[dict]) -> None:
+                          base_volume: float, duck_regions: list[JsonRecord]) -> None:
     if not duck_regions or duration <= 0:
         return
     points: dict[float, float] = {}
@@ -619,9 +623,9 @@ class Backend:
         return result
 
     def render(self, *, source: Path, suggestions_path: Path, output_dir: Path,
-               subtitles: Path | None = None, animations: list[dict] | None = None,
+               subtitles: Path | None = None, animations: list[JsonRecord] | None = None,
                project_id: str = "spoken-test", project_revision: int = 1,
-               timeout_seconds: float = 300) -> dict:
+               timeout_seconds: float = 300) -> JsonRecord:
         if (not isinstance(project_id, str) or not project_id.strip()
                 or type(project_revision) is not int or project_revision < 1):
             raise BackendError("render_project_identity_invalid")
@@ -727,8 +731,8 @@ class Backend:
         return receipt
 
     @staticmethod
-    def _build(mcp, project: Path, source: Path, suggestions: dict, subtitles: Path | None,
-               animations: list[dict], video: dict | None = None, rate: Fraction | None = None):
+    def _build(mcp, project: Path, source: Path, suggestions: JsonRecord, subtitles: Path | None,
+               animations: list[JsonRecord], video: JsonRecord | None = None, rate: Fraction | None = None):
         executable = executable_cuts(suggestions)
         video = video or _video_stream(source)
         rate = rate or _video_rate(video) or Fraction(FPS)
@@ -769,7 +773,7 @@ class Backend:
 
     def generate_from_edl(self, *, edl_path: Path, output_dir: Path, media_root: Path,
                           project_id: str, project_revision: int,
-                          timeout_seconds: float = 120) -> dict:
+                          timeout_seconds: float = 120) -> JsonRecord:
         """Build a multi-source editable Concat project directly from a normalized Vlog EDL."""
         if (not isinstance(project_id, str) or not project_id.strip()
                 or type(project_revision) is not int or project_revision < 1):
@@ -1038,7 +1042,7 @@ class Backend:
         write_json(output_dir / _RECEIPT, receipt)
         return receipt
 
-    def relink_overlay(self, *, project_dir: Path, clip_id: str, file: Path) -> dict:
+    def relink_overlay(self, *, project_dir: Path, clip_id: str, file: Path) -> JsonRecord:
         """Hot-replace a rendered overlay media file in place without disturbing timeline in/out."""
         project, _ = _owned_project(project_dir)
         target_file = Path(file).expanduser().resolve()
@@ -1057,7 +1061,7 @@ class Backend:
                 "file": str(target_file), "media_count": len(state.get("media", []))}
 
     def open_for_refine(self, *, project_dir: Path, app: Path | None = None,
-                        studio_url: str | None = None) -> dict:
+                        studio_url: str | None = None) -> JsonRecord:
         project, _ = _owned_project(project_dir)
         target_app = _app() if app is None else Path(app).expanduser().resolve()
         _require_app(target_app)
@@ -1081,7 +1085,7 @@ class Backend:
             raise BackendError(f"concat_open_failed:{exc}") from exc
         return {"editor_backend": "concat", "opened": True, "local_only": True}
 
-    def read_back(self, *, project_dir: Path) -> dict:
+    def read_back(self, *, project_dir: Path) -> JsonRecord:
         project, receipt = _owned_project(project_dir)
         app = _app()
         _require_app(app)

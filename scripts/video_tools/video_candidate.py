@@ -3,6 +3,20 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import AudioPlan, EDLDocument
+    from scripts.json_types import JsonRecord
+    from typing import TypedDict
+
+    class PreviewVideo(TypedDict):
+        artifact: str
+        width: int
+        height: int
+        shortEdge: int
+        longEdge: int
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -134,7 +148,7 @@ def waveform_peaks(
     return peaks[:min(count, math.ceil(seen / samples_per_bin))]
 
 
-def preview_video(video: Path, output: Path, *, exact_480: bool = False) -> dict:
+def preview_video(video: Path, output: Path, *, exact_480: bool = False) -> PreviewVideo:
     info = probe_media(video)
     v = next(s for s in info['streams'] if s.get('codec_type') == 'video')
     duration = float(v.get('duration') or info['format']['duration'])
@@ -170,7 +184,7 @@ def preview_video(video: Path, output: Path, *, exact_480: bool = False) -> dict
             'width': width, 'height': height, 'shortEdge': min(width, height), 'longEdge': max(width, height)}
 
 
-def mixed_edl_preview(video: Path, output: Path, *, edl: dict, project: Path) -> dict:
+def mixed_edl_preview(video: Path, output: Path, *, edl: EDLDocument, project: Path) -> AudioPlan:
     """Replace embedded audio with the validated EDL mix on the same film clock."""
     from edl_contract import normalise_edl, parse_time_range
     from creative.render_preview import build_plan, execute_plan
@@ -188,7 +202,7 @@ def mixed_edl_preview(video: Path, output: Path, *, edl: dict, project: Path) ->
     return plan['audio_plan']
 
 
-def cut_projection(plan: dict, source_duration: float) -> list[dict]:
+def cut_projection(plan: JsonRecord, source_duration: float) -> list[JsonRecord]:
     cuts, cursor = [], 0.0
     # The execution map uses the editor's frame grid. Resampling a source at
     # another rate can leave half a frame of header duration; that is no edit.
@@ -212,7 +226,7 @@ def cut_projection(plan: dict, source_duration: float) -> list[dict]:
     return cuts
 
 
-def shot_poster(shot: dict, output_dir: Path, workspace: Path) -> dict:
+def shot_poster(shot: JsonRecord, output_dir: Path, workspace: Path) -> dict[str, str | int]:
     from video_tools.video_derivatives import jpeg_frame
     poster = output_dir / ('poster-' + shot['id'] + '.jpg')
     measured = jpeg_frame(Path(shot['frames_dir']) / 'frame-000000.png', poster)
@@ -221,8 +235,8 @@ def shot_poster(shot: dict, output_dir: Path, workspace: Path) -> dict:
             'poster_short_edge': measured['shortEdge']}
 
 
-def failed_shot_progress(native: dict, descriptor: dict, fps: float, *,
-                         output_dir: Path | None = None, workspace: Path | None = None) -> dict:
+def failed_shot_progress(native: JsonRecord, descriptor: JsonRecord, fps: float, *,
+                         output_dir: Path | None = None, workspace: Path | None = None) -> JsonRecord:
     """Project measured counters, a bounded line number and only an asset basename."""
     known = {row['shot']['shotId'] for row in descriptor['shots']}
     selected = {descriptor['retryShotId']} if descriptor.get('retryShotId') else set(descriptor.get('renderShotIds', known))
@@ -251,9 +265,9 @@ def failed_shot_progress(native: dict, descriptor: dict, fps: float, *,
     return {'shotProgress': progress, 'failedShotId': failed[0] if len(failed) == 1 else None}
 
 
-def project_candidate(*, native: dict, descriptor: dict, source: Path, original_hashes: dict[Path, str],
-                      output_dir: Path, workspace: Path, edl: dict | None = None, project: Path | None = None,
-                      exact_480: bool = False) -> dict:
+def project_candidate(*, native: JsonRecord, descriptor: JsonRecord, source: Path, original_hashes: dict[Path, str],
+                      output_dir: Path, workspace: Path, edl: EDLDocument | None = None, project: Path | None = None,
+                      exact_480: bool = False) -> JsonRecord:
     if native.get('status') not in {'candidate', 'completed'}:
         raise ProductContractError('photo_native_candidate_missing')
     video = Path(native.get('output') or native.get('candidate') or '')
@@ -395,7 +409,7 @@ def project_candidate(*, native: dict, descriptor: dict, source: Path, original_
     return payload
 
 
-def check_direct_output(video: Path, *, frames: int, fps: int, narrated: bool, diagnostic: Path) -> dict:
+def check_direct_output(video: Path, *, frames: int, fps: int, narrated: bool, diagnostic: Path) -> JsonRecord:
     """Apply existing decode/frame/black-frame checks to a local direct preview."""
     from video_tools.video_black_frames import inspect_black_frames
     measured = review_module().check_output_video(video, expected_duration=frames / fps,

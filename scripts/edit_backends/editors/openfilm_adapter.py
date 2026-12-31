@@ -22,6 +22,10 @@ from creative.audio_plan import reject_audio_request
 from ..interface import BackendError, CloseResult, Description, Probe
 from .kdenlive_render import (FPS, frames, plan_ranges, probe_media, remap_span,
                               review_module, seconds, sha256_file, write_json)
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 if __package__:
     from ..constants import (
@@ -354,9 +358,9 @@ class Backend:
                                           for k in kwargs if k != 'timeout_seconds'))
 
     def render(self, *, source: Path, suggestions_path: Path, output_dir: Path,
-               subtitles: Path | None = None, animations: list[dict] | None = None,
+               subtitles: Path | None = None, animations: list[JsonRecord] | None = None,
                project_id: str = 'spoken-test', project_revision: int = 1,
-               timeout_seconds: float = 300) -> dict:
+               timeout_seconds: float = 300) -> JsonRecord:
         output_dir = output_dir.expanduser().resolve()
         if output_dir.exists():
             raise BackendError('output_directory_already_exists')
@@ -482,7 +486,7 @@ class Backend:
         self._compile(args, output_dir, time.monotonic() + args['timeout_seconds'])
         return output_dir
 
-    def open_for_studio(self, *, project_dir: Path, host_dir: Path) -> dict:
+    def open_for_studio(self, *, project_dir: Path, host_dir: Path) -> JsonRecord:
         root = project_dir.resolve() / 'openfilm-project'
         if not (root / 'adapter-project.json').is_file() or self._session:
             raise BackendError('openfilm_owned_project_required')
@@ -495,11 +499,11 @@ class Backend:
             self.close()
             raise
 
-    def studio_edit(self, *, base: str, ops: list) -> dict:
+    def studio_edit(self, *, base: str, ops: list) -> JsonRecord:
         """CAS then native local HTTP edit; the disk snapshot is authoritative."""
         return self._rpc({'action': 'studio-edit', 'base': base, 'ops': ops})
 
-    def open_for_refine(self, *, project_dir: Path) -> dict:
+    def open_for_refine(self, *, project_dir: Path) -> JsonRecord:
         root = project_dir.expanduser().resolve() / 'openfilm-project'
         if not (root / 'adapter-project.json').is_file():
             raise BackendError('openfilm_owned_project_required')
@@ -521,7 +525,7 @@ class Backend:
                 pass
             raise
 
-    def read_back(self, *, project_dir: Path) -> dict:
+    def read_back(self, *, project_dir: Path) -> JsonRecord:
         root = project_dir.expanduser().resolve() / 'openfilm-project'
         config = json.loads((root / 'adapter-project.json').read_text())
         state = self._state(root)

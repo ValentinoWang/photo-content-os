@@ -1,6 +1,13 @@
 """Local speech-to-text (whisper-cli) management, model install, and background transcription (F18)."""
 
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 import atexit
 import fcntl
@@ -22,7 +29,7 @@ import urllib.request
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Callable, Any, Literal, Mapping
 
 _SCRIPTS_ROOT = Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_ROOT) not in sys.path:
@@ -37,7 +44,7 @@ LOGGER = logging.getLogger(__name__)
 # Real Hugging Face file metadata read from:
 # - https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main?expand=true
 # - https://huggingface.co/api/models/ggml-org/whisper-vad/tree/main?expand=true
-MAIN_MODEL: dict[str, Any] = {
+MAIN_MODEL: JsonRecord = {
     "key": "asr",
     "filename": "ggml-large-v3-turbo-q5_0.bin",
     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
@@ -45,7 +52,7 @@ MAIN_MODEL: dict[str, Any] = {
     "sha256": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
 }
 
-VAD_MODEL: dict[str, Any] = {
+VAD_MODEL: JsonRecord = {
     "key": "vad",
     "filename": "ggml-silero-v6.2.0.bin",
     "url": "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin",
@@ -53,7 +60,7 @@ VAD_MODEL: dict[str, Any] = {
     "sha256": "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
 }
 
-DEFAULT_MODELS: tuple[dict[str, Any], ...] = (MAIN_MODEL, VAD_MODEL)
+DEFAULT_MODELS: tuple[JsonRecord, ...] = (MAIN_MODEL, VAD_MODEL)
 DEFAULT_MODELS_DIR = Path.home() / ".photo-content-os" / "models"
 _DEFAULT_WHISPER_PATHS = ("/opt/homebrew/bin/whisper-cli",)
 _DOWNLOAD_CHUNK_BYTES = 256 * 1024
@@ -126,7 +133,7 @@ class _SpeechStopped(Exception):
 class LocalSpeechError(RuntimeError):
     """Domain error mapped to HTTP status, stable code, and safe Chinese text."""
 
-    def __init__(self, status: int, code: str, message: str, *, extra: dict[str, Any] | None = None) -> None:
+    def __init__(self, status: int, code: str, message: str, *, extra: JsonRecord | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
@@ -151,7 +158,7 @@ def _format_bytes(value: int | float | None) -> str:
     return f"{int(n)} B"
 
 
-def _state_dir(app: Any) -> Path:
+def _state_dir(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     if store is not None and getattr(store, "state_dir", None) is not None:
         return Path(store.state_dir).expanduser().resolve()
@@ -161,41 +168,41 @@ def _state_dir(app: Any) -> Path:
     raise LocalSpeechError(503, "speech_unreadable", "制作台状态目录读不到，转文字先没动。")
 
 
-def _speech_dir(app: Any) -> Path:
+def _speech_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / "local-speech"
 
 
-def _state_file(app: Any) -> Path:
+def _state_file(app: StudioApplication) -> Path:
     return _speech_dir(app) / "state.json"
 
 
-def _stop_file(app: Any) -> Path:
+def _stop_file(app: StudioApplication) -> Path:
     return _speech_dir(app) / "stop"
 
 
-def _download_lock_path(app: Any) -> Path:
+def _download_lock_path(app: StudioApplication) -> Path:
     return _speech_dir(app) / "download.lock"
 
 
-def _boot_lock_path(app: Any) -> Path:
+def _boot_lock_path(app: StudioApplication) -> Path:
     return _speech_dir(app) / "boot.lock"
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
     return _state_dir(app) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _local_media_root(app: Any) -> Path:
+def _local_media_root(app: StudioApplication) -> Path:
     explicit = getattr(app, "local_media_root", None)
     if explicit is not None:
         return Path(explicit).expanduser().resolve(strict=False)
     return local_media_root().expanduser().resolve(strict=False)
 
 
-def _models_dir(app: Any) -> Path:
+def _models_dir(app: StudioApplication) -> Path:
     explicit = getattr(app, "speech_models_dir", None)
     if explicit is not None:
         return Path(explicit).expanduser()
@@ -205,20 +212,20 @@ def _models_dir(app: Any) -> Path:
     return DEFAULT_MODELS_DIR
 
 
-def _worker_lock_path(app: Any) -> Path:
+def _worker_lock_path(app: StudioApplication) -> Path:
     # Scoped to models dir so one machine runs at most one transcription job at a time,
     # while isolated test runs with separate PHOTO_MODELS_DIR do not contend with each other.
     return _models_dir(app) / ".transcribe.lock"
 
 
-def _models_catalog(app: Any) -> list[dict[str, Any]]:
+def _models_catalog(app: StudioApplication) -> list[JsonRecord]:
     override = getattr(app, "speech_models", None)
     if isinstance(override, (list, tuple)) and override:
         return [dict(item) for item in override]
     return [dict(item) for item in DEFAULT_MODELS]
 
 
-def _main_model_spec(app: Any) -> dict[str, Any]:
+def _main_model_spec(app: StudioApplication) -> JsonRecord:
     catalog = _models_catalog(app)
     for item in catalog:
         if item.get("key") == "asr":
@@ -226,7 +233,7 @@ def _main_model_spec(app: Any) -> dict[str, Any]:
     return catalog[0]
 
 
-def _vad_model_spec(app: Any) -> dict[str, Any] | None:
+def _vad_model_spec(app: StudioApplication) -> JsonRecord | None:
     catalog = _models_catalog(app)
     for item in catalog:
         if item.get("key") == "vad":
@@ -234,7 +241,7 @@ def _vad_model_spec(app: Any) -> dict[str, Any] | None:
     return None
 
 
-def _select_models_for_key(app: Any, key: str | None) -> list[dict[str, Any]]:
+def _select_models_for_key(app: StudioApplication, key: str | None) -> list[JsonRecord]:
     catalog = _models_catalog(app)
     clean = (key or "").strip()
     if not clean or clean in ("default", "asr", "main", "all", _main_model_spec(app)["filename"]):
@@ -350,7 +357,7 @@ def _is_flock_held(lock_path: Path) -> bool:
             pass
 
 
-def _state_key(app: Any) -> str:
+def _state_key(app: StudioApplication) -> str:
     return str(_state_dir(app))
 
 
@@ -362,19 +369,19 @@ def _index_sig(path: Path) -> tuple[int, int, int] | None:
     return (int(st.st_ino), int(st.st_size), int(st.st_mtime_ns))
 
 
-def _set_watcher_paused(app: Any, sig: tuple[int, int, int] | None) -> None:
+def _set_watcher_paused(app: StudioApplication, sig: tuple[int, int, int] | None) -> None:
     key = _state_key(app)
     with _WATCHER_PAUSE_LOCK:
         _WATCHER_PAUSED[key] = sig
 
 
-def _clear_watcher_paused(app: Any) -> None:
+def _clear_watcher_paused(app: StudioApplication) -> None:
     key = _state_key(app)
     with _WATCHER_PAUSE_LOCK:
         _WATCHER_PAUSED.pop(key, None)
 
 
-def _get_watcher_pause(app: Any) -> tuple[bool, tuple[int, int, int] | None]:
+def _get_watcher_pause(app: StudioApplication) -> tuple[bool, tuple[int, int, int] | None]:
     key = _state_key(app)
     with _WATCHER_PAUSE_LOCK:
         if key not in _WATCHER_PAUSED:
@@ -382,7 +389,7 @@ def _get_watcher_pause(app: Any) -> tuple[bool, tuple[int, int, int] | None]:
         return True, _WATCHER_PAUSED[key]
 
 
-def _terminate_process_group(proc: subprocess.Popen[Any], grace_s: float = 0.8) -> None:
+def _terminate_process_group(proc: subprocess.Popen[JsonValue], grace_s: float = 0.8) -> None:
     if proc.poll() is not None:
         return
     try:
@@ -419,20 +426,20 @@ def _terminate_process_group(proc: subprocess.Popen[Any], grace_s: float = 0.8) 
         pass
 
 
-def _register_active_proc(app: Any, proc: subprocess.Popen[str]) -> None:
+def _register_active_proc(app: StudioApplication, proc: subprocess.Popen[str]) -> None:
     key = _state_key(app)
     with _ACTIVE_PROCS_LOCK:
         _ACTIVE_PROCS[key] = proc
 
 
-def _unregister_active_proc(app: Any, proc: subprocess.Popen[str]) -> None:
+def _unregister_active_proc(app: StudioApplication, proc: subprocess.Popen[str]) -> None:
     key = _state_key(app)
     with _ACTIVE_PROCS_LOCK:
         if _ACTIVE_PROCS.get(key) is proc:
             _ACTIVE_PROCS.pop(key, None)
 
 
-def _get_active_proc(app: Any) -> subprocess.Popen[str] | None:
+def _get_active_proc(app: StudioApplication) -> subprocess.Popen[str] | None:
     key = _state_key(app)
     with _ACTIVE_PROCS_LOCK:
         proc = _ACTIVE_PROCS.get(key)
@@ -442,7 +449,7 @@ def _get_active_proc(app: Any) -> subprocess.Popen[str] | None:
         return proc
 
 
-def _new_shutdown_event(app: Any) -> threading.Event:
+def _new_shutdown_event(app: StudioApplication) -> threading.Event:
     key = _state_key(app)
     event = threading.Event()
     with _SHUTDOWN_EVENTS_LOCK:
@@ -450,13 +457,13 @@ def _new_shutdown_event(app: Any) -> threading.Event:
     return event
 
 
-def _get_shutdown_event(app: Any) -> threading.Event | None:
+def _get_shutdown_event(app: StudioApplication) -> threading.Event | None:
     key = _state_key(app)
     with _SHUTDOWN_EVENTS_LOCK:
         return _SHUTDOWN_EVENTS.get(key)
 
 
-def shutdown_speech(app: Any) -> None:
+def shutdown_speech(app: StudioApplication) -> None:
     """Signal watcher/worker for ``app`` to exit and kill any active subprocess group."""
     key = _state_key(app)
     with _SHUTDOWN_EVENTS_LOCK:
@@ -488,7 +495,7 @@ def _shutdown_all_active_procs() -> None:
 atexit.register(_shutdown_all_active_procs)
 
 
-def _hook_server_close(app: Any) -> None:
+def _hook_server_close(app: StudioApplication) -> None:
     server = getattr(app, "server", None)
     if server is None or not hasattr(server, "server_close"):
         return
@@ -514,7 +521,7 @@ def _hook_server_close(app: Any) -> None:
     server.server_close = _close_with_speech
 
 
-def _duration_seconds(asset: Mapping[str, Any] | None) -> float:
+def _duration_seconds(asset: Mapping[str, JsonValue] | None) -> float:
     if not isinstance(asset, Mapping):
         return 0.0
     versions = asset.get("versions") or []
@@ -540,7 +547,7 @@ def _whisper_timeout_s(duration_s: float) -> float:
     return max(_WHISPER_MIN_TIMEOUT_S, _WHISPER_TIMEOUT_BASE_S + max(0.0, duration_s) * _WHISPER_TIMEOUT_PER_S)
 
 
-def _read_state(app: Any) -> dict[str, Any]:
+def _read_state(app: StudioApplication) -> JsonRecord:
     path = _state_file(app)
     if not path.exists():
         return {}
@@ -555,7 +562,7 @@ def _read_state(app: Any) -> dict[str, Any]:
     return data
 
 
-def _mutate_state(app: Any, updater: Any) -> dict[str, Any]:
+def _mutate_state(app: StudioApplication, updater: Callable[[JsonRecord], JsonRecord]) -> JsonRecord:
     state_dir = _speech_dir(app)
     state_dir.mkdir(parents=True, exist_ok=True)
     lock_path = state_dir / "state.lock"
@@ -571,16 +578,16 @@ def _mutate_state(app: Any, updater: Any) -> dict[str, Any]:
         _release_flock(fd)
 
 
-def _update_state(app: Any, **patch: Any) -> dict[str, Any]:
+def _update_state(app: StudioApplication, **patch: JsonValue) -> JsonRecord:
     return _mutate_state(app, lambda current: {**current, **patch})
 
 
-def _record_retry_failure(app: Any, sha: str, *, now: float | None = None) -> dict[str, Any]:
+def _record_retry_failure(app: StudioApplication, sha: str, *, now: float | None = None) -> JsonRecord:
     if not sha:
         return {}
     ts = float(time.time() if now is None else now)
 
-    def _apply(current: dict[str, Any]) -> dict[str, Any]:
+    def _apply(current: JsonRecord) -> JsonRecord:
         retries = current.get("retries")
         if not isinstance(retries, dict):
             retries = {}
@@ -593,12 +600,12 @@ def _record_retry_failure(app: Any, sha: str, *, now: float | None = None) -> di
     return _mutate_state(app, _apply)
 
 
-def _clear_retry(app: Any, shas: list[str] | set[str]) -> None:
+def _clear_retry(app: StudioApplication, shas: list[str] | set[str]) -> None:
     targets = {s for s in shas if s}
     if not targets:
         return
 
-    def _apply(current: dict[str, Any]) -> dict[str, Any]:
+    def _apply(current: JsonRecord) -> JsonRecord:
         retries = current.get("retries")
         if isinstance(retries, dict):
             changed = False
@@ -613,7 +620,7 @@ def _clear_retry(app: Any, shas: list[str] | set[str]) -> None:
     _mutate_state(app, _apply)
 
 
-def _retry_decision(retries: Mapping[str, Any], sha: str, now: float) -> tuple[bool, float | None]:
+def _retry_decision(retries: Mapping[str, JsonValue], sha: str, now: float) -> tuple[bool, float | None]:
     """Return (eligible_now, next_eligible_at_timestamp_or_none)."""
     entry = retries.get(sha) if isinstance(retries, Mapping) else None
     if not isinstance(entry, Mapping):
@@ -639,15 +646,15 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _model_path(app: Any, spec: Mapping[str, Any]) -> Path:
+def _model_path(app: StudioApplication, spec: Mapping[str, JsonValue]) -> Path:
     return _models_dir(app) / str(spec["filename"])
 
 
-def _part_path(app: Any, spec: Mapping[str, Any]) -> Path:
+def _part_path(app: StudioApplication, spec: Mapping[str, JsonValue]) -> Path:
     return _models_dir(app) / f"{spec['filename']}.part"
 
 
-def _models_ready(app: Any) -> bool:
+def _models_ready(app: StudioApplication) -> bool:
     for spec in _models_catalog(app):
         path = _model_path(app, spec)
         try:
@@ -659,16 +666,16 @@ def _models_ready(app: Any) -> bool:
     return True
 
 
-def _model_bytes_total(app: Any) -> int:
+def _model_bytes_total(app: StudioApplication) -> int:
     # Main model bytes determine the user-facing size (574 MB for large-v3-turbo-q5_0).
     return int(_main_model_spec(app)["size"])
 
 
-def _all_models_bytes(app: Any) -> int:
+def _all_models_bytes(app: StudioApplication) -> int:
     return sum(int(spec["size"]) for spec in _models_catalog(app))
 
 
-def _downloaded_bytes(app: Any) -> int:
+def _downloaded_bytes(app: StudioApplication) -> int:
     total = 0
     for spec in _models_catalog(app):
         final_p = _model_path(app, spec)
@@ -688,7 +695,7 @@ def _downloaded_bytes(app: Any) -> int:
     return total
 
 
-def _needed_free_bytes(app: Any) -> int:
+def _needed_free_bytes(app: StudioApplication) -> int:
     total = _all_models_bytes(app)
     downloaded = _downloaded_bytes(app)
     return max(0, 2 * total - downloaded)
@@ -704,13 +711,13 @@ def _free_bytes(path: Path) -> int:
         raise LocalSpeechError(503, "speech_unreadable", "电脑剩余空间没读到，先没开始下载。") from exc
 
 
-def _is_video_asset(asset: Mapping[str, Any]) -> bool:
+def _is_video_asset(asset: Mapping[str, JsonValue]) -> bool:
     latest = (asset.get("versions") or [{}])[-1]
     row = {**asset, **latest}
     return text_search._kind(row) == "video"
 
 
-def _read_index_strict(app: Any) -> dict[str, Any]:
+def _read_index_strict(app: StudioApplication) -> JsonRecord:
     path = _index_path(app)
     try:
         raw = asset_library_index._read(path)
@@ -721,7 +728,7 @@ def _read_index_strict(app: Any) -> dict[str, Any]:
         raise LocalSpeechError(503, "speech_unreadable", "素材索引读不到，说的话先没动。") from exc
 
 
-def _has_valid_speech_rows(raw_rows: Any) -> bool:
+def _has_valid_speech_rows(raw_rows: JsonValue) -> bool:
     if not isinstance(raw_rows, list) or not raw_rows:
         return False
     for item in raw_rows:
@@ -732,7 +739,7 @@ def _has_valid_speech_rows(raw_rows: Any) -> bool:
     return False
 
 
-def _asset_speech_status(asset: Mapping[str, Any]) -> str:
+def _asset_speech_status(asset: Mapping[str, JsonValue]) -> str:
     """Single source of truth for an asset's speech status across counts, queue, and speech_of."""
     versions = asset.get("versions") or [{}]
     latest = versions[-1] if isinstance(versions[-1], Mapping) else {}
@@ -749,7 +756,7 @@ def _asset_speech_status(asset: Mapping[str, Any]) -> str:
     return "pending"
 
 
-def _speech_counts(app: Any, *, ready: bool) -> dict[str, Any]:
+def _speech_counts(app: StudioApplication, *, ready: bool) -> JsonRecord:
     index = _read_index_strict(app)
     done = pending = no_voice = failed = 0
     for asset in index.get("assets") or []:
@@ -767,7 +774,7 @@ def _speech_counts(app: Any, *, ready: bool) -> dict[str, Any]:
     return {"done": done, "pending": pending, "noVoice": no_voice, "failed": failed}
 
 
-def speech_state(app: Any) -> dict[str, Any]:
+def speech_state(app: StudioApplication) -> JsonRecord:
     """Return local speech tool, model install, and transcription queue state."""
     rec = _read_state(app)
     model_bytes = _model_bytes_total(app)
@@ -795,7 +802,7 @@ def speech_state(app: Any) -> dict[str, Any]:
 
     counts = _speech_counts(app, ready=ready)
     current = rec.get("current") if transcribing else None
-    result: dict[str, Any] = {
+    result: JsonRecord = {
         "state": state,
         "modelBytes": model_bytes,
         "freeBytes": free_bytes,
@@ -829,8 +836,8 @@ def _validate_download_url(url: str) -> str:
 
 
 def _download_one_model(
-    app: Any,
-    spec: Mapping[str, Any],
+    app: StudioApplication,
+    spec: Mapping[str, JsonValue],
     *,
     stop_path: Path,
     timeout_s: float = 60.0,
@@ -937,7 +944,7 @@ def _download_one_model(
     os.replace(part_p, final_p)
 
 
-def _run_install_locked(app: Any, specs: list[dict[str, Any]], lock_fd: int) -> None:
+def _run_install_locked(app: StudioApplication, specs: list[JsonRecord], lock_fd: int) -> None:
     stop_path = _stop_file(app)
     try:
         for spec in specs:
@@ -958,7 +965,7 @@ def _run_install_locked(app: Any, specs: list[dict[str, Any]], lock_fd: int) -> 
         _release_flock(lock_fd, _download_lock_path(app))
 
 
-def install_model(app: Any, key: str | None = None, *, background: bool = True) -> dict[str, Any]:
+def install_model(app: StudioApplication, key: str | None = None, *, background: bool = True) -> JsonRecord:
     """Validate prerequisites and download speech model(s) with resume and SHA-256 verification."""
     if _whisper_cli_path() is None:
         raise LocalSpeechError(503, "tool_missing", "这台电脑还没装转文字程序，先装好再来。")
@@ -1002,7 +1009,7 @@ def install_model(app: Any, key: str | None = None, *, background: bool = True) 
     return speech_state(app)
 
 
-def stop_speech(app: Any) -> dict[str, Any]:
+def stop_speech(app: StudioApplication) -> JsonRecord:
     """Stop the active download or transcription round without leaving a stale marker when idle."""
     stop_path = _stop_file(app)
     downloading = _is_flock_held(_download_lock_path(app))
@@ -1037,9 +1044,9 @@ def _is_hallucination(text: str) -> bool:
     return False
 
 
-def _filter_speech_rows(raw_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _filter_speech_rows(raw_rows: list[JsonRecord]) -> list[JsonRecord]:
     """Drop hallucinated sentences and collapse 3+ consecutive identical lines to one."""
-    cleaned: list[dict[str, Any]] = []
+    cleaned: list[JsonRecord] = []
     for row in raw_rows:
         text = str(row.get("text") or "").strip()
         if _is_hallucination(text):
@@ -1061,7 +1068,7 @@ def _filter_speech_rows(raw_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not cleaned:
         return []
 
-    deduped: list[dict[str, Any]] = []
+    deduped: list[JsonRecord] = []
     i = 0
     while i < len(cleaned):
         norm = _normalize_for_match(cleaned[i]["text"])
@@ -1088,7 +1095,7 @@ def _parse_timestamp_ms(value: object) -> int | None:
     return ((int(hours) * 3600 + int(minutes) * 60 + int(seconds)) * 1000) + ms
 
 
-def _parse_whisper_json(path: Path) -> list[dict[str, Any]]:
+def _parse_whisper_json(path: Path) -> list[JsonRecord]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -1098,7 +1105,7 @@ def _parse_whisper_json(path: Path) -> list[dict[str, Any]]:
     if not isinstance(items, list):
         return []
 
-    rows: list[dict[str, Any]] = []
+    rows: list[JsonRecord] = []
     for entry in items:
         if not isinstance(entry, dict):
             continue
@@ -1125,7 +1132,7 @@ def _run_subprocess_stoppable(
     cmd: list[str],
     *,
     timeout_s: float,
-    app: Any = None,
+    app: StudioApplication | None = None,
     stop_path: Path | None = None,
     shutdown_event: threading.Event | None = None,
 ) -> subprocess.CompletedProcess[str]:
@@ -1179,7 +1186,7 @@ def _extract_wav(
     wav_path: Path,
     *,
     timeout_s: float = _FFMPEG_MIN_TIMEOUT_S,
-    app: Any = None,
+    app: StudioApplication | None = None,
     stop_path: Path | None = None,
     shutdown_event: threading.Event | None = None,
 ) -> bool:
@@ -1226,10 +1233,10 @@ def _run_whisper_cli(
     out_prefix: Path,
     *,
     timeout_s: float = _WHISPER_MIN_TIMEOUT_S,
-    app: Any = None,
+    app: StudioApplication | None = None,
     stop_path: Path | None = None,
     shutdown_event: threading.Event | None = None,
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     nice_bin = shutil.which("nice")
     cmd: list[str] = [nice_bin, "-n", "10", whisper_cli] if nice_bin else [whisper_cli]
     cmd.extend(["-m", str(main_model)])
@@ -1255,17 +1262,17 @@ def _run_whisper_cli(
     return _parse_whisper_json(out_json)
 
 
-def _rows_overlap(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+def _rows_overlap(a: Mapping[str, JsonValue], b: Mapping[str, JsonValue]) -> bool:
     a0, a1 = int(a["startMs"]), int(a["endMs"])
     b0, b1 = int(b["startMs"]), int(b["endMs"])
     return a0 < b1 and b0 < a1
 
 
 def _merge_preserving_human(
-    existing_rows: list[Any],
-    new_local_rows: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    kept_rows: list[dict[str, Any]] = []
+    existing_rows: list[JsonValue],
+    new_local_rows: list[JsonRecord],
+) -> list[JsonRecord]:
+    kept_rows: list[JsonRecord] = []
     for row in existing_rows:
         if isinstance(row, dict) and (row.get("by") == "human" or row.get("source") != "local"):
             kept_rows.append(deepcopy(row))
@@ -1279,13 +1286,13 @@ def _merge_preserving_human(
 
 
 def _write_asset_speech(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
     expected_sha: str,
     *,
-    state: str,
+    state: Literal["done", "failed", "no_voice"],
     has_voice: bool | None,
-    new_rows: list[dict[str, Any]] | None = None,
+    new_rows: list[JsonRecord] | None = None,
 ) -> bool:
     """Re-read index under lock, merge preserving human rows, and write atomically."""
     idx_path = _index_path(app)
@@ -1307,7 +1314,7 @@ def _write_asset_speech(
             # Asset was replaced with a new version while we transcribed; drop stale result.
             return False
 
-        payload: dict[str, Any] = {
+        payload: JsonRecord = {
             **existing,
             "speechState": {"sha256": expected_sha, "state": state, "at": now},
         }
@@ -1331,7 +1338,7 @@ def _is_source_unplugged_error(exc: take_assets.TakeAssetsError) -> bool:
     return "没插上" in str(exc.message or "")
 
 
-def _candidate_location_ids(asset: Mapping[str, Any], *, index: Mapping[str, Any] | None = None) -> set[str]:
+def _candidate_location_ids(asset: Mapping[str, JsonValue], *, index: Mapping[str, JsonValue] | None = None) -> set[str]:
     latest = (asset.get("versions") or [{}])[-1]
     loc_ids: set[str] = set()
     locations = list(latest.get("locations") or []) if isinstance(latest, Mapping) else []
@@ -1357,13 +1364,13 @@ def _candidate_location_ids(asset: Mapping[str, Any], *, index: Mapping[str, Any
 
 
 def _transcribe_one_asset(
-    app: Any,
+    app: StudioApplication,
     asset_id: str,
     whisper_cli: str,
     main_model: Path,
     vad_model: Path | None,
     *,
-    preloaded_index: dict[str, Any] | None = None,
+    preloaded_index: JsonRecord | None = None,
     shutdown_event: threading.Event | None = None,
 ) -> str:
     if shutdown_event is not None and shutdown_event.is_set():
@@ -1455,15 +1462,15 @@ def _transcribe_one_asset(
 
 
 def _scan_pending_batch(
-    app: Any,
+    app: StudioApplication,
     asset_ids: list[str] | None = None,
     *,
     respect_retry: bool = False,
     now: float | None = None,
-) -> tuple[dict[str, Any], list[str], float | None]:
+) -> tuple[JsonRecord, list[str], float | None]:
     index = _read_index_strict(app)
     wanted = set(asset_ids) if asset_ids is not None else None
-    retries: Mapping[str, Any] = {}
+    retries: Mapping[str, JsonValue] = {}
     if respect_retry:
         rec = _read_state(app)
         raw_retries = rec.get("retries")
@@ -1495,7 +1502,7 @@ def _scan_pending_batch(
 
 
 def _pending_video_ids_with_next_retry(
-    app: Any,
+    app: StudioApplication,
     asset_ids: list[str] | None = None,
     *,
     respect_retry: bool = False,
@@ -1508,7 +1515,7 @@ def _pending_video_ids_with_next_retry(
 
 
 def _pending_video_ids(
-    app: Any,
+    app: StudioApplication,
     asset_ids: list[str] | None = None,
     *,
     respect_retry: bool = False,
@@ -1521,11 +1528,11 @@ def _pending_video_ids(
 
 
 def transcribe_local(
-    app: Any,
+    app: StudioApplication,
     asset_ids: list[str] | None = None,
     *,
     background: bool = False,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Transcribe pending videos locally using whisper-cli under a machine-wide lock."""
     whisper_cli = _whisper_cli_path()
     if whisper_cli is None:
@@ -1558,7 +1565,7 @@ def transcribe_local(
 
     targets = _pending_video_ids(app, asset_ids)
 
-    def _run_batch() -> dict[str, Any]:
+    def _run_batch() -> JsonRecord:
         done = 0
         no_voice = 0
         failed = 0
@@ -1627,7 +1634,7 @@ def transcribe_local(
     return _run_batch()
 
 
-def speech_of(app: Any, asset_id: str) -> dict[str, Any]:
+def speech_of(app: StudioApplication, asset_id: str) -> JsonRecord:
     """Return transcription status and rows for one asset."""
     index = _read_index_strict(app)
     asset = asset_library_index.get_asset(index, asset_id)
@@ -1636,7 +1643,7 @@ def speech_of(app: Any, asset_id: str) -> dict[str, Any]:
 
     latest = asset["versions"][-1]
     raw_rows = list(latest.get("speech") or [])
-    rows: list[dict[str, Any]] = []
+    rows: list[JsonRecord] = []
     for item in raw_rows:
         if not isinstance(item, dict):
             continue
@@ -1669,11 +1676,11 @@ def speech_of(app: Any, asset_id: str) -> dict[str, Any]:
 
 
 def _boot_watcher_loop(
-    app: Any,
+    app: StudioApplication,
     boot_lock_fd: int,
     shutdown_event: threading.Event | None = None,
 ) -> None:
-    last_sig: Any = _UNSET
+    last_sig: JsonValue = _UNSET
     next_retry_at: float | None = None
     next_offline_at: float | None = None
     # asset_id -> candidate locationIds that were unplugged in the last check.
@@ -1848,7 +1855,7 @@ def _boot_watcher_loop(
         _release_flock(boot_lock_fd, boot_lock)
 
 
-def footage_boot(app: Any) -> None:
+def footage_boot(app: StudioApplication) -> None:
     """Start at most one background transcription watcher per state_dir; return immediately."""
     try:
         _hook_server_close(app)
@@ -1875,7 +1882,7 @@ def footage_boot(app: Any) -> None:
         LOGGER.error("local_speech footage_boot failed err=%s", type(exc).__name__)
 
 
-def _handle_speech(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_speech(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     try:
         if op == "footage.speech.show":
@@ -1895,7 +1902,7 @@ def _handle_speech(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[
             return 200, {"ok": True, "data": speech_of(app, asset_id)}
         return 404, {"ok": False, "error": {"code": "route_not_found", "message": "接口不存在。"}}
     except LocalSpeechError as exc:
-        err: dict[str, Any] = {"code": exc.code, "message": exc.message}
+        err: JsonRecord = {"code": exc.code, "message": exc.message}
         err.update(exc.extra)
         return exc.status, {"ok": False, "error": err}
     except Exception as exc:
@@ -1908,7 +1915,7 @@ def footage_bindings():
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
     common = {"key": {"type": "string"}, "revision": {"type": ["integer", "string"]}}
 
-    def ok(*required: str) -> dict[str, Any]:
+    def ok(*required: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

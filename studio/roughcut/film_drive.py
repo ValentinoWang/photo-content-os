@@ -1,5 +1,12 @@
 """Save finalized local films to the user's phone drive via the configured local CLI."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -70,7 +77,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _parse_iso(raw: Any) -> datetime | None:
+def _parse_iso(raw: str) -> datetime | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     try:
@@ -82,7 +89,7 @@ def _parse_iso(raw: Any) -> datetime | None:
     return dt
 
 
-def _elapsed_seconds(started_at: Any) -> int:
+def _elapsed_seconds(started_at: str) -> int:
     dt = _parse_iso(started_at)
     if dt is None:
         return 0
@@ -128,7 +135,7 @@ def build_cloud_name(project_title: str, version_number: int, stored_path: Path)
     return f"{cleaned_title}{tail}"
 
 
-def _failure(status: int, code: str, message: str, **extra: Any) -> tuple[int, dict[str, Any]]:
+def _failure(status: int, code: str, message: str, **extra: JsonValue) -> tuple[int, JsonRecord]:
     err: dict[str, Any] = {"code": code, "message": message}
     err.update(extra)
     return status, {"ok": False, "error": err}
@@ -172,7 +179,7 @@ def _release_lock_file(handle) -> None:
             logger.warning("film_drive.lock_close_failed")
 
 
-def _read_state_doc(base_dir: Path, project_id: str) -> tuple[str, dict[str, Any]]:
+def _read_state_doc(base_dir: Path, project_id: str) -> tuple[str, JsonRecord]:
     """Read `<films>/<hash>/phone-drive.json`; returns ('ok'|'absent'|'unreadable', doc)."""
     path = _state_path(base_dir, project_id)
     try:
@@ -198,7 +205,7 @@ def _read_state_doc(base_dir: Path, project_id: str) -> tuple[str, dict[str, Any
     return "ok", data
 
 
-def _write_state_doc(base_dir: Path, project_id: str, doc: Mapping[str, Any]) -> None:
+def _write_state_doc(base_dir: Path, project_id: str, doc: Mapping[str, JsonValue]) -> None:
     path = _state_path(base_dir, project_id)
     write_json_atomic(
         path,
@@ -216,7 +223,7 @@ def _update_version_record(
     base_dir: Path,
     project_id: str,
     version_id: str,
-    record: Mapping[str, Any],
+    record: Mapping[str, JsonValue],
 ) -> None:
     status, doc = _read_state_doc(base_dir, project_id)
     if status == "unreadable":
@@ -237,10 +244,10 @@ def _public_payload(
     state: str,
     version_id: str | None,
     final_version_id: str | None,
-    record: Mapping[str, Any] | None = None,
+    record: Mapping[str, JsonValue] | None = None,
     message: str = "",
     error_code: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     rec = record or {}
     started_at = rec.get("startedAt") if isinstance(rec.get("startedAt"), str) else None
     finished_at = rec.get("finishedAt") if isinstance(rec.get("finishedAt"), str) else None
@@ -282,8 +289,8 @@ def _recover_if_interrupted(
     base_dir: Path,
     project_id: str,
     version_id: str,
-    record: dict[str, Any],
-) -> dict[str, Any]:
+    record: JsonRecord,
+) -> JsonRecord:
     """Turn stale 'uploading' left by a closed/crashed Studio into '上次没传完'."""
     if record.get("state") != "uploading":
         return record
@@ -331,11 +338,11 @@ def _recover_if_interrupted(
 
 
 def drive_state(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     *,
     version_id: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Inspect config and persisted/live drive upload status for one project/version."""
     app.store.get_project(project_id)
     base_dir = Path(app.store.state_dir)
@@ -410,11 +417,11 @@ def drive_state(
 
 
 def save_to_drive(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     *,
     version_id: str | None = None,
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, JsonRecord]:
     """Validate finalized film, verify hash/dedupe/quota, and start background upload."""
     project = app.store.get_project(project_id)
     base_dir = Path(app.store.state_dir)
@@ -721,11 +728,11 @@ def save_to_drive(
 
 
 def stop_drive_upload(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     *,
     version_id: str | None = None,
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, JsonRecord]:
     """Stop an active phone-drive upload for this project and wait for child exit."""
     app.store.get_project(project_id)
     base_dir = Path(app.store.state_dir)
@@ -743,7 +750,7 @@ def stop_drive_upload(
     return 200, {"ok": True, "data": drive_state(app, project_id, version_id=version_id)}
 
 
-def close_uploads(app: Any) -> None:
+def close_uploads(app: StudioApplication) -> None:
     """Stop every active upload belonging to this app and wait for subprocesses to exit."""
     store = getattr(app, "store", None)
     state_dir = getattr(store, "state_dir", None)
@@ -765,7 +772,7 @@ def close_uploads(app: Any) -> None:
             phone_drive.terminate_process_group(proc)
 
 
-def _handle(ctx: Any, op: str, value: dict[str, Any]):
+def _handle(ctx: RequestContext, op: str, value: JsonRecord):
     app = ctx.app
     try:
         project_id = value["projectId"]

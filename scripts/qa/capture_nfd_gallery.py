@@ -9,6 +9,54 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from http.server import BaseHTTPRequestHandler
+    from playwright.sync_api import Page
+    from scripts.json_types import JsonRecord, JsonValue
+    from typing import TypedDict
+
+    class PageRecord(TypedDict):
+        id: str
+        uuid: str
+        title: str
+        role: str
+        galleryRole: str
+        route: str
+        requestedRoute: str
+        actualRoute: str
+        kind: str
+        group: str
+        isPrimaryEntry: bool
+        file: str
+        viewport: dict[str, int]
+        deviceScaleFactor: float
+        scrollHeight: int
+        cssHeight: int
+        capturedAt: str
+        parts: list[JsonRecord]
+
+
+    class CapturedPage(TypedDict):
+        id: str
+        scroll_height: int
+        actual_route: str
+        captured_at: str
+        tiles: list[JsonRecord]
+
+
+    class CaptureSet(TypedDict):
+        captures: list[CapturedPage]
+        transitions: list[JsonRecord]
+
+
+    class CaptureSummary(TypedDict):
+        out_dir: str
+        pages: list[JsonRecord]
+        step_count: int
+        verified_count: int
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -135,7 +183,7 @@ def compute_scroll_segments(total_height: int, viewport_height: int) -> list[dic
 
 
 def stitch_vertical_tiles(
-    tiles: Sequence[Mapping[str, Any]],
+    tiles: Sequence[JsonRecord],
     *,
     width: int,
     total_height: int,
@@ -197,7 +245,7 @@ def build_manifest_record(
     viewport_width: int = VIEWPORT_WIDTH,
     viewport_height: int = VIEWPORT_HEIGHT,
     actual_route: str | None = None,
-) -> dict[str, Any]:
+) -> PageRecord:
     """Build one manifest record matching NFD screenshot-package.md and gallery_graph.py."""
     if height != scroll_height:
         raise ValueError(
@@ -234,7 +282,7 @@ def build_manifest_record(
     }
 
 
-def build_groups(records: Sequence[Mapping[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+def build_groups(records: Sequence[PageRecord]) -> dict[str, list[JsonRecord]]:
     """Group captured page IDs by sidebar navigation order, with home always first."""
     record_ids = {str(item["id"]) for item in records}
     by_group: dict[str, list[PageSpec]] = {}
@@ -258,7 +306,7 @@ def build_groups(records: Sequence[Mapping[str, Any]]) -> dict[str, list[dict[st
     return {ROLE_ID: ordered_groups}
 
 
-def build_pages_map(records: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+def build_pages_map(records: Sequence[PageRecord]) -> dict[str, JsonRecord]:
     """Build manifest['pages'] mapping id -> {kind, path}."""
     pages: dict[str, dict[str, Any]] = {}
     for record in records:
@@ -270,11 +318,11 @@ def build_pages_map(records: Sequence[Mapping[str, Any]]) -> dict[str, dict[str,
 
 
 def build_manifest(
-    records: Sequence[Mapping[str, Any]],
+    records: Sequence[PageRecord],
     *,
     generated_at: str,
     source_commit: str,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Assemble the complete NFD manifest.json payload."""
     groups = build_groups(records)
     pages = build_pages_map(records)
@@ -301,10 +349,10 @@ def build_manifest(
 
 
 def build_steps_payload(
-    transitions: Sequence[Mapping[str, Any]],
+    transitions: Sequence[JsonRecord],
     *,
     generated_at: str,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Build steps.json with registered navigation steps and click-verified entries."""
     steps: list[dict[str, Any]] = []
     verified: list[dict[str, Any]] = []
@@ -362,7 +410,7 @@ def git_head_commit(repo_root: Path) -> str:
     return "unreadable"
 
 
-def parse_demo_project_output(stdout: str) -> dict[str, Any]:
+def parse_demo_project_output(stdout: str) -> JsonRecord:
     """Extract the trailing JSON object printed by create_demo_project.py."""
     decoder = json.JSONDecoder()
     for index in range(len(stdout) - 1, -1, -1):
@@ -377,7 +425,7 @@ def parse_demo_project_output(stdout: str) -> dict[str, Any]:
     raise ValueError(f"tooling/create_demo_project.py did not emit a trailing JSON object: {stdout[-200:]!r}")
 
 
-def prepare_demo_environment(tmp_root: Path) -> tuple[Path, Path, dict[str, Any]]:
+def prepare_demo_environment(tmp_root: Path) -> tuple[Path, Path, JsonRecord]:
     """Create a synthetic demo project and register it inside an isolated Studio state dir."""
     media_root = tmp_root / "media-root"
     state_dir = tmp_root / "studio-state"
@@ -488,7 +536,7 @@ def _request_reopen_session_link(base_url: str) -> str:
     raise RuntimeError(STUDIO_NO_SESSION_MESSAGE)
 
 
-def _empty_demo_data_from_schema(schema: Mapping[str, Any] | None) -> dict[str, Any]:
+def _empty_demo_data_from_schema(schema: Mapping[str, JsonValue] | None) -> JsonRecord:
     """Build an empty 200 payload solely from a registered op's 200 data schema."""
     if not isinstance(schema, Mapping):
         return {}
@@ -533,7 +581,7 @@ def _empty_demo_data_from_schema(schema: Mapping[str, Any] | None) -> dict[str, 
     return payload
 
 
-def _demo_startup_handler(base_cls: type[Any], registry: Any) -> type[Any]:
+def _demo_startup_handler(base_cls: type[BaseHTTPRequestHandler], registry: Registry) -> type[BaseHTTPRequestHandler]:
     """Return empty 200 shapes for registered read-only startup ops that have no demo batch yet."""
     from studio.desk.runtime import _READ_ONLY_NO_RECEIPT
 
@@ -546,7 +594,7 @@ def _demo_startup_handler(base_cls: type[Any], registry: Any) -> type[Any]:
             read_only_schemas[op] = responses.get("200") if isinstance(responses, Mapping) else None
 
     class DemoStartupHandler(base_cls):
-        def _json(self, status: int, value: Any) -> None:
+        def _json(self, status: int, value: JsonValue) -> None:
             raw_path = getattr(self, "path", "").split("?", 1)[0]
             if (
                 int(status) == 404
@@ -565,7 +613,7 @@ def _demo_startup_handler(base_cls: type[Any], registry: Any) -> type[Any]:
     return DemoStartupHandler
 
 
-def _real_desk_registry() -> Any:
+def _real_desk_registry() -> Registry:
     """Build the real Desk operation registry without altering studio.server.serve."""
     from studio.desk.bootstrap import _install
     from studio.desk.registry import Registry
@@ -673,7 +721,7 @@ def start_studio_server(
         raise
 
 
-def stop_process(proc: subprocess.Popen[Any] | None) -> None:
+def stop_process(proc: subprocess.Popen[str] | subprocess.Popen[bytes] | None) -> None:
     """Terminate a spawned process group cleanly, escalating to SIGKILL if needed."""
     if proc is None:
         return
@@ -770,7 +818,7 @@ def _capture_via_python_playwright(
     *,
     browser_executable: str | None,
     session_link: str,
-) -> dict[str, Any]:
+) -> CaptureSet:
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
     from playwright.sync_api import sync_playwright  # type: ignore[import-not-found]
 
@@ -781,7 +829,7 @@ def _capture_via_python_playwright(
     page_errors: list[str] = []
     failed_requests: list[str] = []
 
-    def wait_view_ready(page: Any, expected_state_prefix: str, required_selector: str) -> None:
+    def wait_view_ready(page: Page, expected_state_prefix: str, required_selector: str) -> None:
         args = [expected_state_prefix, required_selector, False]
         try:
             page.wait_for_function(STUDIO_VIEW_READY_JS, arg=args, timeout=15000)
@@ -793,7 +841,7 @@ def _capture_via_python_playwright(
             page.evaluate(STUDIO_VIEW_READY_JS, [*args, True])
             raise
 
-    def capture_segmented(page: Any, page_id: str) -> dict[str, Any]:
+    def capture_segmented(page: Page, page_id: str) -> CapturedPage:
         page.evaluate("() => window.scrollTo(0, 0)")
         page.wait_for_timeout(80)
         total_height = int(
@@ -966,7 +1014,7 @@ def _capture_via_node_playwright(
     *,
     browser_executable: str | None,
     session_link: str,
-) -> dict[str, Any]:
+) -> CaptureSet:
     session_link = _validate_session_link(base_url, session_link)
     node_bin, pw_module = _resolve_node_and_playwright()
     driver_path = raw_dir / "capture_driver.mjs"
@@ -1011,7 +1059,7 @@ def run_browser_capture(
     raw_dir: Path,
     *,
     session_link: str | None = None,
-) -> dict[str, Any]:
+) -> CaptureSet:
     """Capture Studio views using Python playwright.sync_api, falling back to repo Node Playwright."""
     validated_link = _validate_session_link(base_url, session_link)
     browser_executable = _resolve_browser_executable()
@@ -1043,11 +1091,11 @@ def validate_output_directory(out_dir: Path) -> Path:
 
 
 def write_package_from_raw(
-    raw_data: Mapping[str, Any],
+    raw_data: CaptureSet,
     *,
     out_dir: Path,
     source_commit: str,
-) -> dict[str, Any]:
+) -> CaptureSummary:
     """Stitch raw tiles and write screenshots/, manifest.json, and steps.json into out_dir."""
     out_dir.mkdir(parents=False, exist_ok=True)
     screenshots_dir = out_dir / "screenshots"
@@ -1120,7 +1168,7 @@ def write_package_from_raw(
     }
 
 
-def capture_gallery(*, out_dir: Path, port: int = 0) -> dict[str, Any]:
+def capture_gallery(*, out_dir: Path, port: int = 0) -> CaptureSummary:
     """Run the full isolated demo Studio capture and always clean up temp state and processes."""
     if port < 0 or port > 65535:
         raise ValueError(f"port out of range: {port}")

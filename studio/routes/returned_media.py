@@ -1,5 +1,12 @@
 """Returned edited media intake and external retouch app handoff (F16a)."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 import errno
 import hashlib
@@ -14,7 +21,7 @@ import urllib.parse
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from scripts.atomic_write import atomic_write_stream, write_json_atomic
 from scripts.intake import asset_library_index, take_assets
@@ -56,22 +63,22 @@ def _today_stamp() -> str:
     return datetime.now().strftime("%Y%m%d")
 
 
-def _media_root(app: Any) -> Path:
+def _media_root(app: StudioApplication) -> Path:
     root = getattr(app, "media_root", None)
     if root is not None:
         return Path(root).expanduser().resolve()
     return local_media_root().resolve()
 
 
-def _state_dir(app: Any) -> Path:
+def _state_dir(app: StudioApplication) -> Path:
     return Path(app.store.state_dir).expanduser().resolve()
 
 
-def _receipt_dir(app: Any) -> Path:
+def _receipt_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / "returned"
 
 
-def resolve_returned_frame(app: Any, raw_return_id: str) -> Path | None:
+def resolve_returned_frame(app: StudioApplication, raw_return_id: str) -> Path | None:
     """Resolve a cached returned-frame JPEG strictly by 32-hex returnId, never following symlinks."""
     if not isinstance(raw_return_id, str) or not RETURN_ID_RE.fullmatch(raw_return_id):
         raise ValueError("invalid return id")
@@ -120,11 +127,11 @@ def resolve_returned_frame(app: Any, raw_return_id: str) -> Path | None:
     return candidate
 
 
-def _receipt_path(app: Any, return_id: str) -> Path:
+def _receipt_path(app: StudioApplication, return_id: str) -> Path:
     return _receipt_dir(app) / f"{return_id}.json"
 
 
-def _to_fix_ledger_path(app: Any) -> Path:
+def _to_fix_ledger_path(app: StudioApplication) -> Path:
     return _receipt_dir(app) / TO_FIX_LEDGER_NAME
 
 
@@ -138,7 +145,7 @@ def _format_bytes_short(num_bytes: int) -> str:
     return f"{max(0, num_bytes)} 字节"
 
 
-def _app_paths(app: Any) -> dict[str, Path]:
+def _app_paths(app: StudioApplication) -> dict[str, Path]:
     override = getattr(app, "returned_app_paths", None)
     if isinstance(override, dict):
         return {
@@ -148,19 +155,19 @@ def _app_paths(app: Any) -> dict[str, Path]:
     return dict(DEFAULT_APP_PATHS)
 
 
-def _downloads_dir(app: Any) -> Path:
+def _downloads_dir(app: StudioApplication) -> Path:
     override = getattr(app, "returned_downloads_dir", None)
     if override is not None:
         return Path(override).expanduser()
     return Path.home() / "Downloads"
 
 
-def _to_fix_dir(app: Any) -> Path:
+def _to_fix_dir(app: StudioApplication) -> Path:
     return _media_root(app) / TO_FIX_DIR
 
 
 @contextmanager
-def _publish_lock(app: Any):
+def _publish_lock(app: StudioApplication):
     lock_dir = _receipt_dir(app)
     lock_dir.mkdir(parents=True, exist_ok=True)
     lock_path = lock_dir / ".publish.lock"
@@ -268,7 +275,7 @@ def _unique_target_path(dest_dir: Path, filename: str) -> Path:
     raise ReturnedMediaError(507, "no_space", "同名文件太多，先整理文件夹再试")
 
 
-def _read_receipt(app: Any, return_id: str) -> dict[str, Any] | None:
+def _read_receipt(app: StudioApplication, return_id: str) -> JsonRecord | None:
     path = _receipt_path(app, return_id)
     if not path.exists():
         return None
@@ -281,7 +288,7 @@ def _read_receipt(app: Any, return_id: str) -> dict[str, Any] | None:
     return data
 
 
-def _receipt_target_path(app: Any, receipt: dict[str, Any]) -> Path | None:
+def _receipt_target_path(app: StudioApplication, receipt: JsonRecord) -> Path | None:
     raw_path = receipt.get("path")
     if not isinstance(raw_path, str) or not raw_path:
         return None
@@ -298,7 +305,7 @@ def _receipt_target_path(app: Any, receipt: dict[str, Any]) -> Path | None:
         return None
 
 
-def _read_receipt_state(app: Any, return_id: str) -> tuple[dict[str, Any] | None, Path | None, bool]:
+def _read_receipt_state(app: StudioApplication, return_id: str) -> tuple[JsonRecord | None, Path | None, bool]:
     """Return (receipt, safe_final_path, final_exists)."""
     receipt = _read_receipt(app, return_id)
     if receipt is None:
@@ -331,7 +338,7 @@ def _cleanup_stale_staging(dest_dir: Path, return_id: str, keep: Path | None = N
         pass
 
 
-def _write_receipt(app: Any, receipt: dict[str, Any]) -> None:
+def _write_receipt(app: StudioApplication, receipt: JsonRecord) -> None:
     path = _receipt_path(app, receipt["returnId"])
     try:
         write_json_atomic(path, receipt, sort_keys=False, fsync=True, cleanup="error", ignore_cleanup_errors=True)
@@ -342,7 +349,7 @@ def _write_receipt(app: Any, receipt: dict[str, Any]) -> None:
 
 
 def _publish_staged_file(
-    app: Any,
+    app: StudioApplication,
     *,
     return_id: str,
     staging_path: Path,
@@ -352,8 +359,8 @@ def _publish_staged_file(
     byte_count: int,
     source_kind: str,
     project_id: str | None,
-    extra: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any], bool]:
+    extra: JsonRecord | None = None,
+) -> tuple[JsonRecord, bool]:
     with _publish_lock(app):
         existing, existing_final, final_exists = _read_receipt_state(app, return_id)
         if existing is not None and final_exists:
@@ -388,17 +395,17 @@ def _publish_staged_file(
 
 
 def _stream_into_dest(
-    app: Any,
+    app: StudioApplication,
     *,
-    stream: Any,
+    stream: BinaryIO,
     length: int,
     filename: str,
     return_id: str,
     source_kind: str,
     project_id: str | None,
     dest_dir_override: Path | None = None,
-    extra: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any], bool]:
+    extra: JsonRecord | None = None,
+) -> tuple[JsonRecord, bool]:
     media_root = _media_root(app)
     dest_dir = dest_dir_override if dest_dir_override is not None else _ensure_safe_subdir(media_root, REPAIRED_DIR, _today_stamp())
     _check_free_space(dest_dir, length)
@@ -448,14 +455,14 @@ def _stream_into_dest(
 
 
 def receive_stream(
-    app: Any,
-    stream: Any,
+    app: StudioApplication,
+    stream: BinaryIO,
     *,
     length: int,
     raw_file_name: str | None,
     raw_return_id: str | None,
     raw_project_id: str | None = None,
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, JsonRecord]:
     """Receive one streamed file from POST /api/footage/returned."""
     return_id = _validate_return_id(raw_return_id)
     filename = _validate_file_name(raw_file_name or "", allow_percent_encoded=True)
@@ -482,7 +489,7 @@ def receive_stream(
     return 200, {"ok": True, "data": receipt}
 
 
-def _parse_since(value: Any) -> float | None:
+def _parse_since(value: str | int | float | None) -> float | None:
     if value is None or value == "":
         return None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -501,7 +508,7 @@ def _parse_since(value: Any) -> float | None:
     raise ReturnedMediaError(400, "invalid_parameters", "时间格式无效")
 
 
-def _folder_for_key(app: Any, folder_key: str) -> Path:
+def _folder_for_key(app: StudioApplication, folder_key: str) -> Path:
     if folder_key == "downloads":
         return _downloads_dir(app)
     if folder_key == "toFix":
@@ -513,7 +520,7 @@ def _is_permission_error(exc: OSError) -> bool:
     return isinstance(exc, PermissionError) or exc.errno in {errno.EACCES, errno.EPERM}
 
 
-def _record_to_fix_entry(app: Any, target: Path, *, sha256_hex: str, size: int) -> None:
+def _record_to_fix_entry(app: StudioApplication, target: Path, *, sha256_hex: str, size: int) -> None:
     try:
         st = target.stat()
     except OSError as exc:
@@ -542,7 +549,7 @@ def _record_to_fix_entry(app: Any, target: Path, *, sha256_hex: str, size: int) 
             raise ReturnedMediaError(503, "storage_unreadable", "待修记录没存好，请再试一次") from exc
 
 
-def _load_original_index_hashes(app: Any) -> set[str]:
+def _load_original_index_hashes(app: StudioApplication) -> set[str]:
     try:
         index = asset_library_index.load_index(app.asset_index_path)
     except (OSError, ValueError, asset_library_index.AssetIndexError) as exc:
@@ -564,7 +571,7 @@ def _load_original_index_hashes(app: Any) -> set[str]:
     return hashes
 
 
-def _load_to_fix_filter(app: Any) -> tuple[dict[str, Any] | None, set[str] | None]:
+def _load_to_fix_filter(app: StudioApplication) -> tuple[JsonRecord | None, set[str] | None]:
     path = _to_fix_ledger_path(app)
     if not path.exists():
         return {}, None
@@ -584,9 +591,9 @@ def _scan_folder(
     folder: Path,
     since_ts: float | None,
     *,
-    to_fix_ledger: dict[str, Any] | None = None,
+    to_fix_ledger: JsonRecord | None = None,
     original_hashes: set[str] | None = None,
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     try:
         resolved_folder = folder.resolve(strict=True)
         entries = list(os.scandir(resolved_folder))
@@ -669,7 +676,7 @@ def _scan_folder(
     return items
 
 
-def list_returned(app: Any, since: Any = None) -> dict[str, Any]:
+def list_returned(app: StudioApplication, since: JsonValue = None) -> JsonRecord:
     since_ts = _parse_since(since)
     items: list[dict[str, Any]] = []
     items.extend(_scan_folder("downloads", _downloads_dir(app), since_ts))
@@ -688,15 +695,15 @@ def list_returned(app: Any, since: Any = None) -> dict[str, Any]:
 
 
 def _copy_local_file_into_repaired(
-    app: Any,
+    app: StudioApplication,
     source_path: Path,
     *,
     filename: str,
     return_id: str,
     source_kind: str,
     project_id: str | None,
-    extra: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+    extra: JsonRecord | None = None,
+) -> JsonRecord:
     existing, existing_final, final_exists = _read_receipt_state(app, return_id)
     if existing is not None and final_exists:
         return existing
@@ -744,13 +751,13 @@ def _deterministic_return_id(prefix: str, key: str, *parts: str) -> str:
 
 
 def take_from_folder(
-    app: Any,
+    app: StudioApplication,
     *,
     names: list[str],
     folder_key: str,
     key: str,
     project_id: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     folder = _folder_for_key(app, folder_key)
     validated_project = _validate_project_id(project_id)
     try:
@@ -822,11 +829,11 @@ def _default_choose_files() -> list[Path]:
 
 
 def choose_files(
-    app: Any,
+    app: StudioApplication,
     *,
     key: str,
     project_id: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     validated_project = _validate_project_id(project_id)
     chooser = getattr(app, "returned_file_chooser", None)
     selected = chooser() if callable(chooser) else _default_choose_files()
@@ -849,7 +856,7 @@ def choose_files(
     return {"items": receipts}
 
 
-def _copy_to_to_fix(app: Any, source_path: Path, expected_sha: str, size: int) -> Path:
+def _copy_to_to_fix(app: StudioApplication, source_path: Path, expected_sha: str, size: int) -> Path:
     media_root = _media_root(app)
     dest_dir = _ensure_safe_subdir(media_root, TO_FIX_DIR)
     name = _validate_file_name(source_path.name, allow_percent_encoded=False)
@@ -892,12 +899,12 @@ def _default_open_in(app_name: str, app_path: Path | None, file_paths: list[Path
         raise ReturnedMediaError(503, "open_failed", "没能打开所选软件，副本已经放在待修文件夹里") from exc
 
 
-def installed_apps(app: Any) -> dict[str, bool]:
+def installed_apps(app: StudioApplication) -> dict[str, bool]:
     paths = _app_paths(app)
     return {name: paths[name].exists() for name in ("wink", "meitu")}
 
 
-def open_in_app(app: Any, *, asset_ids: list[str], app_name: str) -> dict[str, Any]:
+def open_in_app(app: StudioApplication, *, asset_ids: list[str], app_name: str) -> JsonRecord:
     if app_name not in {"wink", "meitu", "finder"}:
         raise ReturnedMediaError(400, "invalid_parameters", "不支持这个打开方式")
     try:
@@ -948,7 +955,7 @@ def open_in_app(app: Any, *, asset_ids: list[str], app_name: str) -> dict[str, A
     return {"app": app_name, "copies": copies}
 
 
-def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "footage.returned.list":
             data = list_returned(ctx.app, value.get("since"))
@@ -993,7 +1000,7 @@ def _specs():
     revision = {"type": ["integer", "string"]}
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

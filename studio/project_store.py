@@ -10,6 +10,121 @@ from typing import Any, Iterator, Mapping
 from scripts.media import write_text_atomic
 from studio._project_paths import ProjectStoreError
 from studio.work_trash import WorkTrash
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from typing import BinaryIO, Literal, NotRequired, TypedDict
+
+    class DocumentBlock(TypedDict):
+        id: str
+        title: str
+        body: str
+        locked: bool
+        link: NotRequired[JsonRecord | None]
+
+
+    class DocumentHistory(TypedDict):
+        version: int
+        created_at: str
+        reason: str
+        actor: str
+        digest: str
+        consumer_surface_digest: str
+        blocks: list[DocumentBlock]
+
+
+    class DocumentIdentity(TypedDict):
+        document_version: int
+        consumed_at: NotRequired[str]
+        consumer_surface_digest: str
+
+
+    class Delivery(TypedDict, total=False):
+        state: Literal["stale", "not_started"]
+        stale: bool
+        stale_reason: str
+        stale_sources: list[JsonRecord]
+        consumed_inputs: dict[str, DocumentIdentity]
+        artifacts: list[JsonRecord]
+
+    class ProjectDocument(TypedDict):
+        name: str
+        label: str
+        version: int
+        state: Literal["draft", "stale"]
+        stale: bool
+        stale_reason: str
+        stale_sources: list[JsonRecord]
+        consumed_inputs: dict[str, DocumentIdentity]
+        blocks: list[DocumentBlock]
+        history: list[DocumentHistory]
+        authority_bridge: NotRequired[JsonRecord]
+
+
+    class InboxConfirmation(TypedDict):
+        confirmation_id: str
+        status: Literal["confirmed"]
+        plan_digest: str
+        batch_id: str
+        target_project_id: str
+        media_ids: list[str]
+        confirmed_at: str
+
+
+    class PublicationInput(TypedDict, total=False):
+        publishedAt: str
+        links: list[str]
+        metrics: dict[str, int]
+        reviewConclusion: str
+        nextConstraint: str
+
+
+    class Publication(TypedDict):
+        state: Literal["published", "reviewed", "not_published"]
+        published_at: str | None
+        links: list[str]
+        metrics: dict[str, int]
+        review_conclusion: NotRequired[str]
+        next_constraint: NotRequired[str]
+        reviewed_at: NotRequired[str]
+        snapshot_id: NotRequired[str]
+        snapshot_version: NotRequired[int]
+        snapshot_digest: NotRequired[str]
+
+
+    class PublicationSnapshot(Publication):
+        account: str
+        platform: str
+        project_revision: int
+
+    class Project(TypedDict):
+        schema_version: str
+        id: str
+        title: str
+        platform: str
+        account: str
+        status: NotRequired[str]
+        revision: int
+        created_at: str
+        updated_at: str
+        local_workspace: dict[str, str | bool | None]
+        references: list[JsonRecord]
+        assets: list[JsonRecord]
+        inbox_confirmations: list[InboxConfirmation]
+        documents: dict[str, ProjectDocument]
+        delivery: Delivery
+        publishing: Publication
+        publishing_history: list[PublicationSnapshot]
+        analysis: dict[str, str]
+        audit: list[JsonRecord]
+
+
+    class StoreSnapshot(TypedDict):
+        schema_version: str
+        revision: int
+        projects: list[Project]
+
 
 try:
     import fcntl
@@ -83,9 +198,9 @@ _THREAD_LOCKS_GUARD = threading.Lock()
 # format ever needs to change, change both together.
 def _now() -> str: return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 def _digest(value: str) -> str: return "sha256:" + hashlib.sha256(value.encode()).hexdigest()
-def _is_digest(value: Any) -> bool: return isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None
+def _is_digest(value: JsonValue) -> bool: return isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None
 def _slug(value: str) -> str: return re.sub(r"[^a-zA-Z0-9]+", "-", value).strip("-").lower()[:28] or "project"
-def _text(blocks: list[dict[str, Any]]) -> str:
+def _text(blocks: list[DocumentBlock]) -> str:
     parts = []
     for b in blocks:
         title = str(b.get("title") or "").strip()
@@ -96,7 +211,7 @@ def _text(blocks: list[dict[str, Any]]) -> str:
     return "\n\n".join(parts).rstrip() + "\n"
 
 
-def _atomic(path: Path, value: Any) -> None:
+def _atomic(path: Path, value: StoreSnapshot) -> None:
     write_text_atomic(path, lambda: json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
                       random_temp=True, temp_prefix=path.name + ".", temp_suffix=".tmp",
                       fsync=True, cleanup='always')
@@ -121,7 +236,7 @@ def _thread_lock(path: Path) -> threading.RLock:
         return _THREAD_LOCKS.setdefault(key, threading.RLock())
 
 
-def _lock_file(handle: Any) -> None:
+def _lock_file(handle: BinaryIO) -> None:
     if fcntl is not None:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         return
@@ -135,7 +250,7 @@ def _lock_file(handle: Any) -> None:
     msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
 
 
-def _unlock_file(handle: Any) -> None:
+def _unlock_file(handle: BinaryIO) -> None:
     if fcntl is not None:
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         return
@@ -144,21 +259,21 @@ def _unlock_file(handle: Any) -> None:
         msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def _blocks(name: str) -> list[dict[str, Any]]: return [{"id": i, "title": t, "body": "", "locked": False} for i, t in DEFAULTS[name]]
-def _history(version: int, blocks: list[dict[str, Any]], reason: str, actor: str) -> dict[str, Any]:
+def _blocks(name: str) -> list[DocumentBlock]: return [{"id": i, "title": t, "body": "", "locked": False} for i, t in DEFAULTS[name]]
+def _history(version: int, blocks: list[DocumentBlock], reason: str, actor: str) -> DocumentHistory:
     snapshot = copy.deepcopy(blocks)
     canonical = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return {"version": version, "created_at": _now(), "reason": reason, "actor": actor, "digest": _digest(canonical), "consumer_surface_digest": _digest(_text(snapshot)), "blocks": snapshot}
 
 
-def _document_identity(document: dict[str, Any]) -> dict[str, Any]:
+def _document_identity(document: ProjectDocument) -> DocumentIdentity:
     return {
         "document_version": int(document["version"]),
         "consumer_surface_digest": _digest(_text(document["blocks"])),
     }
 
 
-def _refresh_authority_bridge(name: str, document: dict[str, Any]) -> None:
+def _refresh_authority_bridge(name: str, document: ProjectDocument) -> None:
     target = AUTHORITY_BRIDGE_TARGETS.get(name)
     if target is None:
         return
@@ -189,14 +304,14 @@ def _refresh_authority_bridge(name: str, document: dict[str, Any]) -> None:
     bridge.setdefault("exported_at", None)
 
 
-def _document(name: str) -> dict[str, Any]:
+def _document(name: str) -> ProjectDocument:
     blocks = _blocks(name)
-    document = {"name": name, "label": DOCUMENT_LABELS[name], "version": 1, "state": "draft", "stale": False, "stale_reason": "", "stale_sources": [], "consumed_inputs": {}, "blocks": blocks, "history": [_history(1, blocks, "project_created", "system")]}
+    document: ProjectDocument = {"name": name, "label": DOCUMENT_LABELS[name], "version": 1, "state": "draft", "stale": False, "stale_reason": "", "stale_sources": [], "consumed_inputs": {}, "blocks": blocks, "history": [_history(1, blocks, "project_created", "system")]}
     _refresh_authority_bridge(name, document)
     return document
 
 
-def _normalize_project(project: dict[str, Any]) -> None:
+def _normalize_project(project: Project) -> None:
     documents = project.get("documents")
     if not isinstance(documents, dict):
         raise ProjectStoreError("store_schema_invalid", "项目文档存储格式无效")
@@ -245,7 +360,7 @@ def _normalize_project(project: dict[str, Any]) -> None:
         raise ProjectStoreError("store_schema_invalid", "分批确认存储格式无效")
 
 
-def _public(project: dict[str, Any]) -> dict[str, Any]:
+def _public(project: Project) -> Project:
     result = copy.deepcopy(project); workspace = result.get("local_workspace") or {}
     result["local_workspace"] = {"workspace_id": workspace.get("workspace_id"), "label": workspace.get("label"), "path_digest": workspace.get("path_digest"), "connected": bool(workspace.get("local_path")), "kind": "local_directory", "privacy": "local_only"}
     return result
@@ -256,7 +371,7 @@ class ProjectStore:
         self.path = self.state_dir / "creative-projects.json"
         self.lock_path = self.state_dir / "creative-projects.lock"
         self._thread_lock = _thread_lock(self.path)
-        self._snapshot: tuple[bytes, dict[str, Any]] | None = None
+        self._snapshot: tuple[bytes, StoreSnapshot] | None = None
         self.boot_error: ProjectStoreError | None = None
         try:
             with self._mutation_lock():
@@ -285,7 +400,7 @@ class ProjectStore:
                     _unlock_file(handle)
 
     @contextmanager
-    def _transaction(self) -> Iterator[dict[str, Any]]:
+    def _transaction(self) -> Iterator[StoreSnapshot]:
         with self._mutation_lock():
             raw = self._read_raw()
             data = self._parse_raw(raw)
@@ -299,9 +414,9 @@ class ProjectStore:
         except OSError as exc:
             raise ProjectStoreError("store_unavailable", "项目存储无法读取") from exc
 
-    def _parse_raw(self, raw: bytes) -> dict[str, Any]:
+    def _parse_raw(self, raw: bytes) -> StoreSnapshot:
         try:
-            data = json.loads(raw.decode("utf-8"))
+            data: StoreSnapshot = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ProjectStoreError("store_unavailable", "项目存储无法读取") from exc
         if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION or not isinstance(data.get("projects"), list):
@@ -315,10 +430,10 @@ class ProjectStore:
         self.boot_error = None
         return data
 
-    def _load(self) -> dict[str, Any]:
+    def _load(self) -> StoreSnapshot:
         return self._parse_raw(self._read_raw())
 
-    def _read(self) -> dict[str, Any]:
+    def _read(self) -> StoreSnapshot:
         raw = self._read_raw()
         snapshot = self._snapshot
         if snapshot is not None and snapshot[0] == raw:
@@ -328,7 +443,7 @@ class ProjectStore:
         self._snapshot = (raw, data)
         return data
 
-    def _save(self, data: dict[str, Any], *, expected_store_revision: int, expected_raw: bytes | None = None) -> None:
+    def _save(self, data: StoreSnapshot, *, expected_store_revision: int, expected_raw: bytes | None = None) -> None:
         if expected_raw is None or self._read_raw() != expected_raw:
             current = self._load()
             if int(current["revision"]) != expected_store_revision:
@@ -337,13 +452,13 @@ class ProjectStore:
         _atomic(self.path, data)
 
     @staticmethod
-    def _find(data: dict[str, Any], project_id: str, *, include_deleted: bool = False) -> dict[str, Any]:
+    def _find(data: StoreSnapshot, project_id: str, *, include_deleted: bool = False) -> Project:
         if not SAFE_ID.fullmatch(project_id): raise ProjectStoreError("project_id_invalid", "项目 ID 无效")
         for project in data["projects"]:
             if project.get("id") == project_id and (include_deleted or not project.get("deletion")): return project
         raise ProjectStoreError("project_not_found", "项目不存在")
     @staticmethod
-    def _revision(project: dict[str, Any], expected: int | None) -> None:
+    def _revision(project: Project, expected: int | None) -> None:
         if expected is None:
             return
         if isinstance(expected, bool) or not isinstance(expected, int):
@@ -351,14 +466,14 @@ class ProjectStore:
         if expected != int(project.get("revision", 0)):
             raise ProjectStoreError("revision_conflict", "项目已被更新，请刷新后重试")
     @staticmethod
-    def _touch(project: dict[str, Any], actor: str, action: str, detail: dict[str, Any]) -> None:
+    def _touch(project: Project, actor: str, action: str, detail: Mapping[str, JsonValue]) -> None:
         project["revision"] = int(project.get("revision", 0)) + 1; project["updated_at"] = _now()
         project.setdefault("audit", []).append({"id": "audit-" + secrets.token_hex(8), "at": project["updated_at"], "actor": actor, "action": action, "detail": copy.deepcopy(detail)})
 
     @staticmethod
-    def _invalidate(project: dict[str, Any], document: str) -> None:
+    def _invalidate(project: Project, document: str) -> None:
         identity = _document_identity(project["documents"][document])
-        source = {
+        source: JsonRecord = {
             "document": document,
             "document_version": identity["document_version"],
             "consumer_surface_digest": identity["consumer_surface_digest"],
@@ -374,7 +489,7 @@ class ProjectStore:
                 consumer["state"] = "stale"
 
     @staticmethod
-    def _consume_stale_inputs(project: dict[str, Any], document_name: str, consumed_upstream: dict[str, dict[str, Any]] | None) -> None:
+    def _consume_stale_inputs(project: Project, document_name: str, consumed_upstream: dict[str, DocumentIdentity] | None) -> None:
         document = project["documents"][document_name]
         stale_sources = document.setdefault("stale_sources", [])
         if not stale_sources:
@@ -389,7 +504,7 @@ class ProjectStore:
         if set(consumed_upstream) != set(required):
             raise ProjectStoreError("stale_provenance_incomplete", "上游消费依据必须覆盖全部过期来源")
         consumed_at = _now()
-        normalized: dict[str, dict[str, Any]] = {}
+        normalized: dict[str, DocumentIdentity] = {}
         for source_name, stale_source in required.items():
             supplied = consumed_upstream[source_name]
             if not isinstance(supplied, dict):
@@ -413,8 +528,8 @@ class ProjectStore:
             normalized[source_name] = {**current, "consumed_at": consumed_at}
         document["consumed_inputs"] = normalized
         document.update(stale=False, stale_reason="", stale_sources=[])
-    def list_projects(self) -> list[dict[str, Any]]: return [_public(p) for p in sorted([p for p in self._read()["projects"] if not p.get("deletion")], key=lambda x: x.get("updated_at", ""), reverse=True)]
-    def get_project(self, project_id: str) -> dict[str, Any]: return _public(self._find(self._read(), project_id))
+    def list_projects(self) -> list[Project]: return [_public(p) for p in sorted([p for p in self._read()["projects"] if not p.get("deletion")], key=lambda x: x.get("updated_at", ""), reverse=True)]
+    def get_project(self, project_id: str) -> Project: return _public(self._find(self._read(), project_id))
     def deletion_preview(self, project_ids):
         return WorkTrash(self).preview(project_ids)
 
@@ -431,7 +546,7 @@ class ProjectStore:
     def dismiss_deleted_project(self, project_id, *, expected_revision):
         return WorkTrash(self).dismiss(project_id, expected_revision=expected_revision)
 
-    def create_project(self, *, title: str, platform: str = "未指定", local_workspace: str | None = None, account: str = "") -> dict[str, Any]:
+    def create_project(self, *, title: str, platform: str = "未指定", local_workspace: str | None = None, account: str = "") -> Project:
         title = str(title or "").strip()
         if not title: raise ProjectStoreError("title_required", "项目名称不能为空")
         if len(title) > 120: raise ProjectStoreError("title_too_long", "项目名称不能超过 120 个字符")
@@ -440,14 +555,14 @@ class ProjectStore:
             path = Path(local_workspace).expanduser().resolve()
             if not path.is_dir(): raise ProjectStoreError("workspace_not_found", "本地素材目录不存在")
             local_path, label = str(path), workspace_label(path)
-        now = _now(); project = {"schema_version": PROJECT_SCHEMA_VERSION, "id": f"{_slug(title)}-{secrets.token_hex(5)}", "title": title, "platform": str(platform or "未指定")[:40], "account": str(account or "")[:80], "status": "planning", "revision": 1, "created_at": now, "updated_at": now, "local_workspace": {"workspace_id": "workspace-" + secrets.token_hex(8), "label": label, "local_path": local_path, "path_digest": _digest(local_path) if local_path else None}, "references": [], "assets": [], "inbox_confirmations": [], "documents": {n: _document(n) for n in DOCUMENT_NAMES}, "delivery": {"state": "not_started", "stale": False, "stale_reason": "", "stale_sources": [], "consumed_inputs": {}, "artifacts": []}, "publishing": {"state": "not_published", "published_at": None, "links": [], "metrics": {}}, "publishing_history": [], "analysis": {"state": "not_started", "tier": "metadata", "transcript_state": "not_started", "preview_state": "not_started"}, "audit": [{"id": "audit-" + secrets.token_hex(8), "at": now, "actor": "user", "action": "project_created", "detail": {"platform": str(platform or "未指定")[:40]}}]}
+        now = _now(); project: Project = {"schema_version": PROJECT_SCHEMA_VERSION, "id": f"{_slug(title)}-{secrets.token_hex(5)}", "title": title, "platform": str(platform or "未指定")[:40], "account": str(account or "")[:80], "status": "planning", "revision": 1, "created_at": now, "updated_at": now, "local_workspace": {"workspace_id": "workspace-" + secrets.token_hex(8), "label": label, "local_path": local_path, "path_digest": _digest(local_path) if local_path else None}, "references": [], "assets": [], "inbox_confirmations": [], "documents": {n: _document(n) for n in DOCUMENT_NAMES}, "delivery": {"state": "not_started", "stale": False, "stale_reason": "", "stale_sources": [], "consumed_inputs": {}, "artifacts": []}, "publishing": {"state": "not_published", "published_at": None, "links": [], "metrics": {}}, "publishing_history": [], "analysis": {"state": "not_started", "tier": "metadata", "transcript_state": "not_started", "preview_state": "not_started"}, "audit": [{"id": "audit-" + secrets.token_hex(8), "at": now, "actor": "user", "action": "project_created", "detail": {"platform": str(platform or "未指定")[:40]}}]}
         if local_workspace:
             project["local_workspace"]["connection_path"] = str(Path(local_workspace).expanduser().absolute())
         with self._transaction() as data:
             data["projects"].append(project)
         return _public(project)
 
-    def update_project(self, project_id: str, changes: dict[str, Any], *, expected_revision: int | None = None, actor: str = "user") -> dict[str, Any]:
+    def update_project(self, project_id: str, changes: dict[str, str], *, expected_revision: int | None = None, actor: str = "user") -> Project:
         with self._transaction() as data:
             project = self._find(data, project_id); self._revision(project, expected_revision); applied = {}
             for key, value in changes.items():
@@ -458,7 +573,7 @@ class ProjectStore:
             self._touch(project, actor, "project_updated", applied)
         return _public(project)
 
-    def connect_workspace(self, project_id: str, local_workspace: str, *, expected_revision: int | None = None, actor: str = "user") -> dict[str, Any]:
+    def connect_workspace(self, project_id: str, local_workspace: str, *, expected_revision: int | None = None, actor: str = "user") -> Project:
         path = Path(local_workspace).expanduser().resolve()
         if not path.is_dir(): raise ProjectStoreError("workspace_not_found", "本地素材目录不存在")
         with self._transaction() as data:
@@ -473,7 +588,7 @@ class ProjectStore:
         if path is None: raise ProjectStoreError("workspace_not_connected", "尚未连接本地素材目录")
         if not path.is_dir(): raise ProjectStoreError("workspace_not_found", "已连接的本地素材目录不可用")
         return path
-    def patch_document(self, project_id: str, document_name: str, replacements: dict[str, str], *, selected_block_ids: list[str], consumed_upstream: dict[str, dict[str, Any]] | None = None, expected_revision: int | None = None, actor: str = "user", reason: str = "manual_patch") -> dict[str, Any]:
+    def patch_document(self, project_id: str, document_name: str, replacements: dict[str, str], *, selected_block_ids: list[str], consumed_upstream: dict[str, DocumentIdentity] | None = None, expected_revision: int | None = None, actor: str = "user", reason: str = "manual_patch") -> Project:
         if document_name not in DOCUMENT_NAMES: raise ProjectStoreError("document_invalid", "文档类型无效")
         if not isinstance(selected_block_ids, list) or not selected_block_ids or any(not isinstance(value, str) or not value for value in selected_block_ids) or len(set(selected_block_ids)) != len(selected_block_ids): raise ProjectStoreError("selection_invalid", "必须选择至少一个且不重复的区块")
         if not isinstance(replacements, dict): raise ProjectStoreError("patch_contract_invalid", "替换内容必须是对象")
@@ -497,7 +612,7 @@ class ProjectStore:
             self._touch(project, actor, "document_patched", {"document": document_name, "blocks": selected_block_ids, "version": doc["version"], "reason": reason})
         return _public(project)
 
-    def save_blocks(self, project_id: str, document_name: str, blocks: list[dict[str, Any]], *, base_version: int, consumed_upstream: dict[str, dict[str, Any]] | None = None, expected_revision: int | None = None, actor: str = "user", reason: str = "save_blocks") -> dict[str, Any]:
+    def save_blocks(self, project_id: str, document_name: str, blocks: list[DocumentBlock], *, base_version: int, consumed_upstream: dict[str, DocumentIdentity] | None = None, expected_revision: int | None = None, actor: str = "user", reason: str = "save_blocks") -> Project:
         if document_name not in DOCUMENT_NAMES: raise ProjectStoreError("document_invalid", "文档类型无效")
         if isinstance(base_version, bool) or not isinstance(base_version, int) or base_version < 1: raise ProjectStoreError("version_invalid", "base_version 必须是正整数")
         if not isinstance(blocks, list): raise ProjectStoreError("blocks_invalid", "区块列表必须是数组")
@@ -505,7 +620,7 @@ class ProjectStore:
             project = self._find(data, project_id); self._revision(project, expected_revision); doc = project["documents"][document_name]
             if int(doc["version"]) != base_version: raise ProjectStoreError("version_conflict", "文档版本已变化，请重新读取后重试")
             old_by_id = {b["id"]: b for b in doc["blocks"]}
-            normalized: list[dict[str, Any]] = []
+            normalized: list[DocumentBlock] = []
             seen_ids: set[str] = set()
             for raw in blocks:
                 if not isinstance(raw, dict): raise ProjectStoreError("blocks_invalid", "区块格式无效")
@@ -521,7 +636,7 @@ class ProjectStore:
                     locked = True
                 else:
                     locked = bool(raw.get("locked", False)) if old is None else bool(raw.get("locked", old.get("locked", False)))
-                entry: dict[str, Any] = {"id": block_id, "title": title, "body": body, "locked": locked}
+                entry: DocumentBlock = {"id": block_id, "title": title, "body": body, "locked": locked}
                 if "link" in raw:
                     if raw["link"] is not None:
                         if not isinstance(raw["link"], dict):
@@ -542,7 +657,7 @@ class ProjectStore:
             self._touch(project, actor, "document_patched", {"document": document_name, "blocks": [b["id"] for b in normalized], "version": doc["version"], "reason": reason})
         return _public(project)
 
-    def set_block_lock(self, project_id: str, document_name: str, block_id: str, locked: bool, *, expected_revision: int | None = None, actor: str = "user") -> dict[str, Any]:
+    def set_block_lock(self, project_id: str, document_name: str, block_id: str, locked: bool, *, expected_revision: int | None = None, actor: str = "user") -> Project:
         if document_name not in DOCUMENT_NAMES: raise ProjectStoreError("document_invalid", "文档类型无效")
         with self._transaction() as data:
             project = self._find(data, project_id); self._revision(project, expected_revision)
@@ -556,7 +671,7 @@ class ProjectStore:
         versions = {int(v["version"]): v for v in doc["history"]}
         if from_version not in versions or to_version not in versions: raise ProjectStoreError("version_not_found", "版本不存在")
         return "".join(difflib.unified_diff(_text(versions[from_version]["blocks"]).splitlines(True), _text(versions[to_version]["blocks"]).splitlines(True), fromfile=f"{document_name}@v{from_version}", tofile=f"{document_name}@v{to_version}"))
-    def rollback_document(self, project_id: str, document_name: str, target_version: int, *, consumed_upstream: dict[str, dict[str, Any]] | None = None, expected_revision: int | None = None, actor: str = "user") -> dict[str, Any]:
+    def rollback_document(self, project_id: str, document_name: str, target_version: int, *, consumed_upstream: dict[str, DocumentIdentity] | None = None, expected_revision: int | None = None, actor: str = "user") -> Project:
         with self._transaction() as data:
             project = self._find(data, project_id); self._revision(project, expected_revision); doc = project["documents"].get(document_name)
             if doc is None: raise ProjectStoreError("document_invalid", "文档类型无效")
@@ -565,7 +680,7 @@ class ProjectStore:
             self._consume_stale_inputs(project, document_name, consumed_upstream)
             current_blocks = doc["blocks"]
             current_locked = {b["id"]: b for b in current_blocks if b.get("locked")}
-            restored: list[dict[str, Any]] = []
+            restored: list[DocumentBlock] = []
             restored_ids: set[str] = set()
             for raw in target["blocks"]:
                 bid = raw["id"]
@@ -583,7 +698,7 @@ class ProjectStore:
             self._touch(project, actor, "document_rolled_back", {"document": document_name, "target_version": target_version, "new_version": doc["version"]})
         return _public(project)
 
-    def add_reference(self, project_id: str, *, title: str, url: str, platform: str, note: str = "", expected_revision: int | None = None) -> dict[str, Any]:
+    def add_reference(self, project_id: str, *, title: str, url: str, platform: str, note: str = "", expected_revision: int | None = None) -> Project:
         title, url = str(title or "").strip(), str(url or "").strip()
         if not title or not url or not url.startswith(("https://", "http://")): raise ProjectStoreError("reference_invalid", "参考素材需要标题和有效链接")
         with self._transaction() as data:
@@ -601,7 +716,7 @@ class ProjectStore:
         expected_revision: int,
         media_ids: list[str],
         actor: str = "user",
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
+    ) -> tuple[Project, InboxConfirmation]:
         if not _is_digest(plan_digest):
             raise ProjectStoreError("plan_digest_invalid", "分批计划摘要无效")
         if not SAFE_ID.fullmatch(batch_id) or not isinstance(media_ids, list) or not media_ids:
@@ -624,7 +739,7 @@ class ProjectStore:
             )
             if existing is not None:
                 return _public(project), copy.deepcopy(existing)
-            confirmation = {
+            confirmation: InboxConfirmation = {
                 "confirmation_id": "batch-confirmation-" + secrets.token_hex(8),
                 "status": "confirmed",
                 "plan_digest": plan_digest,
@@ -646,11 +761,11 @@ class ProjectStore:
         self,
         project_id: str,
         *,
-        asset: Mapping[str, Any],
+        asset: Mapping[str, str | int | None],
         intended_use: str,
         expected_revision: int,
         actor: str = "user",
-    ) -> dict[str, Any]:
+    ) -> Project:
         asset_id = str(asset.get("asset_id") or "")
         intended_use = str(intended_use or "").strip()
         if not asset_id or not intended_use or len(intended_use) > 80:
@@ -660,7 +775,7 @@ class ProjectStore:
             self._revision(project, expected_revision)
             if any(item.get("asset_id") == asset_id for item in project["assets"]):
                 raise ProjectStoreError("asset_reference_exists", "该素材已加入项目")
-            reference = {
+            reference: JsonRecord = {
                 "asset_id": asset_id,
                 "title": str(asset.get("title") or "")[:160],
                 "category": str(asset.get("category") or "")[:80],
@@ -682,7 +797,7 @@ class ProjectStore:
             raise ProjectStoreError("reference_asset_forbidden", "reference 资产不能进入可剪候选：" + "、".join(rejected))
         return list(asset_ids)
 
-    def record_document_bridge_export(self, project_id: str, document_name: str, *, source_document_version: int, source_consumer_surface_digest: str, target_content_digest: str, expected_revision: int | None = None, actor: str = "system") -> dict[str, Any]:
+    def record_document_bridge_export(self, project_id: str, document_name: str, *, source_document_version: int, source_consumer_surface_digest: str, target_content_digest: str, expected_revision: int | None = None, actor: str = "system") -> Project:
         if document_name not in AUTHORITY_BRIDGE_TARGETS:
             raise ProjectStoreError("bridge_document_invalid", "只有 Brief 和脚本需要项目包输入桥接")
         if isinstance(source_document_version, bool) or not isinstance(source_document_version, int) or not _is_digest(source_consumer_surface_digest):
@@ -708,7 +823,7 @@ class ProjectStore:
         return _public(project)
 
     @staticmethod
-    def _publishing_payload(value: dict[str, Any]) -> dict[str, Any]:
+    def _publishing_payload(value: PublicationInput) -> Publication:
         allowed = {"publishedAt", "links", "metrics", "reviewConclusion", "nextConstraint"}
         unknown = set(value) - allowed
         if unknown:
@@ -769,14 +884,14 @@ class ProjectStore:
             "reviewed_at": _now(),
         }
 
-    def record_publishing(self, project_id: str, value: dict[str, Any], *, expected_revision: int | None = None, actor: str = "user") -> dict[str, Any]:
+    def record_publishing(self, project_id: str, value: PublicationInput, *, expected_revision: int | None = None, actor: str = "user") -> Project:
         if not isinstance(value, dict):
             raise ProjectStoreError("publishing_invalid", "发布记录必须是对象")
         publishing = self._publishing_payload(value)
         with self._transaction() as data:
             project = self._find(data, project_id); self._revision(project, expected_revision)
             history = project.setdefault("publishing_history", [])
-            snapshot_core = {
+            snapshot_core: PublicationSnapshot = {
                 **copy.deepcopy(publishing),
                 "snapshot_version": len(history) + 1,
                 "project_revision": int(project["revision"]) + 1,
@@ -784,7 +899,7 @@ class ProjectStore:
                 "platform": str(project.get("platform") or "").strip(),
             }
             canonical = json.dumps(snapshot_core, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            snapshot = {
+            snapshot: PublicationSnapshot = {
                 **snapshot_core,
                 "snapshot_id": "publishing-" + secrets.token_hex(8),
                 "snapshot_digest": _digest(canonical),
@@ -796,7 +911,7 @@ class ProjectStore:
                 "snapshot_version": snapshot["snapshot_version"],
                 "snapshot_digest": snapshot["snapshot_digest"],
             }
-            audit_detail = {
+            audit_detail: JsonRecord = {
                 "snapshot_id": snapshot["snapshot_id"],
                 "snapshot_version": snapshot["snapshot_version"],
                 "snapshot_digest": snapshot["snapshot_digest"],

@@ -1,5 +1,12 @@
 """Finalize local film versions and hand off eligible versions back to the planner."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 import fcntl
 import hashlib
@@ -72,7 +79,7 @@ _MSG_UPDATE_AGENT = "要先更新电脑上的策划台助手，才能再交一�
 _MSG_UNKNOWN_AGENT = "不知道助手是哪个版本，等它连上再交"
 
 
-def _failure(status: int, code: str, message: str) -> tuple[int, dict[str, Any]]:
+def _failure(status: int, code: str, message: str) -> tuple[int, JsonRecord]:
     return status, {"ok": False, "error": {"code": code, "message": message}}
 
 
@@ -85,7 +92,7 @@ def _deliver_info(
     version_id: str | None = None,
     at: str | None = None,
     message: str = "",
-) -> dict[str, Any]:
+) -> JsonRecord:
     if state not in FILM_DELIVER_STATES:
         state = "failed"
     return {
@@ -110,10 +117,10 @@ def _mtime_iso(path: Path) -> str | None:
 def _read_journal_file(
     path: Path,
     *,
-    expected_identity: Mapping[str, Any] | None = None,
-    expected_source_identity: Mapping[str, Any] | None = None,
+    expected_identity: Mapping[str, JsonValue] | None = None,
+    expected_source_identity: Mapping[str, JsonValue] | None = None,
     expected_job_id: str | None = None,
-) -> tuple[str, dict[str, Any] | None, str | None]:
+) -> tuple[str, JsonRecord | None, str | None]:
     """Read and validate one video-refine.json file.
 
     Returns (status, entry, mtime_iso) where status is 'absent', 'ok', or 'unreadable'.
@@ -152,9 +159,9 @@ def _read_journal_file(
 
 def _find_child_journal(
     refine: RefineRun,
-    current_entry: Mapping[str, Any],
+    current_entry: Mapping[str, JsonValue],
     visited: set[str],
-) -> tuple[dict[str, Any], str | None] | None:
+) -> tuple[JsonRecord, str | None] | None:
     """Recover a next-round journal linked by source_identity when next_round_job_id wasn't saved yet."""
     runs_dir = refine.workspace / "runs"
     if not runs_dir.is_dir() or runs_dir.is_symlink():
@@ -188,7 +195,7 @@ def _find_child_journal(
     return (chosen[1], chosen[2]) if chosen is not None else None
 
 
-def _read_journal(refine: RefineRun) -> tuple[str, dict[str, Any] | None, str | None]:
+def _read_journal(refine: RefineRun) -> tuple[str, JsonRecord | None, str | None]:
     """Read the latest round's video-refine.json for refine, following next_round_job_id/source_identity.
 
     Returns (status, entry, mtime_iso) where status is 'absent', 'ok', or 'unreadable'.
@@ -234,7 +241,7 @@ def _read_journal(refine: RefineRun) -> tuple[str, dict[str, Any] | None, str | 
     return "ok", current_entry, current_mtime
 
 
-def _has_completed_job(entry: Mapping[str, Any]) -> bool:
+def _has_completed_job(entry: Mapping[str, JsonValue]) -> bool:
     completed = entry.get("completed_job")
     return (
         isinstance(completed, Mapping)
@@ -247,8 +254,8 @@ def _has_completed_job(entry: Mapping[str, Any]) -> bool:
 
 
 def _receipt_matches_version(
-    entry_receipt: Any,
-    opened: Mapping[str, Any],
+    entry_receipt: JsonValue,
+    opened: Mapping[str, JsonValue],
     version_id: str | None,
 ) -> bool:
     if not version_id or not isinstance(entry_receipt, Mapping):
@@ -264,8 +271,8 @@ def _receipt_matches_version(
 
 
 def _entry_matches_version(
-    entry: Mapping[str, Any],
-    opened: Mapping[str, Any],
+    entry: Mapping[str, JsonValue],
+    opened: Mapping[str, JsonValue],
     version_id: str | None,
 ) -> bool:
     entry_receipt = entry.get("source_receipt")
@@ -284,7 +291,7 @@ def _agent_reopen_message(cap_status: str) -> str:
 
 
 def _journal_deliver_state(
-    entry: Mapping[str, Any],
+    entry: Mapping[str, JsonValue],
     *,
     pinned: bool,
 ) -> tuple[str, str]:
@@ -313,7 +320,7 @@ def _journal_deliver_state(
     return "none", "策划台还没进入等成片，先不能交回"
 
 
-def _resolve_delivered_ctx(app: Any, project_id: str) -> tuple[str, dict[str, Any] | None, str | None]:
+def _resolve_delivered_ctx(app: StudioApplication, project_id: str) -> tuple[str, JsonRecord | None, str | None]:
     """Resolve delivered handoff context while distinguishing absent vs unreadable/stale."""
     try:
         delivered = read_delivered_handoff(app.store, project_id, device_id=None)
@@ -419,7 +426,7 @@ def _latest_submit_receipt_state(
     *,
     final_version_id: str | None = None,
     ignore_version_id: str | None = None,
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     """Inspect film-submit/<hash>/{submit.lock,receipt.json} for running/failed/interrupted jobs."""
     root = refine.directory / FILM_SUBMIT_DIRNAME
     if not root.is_dir() or root.is_symlink():
@@ -512,7 +519,7 @@ def _latest_submit_receipt_state(
     return candidates[0][1]
 
 
-def _prefers_direct_deliver(app: Any, project_id: str) -> bool:
+def _prefers_direct_deliver(app: StudioApplication, project_id: str) -> bool:
     try:
         films = list_films(Path(app.store.state_dir), project_id=project_id)
     except FilmStoreError:
@@ -530,7 +537,7 @@ def _prefers_direct_deliver(app: Any, project_id: str) -> bool:
     return versions[0].get("sourceKind") == "direct"
 
 
-def deliver_state(app: Any, project_id: str) -> dict[str, Any]:
+def deliver_state(app: StudioApplication, project_id: str) -> JsonRecord:
     """Check all four delivery conditions without making any outbound network calls."""
     status, ctx, reason = _resolve_delivered_ctx(app, project_id)
     if status == "absent":
@@ -689,7 +696,7 @@ def _submit_dir(refine: RefineRun, version_id: str) -> Path:
     return refine.directory / FILM_SUBMIT_DIRNAME / digest
 
 
-def _read_receipt(path: Path) -> dict[str, Any] | None:
+def _read_receipt(path: Path) -> JsonRecord | None:
     try:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -703,7 +710,7 @@ def _read_receipt(path: Path) -> dict[str, Any] | None:
         return None
 
 
-def _write_receipt(path: Path, data: Mapping[str, Any]) -> None:
+def _write_receipt(path: Path, data: Mapping[str, JsonValue]) -> None:
     write_json_atomic(
         path,
         dict(data),
@@ -716,7 +723,7 @@ def _write_receipt(path: Path, data: Mapping[str, Any]) -> None:
     )
 
 
-def _check_inspected_failed(inspected: Mapping[str, Any]) -> str | None:
+def _check_inspected_failed(inspected: Mapping[str, JsonValue]) -> str | None:
     if inspected.get("status") == "passed":
         return None
     names = {
@@ -738,19 +745,19 @@ def _check_inspected_failed(inspected: Mapping[str, Any]) -> str | None:
 
 
 def _run_deliver_steps(
-    app: Any,
+    app: StudioApplication,
     *,
     base_dir: Path,
     project_id: str,
     version_id: str,
-    ctx: dict[str, Any],
+    ctx: JsonRecord,
     refine: RefineRun,
     film_path: Path,
     expected_sha: str,
     original: dict[Path, str],
     submit_dir: Path,
     receipt_path: Path,
-    receipt: dict[str, Any],
+    receipt: JsonRecord,
     check_current,
 ) -> None:
     """Execute copy/project/pin/set_final steps under an already-held submit.lock."""
@@ -849,7 +856,7 @@ def _run_deliver_steps(
     _write_receipt(receipt_path, receipt)
 
 
-def _record_failed(receipt_path: Path, receipt: dict[str, Any], code: str, message: str) -> None:
+def _record_failed(receipt_path: Path, receipt: JsonRecord, code: str, message: str) -> None:
     receipt["step"] = "failed"
     receipt["errorCode"] = code
     receipt["errorMessage"] = message
@@ -860,14 +867,14 @@ def _record_failed(receipt_path: Path, receipt: dict[str, Any], code: str, messa
 
 
 def _deliver_version(
-    app: Any,
+    app: StudioApplication,
     *,
     base_dir: Path,
     project_id: str,
     version_id: str,
-    record: Mapping[str, Any],
+    record: Mapping[str, JsonValue],
     key: str | None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     status, ctx, reason = _resolve_delivered_ctx(app, project_id)
     if status == "stale":
         raise FilmStoreError(409, "video_identity_stale", reason or "作品交接已变化，请重新打开作品")
@@ -1096,7 +1103,7 @@ def _deliver_version(
     )
 
 
-def _handle(ctx: Any, op: str, value: dict[str, Any]):
+def _handle(ctx: RequestContext, op: str, value: JsonRecord):
     app = ctx.app
     try:
         project_id = value["projectId"]

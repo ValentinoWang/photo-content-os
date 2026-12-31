@@ -10,6 +10,7 @@ if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 import argparse
 from pathlib import Path
+from typing import Literal
 
 from intake.asset_library_index import (
     INDEX_NAME as STRUCTURED_INDEX_NAME,
@@ -93,7 +94,7 @@ def build_card(
     tags: list[str],
     uses: list[str],
     cuts: list[str],
-    public_status: str,
+    public_status: Literal["可公开", "待确认", "私密"],
     icloud_copy: str,
     notes: str,
     standalone: bool = False,

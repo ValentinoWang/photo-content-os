@@ -45,6 +45,12 @@ from studio.script_sheet.service import (
     _steps_and_group,
     public_clashes,
 )
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +77,7 @@ _AFTER_RESUME_HOOKS: list[Callable[..., Any]] = []
 _THREAD_STATE = threading.local()
 
 
-def register_after_resume(hook: Callable[..., Any]) -> None:
+def register_after_resume(hook: Callable[..., JsonValue]) -> None:
     """Register a callback invoked after desk_sheet.resume_pending finishes its own work."""
     with _LOCKS_GUARD:
         if hook not in _AFTER_RESUME_HOOKS:
@@ -110,7 +116,7 @@ def _flush_lock(state_dir: Path, project_id: str) -> threading.Lock:
         return lock
 
 
-def _copies_dir(app: Any) -> Path:
+def _copies_dir(app: StudioApplication) -> Path:
     return Path(app.store.state_dir) / "script-copies"
 
 
@@ -121,7 +127,7 @@ def _validate_project_id(project_id: str) -> str:
     return pid
 
 
-def _copy_path(app: Any, project_id: str) -> Path:
+def _copy_path(app: StudioApplication, project_id: str) -> Path:
     pid = _validate_project_id(project_id)
     base = _copies_dir(app).resolve()
     target = (base / f"{pid}.json").resolve()
@@ -131,7 +137,7 @@ def _copy_path(app: Any, project_id: str) -> Path:
 
 
 @contextmanager
-def _locked_copy(app: Any, project_id: str):
+def _locked_copy(app: StudioApplication, project_id: str):
     """Re-entrant per-process + cross-process flock guard for one project copy.
 
     Re-entering on the same thread skips a second `flock` to avoid self-deadlock.
@@ -166,7 +172,7 @@ def _locked_copy(app: Any, project_id: str):
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _validate_copy_data(data: Any) -> dict[str, Any]:
+def _validate_copy_data(data: JsonValue) -> JsonRecord:
     if not isinstance(data, dict):
         raise ValueError("copy is not a JSON object")
     work_id = data.get("workId")
@@ -190,7 +196,7 @@ def _validate_copy_data(data: Any) -> dict[str, Any]:
     return data
 
 
-def _read_copy(app: Any, project_id: str) -> dict[str, Any] | None:
+def _read_copy(app: StudioApplication, project_id: str) -> JsonRecord | None:
     path = _copy_path(app, project_id)
     if not path.exists():
         return None
@@ -206,7 +212,7 @@ def _read_copy(app: Any, project_id: str) -> dict[str, Any] | None:
         ) from exc
 
 
-def _write_copy(app: Any, project_id: str, data: dict[str, Any]) -> None:
+def _write_copy(app: StudioApplication, project_id: str, data: JsonRecord) -> None:
     write_json_atomic(
         _copy_path(app, project_id),
         data,
@@ -221,11 +227,11 @@ def _write_copy(app: Any, project_id: str, data: dict[str, Any]) -> None:
 def _new_copy(
     project_id: str,
     work_id: str,
-    shown: Mapping[str, Any],
+    shown: Mapping[str, JsonValue],
     *,
     now: float | None = None,
     put_state: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     ts = time.time() if now is None else now
     return {
         "schema": COPY_SCHEMA,
@@ -262,7 +268,7 @@ def _new_copy(
     }
 
 
-def _update_base_from_shown(data: dict[str, Any], shown: Mapping[str, Any], *, now: float) -> None:
+def _update_base_from_shown(data: JsonRecord, shown: Mapping[str, JsonValue], *, now: float) -> None:
     data["openUrl"] = shown.get("openUrl") or data.get("openUrl")
     data["base"] = {
         "version": int(shown["version"]),
@@ -279,7 +285,7 @@ def _update_base_from_shown(data: dict[str, Any], shown: Mapping[str, Any], *, n
     data["refreshPending"] = False
 
 
-def _resolve_id(data: Mapping[str, Any], segment_id: str) -> str:
+def _resolve_id(data: Mapping[str, JsonValue], segment_id: str) -> str:
     """Resolve a `new_` temporary ID through `aliases` to its real Planning Desk ID."""
     aliases = data.get("aliases") or {}
     cur = str(segment_id)
@@ -291,7 +297,7 @@ def _resolve_id(data: Mapping[str, Any], segment_id: str) -> str:
 
 
 def _nearest_surviving_anchor(
-    ordered_segs: Sequence[Mapping[str, Any]],
+    ordered_segs: Sequence[Mapping[str, JsonValue]],
     surviving_ids: set[str],
     target_id: str,
 ) -> str:
@@ -308,7 +314,7 @@ def _nearest_surviving_anchor(
     return ""
 
 
-def _effective_segments(data: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _effective_segments(data: Mapping[str, JsonValue]) -> list[JsonRecord]:
     """Apply locked-clash preservation and unblocked `mine` edits onto `base.segments`.
 
     Insert items keep their stable `new_` temp ID on every read.
@@ -406,7 +412,7 @@ def _effective_segments(data: Mapping[str, Any]) -> list[dict[str, Any]]:
     return result
 
 
-def _wire_edits(data: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _wire_edits(data: Mapping[str, JsonValue]) -> tuple[list[JsonRecord], list[JsonRecord]]:
     """Derive Planning Desk CLI patch edits from `_effective_segments(data)`.
 
     Returns `(edits, new_temp_ids)` where `new_temp_ids` maps each insert's index
@@ -444,12 +450,12 @@ def _wire_edits(data: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[dic
     return edits, new_temp_ids
 
 
-def _pending_count(data: Mapping[str, Any]) -> int:
+def _pending_count(data: Mapping[str, JsonValue]) -> int:
     edits, _ = _wire_edits(data)
     return len(edits)
 
 
-def _mine_item_matches(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+def _mine_item_matches(a: Mapping[str, JsonValue], b: Mapping[str, JsonValue]) -> bool:
     return (
         a.get("id") == b.get("id")
         and a.get("after") == b.get("after")
@@ -458,15 +464,15 @@ def _mine_item_matches(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     )
 
 
-def _public_renamed(data: Mapping[str, Any]) -> dict[str, str]:
+def _public_renamed(data: Mapping[str, JsonValue]) -> dict[str, str]:
     aliases = data.get("aliases") or {}
     return {str(k): _resolve_id(data, str(k)) for k in aliases}
 
 
 def _link_status(
-    data: Mapping[str, Any],
-    segments: Sequence[Mapping[str, Any]] | None = None,
-) -> dict[str, Any]:
+    data: Mapping[str, JsonValue],
+    segments: Sequence[Mapping[str, JsonValue]] | None = None,
+) -> JsonRecord:
     raw_clashes = list(data.get("clashes") or [])
     eff_segs = _effective_segments(data) if segments is None else segments
     clashes = public_clashes(raw_clashes, eff_segs)
@@ -495,7 +501,7 @@ def _link_status(
     }
 
 
-def _map_versions(data: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _map_versions(data: Mapping[str, JsonValue]) -> list[JsonRecord]:
     kept_entries = list(data.get("kept") or [])
     kept_by_ver: dict[int, list[dict[str, Any]]] = {}
     raw_versions = list(data["base"].get("versions") or [])
@@ -521,7 +527,7 @@ def _map_versions(data: Mapping[str, Any]) -> list[dict[str, Any]]:
     return mapped
 
 
-def _map_refs(data: Mapping[str, Any]) -> list[dict[str, str]] | dict[str, str]:
+def _map_refs(data: Mapping[str, JsonValue]) -> list[dict[str, str]] | dict[str, str]:
     refs_error = data["base"].get("refsError")
     if refs_error:
         return {"error": str(refs_error)}
@@ -540,7 +546,7 @@ def _map_refs(data: Mapping[str, Any]) -> list[dict[str, str]] | dict[str, str]:
     ]
 
 
-def _map_talk(data: Mapping[str, Any]) -> dict[str, Any]:
+def _map_talk(data: Mapping[str, JsonValue]) -> JsonRecord:
     turns = data["base"].get("conversationTurns") or []
     if not turns:
         return _empty_talk()
@@ -552,10 +558,10 @@ def _map_talk(data: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _record_locked_clashes(
-    data: dict[str, Any],
-    base_segs: Sequence[Mapping[str, Any]],
-    now_segs: Sequence[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
+    data: JsonRecord,
+    base_segs: Sequence[Mapping[str, JsonValue]],
+    now_segs: Sequence[Mapping[str, JsonValue]],
+) -> list[JsonRecord]:
     """Detect remote edits to locally locked segments; keep locked text intact."""
     locks = set(data.get("locks") or [])
     if not locks:
@@ -590,7 +596,7 @@ def _record_locked_clashes(
     return added
 
 
-def _handoff_fallback_segments(handoff: Mapping[str, Any] | None, project: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _handoff_fallback_segments(handoff: Mapping[str, JsonValue] | None, project: Mapping[str, JsonValue]) -> list[JsonRecord]:
     if isinstance(handoff, Mapping):
         descriptor = handoff.get("descriptor") or {}
         if isinstance(descriptor.get("segments"), list) and descriptor["segments"]:
@@ -624,7 +630,7 @@ def _handoff_fallback_segments(handoff: Mapping[str, Any] | None, project: Mappi
     return split_blocks(blocks)
 
 
-def _schedule_flush(app: Any, project_id: str, delay: float) -> None:
+def _schedule_flush(app: StudioApplication, project_id: str, delay: float) -> None:
     k = _key(app.store.state_dir, project_id)
     with _LOCKS_GUARD:
         old = _TIMERS.pop(k, None)
@@ -648,7 +654,7 @@ def _schedule_flush(app: Any, project_id: str, delay: float) -> None:
         timer.start()
 
 
-def _cancel_timer(app: Any, project_id: str) -> None:
+def _cancel_timer(app: StudioApplication, project_id: str) -> None:
     k = _key(app.store.state_dir, project_id)
     with _LOCKS_GUARD:
         old = _TIMERS.pop(k, None)
@@ -657,9 +663,9 @@ def _cancel_timer(app: Any, project_id: str) -> None:
 
 
 def _apply_shown_locked(
-    cur: dict[str, Any],
-    shown: Mapping[str, Any],
-    base_segs: Sequence[Mapping[str, Any]],
+    cur: JsonRecord,
+    shown: Mapping[str, JsonValue],
+    base_segs: Sequence[Mapping[str, JsonValue]],
     now_ts: float,
 ) -> bool:
     """Merge a fresh `port.show()` snapshot into `cur` (caller holds `_locked_copy`).
@@ -692,7 +698,7 @@ def _apply_shown_locked(
     return False
 
 
-def _schedule_refresh(app: Any, project_id: str) -> None:
+def _schedule_refresh(app: StudioApplication, project_id: str) -> None:
     k = _key(app.store.state_dir, project_id)
     with _LOCKS_GUARD:
         if k in _REFRESH_INFLIGHT:
@@ -717,7 +723,7 @@ def _schedule_refresh(app: Any, project_id: str) -> None:
     worker.start()
 
 
-def _refresh_copy(app: Any, project_id: str) -> None:
+def _refresh_copy(app: StudioApplication, project_id: str) -> None:
     port = dp.port_for(app)
     trigger_flush = False
     for _attempt in range(3):
@@ -783,10 +789,10 @@ def _refresh_copy(app: Any, project_id: str) -> None:
 
 
 def _merge_clashes(
-    data: dict[str, Any],
-    new_clashes: Sequence[Mapping[str, Any]],
-    base_segs: Sequence[Mapping[str, Any]] = (),
-    now_segs: Sequence[Mapping[str, Any]] = (),
+    data: JsonRecord,
+    new_clashes: Sequence[Mapping[str, JsonValue]],
+    base_segs: Sequence[Mapping[str, JsonValue]] = (),
+    now_segs: Sequence[Mapping[str, JsonValue]] = (),
 ) -> None:
     existing = data.setdefault("clashes", [])
     by_id = {str(c.get("id")): c for c in existing if c.get("id")}
@@ -822,9 +828,9 @@ def _merge_clashes(
 
 
 def _sending_landed(
-    sending: Mapping[str, Any],
-    shown: Mapping[str, Any],
-) -> list[dict[str, Any]] | None:
+    sending: Mapping[str, JsonValue],
+    shown: Mapping[str, JsonValue],
+) -> list[JsonRecord] | None:
     """Return matched `added` entries when `sending` landed on Planning Desk.
 
     Requires a `studio` version newer than `sending["baseVersion"]`. Since Planning
@@ -909,12 +915,12 @@ def _sending_landed(
 
 
 def _filter_remaining_mine(
-    mine: Sequence[Mapping[str, Any]],
-    base_segs: Sequence[Mapping[str, Any]],
-    now_segs: Sequence[Mapping[str, Any]],
+    mine: Sequence[Mapping[str, JsonValue]],
+    base_segs: Sequence[Mapping[str, JsonValue]],
+    now_segs: Sequence[Mapping[str, JsonValue]],
     *,
     aliases: Mapping[str, str],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[JsonRecord], list[JsonRecord]]:
     """Split mine items into `(still_pending, new_clashes)` after re-reading remote `now_segs`."""
     base_map = {str(s["id"]): str(s["text"]) for s in base_segs}
     now_map = {str(s["id"]): str(s["text"]) for s in now_segs}
@@ -959,9 +965,9 @@ def _filter_remaining_mine(
 
 
 def _apply_added_aliases(
-    data: dict[str, Any],
-    sending_snap: Mapping[str, Any],
-    added: Sequence[Mapping[str, Any]],
+    data: JsonRecord,
+    sending_snap: Mapping[str, JsonValue],
+    added: Sequence[Mapping[str, JsonValue]],
 ) -> dict[str, str]:
     """Record `tempId -> realId` in `aliases` and migrate locks/lockedTexts/clashes/mine."""
     index_to_temp = {
@@ -1014,7 +1020,7 @@ def _combine_both(desk_text: str | None, mine_text: str | None) -> str:
     return d or m
 
 
-def _read_delivered_or_503(app: Any, project_id: str) -> dict[str, Any] | None:
+def _read_delivered_or_503(app: StudioApplication, project_id: str) -> JsonRecord | None:
     try:
         handoff = handoff_contract.read_delivered_handoff(app.store, project_id, device_id=None)
     except (ProjectStoreError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
@@ -1040,7 +1046,7 @@ def _raise_desk_error(exc: dp.DeskPortError) -> None:
     raise ScriptSheetError(503, exc.code, exc.say) from exc
 
 
-def _upsert_mine(data: dict[str, Any], new_items: Sequence[Mapping[str, Any]], base_map: Mapping[str, str]) -> list[str]:
+def _upsert_mine(data: JsonRecord, new_items: Sequence[Mapping[str, JsonValue]], base_map: Mapping[str, str]) -> list[str]:
     """Coalesce local changes into `data['mine']` keeping stable `new_` IDs.
 
     Never drops a replace edit solely because it equals `base_map[id]` (#3):
@@ -1161,7 +1167,7 @@ def _upsert_mine(data: dict[str, Any], new_items: Sequence[Mapping[str, Any]], b
     return saved_ids
 
 
-def _derive_changes_from_text(now_segs: Sequence[Mapping[str, Any]], text: str) -> list[dict[str, Any]]:
+def _derive_changes_from_text(now_segs: Sequence[Mapping[str, JsonValue]], text: str) -> list[JsonRecord]:
     lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
     proposed = carry_ids(now_segs, lines, id_factory=_new_temp_id)
     now_ids = {str(s["id"]) for s in now_segs}
@@ -1183,7 +1189,7 @@ def _derive_changes_from_text(now_segs: Sequence[Mapping[str, Any]], text: str) 
     return changes
 
 
-def _validate_changes(raw_changes: Sequence[Any]) -> list[dict[str, Any]]:
+def _validate_changes(raw_changes: Sequence[JsonValue]) -> list[JsonRecord]:
     cleaned: list[dict[str, Any]] = []
     for entry in raw_changes:
         if not isinstance(entry, dict):
@@ -1221,20 +1227,20 @@ def _validate_changes(raw_changes: Sequence[Any]) -> list[dict[str, Any]]:
     return cleaned
 
 
-def _load_project(app: Any, project_id: str) -> dict[str, Any]:
+def _load_project(app: StudioApplication, project_id: str) -> JsonRecord:
     try:
         return app.store.get_project(project_id)
     except ProjectStoreError as exc:
         raise _from_store_error(exc) from exc
 
 
-def _local_script_segments(app: Any, project_id: str) -> list[dict[str, Any]]:
+def _local_script_segments(app: StudioApplication, project_id: str) -> list[JsonRecord]:
     project = _load_project(app, project_id)
     blocks = (project.get("documents") or {}).get(SCRIPT_DOC, {}).get("blocks") or []
     return split_blocks(blocks)
 
 
-def _record_retry_away(app: Any, project_id: str, exc: dp.DeskPortError, clock: Callable[[], float]) -> dict[str, Any]:
+def _record_retry_away(app: StudioApplication, project_id: str, exc: dp.DeskPortError, clock: Callable[[], float]) -> JsonRecord:
     is_timeout = isinstance(exc, dp.DeskAway) and exc.code == "timeout"
     with _locked_copy(app, project_id):
         cur = _read_copy(app, project_id)
@@ -1257,7 +1263,7 @@ def _record_retry_away(app: Any, project_id: str, exc: dp.DeskPortError, clock: 
     return {"status": "away", "projectId": project_id, "retryIn": RETRY_DELAYS[0]}
 
 
-def _record_retry_grant(app: Any, project_id: str, exc: dp.DeskPortError, clock: Callable[[], float]) -> dict[str, Any]:
+def _record_retry_grant(app: StudioApplication, project_id: str, exc: dp.DeskPortError, clock: Callable[[], float]) -> JsonRecord:
     with _locked_copy(app, project_id):
         cur = _read_copy(app, project_id)
         if cur is not None:
@@ -1273,18 +1279,18 @@ class DeskSource:
 
     def __init__(
         self,
-        app: Any,
+        app: StudioApplication,
         project_id: str,
         *,
         work_id: str,
-        handoff: dict[str, Any] | None = None,
+        handoff: JsonRecord | None = None,
     ) -> None:
         self.app = app
         self.project_id = project_id
         self.work_id = work_id
         self.handoff = handoff
 
-    def _seed_copy_online(self) -> dict[str, Any] | None:
+    def _seed_copy_online(self) -> JsonRecord | None:
         """Fetch initial copy outside lock when none exists yet; return None when offline."""
         port = dp.port_for(self.app)
         try:
@@ -1303,7 +1309,7 @@ class DeskSource:
             _write_copy(self.app, self.project_id, data)
             return data
 
-    def _ensure_copy(self, offline_message: str) -> dict[str, Any]:
+    def _ensure_copy(self, offline_message: str) -> JsonRecord:
         """Read copy or seed it online OUTSIDE the file lock to avoid deadlock (#1)."""
         data = _read_copy(self.app, self.project_id)
         if data is not None:
@@ -1313,7 +1319,7 @@ class DeskSource:
             raise ScriptSheetError(503, "desk_away", offline_message)
         return seeded
 
-    def _readonly_handoff_sheet(self, project: dict[str, Any], page: str, *, why: str = "away") -> dict[str, Any]:
+    def _readonly_handoff_sheet(self, project: JsonRecord, page: str, *, why: str = "away") -> JsonRecord:
         segments = _handoff_fallback_segments(self.handoff, project)
         seconds = estimate_seconds([s["text"] for s in segments])
         board_doc = project["documents"].get("storyboard") or {}
@@ -1349,7 +1355,7 @@ class DeskSource:
             "refs": [],
         }
 
-    def read(self, page: str = "script") -> dict[str, Any]:
+    def read(self, page: str = "script") -> JsonRecord:
         project = _load_project(self.app, self.project_id)
         data = _read_copy(self.app, self.project_id)
         if data is None:
@@ -1420,11 +1426,11 @@ class DeskSource:
         self,
         *,
         base_version: int,
-        changes: list[dict[str, Any]] | None = None,
+        changes: list[JsonRecord] | None = None,
         text: str | None = None,
         actor: str = "user",
         reason: str = "script_draft",
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         if (changes is None) == (text is None):
             raise ScriptSheetError(400, "invalid_parameters", "请只传 changes 或整篇 text。")
         if isinstance(base_version, bool) or not isinstance(base_version, int) or base_version < 1:
@@ -1728,7 +1734,7 @@ class DeskSource:
         segment_id: str,
         locked: bool,
         actor: str = "user",
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         self._ensure_copy("还没拿到策划台那份稿子，连上再锁。")
 
         with _locked_copy(self.app, self.project_id):
@@ -1760,7 +1766,7 @@ class DeskSource:
                 "segments": _public_segments(final_segs),
             }
 
-    def compare(self, *, from_version: int, to_version: int) -> dict[str, Any]:
+    def compare(self, *, from_version: int, to_version: int) -> JsonRecord:
         data = self._ensure_copy("连不上策划台，暂时看不了版本对比。")
         port = dp.port_for(self.app)
         base_ver = int(data["base"]["version"])
@@ -1822,7 +1828,7 @@ class DeskSource:
         target_version: int,
         segment_id: str | None = None,
         actor: str = "user",
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         self._ensure_copy("连不上策划台，暂时不能退回旧版。")
 
         with _locked_copy(self.app, self.project_id):
@@ -1927,7 +1933,7 @@ class DeskSource:
         path: str | Path | None = None,
         imagePath: str | Path | None = None,
         dataBytes: bytes | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         if kind not in REF_KINDS:
             raise ScriptSheetError(422, "invalid_parameters", "参考类型不支持。")
         port = dp.port_for(self.app)
@@ -1956,7 +1962,7 @@ class DeskSource:
         return {"projectId": self.project_id, "ref": created, "refs": refs_out}
 
 
-def is_put_pending(app: Any, project_id: str) -> bool:
+def is_put_pending(app: StudioApplication, project_id: str) -> bool:
     """Return True when a local-only script already created a Planning Desk work awaiting body."""
     if not _copy_path(app, project_id).exists():
         return False
@@ -1964,7 +1970,7 @@ def is_put_pending(app: Any, project_id: str) -> bool:
     return data is not None and data.get("putState") == "created"
 
 
-def open_source(app: Any, project_id: str) -> DeskSource | None:
+def open_source(app: StudioApplication, project_id: str) -> DeskSource | None:
     """Return DeskSource if project has a copy with workId or a delivered handoff.
 
     While `putState == "created"`, the script is still served by `LocalSource`.
@@ -1984,12 +1990,12 @@ def open_source(app: Any, project_id: str) -> DeskSource | None:
 
 
 def flush(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     *,
     force: bool = False,
     now_fn: Callable[[], float] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Single-flight flush of local copy changes to Planning Desk."""
     pid = _validate_project_id(project_id)
     clock = now_fn or time.time
@@ -2002,7 +2008,7 @@ def flush(
         f_lock.release()
 
 
-def _prune_unchanged_mine(data: dict[str, Any]) -> None:
+def _prune_unchanged_mine(data: JsonRecord) -> None:
     base_map = {str(s["id"]): str(s["text"]) for s in data["base"]["segments"]}
     data["mine"] = [
         it for it in (data.get("mine") or [])
@@ -2017,18 +2023,18 @@ def _prune_unchanged_mine(data: dict[str, Any]) -> None:
 
 
 def _complete_send(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
-    sending_snap: Mapping[str, Any],
+    sending_snap: Mapping[str, JsonValue],
     *,
     is_put: bool,
     version: int,
-    remote_segs: Sequence[Mapping[str, Any]],
-    added: Sequence[Mapping[str, Any]],
-    refreshed: Mapping[str, Any] | None,
+    remote_segs: Sequence[Mapping[str, JsonValue]],
+    added: Sequence[Mapping[str, JsonValue]],
+    refreshed: Mapping[str, JsonValue] | None,
     unchanged: bool,
     clock: Callable[[], float],
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     """Shared completion path for a confirmed send and a landed lost-receipt send.
 
     Returns the flush result dict when no more sendable edits remain, or None to loop.
@@ -2131,7 +2137,7 @@ def _complete_send(
     return None
 
 
-def _flush_locked(app: Any, project_id: str, *, force: bool, clock: Callable[[], float]) -> dict[str, Any]:
+def _flush_locked(app: StudioApplication, project_id: str, *, force: bool, clock: Callable[[], float]) -> JsonRecord:
     port = dp.port_for(app)
     for _attempt in range(3):
         now_ts = clock()
@@ -2383,13 +2389,13 @@ def _flush_locked(app: Any, project_id: str, *, force: bool, clock: Callable[[],
 
 
 def settle(
-    app: Any,
+    app: StudioApplication,
     project_id: str,
     *,
     segment_id: str,
     keep: str,
     actor: str = "user",
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Resolve one clashed segment with keep in ('desk', 'here', 'both')."""
     if keep not in ("desk", "here", "both"):
         raise ScriptSheetError(400, "invalid_parameters", "keep 只能是 desk、here 或 both。")
@@ -2520,7 +2526,7 @@ def settle(
         }
 
 
-def put_to_desk(app: Any, project_id: str, *, actor: str = "user") -> dict[str, Any]:
+def put_to_desk(app: StudioApplication, project_id: str, *, actor: str = "user") -> JsonRecord:
     """Upload a local script to Planning Desk: persist workId BEFORE sending body."""
     pid = _validate_project_id(project_id)
     project = _load_project(app, pid)
@@ -2629,7 +2635,7 @@ def put_to_desk(app: Any, project_id: str, *, actor: str = "user") -> dict[str, 
         }
 
 
-def copy_snapshot(app: Any, project_id: str) -> dict[str, Any] | None:
+def copy_snapshot(app: StudioApplication, project_id: str) -> JsonRecord | None:
     """Return a safe read-only snapshot of the Planning Desk copy, or None if absent."""
     data = _read_copy(app, project_id)
     if data is None:
@@ -2646,7 +2652,7 @@ def copy_snapshot(app: Any, project_id: str) -> dict[str, Any] | None:
     }
 
 
-def resolve_segment_id(app: Any, project_id: str, segment_id: str) -> str:
+def resolve_segment_id(app: StudioApplication, project_id: str, segment_id: str) -> str:
     """Resolve a temporary segment ID through this project's copy `aliases`, if any."""
     data = _read_copy(app, project_id)
     if data is None:
@@ -2654,7 +2660,7 @@ def resolve_segment_id(app: Any, project_id: str, segment_id: str) -> str:
     return _resolve_id(data, segment_id)
 
 
-def _resume_work(app: Any, *, background: bool = True) -> dict[str, Any]:
+def _resume_work(app: StudioApplication, *, background: bool = True) -> JsonRecord:
     resumed: list[str] = []
     prefetched: list[str] = []
     copies_dir = _copies_dir(app)
@@ -2717,7 +2723,7 @@ def _resume_work(app: Any, *, background: bool = True) -> dict[str, Any]:
     return {"resumed": resumed, "prefetched": prefetched}
 
 
-def resume_pending(app: Any, *, background: bool = True) -> dict[str, Any] | threading.Thread:
+def resume_pending(app: StudioApplication, *, background: bool = True) -> JsonRecord | threading.Thread:
     """Resume unsent copies and prefetch missing copies for delivered handoffs."""
     if background:
         worker = threading.Thread(target=_resume_work, args=(app,), kwargs={"background": True}, daemon=True, name="desk-resume-pending")
@@ -2738,7 +2744,7 @@ def _failure(status: int, code: str, message: str):
     return status, {"ok": False, "error": {"code": code, "message": message}}
 
 
-def _handle_binding(ctx, op: str, value: dict):
+def _handle_binding(ctx, op: str, value: JsonRecord):
     app = ctx.app
     project_id = value["projectId"]
     actor = _actor(ctx)

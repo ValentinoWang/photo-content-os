@@ -248,6 +248,7 @@ class WordTiming(TypedDict, total=False):
 
 
 class SpokenSegment(TypedDict, total=False):
+    confidence: float | None
     text: str
     start_sec: float
     end_sec: float
@@ -257,6 +258,9 @@ class SpokenSegment(TypedDict, total=False):
 
 
 class TranscriptDocument(TypedDict, total=False):
+    schema_version: str
+    text: str
+    status: Literal["ok", "pending", "empty"]
     media_id: str
     audio_ref: str
     provider: str

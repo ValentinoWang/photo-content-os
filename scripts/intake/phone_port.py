@@ -9,6 +9,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 _REPO_ROOT_DIR = str(_Path(__file__).resolve().parents[2])
@@ -46,6 +51,7 @@ from studio.script_sheet.desk_port import (
     DeskUnsupported,
     _command_signature,
 )
+
 
 logger = logging.getLogger("intake.phone_port")
 
@@ -195,7 +201,7 @@ _SAFE_ERROR_FALLBACKS: Mapping[str, str] = {
 }
 
 
-def sanitize_error_say(raw_say: Any, *, fallback: str = "策划台照片操作未完成。") -> str:
+def sanitize_error_say(raw_say: JsonValue, *, fallback: str = "策划台照片操作未完成。") -> str:
     """Return a clean user-facing Chinese error text with zero paths, IDs, album names, or image bytes."""
     if not isinstance(raw_say, str):
         return fallback
@@ -215,14 +221,14 @@ def sanitize_error_say(raw_say: Any, *, fallback: str = "策划台照片操作�
 
 
 def _check_exact_keys(
-    mapping: Any,
+    mapping: JsonValue,
     required: frozenset[str],
     *,
     optional: frozenset[str] = frozenset(),
     error_cls: type[DeskPortError],
     code: str,
     location: str,
-) -> Mapping[str, Any]:
+) -> Mapping[str, JsonValue]:
     if not isinstance(mapping, Mapping):
         raise error_cls(f"{location}必须是对象。", code=code)
     actual = set(mapping.keys())
@@ -234,7 +240,7 @@ def _check_exact_keys(
 
 
 def _check_hex32(
-    value: Any,
+    value: JsonValue,
     *,
     allow_none: bool = False,
     error_cls: type[DeskPortError],
@@ -251,7 +257,7 @@ def _check_hex32(
 
 
 def _check_clean_text(
-    value: Any,
+    value: JsonValue,
     *,
     max_length: int,
     allow_none: bool = False,
@@ -270,7 +276,7 @@ def _check_clean_text(
 
 
 def _check_iso_tz(
-    value: Any,
+    value: JsonValue,
     *,
     allow_none: bool,
     error_cls: type[DeskPortError],
@@ -330,7 +336,7 @@ def _parse_jpeg_dimensions(raw: bytes) -> tuple[int, int] | None:
 
 
 def _validate_jpeg_b64(
-    value: Any,
+    value: JsonValue,
     *,
     max_bytes: int,
     max_long_edge: int | None,
@@ -366,7 +372,7 @@ def _validate_jpeg_b64(
     return value, len(decoded), sha
 
 
-def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
+def validate_photo_batch_payload(payload: Mapping[str, JsonValue]) -> tuple[JsonRecord, str]:
     """Validate an outgoing photo pack against desk-phone-v1 and compute its canonical Q1 digest."""
     batch = _check_exact_keys(
         payload,
@@ -636,21 +642,21 @@ def validate_photo_batch_payload(payload: Mapping[str, Any]) -> tuple[dict[str, 
     return normalized_batch, batch_digest
 
 
-def _has_rule_event_fields(batch: Mapping[str, Any]) -> bool:
+def _has_rule_event_fields(batch: Mapping[str, JsonValue]) -> bool:
     return any(
         any(key in row for key in _ITEM_RULE_EVENT_KEYS)
         for row in batch.get("items") or ()
     )
 
 
-def _has_four_tier_only_values(batch: Mapping[str, Any]) -> bool:
+def _has_four_tier_only_values(batch: Mapping[str, JsonValue]) -> bool:
     return any(
         row.get("tier") in _FOUR_TIER_ONLY_VALUES
         for row in batch.get("items") or ()
     )
 
 
-def _strip_rule_event_fields(batch: Mapping[str, Any]) -> dict[str, Any]:
+def _strip_rule_event_fields(batch: Mapping[str, JsonValue]) -> JsonRecord:
     stripped = dict(batch)
     stripped["items"] = []
     for row in batch["items"]:
@@ -662,11 +668,11 @@ def _strip_rule_event_fields(batch: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _legacy_photo_batch(
-    batch: Mapping[str, Any],
+    batch: Mapping[str, JsonValue],
     *,
     fold_picture: bool = False,
     strip_rule_event: bool = True,
-) -> dict[str, Any]:
+) -> JsonRecord:
     legacy = dict(batch)
     legacy.pop("sourceKind", None)
     legacy["items"] = []
@@ -684,7 +690,7 @@ def _legacy_photo_batch(
     return legacy
 
 
-def _validate_album_summary(value: Any, *, label: str) -> dict[str, int] | None:
+def _validate_album_summary(value: JsonValue, *, label: str) -> dict[str, int] | None:
     if value is None:
         return None
     obj = _check_exact_keys(
@@ -703,7 +709,7 @@ def _validate_album_summary(value: Any, *, label: str) -> dict[str, int] | None:
     return out
 
 
-def validate_photo_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+def validate_photo_result_payload(payload: Mapping[str, JsonValue]) -> JsonRecord:
     """Validate an outgoing reportPhotoResult payload strictly against desk-phone-v1."""
     obj = _check_exact_keys(
         payload,
@@ -785,7 +791,7 @@ def validate_photo_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def validate_send_receipt(data: Any, *, expected_batch_id: str) -> dict[str, Any]:
+def validate_send_receipt(data: JsonValue, *, expected_batch_id: str) -> JsonRecord:
     obj = _check_exact_keys(
         data,
         _SEND_RECEIPT_KEYS,
@@ -807,7 +813,7 @@ def validate_send_receipt(data: Any, *, expected_batch_id: str) -> dict[str, Any
     return {"batchId": batch_id, "revision": revision, "state": state}
 
 
-def validate_decisions_payload(data: Any) -> list[dict[str, Any]]:
+def validate_decisions_payload(data: JsonValue) -> list[JsonRecord]:
     obj = _check_exact_keys(
         data,
         frozenset({"batches"}),
@@ -904,7 +910,7 @@ def validate_decisions_payload(data: Any) -> list[dict[str, Any]]:
     return out
 
 
-def validate_rules_payload(data: Any) -> list[dict[str, str]]:
+def validate_rules_payload(data: JsonValue) -> list[dict[str, str]]:
     """Validate listPhotoRules response strictly without ever echoing rule text in errors."""
     obj = _check_exact_keys(
         data,
@@ -959,7 +965,7 @@ def validate_rules_payload(data: Any) -> list[dict[str, str]]:
     return out
 
 
-def validate_ok_receipt(data: Any, *, location: str = "回执") -> dict[str, Any]:
+def validate_ok_receipt(data: JsonValue, *, location: str = "回执") -> JsonRecord:
     obj = _check_exact_keys(
         data,
         frozenset({"ok"}),
@@ -972,7 +978,7 @@ def validate_ok_receipt(data: Any, *, location: str = "回执") -> dict[str, Any
     return {"ok": True}
 
 
-def validate_whoami_payload(data: Any) -> dict[str, Any]:
+def validate_whoami_payload(data: JsonValue) -> JsonRecord:
     if not isinstance(data, Mapping):
         raise DeskUnreadable("配对账号信息格式不合法。", code="invalid_whoami")
 
@@ -1008,7 +1014,7 @@ def validate_whoami_payload(data: Any) -> dict[str, Any]:
     }
 
 
-def _format_user_code(raw: Any) -> str:
+def _format_user_code(raw: JsonValue) -> str:
     if not isinstance(raw, str):
         raise DeskUnreadable("电脑端返回的核对码格式不合法。", code="invalid_login_waiting")
     compact = re.sub(r"[\s\-]+", "", raw.strip())
@@ -1017,7 +1023,7 @@ def _format_user_code(raw: Any) -> str:
     return f"{compact[:3]} {compact[3:]}"
 
 
-def _validate_login_url(raw: Any) -> str:
+def _validate_login_url(raw: JsonValue) -> str:
     if not isinstance(raw, str):
         raise DeskUnreadable("电脑端返回的授权网址格式不合法。", code="invalid_login_waiting")
     url = raw.strip()
@@ -1028,7 +1034,7 @@ def _validate_login_url(raw: Any) -> str:
     return url
 
 
-def validate_login_studio_envelope(envelope: Mapping[str, Any], returncode: int) -> dict[str, Any]:
+def validate_login_studio_envelope(envelope: Mapping[str, JsonValue], returncode: int) -> JsonRecord:
     """Validate ``mediapilot login --studio --json`` waiting or connected response."""
     waiting = envelope.get("waiting")
     raw_data = envelope.get("data")
@@ -1063,9 +1069,9 @@ class PhonePort(DeskPort):
 
     def _raise_footage_error(
         self,
-        envelope: dict[str, Any],
+        envelope: JsonRecord,
         returncode: int,
-        next_steps: list[dict[str, Any]],
+        next_steps: list[JsonRecord],
     ) -> None:
         raw_err = envelope.get("error")
         if not isinstance(raw_err, dict):
@@ -1141,10 +1147,10 @@ class PhonePort(DeskPort):
         self,
         args: Sequence[str],
         *,
-        payload: Mapping[str, Any] | None = None,
+        payload: Mapping[str, JsonValue] | None = None,
         allow_waiting_exit: bool = False,
         timeout: float | None = None,
-    ) -> tuple[dict[str, Any], int]:
+    ) -> tuple[JsonRecord, int]:
         if not args or args[0] not in {"photos", "whoami", "login"}:
             raise DeskUnsupported("照片通道禁止调用非照片命令。", code="unsupported_operation")
         if args[0] == "photos":
@@ -1194,7 +1200,7 @@ class PhonePort(DeskPort):
                     ) from exc
             raise
 
-    def whoami(self, *, timeout: float | None = None) -> dict[str, Any]:
+    def whoami(self, *, timeout: float | None = None) -> JsonRecord:
         envelope, rc = self._run_photo(
             [*PHOTO_COMMANDS["whoami"], "--json"],
             timeout=self._photo_timeout(PHOTO_WHOAMI_TIMEOUT_SECONDS, timeout),
@@ -1208,7 +1214,7 @@ class PhonePort(DeskPort):
         agent_dir: str | Path,
         name: str | None = "制作台",
         timeout: float | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         raw_dir = str(agent_dir).strip()
         if not raw_dir or "\u0000" in raw_dir or not Path(raw_dir).is_absolute():
             raise DeskRefused("代理目录必须是有效的绝对路径。", code="invalid_arguments")
@@ -1228,11 +1234,11 @@ class PhonePort(DeskPort):
 
     def send_photo_batch(
         self,
-        pack: Mapping[str, Any],
+        pack: Mapping[str, JsonValue],
         *,
         expected_digest: str | None = None,
         timeout: float | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         normalized, batch_digest = validate_photo_batch_payload(pack)
         if expected_digest is not None and expected_digest != batch_digest:
             raise DeskRefused("图包摘要与预期不一致，已拒绝发送。", code="desk_photo_digest_mismatch")
@@ -1246,7 +1252,7 @@ class PhonePort(DeskPort):
         receipt["digest"] = batch_digest
         return receipt
 
-    def list_photo_decisions(self, *, timeout: float | None = None) -> list[dict[str, Any]]:
+    def list_photo_decisions(self, *, timeout: float | None = None) -> list[JsonRecord]:
         envelope, rc = self._run_photo(
             [*PHOTO_COMMANDS["decisions"], "--json"],
             timeout=self._photo_timeout(PHOTO_DECISIONS_TIMEOUT_SECONDS, timeout),
@@ -1264,10 +1270,10 @@ class PhonePort(DeskPort):
 
     def report_photo_result(
         self,
-        result_payload: Mapping[str, Any],
+        result_payload: Mapping[str, JsonValue],
         *,
         timeout: float | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         normalized = validate_photo_result_payload(result_payload)
         envelope, rc = self._run_photo(
             [*PHOTO_COMMANDS["result"], "--json"],
@@ -1282,7 +1288,7 @@ class PhonePort(DeskPort):
         batch_id: str,
         *,
         timeout: float | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonRecord:
         clean_id = _check_hex32(
             batch_id, error_cls=DeskRefused, code="invalid_arguments", label="批次编号"
         )

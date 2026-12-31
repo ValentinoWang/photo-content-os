@@ -14,6 +14,19 @@ from bridge.openclaw_product_contract import video_digest
 from edit_backends.editors.kdenlive_render import srt_timestamp
 from media import file_sha256
 from video_tools.video_candidate import project_candidate
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from typing import TypedDict
+
+    class CaptionCue(TypedDict, total=False):
+        start: float
+        end: float
+        start_sec: float
+        end_sec: float
+        text: str
+
 
 _EMPTY_SUBTITLE = "（没有字幕）"
 _PATH_CHARS_RE = re.compile(r"[\\/\x00]")
@@ -37,7 +50,7 @@ def _probe_video_clock(video: Path) -> tuple[Fraction, int, float]:
 
 
 def _build_srt_cues(
-    cues: Sequence[Mapping[str, Any]] | None,
+    cues: Sequence[CaptionCue] | None,
     *,
     fps: Fraction,
     frames: int,
@@ -78,15 +91,15 @@ def _build_srt_cues(
 
 def project_direct_candidate(
     *,
-    native: dict[str, Any],
-    descriptor: dict[str, Any],
+    native: JsonRecord,
+    descriptor: JsonRecord,
     source: Path,
     original_hashes: dict[Path, str],
     output_dir: Path,
     workspace: Path,
     kind: str,
-    cues: Sequence[Mapping[str, Any]] | None = None,
-) -> dict[str, Any]:
+    cues: Sequence[CaptionCue] | None = None,
+) -> JsonRecord:
     """Build candidate.json and exact-480 preview.mp4 for one delivered direct film."""
     output_dir.mkdir(parents=True, exist_ok=True)
     video = Path(native["output"])

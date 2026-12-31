@@ -7,6 +7,18 @@ import json
 import re
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from studio.project_store import DocumentBlock
+    from typing import TypedDict
+
+    class Proposal(TypedDict):
+        replacements: dict[str, str]
+        reply: str
+        items: list[JsonRecord]
+
 
 
 class AIPatchError(ValueError):
@@ -32,8 +44,8 @@ def build_patch_prompt(
     *,
     document_name: str,
     instruction: str,
-    selected_blocks: list[dict[str, Any]],
-    surrounding_blocks: list[dict[str, Any]],
+    selected_blocks: list[DocumentBlock],
+    surrounding_blocks: list[DocumentBlock],
     project_context: dict[str, str] | None = None,
     account_review_context: list[dict[str, str]] | None = None,
 ) -> str:
@@ -112,8 +124,8 @@ def generate_patch(
     *,
     document_name: str,
     instruction: str,
-    selected_blocks: list[dict[str, Any]],
-    surrounding_blocks: list[dict[str, Any]],
+    selected_blocks: list[DocumentBlock],
+    surrounding_blocks: list[DocumentBlock],
     project_context: dict[str, str] | None = None,
     account_review_context: list[dict[str, str]] | None = None,
     generate_text: Callable[..., str],
@@ -552,7 +564,7 @@ def parse_proposal_response(
     *,
     selected_ids: list[str],
     source_texts: Sequence[str] = (),
-) -> dict[str, Any]:
+) -> Proposal:
     """Parse a proposal response strictly; ignore any model-claimed `invented` field."""
     if text.strip().startswith("```"):
         raise AIPatchError("AI 返回不能使用代码围栏")
@@ -597,15 +609,15 @@ def generate_proposal(
     *,
     document_name: str,
     instruction: str,
-    selected_blocks: list[dict[str, Any]],
-    surrounding_blocks: list[dict[str, Any]],
+    selected_blocks: list[DocumentBlock],
+    surrounding_blocks: list[DocumentBlock],
     project_context: dict[str, str] | None = None,
     account_review_context: list[dict[str, str]] | None = None,
     reference_texts: Sequence[str] = (),
     generate_text: Callable[..., str],
     model: str | None = None,
     reasoning: str | None = None,
-) -> dict[str, Any]:
+) -> Proposal:
     """Generate a bounded proposal with `reply` and locally-computed `invented` markers.
 
     Reuses `build_patch_prompt` without modifying `generate_patch`. Never asks the

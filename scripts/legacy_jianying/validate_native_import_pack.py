@@ -5,6 +5,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -18,7 +23,7 @@ from typing import Any
 from legacy_jianying.jianying_roughcut import ContractError, count_plan_clips, ffprobe_duration_sec, load_json, load_yaml, write_yaml
 
 
-def ffprobe_video_stream(path: Path) -> dict[str, Any]:
+def ffprobe_video_stream(path: Path) -> JsonRecord:
     result = subprocess.run(
         [
             "ffprobe",
@@ -56,7 +61,7 @@ def ffprobe_video_stream(path: Path) -> dict[str, Any]:
     }
 
 
-def validate_video_spec(path: Path, spec: dict[str, Any], width: int, height: int, fps: int) -> None:
+def validate_video_spec(path: Path, spec: JsonRecord, width: int, height: int, fps: int) -> None:
     if spec["codec_name"] != "h264":
         raise ContractError(f"clip must be h264: {path} codec={spec['codec_name']}")
     if spec["pix_fmt"] != "yuv420p":
@@ -72,7 +77,7 @@ def count_srt_captions(path: Path) -> int:
     return text.count(" --> ")
 
 
-def validate(plan_path: Path, result_path: Path, validation_output: Path | None) -> dict[str, Any]:
+def validate(plan_path: Path, result_path: Path, validation_output: Path | None) -> JsonRecord:
     plan = load_json(plan_path)
     target = plan.get("target") if isinstance(plan.get("target"), dict) else {}
     width = int(target.get("width", 1080))
@@ -164,7 +169,7 @@ def validate(plan_path: Path, result_path: Path, validation_output: Path | None)
     return validation
 
 
-def write_review(path: Path, validation: dict[str, Any]) -> None:
+def write_review(path: Path, validation: JsonRecord) -> None:
     text = f"""---
 spec_version: content_os_v0.1
 doc_type: roughcut_review

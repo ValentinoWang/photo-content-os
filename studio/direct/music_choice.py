@@ -1,5 +1,12 @@
 """Direct-video unsaved form drafts and music switching extension bindings."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 from datetime import datetime, timezone
 import json
@@ -40,11 +47,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _failure(status: int, code: str, message: str, **extra: Any):
+def _failure(status: int, code: str, message: str, **extra: JsonValue):
     return status, {"ok": False, "error": {"code": code, "message": message}, **extra}
 
 
-def _draft_path(app: Any, project_id: str) -> Path:
+def _draft_path(app: StudioApplication, project_id: str) -> Path:
     if not isinstance(project_id, str) or not _SAFE_ID.fullmatch(project_id):
         raise DeskError(404, "project_not_found", "找不到这个作品。")
     try:
@@ -59,7 +66,7 @@ def _draft_path(app: Any, project_id: str) -> Path:
     return path
 
 
-def _read_draft(path: Path) -> dict[str, Any] | None:
+def _read_draft(path: Path) -> JsonRecord | None:
     if path.is_symlink():
         raise DeskError(503, "form_unreadable", "草稿文件读不到，请先核对后再试。")
     try:
@@ -94,15 +101,15 @@ def _fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
-def _is_int(value: Any) -> bool:
+def _is_int(value: JsonValue) -> bool:
     return type(value) is int
 
 
-def _is_optional_str(value: Any) -> bool:
+def _is_optional_str(value: JsonValue) -> bool:
     return value is None or isinstance(value, str)
 
 
-def _validate_form(form: Any) -> None:
+def _validate_form(form: JsonValue) -> None:
     if not isinstance(form, dict):
         raise DeskError(400, "invalid_parameters", "稿子格式不对。")
     try:
@@ -152,7 +159,7 @@ def _direct_error_to_desk(exc: DirectVideoError) -> DeskError:
     return DeskError(status, exc.code, message)
 
 
-def _handle_form_show(ctx: Any, op: str, value: dict):
+def _handle_form_show(ctx: RequestContext, op: str, value: JsonRecord):
     try:
         path = _draft_path(ctx.app, value["projectId"])
         with _locked(path.parent):
@@ -164,7 +171,7 @@ def _handle_form_show(ctx: Any, op: str, value: dict):
         return _failure(exc.status, exc.code, str(exc))
 
 
-def _handle_form_save(ctx: Any, op: str, value: dict):
+def _handle_form_save(ctx: RequestContext, op: str, value: JsonRecord):
     try:
         path = _draft_path(ctx.app, value["projectId"])
         form = value["form"]
@@ -199,7 +206,7 @@ def _handle_form_save(ctx: Any, op: str, value: dict):
         return _failure(exc.status, exc.code, str(exc))
 
 
-def _quote_music(app: Any, value: dict) -> dict | None:
+def _quote_music(app: StudioApplication, value: JsonRecord) -> JsonRecord | None:
     project_id = value["projectId"]
     job_id = value["jobId"]
     track_id = value["trackId"]
@@ -233,7 +240,7 @@ def _quote_music(app: Any, value: dict) -> dict | None:
     }
 
 
-def _handle_music(ctx: Any, op: str, value: dict):
+def _handle_music(ctx: RequestContext, op: str, value: JsonRecord):
     project_id = value["projectId"]
     job_id = value["jobId"]
     track_id = value["trackId"]

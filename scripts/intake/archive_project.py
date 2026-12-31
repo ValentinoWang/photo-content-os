@@ -3,8 +3,14 @@
 
 from __future__ import annotations
 
+
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -37,8 +43,8 @@ else:
     )
 
 
-def readiness(project: Path) -> dict[str, Any]:
-    checks: list[dict[str, Any]] = []
+def readiness(project: Path) -> JsonRecord:
+    checks: list[JsonRecord] = []
     final_dir = project / "output" / "final"
     sync_checklist = project / "sync-ready" / "sync-checklist.md"
     additions = project / "additions"
@@ -49,8 +55,8 @@ def readiness(project: Path) -> dict[str, Any]:
     return {"ready": all(bool(c["passed"]) for c in checks), "checked_at": now_iso(), "checks": checks}
 
 
-def build_manifest(project: Path, gate: dict[str, Any]) -> dict[str, Any]:
-    files: list[dict[str, Any]] = []
+def build_manifest(project: Path, gate: JsonRecord) -> JsonRecord:
+    files: list[JsonRecord] = []
     for path in sorted(project.rglob("*")):
         if not path.is_file() or any(part.startswith(".") for part in path.relative_to(project).parts):
             continue
@@ -61,7 +67,7 @@ def build_manifest(project: Path, gate: dict[str, Any]) -> dict[str, Any]:
     return {"schema_version": 1, "tool": "archive_project", "generated_at": now_iso(), "project": project.name, "readiness": gate, "files": files}
 
 
-def index_card(project: Path, gate: dict[str, Any], manifest: dict[str, Any]) -> str:
+def index_card(project: Path, gate: JsonRecord, manifest: JsonRecord) -> str:
     date = project.name[:8] if project.name[:8].isdigit() else "YYYYMMDD"
     status = "cold_archived" if gate["ready"] else "cooling"
     return f"""# {project.name} 归档索引卡\n\n项目名称：{project.name}\n归档状态：{status}\n生成时间：{manifest['generated_at']}\n归档准入：{'通过' if gate['ready'] else '未通过'}\n\n## 证据\n\n- 归档清单：`archive/{date}_{safe_slug(project.name)}/archive_manifest.json`\n- 项目内文件数：{len(manifest['files'])}\n- 说明：本卡由 `archive_project.py` 生成；云盘、移动硬盘回读和恢复演练仍需独立证据。\n\n## 人工补充\n\n- 检索关键词：\n- iCloud 照片入口：\n- 阿里云盘镜像路径及回读时间：\n- 移动硬盘卷标及路径：\n- 恢复演练证据：\n"""
@@ -92,7 +98,7 @@ def verify_target(
     expected_members: Iterable[str] | None = None,
     allow_extra: bool = False,
     ignore_paths: Iterable[str] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Verify a target directory strictly against a manifest.
 
     Rejects missing/invalid ``files``, empty file sets, missing/extra members,
@@ -104,7 +110,7 @@ def verify_target(
     manifest_file = Path(manifest_path)
     ignored = {Path(p).as_posix() for p in (ignore_paths or ())}
 
-    def blocked(error_code: str, *, checked: int = 0, expected_count: int = 0, actual_count: int = 0) -> dict[str, Any]:
+    def blocked(error_code: str, *, checked: int = 0, expected_count: int = 0, actual_count: int = 0) -> JsonRecord:
         return {
             "status": "blocked",
             "checked": checked,
@@ -289,7 +295,7 @@ def verify_target(
     }
 
 
-def restore_from_manifest(manifest_path: Path, source: Path, destination: Path) -> dict[str, Any]:
+def restore_from_manifest(manifest_path: Path, source: Path, destination: Path) -> JsonRecord:
     if destination.exists():
         raise FileExistsError(f"restore destination already exists: {destination}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -321,7 +327,7 @@ def restore_from_manifest(manifest_path: Path, source: Path, destination: Path) 
     return verification
 
 
-def prune_plan(project: Path, manifest_path: Path, index_card_path: Path, receipts: list[Path]) -> dict[str, Any]:
+def prune_plan(project: Path, manifest_path: Path, index_card_path: Path, receipts: list[Path]) -> JsonRecord:
     blockers: list[str] = []
     gate = readiness(project)
     if not gate["ready"]:

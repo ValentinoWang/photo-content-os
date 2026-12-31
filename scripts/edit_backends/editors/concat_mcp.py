@@ -9,6 +9,10 @@ import subprocess
 import time
 
 from ..interface import BackendError
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 
 def _started_at(pid: int) -> str | None:
@@ -96,7 +100,7 @@ class ConcatMCP:
                     return
         raise BackendError(f"concat_timeout:{label}")
 
-    def _send(self, message: dict, deadline: float, label: str):
+    def _send(self, message: JsonRecord, deadline: float, label: str):
         self._record("out", message)
         data = memoryview((json.dumps(message, ensure_ascii=False) + "\n").encode())
         fd = self._process.stdin.fileno()
@@ -107,7 +111,7 @@ class ConcatMCP:
             except BlockingIOError:
                 continue
 
-    def _receive(self, request_id: int, deadline: float, label: str) -> dict:
+    def _receive(self, request_id: int, deadline: float, label: str) -> JsonRecord:
         fd = self._process.stdout.fileno()
         while time.monotonic() < deadline:
             end = self._pending.find(b"\n")
@@ -135,7 +139,7 @@ class ConcatMCP:
                 return message
         raise BackendError(f"concat_timeout:{label}")
 
-    def _request(self, method: str, params: dict, *, deadline: float, label: str) -> dict:
+    def _request(self, method: str, params: JsonRecord, *, deadline: float, label: str) -> JsonRecord:
         self._next_id += 1
         request_id = self._next_id
         try:
@@ -157,7 +161,7 @@ class ConcatMCP:
     def _tool_error(tool: str, original: str):
         raise BackendError(f"concat_tool_error:{tool}:{original.splitlines()[0] if original else ''}")
 
-    def call(self, tool: str, args: dict, *, timeout: float | None = None) -> dict:
+    def call(self, tool: str, args: JsonRecord, *, timeout: float | None = None) -> JsonRecord:
         deadline = time.monotonic() + (self._timeout if timeout is None else timeout)
         result = self._request("tools/call", {"name": tool, "arguments": args},
                                deadline=deadline, label=tool)

@@ -14,6 +14,45 @@ import re
 import sys
 from pathlib import Path
 from typing import TypedDict
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import EDLClip, EDLDocument, SpokenHandoff, TranscriptDocument, WordTiming
+    from scripts.json_types import JsonRecord
+
+    class TakeEntry(TypedDict):
+        path: str
+        take_no: int
+        range_start: float
+        range_end: float
+        source_offset: float
+        sha256: str
+        take_key: str
+        file_duration: float
+        document: TranscriptDocument
+
+
+    class TimedClip(EDLClip, total=False):
+        source_end_sec: float
+        timeline_start_sec: float
+        timeline_end_sec: float
+        take_no: int
+        _start_frame: int
+        _end_frame: int
+
+
+    class BatchMetadata(TypedDict):
+        duration: float
+        source_seconds: float
+        takes: list[TakeEntry]
+        clips: list[TimedClip]
+        captions: list[JsonRecord]
+        alignment: JsonRecord
+        cuts: list[JsonRecord]
+        output_fps_rate: float
+        effective_decisions: dict[str, str]
+        retake_bindings: dict[str, JsonRecord]
+
 
 _SCRIPTS = str(Path(__file__).resolve().parents[1])
 if _SCRIPTS not in sys.path:
@@ -166,7 +205,7 @@ def _normalize_ranges(paths: list[Path], durations: list[float],
     return normalized
 
 
-def _slice_document(document: dict, start: float, end: float) -> dict:
+def _slice_document(document: TranscriptDocument, start: float, end: float) -> TranscriptDocument:
     """Restrict segments and words to a take's source range without shifting clocks."""
     sliced_segments = []
     sliced_words = []
@@ -191,8 +230,8 @@ def _spans_overlap(take_a: int, start_a: float, end_a: float,
     return take_a == take_b and min(end_a, end_b) > max(start_a, start_b) + 1e-6
 
 
-def _retakes_takes(take_entries: list[dict], handoff: dict, threshold: float,
-                   *, include_take_no: bool) -> tuple[dict, list[dict]]:
+def _retakes_takes(take_entries: list[TakeEntry], handoff: SpokenHandoff, threshold: float,
+                   *, include_take_no: bool) -> tuple[JsonRecord, list[JsonRecord]]:
     # Compare all takes in recording order without translating their source clocks.
     # Use a per-take key so two non-adjacent ranges from the same file never mix.
     key_to_entry = {f"{e['take_no']}:{e['path']}": e for e in take_entries}
@@ -426,7 +465,7 @@ _KNOWN_NTSC_RATES = (
 )
 
 
-def resolve_output_fps_rate(delivery_spec: dict, first_path: Path | None = None) -> Fraction:
+def resolve_output_fps_rate(delivery_spec: JsonRecord, first_path: Path | None = None) -> Fraction:
     """Resolve the single rational frame rate used as the output timeline grid.
 
     Prefers an exact NTSC fraction when matching ``delivery_spec["fps"]``,
@@ -474,7 +513,7 @@ def _exact_ms_frame_step(fps_rate: Fraction) -> int:
     return 1
 
 
-def _snap_span_to_frames(left: float, right: float, words: list[dict], fps_rate: Fraction, *,
+def _snap_span_to_frames(left: float, right: float, words: list[WordTiming], fps_rate: Fraction, *,
                          prev_end_frame: int, max_frame: int, range_end_frame: int,
                          min_start_frame: int = 0, max_end_frame: int | None = None) -> tuple[int, int] | None:
     """Snap a retained clip span to output frame-grid boundaries without cutting any word
@@ -505,7 +544,7 @@ def _snap_span_to_frames(left: float, right: float, words: list[dict], fps_rate:
 
 
 def _clip_captions(
-    document: dict,
+    document: TranscriptDocument,
     *,
     left: float,
     right: float,
@@ -513,7 +552,7 @@ def _clip_captions(
     tl_start: float,
     finish: float,
     split_captions: bool,
-) -> tuple[str, list[dict]]:
+) -> tuple[str, list[JsonRecord]]:
     lines: list[str] = []
     clip_caps: list[dict] = []
     prev_end = round(float(tl_start), 3)
@@ -550,7 +589,7 @@ def _clip_captions(
     return "".join(lines), clip_caps
 
 
-def _timeline_takes(take_entries: list[dict], cuts: list[dict], *, include_take_no: bool,
+def _timeline_takes(take_entries: list[TakeEntry], cuts: list[JsonRecord], *, include_take_no: bool,
                     snap_to_frames: bool = False,
                     output_fps_rate: Fraction | None = None,
                     decisions: dict[str, str] | None = None,
@@ -855,7 +894,7 @@ def _timeline(documents, durations, cuts):
     return _timeline_takes(take_entries, cuts, include_take_no=False)
 
 
-def _validate_decisions(decisions: dict | None) -> dict[str, str]:
+def _validate_decisions(decisions: JsonRecord | None) -> dict[str, str]:
     if decisions is None:
         return {}
     if not isinstance(decisions, dict):
@@ -874,7 +913,7 @@ def _finite_rounded(value: object) -> float | None:
     return round(float(value), 3)
 
 
-def _retake_binding(take_key: str, raw_start: float, raw_end: float, rep: dict | None) -> dict | None:
+def _retake_binding(take_key: str, raw_start: float, raw_end: float, rep: JsonRecord | None) -> JsonRecord | None:
     if not isinstance(take_key, str) or not take_key or not isinstance(rep, dict):
         return None
     rep_key = rep.get("take_key")
@@ -898,7 +937,7 @@ def _retake_binding(take_key: str, raw_start: float, raw_end: float, rep: dict |
     }
 
 
-def _binding_matches(saved: object, current: dict | None) -> bool:
+def _binding_matches(saved: object, current: JsonRecord | None) -> bool:
     if not isinstance(saved, dict) or current is None:
         return False
     saved_rep = saved.get("repeated_at")
@@ -916,15 +955,15 @@ def _binding_matches(saved: object, current: dict | None) -> bool:
 
 
 def _apply_cut_decisions(
-    candidates: list[dict],
-    entry_by_no: dict[int, dict],
+    candidates: list[JsonRecord],
+    entry_by_no: dict[int, TakeEntry],
     *,
     alignment_mode: str,
     pauses_enabled: bool,
     decisions: dict[str, str],
-    retake_bindings: dict[str, dict] | None = None,
+    retake_bindings: dict[str, JsonRecord] | None = None,
     drop_invalid_first: bool = False,
-) -> tuple[list[dict], list[dict], dict[str, str], dict[str, dict], set[str]]:
+) -> tuple[list[JsonRecord], list[JsonRecord], dict[str, str], dict[str, JsonRecord], set[str]]:
     """Resolve final executable cuts and stable cut metadata for each candidate."""
     executable: list[dict] = []
     cut_records: list[dict] = []
@@ -1059,22 +1098,22 @@ def _apply_cut_decisions(
     return executable, cut_records, effective_decisions, retake_bindings_out, matched_first_ids
 
 
-def build_batch_plan(sources: list[Path], script: str, delivery_spec: dict, *,
+def build_batch_plan(sources: list[Path], script: str, delivery_spec: JsonRecord, *,
                      project_id: str, project_revision: int,
-                     transcripts: list[dict] | None = None,
+                     transcripts: list[TranscriptDocument] | None = None,
                      annotations: list[Annotation] | None = None,
                      filler_words: list[str] | None = None,
                      min_script_alignment: float = 0.8,
                      media_root: Path | None = None,
                      ranges: list[tuple[float, float] | None] | None = None,
-                     pauses: dict | None = None,
+                     pauses: JsonRecord | None = None,
                      decisions: dict[str, str] | None = None,
                      take_hashes: list[str] | None = None,
                      take_keys: list[str] | None = None,
                      output_fps_rate: Fraction | None = None,
                      split_captions: bool = False,
-                     retake_bindings: dict[str, dict] | None = None,
-                     drop_invalid_first: bool = False) -> tuple[dict, dict]:
+                     retake_bindings: dict[str, JsonRecord] | None = None,
+                     drop_invalid_first: bool = False) -> tuple[EDLDocument, BatchMetadata]:
     """Compute the normalized spoken EDL and per-take metadata without touching the editor."""
     _check_spec(delivery_spec)
     if not isinstance(script, str) or not spoken.text_key(script):
@@ -1272,14 +1311,14 @@ def build_batch_plan(sources: list[Path], script: str, delivery_spec: dict, *,
     return edl, meta
 
 
-def spoken_batch_roughcut(sources: list[Path], script: str, delivery_spec: dict, *,
+def spoken_batch_roughcut(sources: list[Path], script: str, delivery_spec: JsonRecord, *,
                           output_dir: Path, project_id: str, project_revision: int,
-                          transcripts: list[dict] | None = None, annotations: list[Annotation] | None = None,
+                          transcripts: list[TranscriptDocument] | None = None, annotations: list[Annotation] | None = None,
                           filler_words: list[str] | None = None, min_script_alignment: float = 0.8,
                           media_root: Path | None = None,
                           ranges: list[tuple[float, float] | None] | None = None,
-                          pauses: dict | None = None,
-                          decisions: dict[str, str] | None = None) -> dict:
+                          pauses: JsonRecord | None = None,
+                          decisions: dict[str, str] | None = None) -> JsonRecord:
     """Use one transcript per source, or local FunASR when transcripts are omitted.
 
     The duration target is advisory. Never truncate speech to satisfy a budget.

@@ -12,6 +12,38 @@ import shutil
 import subprocess
 import sys
 from typing import Callable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import TranscriptDocument
+    from scripts.json_types import JsonRecord
+    from typing import TypedDict
+
+    from scripts.creative.speech_job import Take
+    from scripts.creative.spoken_batch_roughcut import TakeEntry, TimedClip, BatchMetadata
+
+
+    class Bar(TypedDict):
+        h: float
+        cut: bool
+
+
+    class FirstCut(TypedDict):
+        projectDir: str
+        edlPath: str
+        previewPath: str
+        soundPath: str
+        seconds: float
+        sourceSeconds: float
+        removed: dict[str, int]
+        handledCount: int
+        bars: list[Bar]
+        listen: list[JsonRecord]
+        cuts: list[JsonRecord]
+        effectiveDecisions: dict[str, str]
+        retakeBindings: dict[str, JsonRecord]
+        checks: JsonRecord
+
 
 _SCRIPTS = str(Path(__file__).resolve().parents[1])
 if _SCRIPTS not in sys.path:
@@ -64,7 +96,7 @@ def _cleanup_output_dir(output_dir: Path) -> None:
             target.unlink()
 
 
-def _parse_takes(takes: list[dict], media_root: Path) -> tuple[list[Path], list[tuple[float, float] | None], list[str], list[str]]:
+def _parse_takes(takes: list[Take], media_root: Path) -> tuple[list[Path], list[tuple[float, float] | None], list[str], list[str]]:
     if not isinstance(takes, list) or not takes:
         raise batch.BatchError("spoken_sources_invalid")
     paths: list[Path] = []
@@ -118,7 +150,7 @@ def _temp_media_path(target: Path) -> Path:
 
 
 def _render_preview(
-    clips: list[dict],
+    clips: list[TimedClip],
     output: Path,
     *,
     fps_rate: Fraction,
@@ -260,7 +292,7 @@ def _render_preview(
 
 
 def _render_sound(
-    take_entries: list[dict],
+    take_entries: list[TakeEntry],
     output: Path,
     *,
     should_stop: Callable[[], bool] | None = None,
@@ -332,7 +364,7 @@ def _render_sound(
         raise
 
 
-def _build_bars(sound_path: Path, source_seconds: float, kept_spans: list[tuple[float, float]]) -> list[dict]:
+def _build_bars(sound_path: Path, source_seconds: float, kept_spans: list[tuple[float, float]]) -> list[Bar]:
     peaks = waveform_peaks(sound_path, count=_BAR_COUNT)
     if len(peaks) < _BAR_COUNT:
         peaks = [*peaks, *([0.0] * (_BAR_COUNT - len(peaks)))]
@@ -363,7 +395,7 @@ def _build_bars(sound_path: Path, source_seconds: float, kept_spans: list[tuple[
     return bars
 
 
-def _source_to_first_at(take_no: int, src_time: float, clips: list[dict]) -> float:
+def _source_to_first_at(take_no: int, src_time: float, clips: list[TimedClip]) -> float:
     same_take = [c for c in clips if c.get("take_no") == take_no]
     for clip in same_take:
         if clip["source_start_sec"] <= src_time <= clip["source_end_sec"]:
@@ -379,7 +411,7 @@ def _source_to_first_at(take_no: int, src_time: float, clips: list[dict]) -> flo
     return 0.0
 
 
-def _source_to_at(take_entry: dict, src_time: float) -> float:
+def _source_to_at(take_entry: TakeEntry, src_time: float) -> float:
     clamped = max(take_entry["range_start"], min(take_entry["range_end"], src_time))
     return round(take_entry["source_offset"] + (clamped - take_entry["range_start"]), 3)
 
@@ -409,10 +441,10 @@ def _actions_for_item(
 
 
 def _build_cuts_and_listen(
-    meta: dict,
-    report: dict,
+    meta: BatchMetadata,
+    report: JsonRecord,
     decisions: dict[str, str] | None,
-) -> tuple[list[dict], list[dict], int, dict[str, int]]:
+) -> tuple[list[JsonRecord], list[JsonRecord], int, dict[str, int]]:
     entries_by_no = {e["take_no"]: e for e in meta["takes"]}
     clips = meta["clips"]
     alignment = meta["alignment"]
@@ -673,21 +705,21 @@ def _build_cuts_and_listen(
 
 
 def build_first(
-    takes: list[dict],
-    transcripts: list[dict],
+    takes: list[Take],
+    transcripts: list[TranscriptDocument],
     script: str,
-    delivery_spec: dict,
+    delivery_spec: JsonRecord,
     *,
     output_dir: Path,
     media_dir: Path,
     project_id: str,
     project_revision: int,
     decisions: dict[str, str] | None = None,
-    retake_bindings: dict[str, dict] | None = None,
+    retake_bindings: dict[str, JsonRecord] | None = None,
     media_root: Path | None = None,
     should_stop: Callable[[], bool] | None = None,
     on_step: Callable[[str], None] | None = None,
-) -> dict:
+) -> FirstCut:
     """Build EDL, Concat project, preview video, mono sound, waveform bars, and listen list.
 
     Order: EDL -> Concat project -> preview -> sound, checking ``should_stop``

@@ -1,5 +1,11 @@
 """Shared identity-bound handoff reader and direct-video API contract."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from studio.server import StudioApplication
+
 
 from datetime import datetime
 import hashlib
@@ -45,7 +51,7 @@ else:
         )
 
 
-def read_json(root: Path, ref: str) -> dict:
+def read_json(root: Path, ref: str) -> JsonRecord:
     try:
         path = (root / ref).resolve()
         if not path.is_relative_to(root.resolve()) or not path.is_file() or path.stat().st_size > MAX_DESCRIPTOR_BYTES:
@@ -236,7 +242,7 @@ def read_handoff(store, project_id, *, delivered=None):
         return None
 
 
-def bound_identity(app: Any, project_id: str) -> tuple[dict[str, Any] | None, str]:
+def bound_identity(app: StudioApplication, project_id: str) -> tuple[JsonRecord | None, str]:
     """Resolve optional handoff identity, distinguishing absent vs unreadable records."""
     try:
         delivered = read_delivered_handoff(app.store, project_id, device_id=None)
@@ -359,8 +365,6 @@ def newer_handoff(job, current):
         return handed > created
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
-
-
 
 
 def routes():

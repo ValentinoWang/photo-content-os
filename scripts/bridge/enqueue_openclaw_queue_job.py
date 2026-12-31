@@ -10,6 +10,10 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -51,7 +55,7 @@ class EnqueueError(Exception):
     """Raised when the upper-layer task cannot produce a local queue job."""
 
 
-def source_identity(task: dict[str, Any]) -> dict[str, Any]:
+def source_identity(task: JsonRecord) -> JsonRecord:
     """Copy the upper-layer identity needed to reconcile a Mac result."""
 
     inputs = task_inputs(task)
@@ -74,22 +78,22 @@ def source_identity(task: dict[str, Any]) -> dict[str, Any]:
     return source
 
 
-def idempotency_key(task: dict[str, Any], run_id: str) -> str:
+def idempotency_key(task: JsonRecord, run_id: str) -> str:
     value = task.get("idempotency_key") or task.get("creation_run_id") or run_id or task.get("task_id")
     if not isinstance(value, str) or not value.strip():
         raise EnqueueError("idempotency_key must be non-empty text")
     return value.strip()
 
 
-def load_yaml(path: Path) -> dict[str, Any]:
+def load_yaml(path: Path) -> JsonRecord:
     return read_yaml_mapping(path, error=EnqueueError, label="task YAML")
 
 
-def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+def atomic_write_json(path: Path, data: JsonRecord) -> None:
     write_json_atomic(path, data, hidden_temp=True)
 
 
-def atomic_write_yaml(path: Path, data: dict[str, Any]) -> None:
+def atomic_write_yaml(path: Path, data: JsonRecord) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.tmp")
     with temp.open("w", encoding="utf-8") as handle:
@@ -144,7 +148,7 @@ def ready_task_paths(vault_root: Path) -> list[Path]:
     return sorted(path for path in task_dir.glob("*.yaml") if path.is_file())
 
 
-def task_result_path(task_path: Path, task: dict[str, Any], vault_root: Path) -> Path:
+def task_result_path(task_path: Path, task: JsonRecord, vault_root: Path) -> Path:
     if task_path.name.startswith("task_"):
         result_name = "result_" + task_path.name[len("task_") :]
     else:
@@ -152,7 +156,7 @@ def task_result_path(task_path: Path, task: dict[str, Any], vault_root: Path) ->
     return vault_root / RESULT_OUTBOX / result_name
 
 
-def dispatch_result_done(task_path: Path, task: dict[str, Any], vault_root: Path) -> bool:
+def dispatch_result_done(task_path: Path, task: JsonRecord, vault_root: Path) -> bool:
     result_path = task_result_path(task_path, task, vault_root)
     if not result_path.exists():
         return False
@@ -161,7 +165,7 @@ def dispatch_result_done(task_path: Path, task: dict[str, Any], vault_root: Path
     return isinstance(data, dict) and data.get("status") == "done"
 
 
-def task_inputs(task: dict[str, Any]) -> dict[str, Any]:
+def task_inputs(task: JsonRecord) -> JsonRecord:
     inputs = task.get("inputs")
     return inputs if isinstance(inputs, dict) else {}
 
@@ -171,7 +175,7 @@ def resolve_input_path(value: str, vault_root: Path) -> Path:
     return path.resolve() if path.is_absolute() else (vault_root / path).resolve()
 
 
-def local_batch_from_content_os_link(inputs: dict[str, Any], vault_root: Path) -> str:
+def local_batch_from_content_os_link(inputs: JsonRecord, vault_root: Path) -> str:
     raw_link = inputs.get("content_os_link_path")
     if not isinstance(raw_link, str) or not raw_link.strip():
         return ""
@@ -188,7 +192,7 @@ def local_batch_from_content_os_link(inputs: dict[str, Any], vault_root: Path) -
     return str(batch.get("dir") or "").strip()
 
 
-def local_batch_path(task: dict[str, Any], vault_root: Path) -> str:
+def local_batch_path(task: JsonRecord, vault_root: Path) -> str:
     for key in ("local_batch_path", "mac_local_batch_path_hint"):
         value = task.get(key)
         if isinstance(value, str) and value.strip():
@@ -206,7 +210,7 @@ def local_batch_path(task: dict[str, Any], vault_root: Path) -> str:
     return local_batch_from_content_os_link(inputs, vault_root)
 
 
-def default_requested_outputs(task: dict[str, Any]) -> list[str]:
+def default_requested_outputs(task: JsonRecord) -> list[str]:
     task_type = str(task.get("task_type", "")).strip()
     if task_type == "local_material_match":
         return ["素材匹配", "Storyboard", "EDL", "local_assets"]
@@ -215,7 +219,7 @@ def default_requested_outputs(task: dict[str, Any]) -> list[str]:
     return ["写入批次/openclaw/link.json", "写入批次/openclaw/status.json", "回写 openclaw-queue/mac_to_cloud/*.result.json"]
 
 
-def requested_outputs(task: dict[str, Any]) -> list[str]:
+def requested_outputs(task: JsonRecord) -> list[str]:
     inputs = task_inputs(task)
     raw = inputs.get("openclaw_queue_requested_outputs") or inputs.get("requested_outputs")
     if raw is None:
@@ -225,26 +229,26 @@ def requested_outputs(task: dict[str, Any]) -> list[str]:
     return [item.strip() for item in raw]
 
 
-def creation_run_id(task: dict[str, Any]) -> str:
+def creation_run_id(task: JsonRecord) -> str:
     value = task.get("creation_run_id") or task_inputs(task).get("creation_run_id") or task.get("task_id")
     if not isinstance(value, str) or not value.strip():
         raise EnqueueError("task must contain task_id or creation_run_id")
     return value.strip()
 
 
-def feishu_doc_link(task: dict[str, Any]) -> str:
+def feishu_doc_link(task: JsonRecord) -> str:
     inputs = task_inputs(task)
     value = task.get("feishu_doc_link") or inputs.get("feishu_doc_link") or inputs.get("feishu_url")
     return value.strip() if isinstance(value, str) else ""
 
 
-def batch_id(task: dict[str, Any]) -> str:
+def batch_id(task: JsonRecord) -> str:
     inputs = task_inputs(task)
     value = task.get("batch_id") or inputs.get("batch_id") or task.get("project_id") or ""
     return value.strip() if isinstance(value, str) else ""
 
 
-def build_queue_task(task: dict[str, Any], task_path: Path, vault_root: Path) -> dict[str, Any]:
+def build_queue_task(task: JsonRecord, task_path: Path, vault_root: Path) -> JsonRecord:
     payload = task.get("openclaw_queue_payload")
     if isinstance(payload, dict):
         queue_task = dict(payload)
@@ -409,7 +413,7 @@ def load_queue_result(
     run_id: str,
     *,
     expected_fingerprint: str = "",
-) -> tuple[dict[str, Any], Path]:
+) -> tuple[JsonRecord, Path]:
     result_root = queue_root / "mac_to_cloud"
     base_path = result_root / f"{safe_slug(run_id, 128)}.result.json"
     candidates = [base_path, *sorted(result_root.glob(f"{safe_slug(run_id, 128)}.conflict-*.result.json"))]
@@ -429,7 +433,7 @@ def load_queue_result(
 
 
 def write_dispatch_result(
-    task: dict[str, Any],
+    task: JsonRecord,
     task_path: Path,
     vault_root: Path,
     queue_root: Path,

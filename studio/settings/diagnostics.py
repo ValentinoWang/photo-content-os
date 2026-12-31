@@ -12,6 +12,42 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from studio.desk.policy import browser
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+    from typing import Literal, NotRequired, TypedDict
+
+    class Check(TypedDict, total=False):
+        id: str
+        status: Literal["ready", "unavailable", "unsupported", "error", "not_configured", "optional", "unknown"]
+        summary: str
+        repair: str | None
+        group: str
+        version: str
+        fixable: bool
+        repairId: str
+
+
+    class Repair(TypedDict):
+        repairId: str
+        applied: bool
+        summary: str
+
+
+    class Report(TypedDict):
+        schemaVersion: str
+        checks: list[Check]
+        fixable: list[dict[str, str]]
+        runId: int
+        requestedRunId: int
+        checked_at: str | None
+        checking: bool
+        reportDigest: str
+        error: NotRequired[dict[str, str]]
+
 
 SCHEMA_VERSION = "photo_content_os_diagnostics_v1"
 
@@ -81,7 +117,7 @@ def humanize_text(raw: object, *, fallback: str = "") -> str:
     return text or fallback
 
 
-def _humanize_check(item: Mapping[str, Any]) -> dict[str, Any]:
+def _humanize_check(item: Check) -> Check:
     check_id = str(item.get("id") or "unknown")
     status = str(item.get("status") or "unknown")
     if status not in {"ready", "unavailable", "unsupported", "error", "not_configured", "optional", "unknown"}:
@@ -110,7 +146,7 @@ def _humanize_check(item: Mapping[str, Any]) -> dict[str, Any]:
     return entry
 
 
-def _default_collect_runner_checks() -> list[dict[str, Any]]:
+def _default_collect_runner_checks() -> list[Check]:
     """Project the six Mac runner preflight entries without running editing actions."""
     try:
         from scripts.bridge.mac_openclaw_runner import runner_checks
@@ -157,7 +193,7 @@ def _default_collect_runner_checks() -> list[dict[str, Any]]:
     return projected
 
 
-def _default_probe(app: Any) -> list[dict[str, Any]]:
+def _default_probe(app: StudioApplication) -> list[Check]:
     from doctor import collect_checks
 
     checks, metadata = collect_checks()
@@ -249,7 +285,7 @@ def _default_probe(app: Any) -> list[dict[str, Any]]:
     return public
 
 
-def _apply_default_repair(app: Any, repair_id: str) -> dict[str, Any]:
+def _apply_default_repair(app: StudioApplication, repair_id: str) -> Repair:
     if repair_id == "repository_write":
         target = Path(app.settings_dir)
         target.mkdir(parents=True, exist_ok=True)
@@ -268,7 +304,7 @@ def _apply_default_repair(app: Any, repair_id: str) -> dict[str, Any]:
     raise ValueError("repair_not_allowed")
 
 
-def _build_base_checks(app: Any) -> list[dict[str, Any]]:
+def _build_base_checks(app: StudioApplication) -> list[Check]:
     checks: list[dict[str, Any]] = [
         {
             "id": "project_store",
@@ -309,7 +345,7 @@ def _build_base_checks(app: Any) -> list[dict[str, Any]]:
     return checks
 
 
-def _fixable_entries(checks: list[dict[str, Any]]) -> list[dict[str, str]]:
+def _fixable_entries(checks: list[Check]) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
     seen: set[str] = set()
     for check in checks:
@@ -334,11 +370,11 @@ class DiagnosticsCoordinator:
 
     def __init__(
         self,
-        app: Any,
+        app: StudioApplication,
         *,
-        probe_fn: Callable[[Any], list[dict[str, Any]]] | None = None,
-        repair_fn: Callable[[Any, str], dict[str, Any]] | None = None,
-        runner_checks_fn: Callable[[], list[dict[str, Any]]] | None = None,
+        probe_fn: Callable[[StudioApplication], list[Check]] | None = None,
+        repair_fn: Callable[[StudioApplication, str], Repair] | None = None,
+        runner_checks_fn: Callable[[], list[Check]] | None = None,
         clock_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self.app = app
@@ -356,7 +392,7 @@ class DiagnosticsCoordinator:
     def _now_iso(self) -> str:
         return self._clock_fn().isoformat()
 
-    def _run_probe(self) -> list[dict[str, Any]]:
+    def _run_probe(self) -> list[Check]:
         if self._runner_checks_fn is None:
             raw = self._probe_fn(self.app)
             return [_humanize_check(item) for item in raw]
@@ -406,14 +442,14 @@ class DiagnosticsCoordinator:
         with self._lock:
             return bool(self._thread and self._thread.is_alive())
 
-    def apply_repair(self, repair_id: str, *, synchronous: bool = True) -> dict[str, Any]:
+    def apply_repair(self, repair_id: str, *, synchronous: bool = True) -> Repair:
         if not isinstance(repair_id, str) or repair_id not in SAFE_REPAIRS:
             raise ValueError("repair_not_allowed")
         outcome = self._repair_fn(self.app, repair_id)
         self.refresh(synchronous=synchronous)
         return outcome
 
-    def projection(self, *, refresh: bool = False, synchronous: bool = False) -> dict[str, Any]:
+    def projection(self, *, refresh: bool = False, synchronous: bool = False) -> Report:
         if refresh or (not self.app.doctor_checks and self._completed_run_id == 0):
             self.refresh(synchronous=synchronous)
         checks = _build_base_checks(self.app)
@@ -441,7 +477,7 @@ class DiagnosticsCoordinator:
         return payload
 
 
-def _coordinator(app: Any) -> DiagnosticsCoordinator:
+def _coordinator(app: StudioApplication) -> DiagnosticsCoordinator:
     coord = getattr(app, "diagnostics_coordinator", None)
     if coord is None:
         coord = DiagnosticsCoordinator(app)
@@ -449,7 +485,7 @@ def _coordinator(app: Any) -> DiagnosticsCoordinator:
     return coord
 
 
-def _handle(ctx: Any, op: str, value: Mapping[str, Any]):
+def _handle(ctx: RequestContext, op: str, value: Mapping[str, JsonValue]):
     coord = _coordinator(ctx.app)
     repair_id = value.get("repairId")
     refresh = bool(value.get("refresh", False))

@@ -59,6 +59,7 @@ from creative.schemas import (
     VolumeDetectStats,
 )
 if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
     from PIL import Image as PILImage
     from PIL.PyAccess import PyAccess
 
@@ -415,7 +416,7 @@ def _spoken_number(value: object, *, positive: bool = False) -> float:
     return float(value)
 
 
-def _spoken_limits(spec: Mapping) -> dict:
+def _spoken_limits(spec: Mapping) -> dict[str, float]:
     limits = {
         "max_speed": 1.25, "cut_window_sec": 1.0, "max_cuts_per_window": 2,
         "min_clip_sec": 0.25, "word_tail_sec": 0.04, "max_sync_offset_ms": 8,
@@ -435,7 +436,7 @@ def _spoken_limits(spec: Mapping) -> dict:
     return limits
 
 
-def _spoken_format(path: Path) -> dict:
+def _spoken_format(path: Path) -> JsonRecord:
     # Read the component depth for the decoded pixel format (codec tags may omit it).
     result = subprocess.run(
         ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-select_streams", "v:0",
@@ -577,7 +578,7 @@ def _spoken_tail(words: list, source: str, end: float, margin: float) -> bool:
     return risk
 
 
-def check_spoken_output(video_path: Path, edl: Mapping, delivery_spec: Mapping) -> dict:
+def check_spoken_output(video_path: Path, edl: Mapping, delivery_spec: Mapping) -> JsonRecord:
     """Offline QA. Limits are optional delivery_spec fields, in seconds except sync (ms).
 
     Source bounds must refer to the original recording. Words may be attached to
@@ -1245,7 +1246,7 @@ def detect_audio_events(wav_path: Path, duration: float) -> tuple[list[TimelineE
     energy_peaks = pick_local_peaks(normalized_energy, min_distance_sec=0.22, threshold=energy_threshold)
     onset_peaks = pick_local_peaks(onset_series, min_distance_sec=0.16, threshold=onset_threshold)
     bpm, confidence = estimate_bpm_from_times([time for time, _ in onset_peaks] or [time for time, _ in energy_peaks])
-    events: list[dict[str, Any]] = []
+    events: list[JsonRecord] = []
     event_id = 1
     for time, strength in energy_peaks[:80]:
         event_type = "accent_peak" if strength >= 0.78 else "energy_peak"
@@ -1289,7 +1290,7 @@ def detect_audio_events(wav_path: Path, duration: float) -> tuple[list[TimelineE
             event_id += 1
             beat_time += beat_interval
     events.sort(key=lambda item: (float(item["time"]), item["type"]))
-    deduped: list[dict[str, Any]] = []
+    deduped: list[JsonRecord] = []
     for event in events:
         if event["type"] != "beat_grid":
             near = [
@@ -1373,7 +1374,7 @@ def detect_scene_cut_events(video_path: Path, max_events: int = 120) -> list[Tim
             "-",
         ]
     )
-    events: list[dict[str, Any]] = []
+    events: list[JsonRecord] = []
     seen: set[float] = set()
     for line in result.stderr.splitlines():
         if "Parsed_showinfo" not in line or "pts_time:" not in line:
@@ -1547,7 +1548,7 @@ def alignment_score(delta: float, tolerance: float) -> float:
 
 
 def align_audio_visual_events(audio_events: list[TimelineEvent], visual_events: list[TimelineEvent]) -> list[AlignedEventMatch]:
-    candidates: list[tuple[float, float, dict[str, Any], dict[str, Any], float, float]] = []
+    candidates: list[tuple[float, float, JsonRecord, JsonRecord, float, float]] = []
     for visual in visual_events:
         visual_time = float(visual["time"])
         tolerance = event_tolerance(str(visual["type"]))
@@ -1565,7 +1566,7 @@ def align_audio_visual_events(audio_events: list[TimelineEvent], visual_events: 
     candidates.sort(key=lambda item: (item[0], item[1]))
     matched_visual: set[str] = set()
     matched_audio: set[str] = set()
-    matches: list[dict[str, Any]] = []
+    matches: list[JsonRecord] = []
     for abs_delta, _, visual, audio, delta, score in candidates:
         visual_id = str(visual["id"])
         audio_id = str(audio["id"])
@@ -1741,7 +1742,7 @@ def score_rhythm_sync(
     weights = PROFILE_WEIGHTS[profile_key]
     total_weight = sum(weights.values()) or 1.0
     weighted_total = sum(profile_dimension_value(key, dimensions) * weight for key, weight in weights.items()) / total_weight
-    penalties: list[dict[str, Any]] = []
+    penalties: list[JsonRecord] = []
     if "mostly_black_frames" in risk_flags:
         penalties.append({"type": "mostly_black_frames", "value": 0.30, "reason": "大量黑场会压低可发布性。"})
     if "audio_missing" in risk_flags:
@@ -1798,7 +1799,7 @@ def build_edit_suggestions(
     scores: RhythmScores,
     risk_flags: list[str],
 ) -> list[RhythmEditSuggestion]:
-    suggestions: list[dict[str, Any]] = []
+    suggestions: list[JsonRecord] = []
     median_delta = diagnostics.get("median_delta_sec")
     mad_delta = diagnostics.get("mad_delta_sec")
     if isinstance(median_delta, (int, float)) and isinstance(mad_delta, (int, float)):
@@ -1859,7 +1860,7 @@ def build_edit_suggestions(
                 "confidence": "low",
             }
         )
-    deduped: list[dict[str, Any]] = []
+    deduped: list[JsonRecord] = []
     seen: set[tuple[str, float]] = set()
     for item in suggestions:
         key = (str(item.get("action")), round(float(item.get("time") or 0.0), 1))
@@ -1876,7 +1877,7 @@ def build_timing_edit_path(
     matches: list[AlignedEventMatch],
 ) -> list[TimingEditNode]:
     match_by_visual = {str(match["visual_event_id"]): match for match in matches}
-    candidates: list[dict[str, Any]] = []
+    candidates: list[JsonRecord] = []
     for event in visual_events:
         if event.get("type") not in {"scene_cut", "global_motion_peak", "step_motion_peak_proxy", "pose_keyframe", "text_overlay_change"}:
             continue
@@ -1937,7 +1938,7 @@ def build_rhythm_review_points(
     scores: RhythmScores,
     diagnostics: RhythmDiagnostics,
 ) -> list[RhythmReviewPoint]:
-    points: list[dict[str, Any]] = []
+    points: list[JsonRecord] = []
     strongest_matches = sorted(matches, key=lambda item: (float(item.get("alignment_score") or 0.0), -float(item.get("abs_delta_sec") or 0.0)), reverse=True)[:5]
     for match in strongest_matches:
         points.append(
@@ -1982,7 +1983,7 @@ def build_rhythm_review_points(
                 "reason": "请人工确认首帧主体、背景和开头效果是否适合作为封面/前 3 秒钩子。",
             }
         )
-    deduped: list[dict[str, Any]] = []
+    deduped: list[JsonRecord] = []
     seen: set[tuple[float, str]] = set()
     for point in sorted(points, key=lambda item: float(item["time"])):
         key = (round(float(point["time"]), 1), str(point["type"]))
@@ -2363,7 +2364,7 @@ def creative_review_for_version(
 
 
 def compact_version_context(versions: list[VersionReview]) -> list[CompactVersionContext]:
-    rows: list[dict[str, Any]] = []
+    rows: list[JsonRecord] = []
     for index, version in enumerate(versions, start=1):
         creative = version.get("creative_review", {})
         dimensions = creative.get("dimensions", {})
@@ -3238,7 +3239,7 @@ def review_output_video(
     output_root.mkdir(parents=True, exist_ok=True)
     context = load_project_context(project_root)
     versions = [review_one(video, output_root, bgm_review_dir=bgm_review_dir, context=context) for video in videos]
-    rhythm_report: dict[str, Any] | None = None
+    rhythm_report: JsonRecord | None = None
     rhythm_metrics_output = (rhythm_output_root or output_root / "rhythm-sync") / "rhythm_sync_metrics.json"
     rhythm_result_output = (rhythm_output_root or output_root / "rhythm-sync") / "rhythm_sync_result.yaml"
     rhythm_report_output = (rhythm_output_root or output_root / "rhythm-sync") / "rhythm_sync_report.md"
@@ -3253,7 +3254,7 @@ def review_output_video(
         write_json_artifact(rhythm_metrics_output, rhythm_report)
         write_result_yaml(rhythm_result_output, rhythm_report)
         write_rhythm_sync_report(rhythm_report_output, rhythm_report)
-    vlm_report: dict[str, Any] | None = None
+    vlm_report: JsonRecord | None = None
     vlm_root = vlm_output_root or metrics_output.parent / "vlm-semantic-review"
     if run_vlm_review:
         vlm_report = run_vlm_semantic_review(

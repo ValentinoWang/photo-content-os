@@ -11,6 +11,23 @@ import urllib.request
 from urllib.parse import urlsplit
 from dataclasses import dataclass
 from typing import Callable, Literal, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from typing import NotRequired, TypedDict
+
+    class Registration(TypedDict):
+        enabled: NotRequired[bool]
+        transport: JsonRecord
+
+
+    class ToolDescription(TypedDict):
+        name: str
+        description: NotRequired[str]
+        inputSchema: JsonRecord
+        outputSchema: NotRequired[JsonRecord]
+
 
 
 if __package__:
@@ -276,7 +293,7 @@ class McpError(RuntimeError):
     """A local transport or protocol failure with a secret-free reason."""
 
 
-def read_registration(timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS) -> dict:
+def read_registration(timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS) -> Registration:
     result = subprocess.run(
         [*PROBE_COMMAND, "--json"], capture_output=True, text=True,
         timeout=timeout_seconds, check=False,
@@ -306,7 +323,7 @@ class LocalMcpSession:
     other MCP client is stopped. Credentials never enter studio state.
     """
 
-    def __init__(self, config: dict | None = None, *, timeout_seconds: float = 5):
+    def __init__(self, config: Registration | None = None, *, timeout_seconds: float = 5):
         self.config = config
         self.timeout = timeout_seconds
         self.process = None
@@ -371,7 +388,7 @@ class LocalMcpSession:
             self.process.stdout.close()
             self.process = None
 
-    def request(self, method: str, params: dict, *, notification: bool = False) -> dict:
+    def request(self, method: str, params: JsonRecord, *, notification: bool = False) -> JsonRecord:
         self.sequence += 1
         message = {"jsonrpc": "2.0", "method": method, "params": params}
         if not notification:
@@ -442,7 +459,7 @@ class LocalMcpSession:
             raise McpError("mcp_request_failed")
         return reply["result"]
 
-    def list_tools(self) -> list[dict]:
+    def list_tools(self) -> list[ToolDescription]:
         tools, cursors = [], set()
         params = {}
         while True:
@@ -462,7 +479,7 @@ class LocalMcpSession:
             raise McpError("mcp_duplicate_tools")
         return tools
 
-    def call_tool(self, name: str, arguments: dict) -> dict:
+    def call_tool(self, name: str, arguments: JsonRecord) -> JsonRecord:
         result = self.request("tools/call", {"name": name, "arguments": arguments})
         if result.get("isError"):
             raise McpError("mcp_tool_failed")

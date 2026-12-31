@@ -5,6 +5,10 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -24,11 +28,11 @@ class TransitionError(Exception):
     """Raised when a state transition violates the state machine contract."""
 
 
-def load_yaml(path: Path) -> dict[str, Any]:
+def load_yaml(path: Path) -> JsonRecord:
     return read_yaml_mapping(path, error=TransitionError)
 
 
-def parse_frontmatter(path: Path) -> dict[str, Any]:
+def parse_frontmatter(path: Path) -> JsonRecord:
     return load_markdown_frontmatter(path, error=TransitionError)
 
 
@@ -86,7 +90,7 @@ def has_valid_yaml(
 def check_named_evidence(
     evidence: str,
     project_dir: Path,
-    frontmatter: dict[str, Any],
+    frontmatter: JsonRecord,
     provided_evidence: list[Path],
     human_confirmed: bool,
     args: argparse.Namespace,
@@ -202,7 +206,7 @@ def check_named_evidence(
         raise TransitionError(f"required evidence is missing or empty: {path}")
 
 
-def find_transition(rules: dict[str, Any], from_status: str, to_status: str) -> dict[str, Any]:
+def find_transition(rules: JsonRecord, from_status: str, to_status: str) -> JsonRecord:
     transitions = rules.get("transitions")
     if not isinstance(transitions, dict):
         raise TransitionError("state rules must contain transitions mapping")
@@ -214,7 +218,7 @@ def find_transition(rules: dict[str, Any], from_status: str, to_status: str) -> 
     raise TransitionError(f"unknown transition: {from_status} -> {to_status}")
 
 
-def validate_transition(args: argparse.Namespace) -> dict[str, Any]:
+def validate_transition(args: argparse.Namespace) -> JsonRecord:
     vault_root = args.vault_root.expanduser().resolve()
     project_index = args.project_index.expanduser().resolve()
     project_dir = project_index.parent

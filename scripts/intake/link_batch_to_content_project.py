@@ -3,15 +3,21 @@
 
 from __future__ import annotations
 
+
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
 from atomic_write import atomic_write_stream
 import argparse
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 
@@ -44,8 +50,6 @@ else:
         FIELD_TO_KEY,
         REQUIRED_PROJECT_FILES,
     )
-
-
 
 
 class BatchLinkError(Exception):
@@ -92,7 +96,7 @@ def resolve_target_project(raw: str, root: Path) -> str:
     return ""
 
 
-def path_info(path: Path | None, *, required: bool = False, declared: str = "") -> dict[str, Any]:
+def path_info(path: Path | None, *, required: bool = False, declared: str = "") -> JsonRecord:
     return {
         "declared": declared,
         "path": str(path) if path else "",
@@ -101,7 +105,7 @@ def path_info(path: Path | None, *, required: bool = False, declared: str = "") 
     }
 
 
-def build_link(batch_dir: Path, obsidian_root: Path, root: Path) -> dict[str, Any]:
+def build_link(batch_dir: Path, obsidian_root: Path, root: Path) -> JsonRecord:
     note = batch_dir / BATCH_NOTE
     if not note.exists() or not note.is_file():
         raise BatchLinkError(f"missing batch note: {note}")
@@ -191,7 +195,7 @@ def build_link(batch_dir: Path, obsidian_root: Path, root: Path) -> dict[str, An
     }
 
 
-def next_actions(status: str) -> list[str]:
+def next_actions(status: Literal["brief_ready", "pending_cloud_brief"]) -> list[str]:
     if status == "brief_ready":
         return [
             "确认或创建正式项目目录。",
@@ -204,7 +208,7 @@ def next_actions(status: str) -> list[str]:
     ]
 
 
-def write_link(path: Path, data: dict[str, Any]) -> None:
+def write_link(path: Path, data: JsonRecord) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with atomic_write_stream(path, encoding="utf-8") as handle:
         yaml.safe_dump(data, handle, allow_unicode=True, sort_keys=False)

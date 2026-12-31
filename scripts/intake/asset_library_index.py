@@ -3,8 +3,74 @@
 
 from __future__ import annotations
 
+
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from typing import TypedDict
+
+    class CopyLocation(TypedDict, total=False):
+        locationId: str
+        path: str
+        sha256: str
+        verified: bool
+        kind: str
+        source: str
+
+
+    class AssetVersion(TypedDict, total=False):
+        sha256: str
+        locations: list[CopyLocation]
+        version: int
+        size: int
+        tags: list[dict[str, str]]
+        annotations: list[JsonRecord]
+        segments: list[JsonRecord]
+        thumbnails: list[JsonRecord]
+        processing: list[JsonRecord]
+        speech: list[JsonRecord]
+        tier: str | None
+        tierBy: str | None
+        tierReason: str | None
+
+
+    class Asset(TypedDict, total=False):
+        assetId: str
+        asset_id: str
+        category: str
+        tags: list[str]
+        uses: list[str]
+        cuts: list[str]
+        card_path: str
+        source: str
+        version: int
+        source_size: int
+        title: str
+        relative_path: str
+        source_relative_path: str
+        source_sha256: str
+        sha256: str
+        versions: list[AssetVersion]
+
+
+    class Facet(TypedDict):
+        name: str
+        asset_count: int
+
+
+    class AssetIndex(TypedDict, total=False):
+        schema_version: str
+        asset_count: int
+        categories: list[Facet]
+        tags: list[Facet]
+        uses: list[Facet]
+        facets: dict[str, list[Facet]]
+        assets: list[Asset]
+        revision: int
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -96,7 +162,7 @@ def stable_asset_id(source_project: str, source_relative_path: str) -> str:
     return media_id(f"{project}/{relative_path}")
 
 
-def _facet_counts(assets: list[dict[str, Any]], field: str) -> list[dict[str, Any]]:
+def _facet_counts(assets: list[Asset], field: str) -> list[Facet]:
     counts: dict[str, int] = {}
     for asset in assets:
         values = [asset[field]] if field == "category" else asset[field]
@@ -237,7 +303,7 @@ def _facets(assets):
             "tags": _facet_counts(assets, "tags"), "uses": _facet_counts(assets, "uses")}
 
 
-def validate_index(data: object) -> dict[str, Any]:
+def validate_index(data: object) -> AssetIndex:
     _required(data, INDEX_FIELDS, "asset index")
     if data["schema_version"] not in (SCHEMA_VERSION, LEGACY_VERSION):
         raise AssetIndexError("unsupported index format")
@@ -347,7 +413,7 @@ def _build_index(base, revision, assets):
     return validate_index(result)
 
 
-def empty_index() -> dict[str, Any]:
+def empty_index() -> AssetIndex:
     return _build_index({}, 0, [])
 
 
@@ -399,7 +465,7 @@ def _read(path):
         raise AssetIndexError("unreadable index", message="无法读取素材索引，请检查访问权限。") from exc
 
 
-def load_index(path: Path, *, aliases=None) -> dict[str, Any]:
+def load_index(path: Path, *, aliases=None) -> AssetIndex:
     try:
         data = _read(path)
     except FileNotFoundError:

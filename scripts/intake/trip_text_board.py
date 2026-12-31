@@ -6,8 +6,15 @@ from typing import Any
 from scripts.constants import ALLOWED_SHOTS
 from scripts.intake import asset_library_index, trip_text, trip_text_jobs, trip_text_send
 
+from typing import TYPE_CHECKING
 
-def _first_visual_frame(card: dict[str, Any], row: dict[str, Any]) -> str | None:
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
+
+def _first_visual_frame(card: JsonRecord, row: JsonRecord) -> str | None:
     """Return the first valid visual segment frame URL using the same formula as show (no media I/O)."""
     raw_segments = row.get("segments")
     if not isinstance(raw_segments, list):
@@ -37,7 +44,7 @@ def _first_visual_frame(card: dict[str, Any], row: dict[str, Any]) -> str | None
     return card_frame if isinstance(card_frame, str) and card_frame else None
 
 
-def _clip_has_visual(row: dict[str, Any]) -> bool:
+def _clip_has_visual(row: JsonRecord) -> bool:
     raw_segments = row.get("segments")
     if not isinstance(raw_segments, list):
         return False
@@ -54,7 +61,7 @@ def _clip_has_visual(row: dict[str, Any]) -> bool:
     return False
 
 
-def _count_picked_rows(row: dict[str, Any], file_sha: str, picks: dict[str, dict[str, Any]]) -> int:
+def _count_picked_rows(row: JsonRecord, file_sha: str, picks: dict[str, JsonRecord]) -> int:
     """Count picked rows matching current rowId/digest without full row assembly or flag matching."""
     if not picks:
         return 0
@@ -116,7 +123,7 @@ def _count_picked_rows(row: dict[str, Any], file_sha: str, picks: dict[str, dict
     return count
 
 
-def _summarize_sent_record(sent_rec: Any) -> dict[str, Any] | None:
+def _summarize_sent_record(sent_rec: JsonValue) -> JsonRecord | None:
     if not isinstance(sent_rec, dict):
         return None
     receipt = sent_rec.get("receipt") if isinstance(sent_rec.get("receipt"), dict) else {}
@@ -138,7 +145,7 @@ def _summarize_sent_record(sent_rec: Any) -> dict[str, Any] | None:
     }
 
 
-def _iter_state_trip_ids(app: Any) -> list[str]:
+def _iter_state_trip_ids(app: StudioApplication) -> list[str]:
     trip_dir = trip_text._trip_dir(app)
     try:
         if trip_dir.is_symlink() or not trip_dir.is_dir():
@@ -149,7 +156,7 @@ def _iter_state_trip_ids(app: Any) -> list[str]:
     return [p.stem for p in entries if p.suffix == ".json" and trip_text._trip_id_re.fullmatch(p.stem)]
 
 
-def list_trips(app: Any) -> dict[str, Any]:
+def list_trips(app: StudioApplication) -> JsonRecord:
     index = trip_text._load_index(app)
     groups = trip_text._group_trips(index)
     jobs = trip_text_jobs.jobs_status(app, index=index)
@@ -263,7 +270,7 @@ def list_trips(app: Any) -> dict[str, Any]:
     }
 
 
-def _raise_delivery_failure(result: dict[str, Any]) -> None:
+def _raise_delivery_failure(result: JsonRecord) -> None:
     status = str(result.get("status") or "")
     reason = str(result.get("reason") or "")
     code = str(result.get("code") or reason or "send_failed")
@@ -300,7 +307,7 @@ def _raise_delivery_failure(result: dict[str, Any]) -> None:
     raise trip_text.TripTextError(409, "desk_refused" if code != "send_failed" else "send_failed", msg or "策划台没收下这一趟，请检查后再试。")
 
 
-def deliver_trip_now(app: Any, trip_id: str) -> dict[str, Any]:
+def deliver_trip_now(app: StudioApplication, trip_id: str) -> JsonRecord:
     """Immediately deliver one trip using admin defaults (with thumbnails and keeps)."""
     result = trip_text_send.deliver_trip(app, trip_id, origin="manual")
     if result.get("status") == "busy":
@@ -320,7 +327,7 @@ def deliver_trip_now(app: Any, trip_id: str) -> dict[str, Any]:
     raise AssertionError("unreachable")
 
 
-def _handle(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "trip_text.list":
             return 200, {"ok": True, "data": list_trips(ctx.app)}
@@ -355,7 +362,7 @@ def footage_bindings():
     }
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

@@ -1,5 +1,11 @@
 """Read-only frame extraction and media resolution for inbox footage previews."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
 
 import contextvars
 import io
@@ -157,7 +163,7 @@ def _matches_size(path: Path, expected_size: int | None) -> bool:
         return False
 
 
-def _read_json_file(path: Path) -> dict[str, Any] | None:
+def _read_json_file(path: Path) -> JsonRecord | None:
     try:
         st = path.lstat()
     except OSError:
@@ -171,7 +177,7 @@ def _read_json_file(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _lookup_scan_row(scan_id: str, asset_id: str, app: Any = None) -> tuple[dict[str, Any], dict[str, Any]] | None:
+def _lookup_scan_row(scan_id: str, asset_id: str, app: StudioApplication | None = None) -> tuple[JsonRecord, JsonRecord] | None:
     try:
         manifest = load_scan(scan_id)
     except (OSError, ValueError):
@@ -192,14 +198,14 @@ def _lookup_scan_row(scan_id: str, asset_id: str, app: Any = None) -> tuple[dict
     return None
 
 
-def _expected_size(row: dict[str, Any]) -> int | None:
+def _expected_size(row: JsonRecord) -> int | None:
     signature = row.get("file_signature")
     if isinstance(signature, list) and len(signature) >= 2 and type(signature[1]) is int and signature[1] >= 0:
         return signature[1]
     return None
 
 
-def _resolve_in_manifest(manifest: dict[str, Any], row: dict[str, Any], expected_size: int | None) -> Path | None:
+def _resolve_in_manifest(manifest: JsonRecord, row: JsonRecord, expected_size: int | None) -> Path | None:
     allowed_roots: list[Path] = []
     project_dir_raw = manifest.get("project_dir")
     project_dir: Path | None = None
@@ -231,7 +237,7 @@ def _resolve_in_manifest(manifest: dict[str, Any], row: dict[str, Any], expected
     return None
 
 
-def _project_workspace_roots(app: Any, *, asset_id: str = "-") -> tuple[dict[str, Path], list[Path]]:
+def _project_workspace_roots(app: StudioApplication, *, asset_id: str = "-") -> tuple[dict[str, Path], list[Path]]:
     by_name: dict[str, Path] = {}
     all_roots: list[Path] = []
     store = getattr(app, "store", None)
@@ -264,7 +270,7 @@ def _project_workspace_roots(app: Any, *, asset_id: str = "-") -> tuple[dict[str
     return by_name, all_roots
 
 
-def _resolve_external_root(app: Any, location_id: str) -> Path | None:
+def _resolve_external_root(app: StudioApplication, location_id: str) -> Path | None:
     if not location_id or location_id in ("local", "cloud"):
         return None
     resolver = getattr(app, "resolve_archive_location", None)
@@ -303,7 +309,7 @@ _IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"})
 _VIDEO_EXTS = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".lrf"})
 
 
-def _resolve_in_asset_index(app: Any, sha256: str, *, version: int | str | None = None,
+def _resolve_in_asset_index(app: StudioApplication, sha256: str, *, version: int | str | None = None,
                             expected_size: int | None = None, asset_id: str = "-") -> Path | None:
     loader = getattr(app, "load_asset_index", None)
     if not callable(loader):
@@ -336,7 +342,7 @@ def _resolve_in_asset_index(app: Any, sha256: str, *, version: int | str | None 
         if not isinstance(asset, dict):
             continue
         versions = asset.get("versions")
-        matched_versions: list[dict[str, Any]] = []
+        matched_versions: list[JsonRecord] = []
         if isinstance(versions, list):
             for ver in reversed(versions):
                 if isinstance(ver, dict) and ver.get("sha256") == sha256:
@@ -422,7 +428,7 @@ def _resolve_in_asset_index(app: Any, sha256: str, *, version: int | str | None 
     return None
 
 
-def _resolve_in_trash_receipts(app: Any, sha256: str, *, expected_size: int | None = None) -> Path | None:
+def _resolve_in_trash_receipts(app: StudioApplication, sha256: str, *, expected_size: int | None = None) -> Path | None:
     settings_dir = getattr(app, "settings_dir", None)
     if not isinstance(settings_dir, Path):
         return None
@@ -476,7 +482,7 @@ def _resolve_in_trash_receipts(app: Any, sha256: str, *, expected_size: int | No
 
 
 def _resolve_in_asset_index_by_id(
-    app: Any, asset_id: str, *, version: int | str | None = None
+    app: StudioApplication, asset_id: str, *, version: int | str | None = None
 ) -> tuple[Path | None, str, str] | None:
     if not isinstance(asset_id, str) or not _ASSET_ID_RE.fullmatch(asset_id):
         return None
@@ -501,8 +507,8 @@ def _resolve_in_asset_index_by_id(
 
     versions = matched.get("versions") if isinstance(matched.get("versions"), list) else []
     version_kind, version_val = _parse_version_param(version)
-    selected_ver: dict[str, Any] | None = None
-    sha256: Any = None
+    selected_ver: JsonRecord | None = None
+    sha256: JsonValue = None
     top_size = matched.get("source_size")
     top_size_valid = top_size if type(top_size) is int and top_size >= 0 else None
     size_hint: int | None = None
@@ -600,7 +606,7 @@ def _resolve_in_asset_index_by_id(
     return path, sha256, media_type
 
 
-def _resolve_asset_entry(app: Any, scan_id: str, asset_id: str, *, version: int | str | None = None
+def _resolve_asset_entry(app: StudioApplication, scan_id: str, asset_id: str, *, version: int | str | None = None
                          ) -> tuple[Path | None, str, str] | None:
     _validate_ids(scan_id, asset_id)
     found_row = _lookup_scan_row(scan_id, asset_id, app=app)
@@ -625,7 +631,7 @@ def _resolve_asset_entry(app: Any, scan_id: str, asset_id: str, *, version: int 
 
 
 def resolve_asset_media(
-    app: Any,
+    app: StudioApplication,
     scan_id: str,
     asset_id: str,
     *,
@@ -698,7 +704,7 @@ def _render_image(path: Path, width: int, deadline: float) -> bytes | None:
     return data if data.startswith(_JPEG_SOI) else None
 
 
-def _probe_video(path: Path, deadline: float) -> tuple[dict[str, Any], float] | None:
+def _probe_video(path: Path, deadline: float) -> tuple[JsonRecord, float] | None:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return None
@@ -735,7 +741,7 @@ def _probe_video(path: Path, deadline: float) -> tuple[dict[str, Any], float] | 
     return stream, duration
 
 
-def _video_filter(stream: dict[str, Any], width: int) -> tuple[str, bool]:
+def _video_filter(stream: JsonRecord, width: int) -> tuple[str, bool]:
     """Reuse video_subtitles' HDR-to-SDR tonemapping filter for HLG/PQ/10-bit streams."""
     from scripts.video_tools.video_subtitles import _caption_encoding, _requires_hdr
 
@@ -834,7 +840,7 @@ def _render_media(
 
 
 def render_frame(
-    app: Any,
+    app: StudioApplication,
     scan_id: str,
     asset_id: str,
     *,

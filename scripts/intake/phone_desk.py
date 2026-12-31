@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 _REPO_ROOT_DIR = str(_Path(__file__).resolve().parents[2])
@@ -45,6 +50,7 @@ from studio.script_sheet.desk_port import (
     DeskUnreadable,
     DeskUnsupported,
 )
+
 
 STATE_SCHEMA_VERSION = 1
 DEFAULT_LOOKBACK_DAYS = 7
@@ -164,7 +170,7 @@ def _desk_state_root(media_root: Path) -> Path:
     return media_root / ".desk-state" / "phone-desk"
 
 
-def _safe_one_line(text: Any, fallback: str, *, excluded_albums: Sequence[str] = ()) -> str:
+def _safe_one_line(text: JsonValue, fallback: str, *, excluded_albums: Sequence[str] = ()) -> str:
     if not isinstance(text, str):
         return fallback
     cleaned = " ".join(text.splitlines()).strip()
@@ -359,7 +365,7 @@ def _read_settings_strict(media_root: Path) -> tuple[list[str] | None, str | Non
     return cleaned, None
 
 
-def _empty_state() -> dict[str, Any]:
+def _empty_state() -> JsonRecord:
     return {
         "schemaVersion": STATE_SCHEMA_VERSION,
         "firstSince": None,
@@ -375,7 +381,7 @@ def _empty_state() -> dict[str, Any]:
     }
 
 
-def _validate_current_run(raw: Any) -> bool:
+def _validate_current_run(raw: JsonValue) -> bool:
     if raw is None:
         return True
     if not isinstance(raw, dict):
@@ -420,7 +426,7 @@ def _read_state_strict(
     media_root: Path,
     *,
     folder_key: str | None = None,
-) -> tuple[dict[str, Any] | None, str | None]:
+) -> tuple[JsonRecord | None, str | None]:
     """Read .desk-state/phone-desk/state.json (or per-folder state) strictly (BE-11)."""
     desk_root = _desk_state_root(media_root)
     if desk_root.is_symlink():
@@ -466,7 +472,7 @@ def _read_state_strict(
     return raw, None
 
 
-def _ensure_desk_dir(media_root: Path, vol_identity: Any) -> Path:
+def _ensure_desk_dir(media_root: Path, vol_identity: tuple[Path, int]) -> Path:
     desk_root = _desk_state_root(media_root)
     try:
         photos_album_pull.verify_volume_identity(media_root, vol_identity)
@@ -480,8 +486,8 @@ def _ensure_desk_dir(media_root: Path, vol_identity: Any) -> Path:
 
 def _save_folder_state(
     media_root: Path,
-    vol_identity: Any,
-    state: Mapping[str, Any],
+    vol_identity: tuple[Path, int],
+    state: Mapping[str, JsonValue],
     folder_key: str,
 ) -> None:
     desk_root = _ensure_desk_dir(media_root, vol_identity)
@@ -510,8 +516,8 @@ def _save_folder_state(
 
 def _save_state(
     media_root: Path,
-    vol_identity: Any,
-    state: Mapping[str, Any],
+    vol_identity: tuple[Path, int],
+    state: Mapping[str, JsonValue],
 ) -> None:
     desk_root = _ensure_desk_dir(media_root, vol_identity)
     state_path = desk_root / "state.json"
@@ -531,8 +537,8 @@ def _save_state(
 
 def _persist_run_state(
     media_root: Path,
-    vol_identity: Any,
-    state: Mapping[str, Any],
+    vol_identity: tuple[Path, int],
+    state: Mapping[str, JsonValue],
     *,
     folder_key: str | None = None,
 ) -> None:
@@ -544,7 +550,7 @@ def _persist_run_state(
 
 def _resolve_since_bound(
     since: str | None,
-    state: Mapping[str, Any],
+    state: Mapping[str, JsonValue],
     until_dt: datetime,
     *,
     earliest_batch_since: str | None = None,
@@ -890,16 +896,16 @@ def _read_done_batch_ids_strict(media_root: Path) -> tuple[set[str] | None, str 
 
 def _record_step_failure(
     media_root: Path,
-    vol_identity: Any,
-    state: dict[str, Any],
+    vol_identity: tuple[Path, int],
+    state: JsonRecord,
     *,
     step: str,
     code: str,
     message: str,
     now_iso: str,
     folder_key: str | None = None,
-    extra: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
+    extra: Mapping[str, JsonValue] | None = None,
+) -> JsonRecord:
     state["lastRunAt"] = now_iso
     state["lastStep"] = step
     state["lastStatus"] = "failed"
@@ -943,7 +949,7 @@ def run_once(
     free_bytes_fn: Callable[[Path], int | None] = photos_album_pull.disk_free_bytes,
     now_fn: Callable[[], datetime] = photos_triage._now_local,
     timeout: float | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Run scan -> view -> apply_opinions -> pack (per trip) -> send (per trip) with full resume & single-run lock."""
     if folder is not None and since is not None:
         return {
@@ -1878,7 +1884,7 @@ def sync(
     free_bytes_fn: Callable[[Path], int | None] = photos_album_pull.disk_free_bytes,
     timeout: float | None = None,
     now_fn: Callable[[], datetime] = photos_triage._now_local,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Run one serialized phone decision sync pass under the phone-desk single-run lock."""
     root = local_media_root(media_root)
     vol_identity, vol_err = photos_album_pull.capture_volume_identity(root)
@@ -1967,7 +1973,7 @@ def status(
     port: phone_port.PhonePort | None = None,
     desk_command: Sequence[str] | str | Path | None = None,
     timeout: float | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Read-only progress summary: last step, waiting-review trips, waiting-execute trips, and current blocker."""
     root = local_media_root(media_root)
     vol_identity, vol_err = photos_album_pull.capture_volume_identity(root)
@@ -2117,7 +2123,7 @@ def status(
     }
 
 
-def _read_studio_binding(state_dir: Path | str | None = None) -> tuple[dict[str, Any] | None, str | None]:
+def _read_studio_binding(state_dir: Path | str | None = None) -> tuple[JsonRecord | None, str | None]:
     """Read Studio device/binding.json via phone_film state dir and studio.desk.device helpers (BE-11)."""
     root = phone_film._resolve_state_dir(state_dir)
     device_dir = root / "device"
@@ -2185,7 +2191,7 @@ def connect(
     port: phone_port.PhonePort | None = None,
     desk_command: Sequence[str] | str | Path | None = None,
     timeout: float | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Connect the production desk to the Planning Desk via ``login --studio``."""
     binding_device_id: str | None = None
     if agent_dir is not None:

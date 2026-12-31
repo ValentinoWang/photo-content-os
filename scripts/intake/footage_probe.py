@@ -3,11 +3,16 @@
 
 from __future__ import annotations
 
+
 import json
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from PIL import Image as PILImage
 
 from constants import MIN_USABLE_VIDEO_DURATION_SECONDS
 from video_tools.video_black_frames import frame_content
@@ -15,7 +20,7 @@ from video_tools.video_black_frames import frame_content
 _PROBE_TIMEOUT_SECONDS = 30.0
 
 
-def _laplacian_variance(gray_img: Any) -> float:
+def _laplacian_variance(gray_img: PILImage.Image) -> float:
     """Compute discrete 4-neighbor Laplacian variance on a Pillow 'L' image."""
     width, height = gray_img.size
     if width < 3 or height < 3:
@@ -36,7 +41,7 @@ def _laplacian_variance(gray_img: Any) -> float:
     return max(0.0, (total_sq / count) - (mean * mean))
 
 
-def _dhash_64(gray_img: Any) -> int:
+def _dhash_64(gray_img: PILImage.Image) -> int:
     """Compute a 64-bit difference hash (9x8 grayscale comparison)."""
     from PIL import Image
 
@@ -55,7 +60,7 @@ def _hamming_distance(a: int, b: int) -> int:
     return (a ^ b).bit_count()
 
 
-def _analyze_pil_image(image: Any) -> dict[str, Any]:
+def _analyze_pil_image(image: PILImage.Image) -> JsonRecord:
     from PIL import Image, ImageOps
 
     rgb = ImageOps.exif_transpose(image).convert("RGB")
@@ -78,7 +83,7 @@ def _analyze_pil_image(image: Any) -> dict[str, Any]:
     }
 
 
-def _probe_image_file(path: Path) -> dict[str, Any]:
+def _probe_image_file(path: Path) -> JsonRecord:
     from PIL import Image, UnidentifiedImageError
 
     try:
@@ -112,7 +117,7 @@ def _probe_image_file(path: Path) -> dict[str, Any]:
     return {"probeStatus": "ok", "sizeBytes": size, **metrics}
 
 
-def _probe_video_frame(path: Path, timestamp_sec: float, width: int, height: int) -> dict[str, Any] | None:
+def _probe_video_frame(path: Path, timestamp_sec: float, width: int, height: int) -> JsonRecord | None:
     from PIL import Image
 
     out_w = min(256, max(16, width))
@@ -142,7 +147,7 @@ def _probe_video_frame(path: Path, timestamp_sec: float, width: int, height: int
     return _analyze_pil_image(frame)
 
 
-def _probe_video_file(path: Path) -> dict[str, Any]:
+def _probe_video_file(path: Path) -> JsonRecord:
     try:
         size = path.stat().st_size
     except PermissionError:
@@ -190,7 +195,7 @@ def _probe_video_file(path: Path) -> dict[str, Any]:
 
     width = int(vstream.get("width") or 320)
     height = int(vstream.get("height") or 180)
-    result: dict[str, Any] = {
+    result: JsonRecord = {
         "probeStatus": "ok",
         "sizeBytes": size,
         "durationSec": duration_sec,
@@ -206,7 +211,7 @@ def _probe_video_file(path: Path) -> dict[str, Any]:
         times = [duration_sec * frac for frac in sample_times]
     else:
         times = [0.1]
-    frames: list[dict[str, Any]] = []
+    frames: list[JsonRecord] = []
     for ts in times:
         m = _probe_video_frame(path, ts, width, height)
         if m is not None:

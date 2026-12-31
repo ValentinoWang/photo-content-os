@@ -2,6 +2,12 @@
 """Read-only lookup of which works currently reference each archived asset."""
 
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from studio.server import StudioApplication
+
 
 import sys as _sys
 from pathlib import Path as _Path
@@ -46,11 +52,11 @@ def _add_ref(usage_map: dict[str, list[str]], asset_id: str, label: str) -> None
         refs.append(text)
 
 
-def _project_label(project: dict[str, Any]) -> str:
+def _project_label(project: JsonRecord) -> str:
     return str(project.get("title") or project.get("name") or project.get("id") or "未命名作品").strip()
 
 
-def _index_path(app: Any) -> Path | None:
+def _index_path(app: StudioApplication) -> Path | None:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
@@ -61,7 +67,7 @@ def _index_path(app: Any) -> Path | None:
     return Path(state_dir) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _collect_index_tokens(index: dict[str, Any]) -> tuple[list[str], dict[str, set[str]]]:
+def _collect_index_tokens(index: JsonRecord) -> tuple[list[str], dict[str, set[str]]]:
     asset_ids: list[str] = []
     tokens: dict[str, set[str]] = {}
 
@@ -86,7 +92,7 @@ def _collect_index_tokens(index: dict[str, Any]) -> tuple[list[str], dict[str, s
     return asset_ids, tokens
 
 
-def _collect_index_usage(index: dict[str, Any], usage_map: dict[str, list[str]]) -> None:
+def _collect_index_usage(index: JsonRecord, usage_map: dict[str, list[str]]) -> None:
     for asset in index.get("assets") or []:
         aid = asset.get("asset_id")
         if not isinstance(aid, str) or not aid:
@@ -111,7 +117,7 @@ def _collect_index_usage(index: dict[str, Any], usage_map: dict[str, list[str]])
                         _add_ref(usage_map, aid, str(label))
 
 
-def _load_index_strict(app: Any) -> dict[str, Any]:
+def _load_index_strict(app: StudioApplication) -> JsonRecord:
     path = _index_path(app)
     if path is None:
         return asset_library_index.empty_index()
@@ -132,7 +138,7 @@ def _validate_relative_posix(raw: object) -> str:
     return raw
 
 
-def empty_material_usage() -> dict[str, Any]:
+def empty_material_usage() -> JsonRecord:
     return {
         "schema_version": MATERIAL_USAGE_SCHEMA_VERSION,
         "revision": 0,
@@ -141,7 +147,7 @@ def empty_material_usage() -> dict[str, Any]:
     }
 
 
-def validate_material_usage(data: object) -> dict[str, Any]:
+def validate_material_usage(data: object) -> JsonRecord:
     if not isinstance(data, dict):
         raise UsageUnreadable("作品素材清单坏了，先没动")
     if type(data.get("schema_version")) is not int or data["schema_version"] != MATERIAL_USAGE_SCHEMA_VERSION:
@@ -182,7 +188,7 @@ def validate_material_usage(data: object) -> dict[str, Any]:
     return data
 
 
-def load_material_usage(workspace: Path) -> tuple[bool, dict[str, Any]]:
+def load_material_usage(workspace: Path) -> tuple[bool, JsonRecord]:
     """Load ``ai-analysis/material-usage.json`` strictly. Never masks corruption."""
     usage_path = Path(workspace) / MATERIAL_USAGE_RELPATH
     try:
@@ -213,7 +219,7 @@ def _is_external_volume_missing(ws_path: Path) -> bool:
         return True
 
 
-def assets_in_use(app: Any) -> dict[str, list[str]]:
+def assets_in_use(app: StudioApplication) -> dict[str, list[str]]:
     """Return ``{asset_id: [work_label, ...]}`` across index, hook, and project docs.
 
     Raises ``UsageUnreadable`` (without exposing host paths) if the index,

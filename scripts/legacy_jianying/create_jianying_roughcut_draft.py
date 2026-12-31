@@ -5,6 +5,12 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+    from scripts.legacy_jianying.jianying_roughcut import ProjectPlan
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -38,7 +44,7 @@ else:
     )
 
 
-def seconds(value: Any) -> int:
+def seconds(value: str | int | float) -> int:
     """Validate a non-negative, finite seconds value and convert to microseconds.
 
     Reuses edl_contract.parse_seconds for the float/finite/non-negative
@@ -236,7 +242,7 @@ def update_meta_materials(draft_dir: Path, content_path: Path, original_to_bundl
     atomic_write_text(meta_path, json.dumps(meta, ensure_ascii=False, indent=4), encoding="utf-8")
 
 
-def bundle_video_media(draft_dir: Path, plan: dict[str, Any]) -> dict[str, Any]:
+def bundle_video_media(draft_dir: Path, plan: ProjectPlan) -> JsonRecord:
     video_dir = draft_dir / "video"
     video_dir.mkdir(parents=True, exist_ok=True)
     placeholder = f"##_draftpath_placeholder_{str(uuid.uuid4()).upper()}_##"
@@ -275,7 +281,7 @@ def bundle_video_media(draft_dir: Path, plan: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def create_draft(plan_path: Path, draft_root: Path, result_output: Path | None) -> dict[str, Any]:
+def create_draft(plan_path: Path, draft_root: Path, result_output: Path | None) -> JsonRecord:
     plan = load_json(plan_path)
     if plan.get("doc_type") != "jianying_draft_plan":
         raise ContractError("plan.doc_type must be jianying_draft_plan")

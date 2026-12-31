@@ -12,6 +12,12 @@ import time
 from typing import Any
 
 from scripts.intake import inbox_frame
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonValue
+
+
 
 _log = logging.getLogger("intake.trip_text_thumb")
 
@@ -53,7 +59,7 @@ def pick_segment_ms(start_ms: int, end_ms: int, best_ms: int | None = None) -> i
     return (start_ms + end_ms) // 2
 
 
-def _is_valid_segment(start_ms: Any, end_ms: Any) -> bool:
+def _is_valid_segment(start_ms: JsonValue, end_ms: JsonValue) -> bool:
     return (
         type(start_ms) is int
         and type(end_ms) is int
@@ -62,7 +68,7 @@ def _is_valid_segment(start_ms: Any, end_ms: Any) -> bool:
     )
 
 
-def _resolve_source_path(source_path: Any) -> tuple[Path | None, str | None]:
+def _resolve_source_path(source_path: JsonValue) -> tuple[Path | None, str | None]:
     if source_path is None or isinstance(source_path, bool):
         return None, REASON_SOURCE_MISSING
     try:

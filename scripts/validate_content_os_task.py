@@ -21,6 +21,23 @@ import yaml
 
 from llm import load_markdown_frontmatter as _load_markdown_frontmatter
 from media import read_yaml_mapping, write_yaml_atomic
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from typing import Literal, TypedDict
+
+    class Validation(TypedDict):
+        status: Literal["valid"]
+        task_id: str
+        task_type: str
+        project_id: str
+        project_revision: int
+        change_request_id: str | None
+        editor_backend: str
+        project_status_observed: str | None
+        canonical_actions: list[str]
+
 
 
 if __package__:
@@ -53,7 +70,7 @@ class ValidationError(Exception):
     """Raised when a task violates the Content OS task contract."""
 
 
-def request_fingerprint(task: dict[str, Any]) -> str:
+def request_fingerprint(task: JsonRecord) -> str:
     """Hash the immutable task payload used to reconcile a blocked retry."""
 
     stable = {key: value for key, value in task.items() if key not in VOLATILE_TASK_FIELDS}
@@ -61,34 +78,34 @@ def request_fingerprint(task: dict[str, Any]) -> str:
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
-def load_yaml(path: Path) -> dict[str, Any]:
+def load_yaml(path: Path) -> JsonRecord:
     return read_yaml_mapping(path, error=ValidationError)
 
 
-def load_markdown_frontmatter(path: Path) -> dict[str, Any]:
+def load_markdown_frontmatter(path: Path) -> JsonRecord:
     return _load_markdown_frontmatter(path, error=ValidationError)
 
 
-def require_text(data: dict[str, Any], key: str) -> str:
+def require_text(data: JsonRecord, key: str) -> str:
     value = data.get(key)
     if not isinstance(value, str) or not value.strip():
         raise ValidationError(f"missing required text field: {key}")
     return value.strip()
 
 
-def require_positive_int(data: dict[str, Any], key: str) -> int:
+def require_positive_int(data: JsonRecord, key: str) -> int:
     value = data.get(key)
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValidationError(f"{key} must be a positive integer")
     return value
 
 
-def require_true(data: dict[str, Any], key: str) -> None:
+def require_true(data: JsonRecord, key: str) -> None:
     if data.get(key) is not True:
         raise ValidationError(f"{key} must be true")
 
 
-def as_list(value: Any, key: str) -> list[Any]:
+def as_list(value: JsonValue, key: str) -> list[JsonValue]:
     if value is None:
         return []
     if not isinstance(value, list):
@@ -106,7 +123,7 @@ def vault_relative_path(value: str, vault_root: Path) -> Path:
     return path
 
 
-def resolve_action(action: str, capabilities: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+def resolve_action(action: str, capabilities: JsonRecord) -> tuple[str, JsonRecord]:
     supported = capabilities.get("supported_actions") or {}
     if not isinstance(supported, dict):
         raise ValidationError("capabilities.supported_actions must be a mapping")
@@ -116,7 +133,7 @@ def resolve_action(action: str, capabilities: dict[str, Any]) -> tuple[str, dict
     return action, metadata
 
 
-def validate_actions(task: dict[str, Any], capabilities: dict[str, Any]) -> list[str]:
+def validate_actions(task: JsonRecord, capabilities: JsonRecord) -> list[str]:
     canonical_actions: list[str] = []
     for raw_action in as_list(task.get("allowed_actions"), "allowed_actions"):
         if not isinstance(raw_action, str) or not raw_action.strip():
@@ -132,7 +149,7 @@ def validate_actions(task: dict[str, Any], capabilities: dict[str, Any]) -> list
     return canonical_actions
 
 
-def validate_inputs(task: dict[str, Any], vault_root: Path) -> None:
+def validate_inputs(task: JsonRecord, vault_root: Path) -> None:
     inputs = task.get("inputs")
     if not isinstance(inputs, dict):
         raise ValidationError("inputs must be a mapping")
@@ -180,7 +197,7 @@ def validate_inputs(task: dict[str, Any], vault_root: Path) -> None:
         if not (vault_root / path).exists():
             raise ValidationError(f"inputs.{key} does not exist under vault root: {value}")
 
-def is_revision_scoped_local_editor_output(task: dict[str, Any], output: str) -> bool:
+def is_revision_scoped_local_editor_output(task: JsonRecord, output: str) -> bool:
     """Accept only the fixed local editor-output notation used by v0.2 tasks."""
 
     if task.get("task_type") not in LOCAL_EDITOR_OUTPUT_TASK_TYPES:
@@ -190,7 +207,7 @@ def is_revision_scoped_local_editor_output(task: dict[str, Any], output: str) ->
     return not path.is_absolute() and len(path.parts) > len(expected_prefix) and path.parts[:3] == expected_prefix
 
 
-def validate_expected_outputs(task: dict[str, Any], vault_root: Path) -> None:
+def validate_expected_outputs(task: JsonRecord, vault_root: Path) -> None:
     expected_outputs = as_list(task.get("expected_outputs"), "expected_outputs")
     if not expected_outputs:
         raise ValidationError("expected_outputs cannot be empty")
@@ -209,7 +226,7 @@ def project_overview_path(vault_root: Path, project_id: str) -> Path:
     return vault_root / "08_内容项目" / project_id / PROJECT_OVERVIEW
 
 
-def validate_project_identity(task: dict[str, Any], vault_root: Path) -> dict[str, Any]:
+def validate_project_identity(task: JsonRecord, vault_root: Path) -> JsonRecord:
     project_id = require_text(task, "project_id")
     overview = load_markdown_frontmatter(project_overview_path(vault_root, project_id))
     if require_text(overview, "spec_version") != SPEC_VERSION:
@@ -233,7 +250,7 @@ def validate_project_identity(task: dict[str, Any], vault_root: Path) -> dict[st
     return overview
 
 
-def validate_backend_capability(task: dict[str, Any], capabilities: dict[str, Any]) -> None:
+def validate_backend_capability(task: JsonRecord, capabilities: JsonRecord) -> None:
     backend = require_text(task, "editor_backend")
     editor_backends = capabilities.get("editor_backends")
     if not isinstance(editor_backends, dict):
@@ -259,7 +276,7 @@ def change_request_path(vault_root: Path, change_request_id: str) -> Path:
     return vault_root / "98_Agent任务队列" / "00_change_requests" / f"{change_request_id}.yaml"
 
 
-def validate_change_request(task: dict[str, Any], vault_root: Path) -> str | None:
+def validate_change_request(task: JsonRecord, vault_root: Path) -> str | None:
     value = task.get("change_request_id")
     if value is None or value == "":
         if require_text(task, "task_type") in REVISION_TASK_TYPES:
@@ -300,7 +317,7 @@ def validate_change_request(task: dict[str, Any], vault_root: Path) -> str | Non
     return change_request_id
 
 
-def validate_project_package_inputs(task: dict[str, Any], vault_root: Path) -> None:
+def validate_project_package_inputs(task: JsonRecord, vault_root: Path) -> None:
     if require_text(task, "task_type") != "local_material_match":
         return
     project_id = require_text(task, "project_id")
@@ -312,7 +329,7 @@ def validate_project_package_inputs(task: dict[str, Any], vault_root: Path) -> N
         raise ValidationError(f"local_material_match requires project package script: 08_内容项目/{project_id}/04_script.md")
 
 
-def validate_tenant_scope(task: dict[str, Any]) -> None:
+def validate_tenant_scope(task: JsonRecord) -> None:
     value = task.get("tenant_id")
     if value is None:
         return
@@ -320,7 +337,7 @@ def validate_tenant_scope(task: dict[str, Any]) -> None:
         raise ValidationError("tenant_id must be non-empty text when provided")
 
 
-def validate_task(task: dict[str, Any], capabilities: dict[str, Any], vault_root: Path) -> dict[str, Any]:
+def validate_task(task: JsonRecord, capabilities: JsonRecord, vault_root: Path) -> Validation:
     if require_text(task, "spec_version") != SPEC_VERSION:
         raise ValidationError("task.spec_version must be content_os_v0.2")
     task_id = require_text(task, "task_id")
@@ -358,7 +375,7 @@ def validate_task(task: dict[str, Any], capabilities: dict[str, Any], vault_root
     }
 
 
-def write_blocked_result(path: Path, task: dict[str, Any], reason: str) -> None:
+def write_blocked_result(path: Path, task: JsonRecord, reason: str) -> None:
     result = {
         "spec_version": SPEC_VERSION,
         "doc_type": "mac_result",

@@ -10,6 +10,18 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Literal
+    from scripts.json_types import JsonRecord
+
+    ProjectStatus = Literal["captured", "planned", "edit_ready", "editing", "final_ready", "published"]
+    SourceStatus = ProjectStatus | Literal[
+        "brief_ready", "local_project_linked", "materials_analyzed", "materials_matched",
+        "storyboard_ready", "script_publish_pack_draft_ready", "roughcut_plan_ready",
+        "native_import_pack_ready", "draft_open_checked", "output_reviewed", "reviewed",
+    ]
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -55,12 +67,12 @@ class MigrationError(ValueError):
 class ProjectMigration:
     path: Path
     project_id: str
-    old_status: str
-    new_status: str
+    old_status: SourceStatus
+    new_status: ProjectStatus
     changed: bool
 
 
-def split_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
+def split_frontmatter(path: Path) -> tuple[JsonRecord, str]:
     text = path.read_text(encoding="utf-8")
     try:
         return parse_markdown_frontmatter(text)
@@ -76,7 +88,7 @@ def next_status(old_status: str) -> str:
     raise MigrationError(f"没有为旧项目阶段提供迁移映射：{old_status!r}")
 
 
-def migrated_frontmatter(frontmatter: dict[str, Any], old_status: str, today: str) -> dict[str, Any]:
+def migrated_frontmatter(frontmatter: JsonRecord, old_status: str, today: str) -> JsonRecord:
     project_id = str(frontmatter.get("project_id") or "").strip()
     if not project_id:
         raise MigrationError("项目总览缺少 project_id")
@@ -124,7 +136,7 @@ def migrate_project(path: Path, *, apply: bool, today: str) -> ProjectMigration:
     return ProjectMigration(path, project_id, old_status, str(new_frontmatter["status"]), changed)
 
 
-def parse_frontmatter_for_projection(path: Path) -> dict[str, Any]:
+def parse_frontmatter_for_projection(path: Path) -> JsonRecord:
     frontmatter, _ = split_frontmatter(path)
     return frontmatter
 

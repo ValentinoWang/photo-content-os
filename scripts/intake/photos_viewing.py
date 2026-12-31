@@ -4,6 +4,31 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from types import ModuleType
+    from typing import TextIO, TypedDict, Unpack
+    from scripts.intake.photo_viewers import PhotoViewer
+
+    class ViewingOptions(TypedDict, total=False):
+        viewer: PhotoViewer
+        cli_command: Sequence[str] | None
+        env: dict[str, str]
+        temp_root: Path
+        timeout_sec: float
+        rng: random.Random
+        eligible: Sequence[JsonRecord]
+        trip_index_map: Mapping[str, int]
+        encoded_by_id: Mapping[str, bytes]
+        version: str
+        task_prompt: str
+        forbidden_ids: set[str]
+        excluded_albums: set[str]
+        groups: Sequence[Sequence[str]]
+        items_by_id: Mapping[str, JsonRecord]
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 _REPO_ROOT_DIR = str(_Path(__file__).resolve().parents[2])
@@ -48,6 +73,7 @@ from studio.script_sheet.desk_port import (
     DeskUnreadable,
     DeskUnsupported,
 )
+
 
 _LOG = logging.getLogger(__name__)
 # Pillow 图片解码可能抛出的窄异常：
@@ -133,7 +159,7 @@ _RULEBOOK_RENDER_PATH = _RULEBOOK_DIR / "render.py"
 _RULEBOOK_MODULE: Any | None = None
 
 
-def _load_rulebook_module() -> Any:
+def _load_rulebook_module() -> ModuleType:
     global _RULEBOOK_MODULE
     if _RULEBOOK_MODULE is None:
         if _RULEBOOK_RENDER_PATH.is_symlink() or not _RULEBOOK_RENDER_PATH.is_file():
@@ -151,18 +177,18 @@ def _rulebook_version() -> str:
     return str(_load_rulebook_module().rulebook_version())
 
 
-def _rulebook_edition_number(version: Any) -> int | None:
+def _rulebook_edition_number(version: JsonValue) -> int | None:
     if isinstance(version, str) and version.startswith("r") and version[1:].isdigit():
         return int(version[1:])
     return None
 
 
-def requires_info_version(version: Any) -> bool:
+def requires_info_version(version: JsonValue) -> bool:
     ed = _rulebook_edition_number(version)
     return ed is not None and ed >= 5
 
 
-def is_four_tier_version(version: Any) -> bool:
+def is_four_tier_version(version: JsonValue) -> bool:
     if not isinstance(version, str):
         return False
     if version in ("r4", "r5"):
@@ -173,7 +199,7 @@ def is_four_tier_version(version: Any) -> bool:
         return False
 
 
-def _required_keys_for_version(version: Any) -> frozenset[str] | None:
+def _required_keys_for_version(version: JsonValue) -> frozenset[str] | None:
     if not isinstance(version, str):
         return None
     if version in _MAIN_REQUIRED_KEYS:
@@ -183,11 +209,11 @@ def _required_keys_for_version(version: Any) -> frozenset[str] | None:
     return None
 
 
-def _info_byte_size(info: Mapping[str, Any]) -> int:
+def _info_byte_size(info: Mapping[str, JsonValue]) -> int:
     return len(json.dumps(info, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
-def validate_and_normalize_info(raw_info: Any) -> tuple[dict[str, Any] | None, bool]:
+def validate_and_normalize_info(raw_info: JsonValue) -> tuple[JsonRecord | None, bool]:
     """Validate r5 info schema/types and truncate `text` when UTF-8 JSON exceeds MAX_INFO_BYTES."""
     if not isinstance(raw_info, Mapping) or set(raw_info.keys()) != INFO_REQUIRED_KEYS:
         return None, False
@@ -259,7 +285,7 @@ _COORDINATE_PLACE_RE = re.compile(
 )
 
 
-def _clean_place_name(value: Any) -> str:
+def _clean_place_name(value: JsonValue) -> str:
     """Sanitize human-readable place name for AI manifest; never emit coordinates or paths."""
     if not isinstance(value, str):
         return ""
@@ -273,16 +299,16 @@ def _clean_place_name(value: Any) -> str:
     return text
 
 
-def _valid_flaw(tier: str, flaw: Any) -> bool:
+def _valid_flaw(tier: str, flaw: JsonValue) -> bool:
     return flaw in ("误拍", "糊", "闭眼", "没拍到人", "挡住", "无") and (tier == "建议删") == (flaw != "无")
 
 
-def _valid_r4_photo_flaw(tier: str, flaw: Any) -> bool:
+def _valid_r4_photo_flaw(tier: str, flaw: JsonValue) -> bool:
     mod = _load_rulebook_module()
     return flaw in mod.R4_PHOTO_FLAWS and (flaw == "无" or tier == "删除")
 
 
-def _valid_r4_fix(tier: str, fix: Any) -> bool:
+def _valid_r4_fix(tier: str, fix: JsonValue) -> bool:
     if not isinstance(fix, str):
         return False
     cleaned = fix.strip()
@@ -293,7 +319,7 @@ def _valid_r4_fix(tier: str, fix: Any) -> bool:
     return True
 
 
-def _valid_r4_hit(tier: str, hit: Any) -> bool:
+def _valid_r4_hit(tier: str, hit: JsonValue) -> bool:
     if not isinstance(hit, str):
         return False
     cleaned = hit.strip()
@@ -302,13 +328,13 @@ def _valid_r4_hit(tier: str, hit: Any) -> bool:
     return cleaned in ("无", "")
 
 
-def _valid_r4_rule(rule: Any, *, kind: str | None = None) -> bool:
+def _valid_r4_rule(rule: JsonValue, *, kind: str | None = None) -> bool:
     if not isinstance(rule, str):
         return False
     return rule.strip() in _load_rulebook_module().valid_rule_ids(kind)
 
 
-def _valid_opinion_for_version(version: str, opinion: Mapping[str, Any]) -> bool:
+def _valid_opinion_for_version(version: str, opinion: Mapping[str, JsonValue]) -> bool:
     tier = opinion.get("tier")
     if is_four_tier_version(version):
         ok = (
@@ -330,7 +356,6 @@ def _valid_opinion_for_version(version: str, opinion: Mapping[str, Any]) -> bool
     if "flaw" in req_keys:
         return _valid_flaw(tier, opinion.get("flaw"))
     return True
-
 
 
 _JUDGE_DIR = Path(__file__).resolve().parents[1] / "prompt-templates" / "photo-judge"
@@ -429,7 +454,7 @@ def _fail(
     detail: str = "",
     chunks_completed: int = 0,
     chunks_total: int | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     active_viewer = viewer or photo_viewers.DEFAULT_VIEWER
     raw_msg = _ERROR_MESSAGES.get(code, "看图失败，停在本机初判。")
     if active_viewer.viewer_id != photo_viewers.DEFAULT_VIEWER_ID and "Antigravity 4 号" in raw_msg:
@@ -460,7 +485,7 @@ def _fail(
     return out
 
 
-def _matches_viewer_record(doc: Mapping[str, Any], viewer: photo_viewers.PhotoViewer) -> bool:
+def _matches_viewer_record(doc: Mapping[str, JsonValue], viewer: photo_viewers.PhotoViewer) -> bool:
     """Verify persisted run/progress metadata matches viewer; legacy files without viewerId map to ags-4."""
     if type(doc.get("account")) is not int or doc.get("account") != viewer.account:
         return False
@@ -595,7 +620,7 @@ def _draw_shape_canary(color_rgb: tuple[int, int, int], shape_name: str) -> byte
     return encoded
 
 
-def _generate_main_canaries(rng: random.Random) -> list[dict[str, Any]]:
+def _generate_main_canaries(rng: random.Random) -> list[JsonRecord]:
     chosen_colors = rng.sample(list(_CANARY_COLORS), CANARY_MAIN_COUNT)
     chosen_shapes = rng.sample(list(_CANARY_SHAPES), CANARY_MAIN_COUNT)
     canaries: list[dict[str, Any]] = []
@@ -656,7 +681,7 @@ def _draw_face_canary(variant: str) -> bytes:
     return encoded
 
 
-def _generate_similarity_canaries(rng: random.Random) -> list[dict[str, Any]]:
+def _generate_similarity_canaries(rng: random.Random) -> list[JsonRecord]:
     variants = ["open", "closed", "open_wave"]
     rng.shuffle(variants)
     return [
@@ -714,7 +739,7 @@ def _draw_synthetic_distractor(rng: random.Random) -> bytes:
     return encoded
 
 
-def _check_main_canary(seen: str, spec: Mapping[str, Any]) -> bool:
+def _check_main_canary(seen: str, spec: Mapping[str, JsonValue]) -> bool:
     text = seen.strip()
     if not text:
         return False
@@ -727,14 +752,14 @@ def _check_main_canary(seen: str, spec: Mapping[str, Any]) -> bool:
 
 
 def _build_main_canary_failure(
-    parsed: Mapping[str, Mapping[str, Any]],
-    canary_specs_by_n: Mapping[str, Mapping[str, Any]],
+    parsed: Mapping[str, Mapping[str, JsonValue]],
+    canary_specs_by_n: Mapping[str, Mapping[str, JsonValue]],
     *,
     pass_name: str,
     chunk_index: int,
     chunk_total: int,
     attempt: int,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Build canary-only failure record; never include real photo codes, IDs, or descriptions."""
     items: list[dict[str, Any]] = []
     for code, spec in canary_specs_by_n.items():
@@ -755,14 +780,14 @@ def _build_main_canary_failure(
 
 
 def _build_sim_canary_failure(
-    parsed: Mapping[str, Mapping[str, Any]],
-    canary_specs_by_n: Mapping[str, Mapping[str, Any]],
+    parsed: Mapping[str, Mapping[str, JsonValue]],
+    canary_specs_by_n: Mapping[str, Mapping[str, JsonValue]],
     *,
     pass_name: str,
     chunk_index: int,
     chunk_total: int,
     attempt: int,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Build canary-only similarity failure record; never include real photo codes, IDs, or descriptions."""
     by_variant: dict[str, Mapping[str, Any]] = {}
     for code, spec in canary_specs_by_n.items():
@@ -810,9 +835,9 @@ def _build_sim_canary_failure(
 
 def _save_last_failure(
     root: Path,
-    vol_identity: Any,
+    vol_identity: tuple[Path, int],
     viewing_dir: Path,
-    failure_doc: Mapping[str, Any],
+    failure_doc: Mapping[str, JsonValue],
 ) -> None:
     photos_album_pull.verify_volume_identity(root, vol_identity)
     _ensure_private_dir(viewing_dir)
@@ -821,7 +846,7 @@ def _save_last_failure(
     os.chmod(lf_path, 0o600)
 
 
-def _sort_key_by_time(item: Mapping[str, Any], orig_idx: int) -> tuple[int, float, int]:
+def _sort_key_by_time(item: Mapping[str, JsonValue], orig_idx: int) -> tuple[int, float, int]:
     dt = photos_triage._parse_datetime(item.get("creationDate"))
     if dt is None:
         return (1, 0.0, orig_idx)
@@ -829,12 +854,12 @@ def _sort_key_by_time(item: Mapping[str, Any], orig_idx: int) -> tuple[int, floa
 
 
 def _split_units_into_chunks(
-    units: Sequence[Any],
+    units: Sequence[JsonValue],
     *,
-    size_fn: Callable[[Any], int],
+    size_fn: Callable[[JsonValue], int],
     max_size: int = MAX_CHUNK_SIZE,
     min_tail: int = MIN_TAIL_CHUNK_SIZE,
-) -> list[list[Any]]:
+) -> list[list[JsonValue]]:
     """Pack atomic units into chunks <= max_size; oversize unit stands alone; tail < min_tail merges into previous."""
     if not units:
         return []
@@ -869,7 +894,7 @@ def _split_units_into_chunks(
 
 
 def _build_main_chunks(
-    ordered_eligible: Sequence[Mapping[str, Any]],
+    ordered_eligible: Sequence[Mapping[str, JsonValue]],
     sim_groups: Sequence[Sequence[str]],
 ) -> list[list[str]]:
     """Chunk Pass 1 chronologically without splitting similarity/burst/duplicate groups."""
@@ -918,7 +943,7 @@ def _build_recheck_main_chunks(
     distractors: Sequence[str],
     synthetic_count: int,
     order_idx: Mapping[str, int],
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     """Chunk Pass 3a main recheck items; single chunk when total <= MAX_CHUNK_SIZE."""
     cand_sorted = sorted((str(lid) for lid in candidates), key=lambda lid: order_idx.get(lid, 0))
     dist_sorted = sorted((str(lid) for lid in distractors), key=lambda lid: order_idx.get(lid, 0))
@@ -952,7 +977,7 @@ def _build_recheck_sim_chunks(
     sim_groups: Sequence[Sequence[str]],
     distractor_ids: Sequence[str],
     order_idx: Mapping[str, int],
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     """Chunk Pass 3b similarity recheck groups with 1:1 distractor pairing; single chunk when total <= MAX_CHUNK_SIZE."""
     if not sim_groups:
         return []
@@ -1004,8 +1029,8 @@ def _merge_id_map(
 
 
 def _check_similarity_canaries(
-    parsed_by_n: Mapping[str, Mapping[str, Any]],
-    canary_specs_by_n: Mapping[str, Mapping[str, Any]],
+    parsed_by_n: Mapping[str, Mapping[str, JsonValue]],
+    canary_specs_by_n: Mapping[str, Mapping[str, JsonValue]],
 ) -> bool:
     by_variant: dict[str, Mapping[str, Any]] = {}
     for code, spec in canary_specs_by_n.items():
@@ -1074,7 +1099,7 @@ def cleanup_stale_temp_dirs(temp_root: Path) -> int:
     return removed
 
 
-def _create_run_dir(temp_root: Path) -> tuple[Path, Path, Any]:
+def _create_run_dir(temp_root: Path) -> tuple[Path, Path, TextIO]:
     _ensure_private_dir(temp_root)
     cleanup_stale_temp_dirs(temp_root)
     run_name = f"run-{uuid.uuid4().hex[:12]}"
@@ -1088,7 +1113,7 @@ def _create_run_dir(temp_root: Path) -> tuple[Path, Path, Any]:
     return run_dir, lock_path, fh
 
 
-def _remove_run_dir(run_dir: Path, lock_path: Path, fh: Any) -> bool:
+def _remove_run_dir(run_dir: Path, lock_path: Path, fh: TextIO) -> bool:
     cleaned = True
     try:
         if run_dir.exists() or run_dir.is_symlink():
@@ -1112,7 +1137,7 @@ def _remove_run_dir(run_dir: Path, lock_path: Path, fh: Any) -> bool:
     return cleaned
 
 
-def _load_result_json(run_dir: Path) -> tuple[list[Any] | None, str | None]:
+def _load_result_json(run_dir: Path) -> tuple[list[JsonValue] | None, str | None]:
     result_path = run_dir / "结果.json"
     try:
         st = result_path.lstat()
@@ -1131,7 +1156,7 @@ def _load_result_json(run_dir: Path) -> tuple[list[Any] | None, str | None]:
     return raw, None
 
 
-def _item_type_label(item: Mapping[str, Any]) -> str:
+def _item_type_label(item: Mapping[str, JsonValue]) -> str:
     if bool(item.get("isLivePhoto", False)):
         return "实况"
     if str(item.get("mediaType") or "").lower() == "video":
@@ -1146,10 +1171,10 @@ def _format_code(idx: int, total: int) -> str:
 
 def _parse_main_results(
     version: str,
-    rows: Sequence[Any],
+    rows: Sequence[JsonValue],
     expected_codes: Sequence[str],
-    canary_specs_by_n: Mapping[str, Mapping[str, Any]],
-) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
+    canary_specs_by_n: Mapping[str, Mapping[str, JsonValue]],
+) -> tuple[dict[str, JsonRecord] | None, str | None]:
     req_keys = _required_keys_for_version(version)
     if req_keys is None:
         return None, "output_schema_invalid"
@@ -1235,10 +1260,10 @@ def _parse_main_results(
 
 
 def _parse_similarity_results(
-    rows: Sequence[Any],
+    rows: Sequence[JsonValue],
     expected_group_by_n: Mapping[str, int],
-    canary_specs_by_n: Mapping[str, Mapping[str, Any]],
-) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
+    canary_specs_by_n: Mapping[str, Mapping[str, JsonValue]],
+) -> tuple[dict[str, JsonRecord] | None, str | None]:
     if len(rows) != len(expected_group_by_n):
         return None, "output_count_mismatch"
     expected_set = set(expected_group_by_n.keys())
@@ -1364,7 +1389,7 @@ def _read_judge_prompt(version: str) -> str:
     return prompt
 
 
-def _build_main_task_prompt(prompt: str, rules: Sequence[Mapping[str, Any]]) -> str:
+def _build_main_task_prompt(prompt: str, rules: Sequence[Mapping[str, JsonValue]]) -> str:
     if not rules:
         return prompt
     lines = [
@@ -1386,7 +1411,7 @@ def _write_run_workspace(
     *,
     images: Sequence[tuple[str, bytes]],
     csv_header: Sequence[str],
-    csv_rows: Sequence[Sequence[Any]],
+    csv_rows: Sequence[Sequence[JsonValue]],
     task_prompt: str,
 ) -> None:
     """Atomically write run_dir/图, 清单.csv, and 任务.md with mode 0600 and no temp leftovers."""
@@ -1437,14 +1462,14 @@ def _write_run_workspace(
 
 def _run_main_pass(
     *,
-    eligible: Sequence[dict[str, Any]],
+    eligible: Sequence[JsonRecord],
     trip_index_map: Mapping[str, int],
     encoded_by_id: Mapping[str, bytes],
     version: str,
     task_prompt: str,
     forbidden_ids: set[str],
     excluded_albums: set[str],
-    extra_synthetic: Sequence[Mapping[str, Any]] = (),
+    extra_synthetic: Sequence[Mapping[str, JsonValue]] = (),
     pass_name: str = "main",
     chunk_index: int = 1,
     chunk_total: int = 1,
@@ -1455,7 +1480,7 @@ def _run_main_pass(
     temp_root: Path,
     timeout_sec: float,
     rng: random.Random,
-) -> tuple[dict[str, dict[str, Any]] | None, dict[str, str] | None, str | None, bool, dict[str, Any] | None]:
+) -> tuple[dict[str, JsonRecord] | None, dict[str, str] | None, str | None, bool, JsonRecord | None]:
     canaries = _generate_main_canaries(rng)
     entries: list[dict[str, Any]] = []
     for it in eligible:
@@ -1569,15 +1594,15 @@ def _run_main_pass(
 def _run_main_pass_with_retry(
     *,
     root: Path,
-    vol_identity: Any,
+    vol_identity: tuple[Path, int],
     viewing_dir: Path,
     pass_name: str,
     chunk_index: int,
     chunk_total: int,
     base_seed: bytes | None = None,
     synthetic_count: int = 0,
-    **kwargs: Any,
-) -> tuple[dict[str, dict[str, Any]] | None, dict[str, str] | None, str | None]:
+    **kwargs: Unpack[ViewingOptions],
+) -> tuple[dict[str, JsonRecord] | None, dict[str, str] | None, str | None]:
     """Run one main chunk; retry once with fresh per-attempt RNG on retryable chunk errors."""
     last_err = "cli_failed"
     explicit_rng = kwargs.pop("rng", None)
@@ -1617,9 +1642,9 @@ def _run_main_pass_with_retry(
 def _run_similarity_pass(
     *,
     groups: Sequence[Sequence[str]],
-    items_by_id: Mapping[str, Mapping[str, Any]],
+    items_by_id: Mapping[str, Mapping[str, JsonValue]],
     encoded_by_id: Mapping[str, bytes],
-    extra_groups: Sequence[Sequence[Mapping[str, Any]]] = (),
+    extra_groups: Sequence[Sequence[Mapping[str, JsonValue]]] = (),
     pass_name: str = "similarity",
     chunk_index: int = 1,
     chunk_total: int = 1,
@@ -1630,7 +1655,7 @@ def _run_similarity_pass(
     temp_root: Path,
     timeout_sec: float,
     rng: random.Random,
-) -> tuple[dict[str, dict[str, Any]] | None, dict[str, str] | None, str | None, bool, dict[str, Any] | None]:
+) -> tuple[dict[str, JsonRecord] | None, dict[str, str] | None, str | None, bool, JsonRecord | None]:
     canaries = _generate_similarity_canaries(rng)
     group_entries: list[tuple[int, list[dict[str, Any]]]] = []
     for g_idx, members in enumerate(groups, start=1):
@@ -1754,7 +1779,7 @@ def _run_similarity_pass(
 def _run_similarity_pass_with_retry(
     *,
     root: Path,
-    vol_identity: Any,
+    vol_identity: tuple[Path, int],
     viewing_dir: Path,
     pass_name: str,
     chunk_index: int,
@@ -1762,8 +1787,8 @@ def _run_similarity_pass_with_retry(
     base_seed: bytes | None = None,
     distractor_real_ids: Sequence[str] | None = None,
     distractor_group_sizes: Sequence[int] | None = None,
-    **kwargs: Any,
-) -> tuple[dict[str, dict[str, Any]] | None, dict[str, str] | None, str | None]:
+    **kwargs: Unpack[ViewingOptions],
+) -> tuple[dict[str, JsonRecord] | None, dict[str, str] | None, str | None]:
     """Run one similarity chunk; retry once with fresh per-attempt RNG on retryable chunk errors."""
     last_err = "cli_failed"
     explicit_rng = kwargs.pop("rng", None)
@@ -1807,7 +1832,7 @@ def _load_viewing_progress(
     batch_id: str,
     eligible_ids: Sequence[str],
     viewer: photo_viewers.PhotoViewer,
-) -> tuple[dict[str, Any] | None, str | None]:
+) -> tuple[JsonRecord | None, str | None]:
     """Load and strictly validate viewing/progress.json; older schema versions are treated as absent."""
     progress_path = batch_dir / "viewing" / "progress.json"
     if progress_path.is_symlink():
@@ -1897,9 +1922,9 @@ def _load_viewing_progress(
 
 def _save_viewing_progress(
     root: Path,
-    vol_identity: Any,
+    vol_identity: tuple[Path, int],
     viewing_dir: Path,
-    progress: Mapping[str, Any],
+    progress: Mapping[str, JsonValue],
 ) -> None:
     photos_album_pull.verify_volume_identity(root, vol_identity)
     _ensure_private_dir(viewing_dir)
@@ -1910,15 +1935,15 @@ def _save_viewing_progress(
 
 def _compute_recheck_plan(
     *,
-    eligible: Sequence[dict[str, Any]],
-    items_by_id: Mapping[str, Mapping[str, Any]],
-    probes_by_id: Mapping[str, Mapping[str, Any]],
-    main_opinions: Mapping[str, Mapping[str, Any]],
+    eligible: Sequence[JsonRecord],
+    items_by_id: Mapping[str, Mapping[str, JsonValue]],
+    probes_by_id: Mapping[str, Mapping[str, JsonValue]],
+    main_opinions: Mapping[str, Mapping[str, JsonValue]],
     sim_groups: Sequence[Sequence[str]],
-    sim_facts: Mapping[str, Mapping[str, Any]],
+    sim_facts: Mapping[str, Mapping[str, JsonValue]],
     rng: random.Random,
     version: str = JUDGE_PROMPT_VERSION,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Select Pass 3 main extremes and similarity-yield candidates plus 1:1 distractors."""
     four_tier = is_four_tier_version(version)
     extreme_tiers = ("删除", "完美") if four_tier else ("建议删", "特别好")
@@ -2018,7 +2043,7 @@ def _pack_sim_distractor_groups(
     real_ids: Sequence[str],
     group_sizes: Sequence[int],
     rng: random.Random,
-) -> list[list[dict[str, Any]]]:
+) -> list[list[JsonRecord]]:
     """Pack real and freshly drawn synthetic distractors into groups matching candidate sizes."""
     slots: list[dict[str, Any]] = [{"localIdentifier": lid} for lid in real_ids]
     needed = sum(group_sizes) - len(slots)
@@ -2035,20 +2060,20 @@ def _pack_sim_distractor_groups(
 
 def _reconcile_with_recheck(
     *,
-    eligible: Sequence[dict[str, Any]],
-    items_by_id: Mapping[str, Mapping[str, Any]],
-    probes_by_id: Mapping[str, Mapping[str, Any]],
-    main_opinions: Mapping[str, Mapping[str, Any]],
-    sim_facts: Mapping[str, Mapping[str, Any]],
+    eligible: Sequence[JsonRecord],
+    items_by_id: Mapping[str, Mapping[str, JsonValue]],
+    probes_by_id: Mapping[str, Mapping[str, JsonValue]],
+    main_opinions: Mapping[str, Mapping[str, JsonValue]],
+    sim_facts: Mapping[str, Mapping[str, JsonValue]],
     recheck_main_candidates: Sequence[str],
     recheck_main_distractors: Sequence[str],
-    recheck_main_opinions: Mapping[str, Mapping[str, Any]],
+    recheck_main_opinions: Mapping[str, Mapping[str, JsonValue]],
     recheck_sim_groups: Sequence[Sequence[str]],
     recheck_sim_yield_ids: Sequence[str],
     recheck_sim_distractor_ids: Sequence[str],
-    recheck_sim_facts: Mapping[str, Mapping[str, Any]],
+    recheck_sim_facts: Mapping[str, Mapping[str, JsonValue]],
     version: str = JUDGE_PROMPT_VERSION,
-) -> tuple[dict[str, dict[str, Any]], int, int]:
+) -> tuple[dict[str, JsonRecord], int, int]:
     """Merge Pass 1+2 and Pass 3 opinions; keep both passes, flip inconsistent cuts to 冷处理/可能有用+unsure."""
     four_tier = is_four_tier_version(version)
     fallback_tier = "冷处理" if four_tier else "可能有用"
@@ -2253,8 +2278,8 @@ def view_batch(
     temp_root: str | Path | None = None,
     rng: random.Random | None = None,
     prompt_version: str | None = None,
-    rules: Sequence[Mapping[str, Any]] | None = None,
-) -> dict[str, Any]:
+    rules: Sequence[Mapping[str, JsonValue]] | None = None,
+) -> JsonRecord:
     """Run an authorized registered viewer on sanitized modelAllowed previews plus synthetic canary checks."""
     if not photos_triage._validate_batch_id(batch_id):
         return _fail("invalid_argument")

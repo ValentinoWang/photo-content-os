@@ -5,6 +5,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -51,7 +56,7 @@ def repo_root_from_registry(registry_path: Path) -> Path:
     return path.parent
 
 
-def load_registry(path: Path) -> dict[str, Any]:
+def load_registry(path: Path) -> JsonRecord:
     with path.open("r", encoding="utf-8") as handle:
         data = json.load(handle)
     if not isinstance(data, dict):
@@ -59,15 +64,15 @@ def load_registry(path: Path) -> dict[str, Any]:
     return data
 
 
-def as_list(value: Any) -> list[Any]:
+def as_list(value: JsonValue) -> list[JsonValue]:
     return value if isinstance(value, list) else []
 
 
-def string_list(value: Any) -> list[str]:
+def string_list(value: JsonValue) -> list[str]:
     return [item for item in as_list(value) if isinstance(item, str)]
 
 
-def require_string_list(errors: list[str], prefix: str, value: Any, *, allow_empty: bool = False) -> list[str]:
+def require_string_list(errors: list[str], prefix: str, value: JsonValue, *, allow_empty: bool = False) -> list[str]:
     if not isinstance(value, list):
         errors.append(f"{prefix} must be a list")
         return []
@@ -87,7 +92,7 @@ def validate_relative_existing_paths(
     repo_root: Path,
     capability_id: str,
     field_name: str,
-    paths: Any,
+    paths: JsonValue,
     *,
     allow_empty: bool = False,
 ) -> None:
@@ -102,7 +107,7 @@ def validate_relative_existing_paths(
 
 
 def validate_capability(
-    capability: dict[str, Any],
+    capability: JsonRecord,
     repo_root: Path,
     capability_ids: set[str],
     task_type_owners: dict[str, str],
@@ -235,7 +240,7 @@ def validate_capability(
     return errors
 
 
-def validate_registry(registry: dict[str, Any], repo_root: Path) -> list[str]:
+def validate_registry(registry: JsonRecord, repo_root: Path) -> list[str]:
     errors: list[str] = []
     if registry.get("schema_version") != SCHEMA_VERSION:
         errors.append(f"schema_version must be {SCHEMA_VERSION}")
@@ -307,7 +312,7 @@ def validate_registry(registry: dict[str, Any], repo_root: Path) -> list[str]:
     return errors
 
 
-def markdown_summary(registry: dict[str, Any]) -> str:
+def markdown_summary(registry: JsonRecord) -> str:
     lines = [
         "# Review Capability Registry",
         "",

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -35,7 +39,7 @@ def path_field(pointer: str) -> bool:
     return key in PATH_KEYS or key.endswith(('_path', '_paths', '_dir', '_dirs', '_file', '_files', '_root'))
 
 
-def project_roots(plan: dict) -> list[Path]:
+def project_roots(plan: JsonRecord) -> list[Path]:
     root = Path(plan['roots'][1])
     return sorted(Path(move['from']) for move in plan['moves']
                   if root in Path(move['from']).parents
@@ -43,7 +47,7 @@ def project_roots(plan: dict) -> list[Path]:
                   and Path(move['from']).suffix == '')
 
 
-def migrate(plan: dict, before: dict, *, evidence: Path, execute: bool) -> dict:
+def migrate(plan: JsonRecord, before: JsonRecord, *, evidence: Path, execute: bool) -> JsonRecord:
     mapping = {Path(move['from']): Path(move['to']) for move in plan['moves']}
     roots = [Path(root) for root in plan['roots']]
     media = roots[0].parent

@@ -22,6 +22,12 @@ Implements:
 """
 
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
 
 import sys as _sys
 from pathlib import Path as _Path
@@ -74,6 +80,7 @@ from media_ops.media_delete_recommendations import (
 )
 from media_ops.media_trash_flow import (
     MediaTrashFlow,
+    TrashBackend,
     MediaTrashFlowError,
     get_system_trash_backend,
 )
@@ -139,7 +146,7 @@ class FootageTiersError(Exception):
         code: str,
         message: str,
         *,
-        details: dict[str, Any] | None = None,
+        details: JsonRecord | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -164,7 +171,7 @@ def _validate_safe_id(value: object, label: str) -> str:
     return value
 
 
-def _resolve_state_dir(*, state_dir: str | Path | None = None, app: Any = None) -> Path:
+def _resolve_state_dir(*, state_dir: str | Path | None = None, app: StudioApplication | None = None) -> Path:
     if state_dir is not None:
         return Path(state_dir).expanduser().resolve()
     if app is not None:
@@ -174,19 +181,19 @@ def _resolve_state_dir(*, state_dir: str | Path | None = None, app: Any = None) 
     return (local_media_root() / ".desk-state").resolve()
 
 
-def _receipts_dir(*, state_dir: str | Path | None = None, app: Any = None) -> Path:
+def _receipts_dir(*, state_dir: str | Path | None = None, app: StudioApplication | None = None) -> Path:
     return _resolve_state_dir(state_dir=state_dir, app=app) / "tier-receipts"
 
 
-def _receipt_path(receipt_id: str, *, state_dir: str | Path | None = None, app: Any = None) -> Path:
+def _receipt_path(receipt_id: str, *, state_dir: str | Path | None = None, app: StudioApplication | None = None) -> Path:
     return _receipts_dir(state_dir=state_dir, app=app) / f"{receipt_id}.json"
 
 
-def _skips_path(*, state_dir: str | Path | None = None, app: Any = None) -> Path:
+def _skips_path(*, state_dir: str | Path | None = None, app: StudioApplication | None = None) -> Path:
     return _resolve_state_dir(state_dir=state_dir, app=app) / "tier-skips.json"
 
 
-def _keys_path(*, state_dir: str | Path | None = None, app: Any = None) -> Path:
+def _keys_path(*, state_dir: str | Path | None = None, app: StudioApplication | None = None) -> Path:
     return _resolve_state_dir(state_dir=state_dir, app=app) / "tier-keys.json"
 
 
@@ -203,7 +210,7 @@ def _dir_lock(target_path: Path):
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _read_json_if_exists(path: Path) -> dict[str, Any] | None:
+def _read_json_if_exists(path: Path) -> JsonRecord | None:
     if not path.is_file():
         return None
     try:
@@ -222,7 +229,7 @@ def _media_id_for(asset_id: str, sha256_hex: str | None = None) -> str:
     return hashlib.sha256(seed).hexdigest()[:12]
 
 
-def _pick_str(mapping: Mapping[str, Any], *keys: str) -> str:
+def _pick_str(mapping: Mapping[str, JsonValue], *keys: str) -> str:
     for key in keys:
         value = mapping.get(key)
         if isinstance(value, str) and value.strip():
@@ -230,7 +237,7 @@ def _pick_str(mapping: Mapping[str, Any], *keys: str) -> str:
     return ""
 
 
-def _pick_num(mapping: Mapping[str, Any], *keys: str) -> float | None:
+def _pick_num(mapping: Mapping[str, JsonValue], *keys: str) -> float | None:
     for key in keys:
         value = mapping.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -238,7 +245,7 @@ def _pick_num(mapping: Mapping[str, Any], *keys: str) -> float | None:
     return None
 
 
-def _asset_id_of(item: Mapping[str, Any]) -> str:
+def _asset_id_of(item: Mapping[str, JsonValue]) -> str:
     asset_id = _pick_str(item, "assetId", "asset_id", "media_id", "id")
     if not asset_id:
         raise FootageTiersError(422, "missing_asset_id", "有素材缺少编号，先不动。")
@@ -246,7 +253,7 @@ def _asset_id_of(item: Mapping[str, Any]) -> str:
 
 
 def _resolve_item_path(
-    item: Mapping[str, Any],
+    item: Mapping[str, JsonValue],
     *,
     source_root: Path | None = None,
     work_root: Path | None = None,
@@ -279,7 +286,7 @@ def resolve_cut_mode(
     *,
     cut_mode: str | None = None,
     media_root: str | Path | None = None,
-    items: Sequence[Mapping[str, Any]] | None = None,
+    items: Sequence[Mapping[str, JsonValue]] | None = None,
 ) -> str:
     """Resolve "trash" vs "skip". Camera cards, external volumes, or outside local_media_root() use "skip"."""
     if cut_mode is not None and cut_mode not in VALID_CUT_MODES:
@@ -333,7 +340,7 @@ def _parse_datetime(raw: object) -> datetime | None:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
-def _captured_day(item: Mapping[str, Any]) -> str:
+def _captured_day(item: Mapping[str, JsonValue]) -> str:
     day = _pick_str(item, "capturedDate", "captured_date", "date")
     if day:
         return day[:10]
@@ -343,11 +350,11 @@ def _captured_day(item: Mapping[str, Any]) -> str:
     return ""
 
 
-def _captured_place(item: Mapping[str, Any]) -> str:
+def _captured_place(item: Mapping[str, JsonValue]) -> str:
     return _pick_str(item, "place", "location", "placeOrEvent", "place_or_event")
 
 
-def _media_type_of(item: Mapping[str, Any], path: Path | None) -> str:
+def _media_type_of(item: Mapping[str, JsonValue], path: Path | None) -> str:
     declared = _pick_str(item, "mediaType", "media_type").lower()
     if declared in {"image", "photo"}:
         return "image"
@@ -368,10 +375,10 @@ def _media_type_of(item: Mapping[str, Any], path: Path | None) -> str:
 
 def _in_use_reasons(
     asset_id: str,
-    item: Mapping[str, Any] | None,
+    item: Mapping[str, JsonValue] | None,
     *,
-    index: dict[str, Any] | None = None,
-    in_use_checker: Callable[[str], Any] | None = None,
+    index: JsonRecord | None = None,
+    in_use_checker: Callable[[str], JsonValue] | None = None,
 ) -> list[str] | bool:
     if item is not None:
         if item.get("inUse") is True or item.get("in_use") is True:
@@ -416,7 +423,7 @@ def _safe_sha256(path: Path) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _pair_key_for(item: Mapping[str, Any], path: Path | None) -> str | None:
+def _pair_key_for(item: Mapping[str, JsonValue], path: Path | None) -> str | None:
     normalized = dict(item)
     if "relative_path" not in normalized and path is not None:
         normalized["relative_path"] = path.as_posix()
@@ -435,7 +442,7 @@ def _pair_key_for(item: Mapping[str, Any], path: Path | None) -> str | None:
     return live_group_key(normalized)
 
 
-def _build_live_pairs(records: Sequence[dict[str, Any]]) -> dict[str, str]:
+def _build_live_pairs(records: Sequence[JsonRecord]) -> dict[str, str]:
     """Return bidirectional assetId -> partnerAssetId map for Live Photo pairs."""
     pairs: dict[str, str] = {}
     by_id = {r["assetId"]: r for r in records}
@@ -448,7 +455,7 @@ def _build_live_pairs(records: Sequence[dict[str, Any]]) -> dict[str, str]:
             pairs[partner] = r["assetId"]
 
     # 2. Shared live_group_key (content_identifier / live_group_id / group_id)
-    groups: dict[str, list[dict[str, Any]]] = {}
+    groups: dict[str, list[JsonRecord]] = {}
     for r in records:
         if r["assetId"] in pairs:
             continue
@@ -462,7 +469,7 @@ def _build_live_pairs(records: Sequence[dict[str, Any]]) -> dict[str, str]:
             pairs[b] = a
 
     # 3. Matching (parent_dir, stem) with one image + one video
-    by_stem: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    by_stem: dict[tuple[str, str], list[JsonRecord]] = {}
     for r in records:
         if r["assetId"] in pairs or r["path"] is None:
             continue
@@ -484,7 +491,7 @@ def _build_live_pairs(records: Sequence[dict[str, Any]]) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
-def _evaluate_program_defect(record: dict[str, Any]) -> tuple[str, str]:
+def _evaluate_program_defect(record: JsonRecord) -> tuple[str, str]:
     """Return (reasonCode, detail) for machine-detectable defects, or ("", "")."""
     raw = record["raw"]
     probe = record["probe"]
@@ -537,7 +544,7 @@ def _evaluate_program_defect(record: dict[str, Any]) -> tuple[str, str]:
 
 
 def _verify_keeper_live(
-    keeper: dict[str, Any],
+    keeper: JsonRecord,
     *,
     expected_sha256: str | None = None,
 ) -> tuple[bool, str | None]:
@@ -554,18 +561,18 @@ def _verify_keeper_live(
     return True, live_sha
 
 
-def _detect_duplicates(records: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def _detect_duplicates(records: Sequence[JsonRecord]) -> dict[str, JsonRecord]:
     """Return assetId -> {'keepAssetId', 'keepSha256', 'matchKind'} for verified duplicates."""
-    result: dict[str, dict[str, Any]] = {}
+    result: dict[str, JsonRecord] = {}
 
-    def _sort_key(rec: dict[str, Any]) -> tuple[int, float, int]:
+    def _sort_key(rec: JsonRecord) -> tuple[int, float, int]:
         is_rep = 0 if rec["raw"].get("isRepresentative") or rec["raw"].get("keepFirst") else 1
         dt = rec.get("capturedAt")
         ts = dt.timestamp() if dt is not None else float("inf")
         return (is_rep, ts, rec["order"])
 
     # 1. Exact SHA-256 duplicates (skip items already flagged as hard defects).
-    by_sha: dict[str, list[dict[str, Any]]] = {}
+    by_sha: dict[str, list[JsonRecord]] = {}
     for rec in records:
         if rec["defectCode"]:
             continue
@@ -604,15 +611,15 @@ def _detect_duplicates(records: Sequence[dict[str, Any]]) -> dict[str, dict[str,
     ]
     used_in_burst: set[str] = set()
     # Explicit burst groups first
-    explicit_groups: dict[str, list[dict[str, Any]]] = {}
+    explicit_groups: dict[str, list[JsonRecord]] = {}
     for rec in burst_candidates:
         bg = _pick_str(rec["raw"], "burstGroup", "burst_group")
         if bg:
             explicit_groups.setdefault(bg, []).append(rec)
-    candidate_clusters: list[list[dict[str, Any]]] = [g for g in explicit_groups.values() if len(g) >= 2]
+    candidate_clusters: list[list[JsonRecord]] = [g for g in explicit_groups.values() if len(g) >= 2]
 
     # Implicit burst clusters by (day, place) + timestamp proximity + dhash distance
-    implicit: list[dict[str, Any]] = [
+    implicit: list[JsonRecord] = [
         rec for rec in burst_candidates
         if not _pick_str(rec["raw"], "burstGroup", "burst_group")
         and rec["probe"].get("dhash") is not None
@@ -643,7 +650,7 @@ def _detect_duplicates(records: Sequence[dict[str, Any]]) -> dict[str, dict[str,
 
     for cluster in candidate_clusters:
         # Pick sharpest (or explicit representative) as keeper.
-        def _burst_best(rec: dict[str, Any]) -> tuple[int, float, int]:
+        def _burst_best(rec: JsonRecord) -> tuple[int, float, int]:
             is_rep = 0 if rec["raw"].get("isRepresentative") or rec["raw"].get("keepFirst") else 1
             sharp = float(rec["probe"].get("sharpness") or _pick_num(rec["raw"], "sharpness", "blurScore") or 0.0)
             return (is_rep, -sharp, rec["order"])
@@ -684,10 +691,10 @@ def _defect_code_from_model_reason(reason: str) -> str:
 
 
 def _extract_model_opinion(
-    item: Mapping[str, Any],
-    model_opinions: Mapping[str, Mapping[str, Any]] | None,
+    item: Mapping[str, JsonValue],
+    model_opinions: Mapping[str, Mapping[str, JsonValue]] | None,
     asset_id: str,
-) -> dict[str, Any]:
+) -> JsonRecord:
     opinion = (model_opinions or {}).get(asset_id)
     if opinion is None:
         raw_op = item.get("modelOpinion") or item.get("modelSuggestion")
@@ -707,10 +714,10 @@ def _extract_model_opinion(
     }
 
 
-def _normalize_usable_ranges(raw: object) -> list[dict[str, Any]]:
+def _normalize_usable_ranges(raw: object) -> list[JsonRecord]:
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
         return []
-    out: list[dict[str, Any]] = []
+    out: list[JsonRecord] = []
     for entry in raw:
         if isinstance(entry, Mapping):
             if "startFrame" in entry and "endFrame" in entry:
@@ -729,11 +736,11 @@ _LOCKED_TIER_SOURCES = frozenset({"human", "photo_judge"})
 
 
 def _extract_locked_tier(
-    raw: Mapping[str, Any],
-    locked_tiers: Mapping[str, Mapping[str, Any]] | None,
+    raw: Mapping[str, JsonValue],
+    locked_tiers: Mapping[str, Mapping[str, JsonValue]] | None,
     asset_id: str,
-) -> dict[str, Any] | None:
-    src: Mapping[str, Any] | None = None
+) -> JsonRecord | None:
+    src: Mapping[str, JsonValue] | None = None
     if locked_tiers is not None and asset_id in locked_tiers and isinstance(locked_tiers[asset_id], Mapping):
         src = locked_tiers[asset_id]
     elif isinstance(raw.get("lockedTier"), Mapping):
@@ -768,18 +775,18 @@ def _extract_locked_tier(
 
 
 def suggest_tiers(
-    items: Sequence[Mapping[str, Any]],
+    items: Sequence[Mapping[str, JsonValue]],
     *,
-    model_opinions: Mapping[str, Mapping[str, Any]] | None = None,
-    locked_tiers: Mapping[str, Mapping[str, Any]] | None = None,
+    model_opinions: Mapping[str, Mapping[str, JsonValue]] | None = None,
+    locked_tiers: Mapping[str, Mapping[str, JsonValue]] | None = None,
     source_root: str | Path | None = None,
     work_root: str | Path | None = None,
     asset_index_path: str | Path | None = None,
-    in_use_checker: Callable[[str], Any] | None = None,
-    probe_fn: Callable[[Path, str], dict[str, Any]] | None = None,
-    app: Any = None,
+    in_use_checker: Callable[[str], JsonValue] | None = None,
+    probe_fn: Callable[[Path, str], JsonRecord] | None = None,
+    app: StudioApplication | None = None,
     min_best_cap: int = 0,
-) -> list[dict[str, Any]]:
+) -> list[JsonRecord]:
     """Classify footage into 特别好 / 可能有用 / 建议删 without modifying any file.
 
     Returns a list of dicts matching:
@@ -796,7 +803,7 @@ def suggest_tiers(
     if idx_path is not None and Path(idx_path).is_file():
         index = asset_library_index.load_index(Path(idx_path))
 
-    records: list[dict[str, Any]] = []
+    records: list[JsonRecord] = []
     seen_ids: set[str] = set()
     for order, raw in enumerate(items):
         if not isinstance(raw, Mapping):
@@ -811,7 +818,7 @@ def suggest_tiers(
         declared_bytes = _pick_num(raw, "bytes", "sizeBytes", "size_bytes", "size")
         expected_sha = _pick_str(raw, "sha256", "expectedSha256", "expected_sha256").lower() or None
 
-        probe: dict[str, Any]
+        probe: JsonRecord
         if path is not None:
             if probe_fn is not None:
                 try:
@@ -888,7 +895,7 @@ def suggest_tiers(
     live_pairs = _build_live_pairs(records)
 
     # First pass: assign preliminary tier per record.
-    prelim: dict[str, dict[str, Any]] = {}
+    prelim: dict[str, JsonRecord] = {}
     for rec in records:
         aid = rec["assetId"]
         dp_key = (rec["day"], rec["place"]) if (rec["day"] and rec["place"]) else None
@@ -920,7 +927,7 @@ def suggest_tiers(
             elif rec["duplicateUnverified"]:
                 can_delete = False
                 delete_blocked_reason = "duplicate_unverified"
-            entry: dict[str, Any] = {
+            entry: JsonRecord = {
                 "assetId": aid,
                 "tier": tier,
                 "tierBy": locked["tierBy"],
@@ -1011,7 +1018,7 @@ def suggest_tiers(
             tier = TIER_MAYBE
             detail = opinion.get("reason") or "拿不准，先留着。"
 
-        entry: dict[str, Any] = {
+        entry: JsonRecord = {
             "assetId": aid,
             "tier": tier,
             "reasonCode": reason_code,
@@ -1111,7 +1118,7 @@ def suggest_tiers(
                 )
 
     # Clean internal keys and return in original order.
-    output: list[dict[str, Any]] = []
+    output: list[JsonRecord] = []
     for rec in records:
         entry = prelim[rec["assetId"]]
         entry.pop("_confidence", None)
@@ -1128,8 +1135,8 @@ def suggest_tiers(
 
 def _build_contiguous_split_ranges(
     source_path: Path,
-    usable_ranges: Sequence[Mapping[str, Any]],
-) -> tuple[list[dict[str, Any]], list[int]]:
+    usable_ranges: Sequence[Mapping[str, JsonValue]],
+) -> tuple[list[JsonRecord], list[int]]:
     """Expand usable ranges into contiguous <=120s segments covering the full video.
 
     Returns (full_ranges, keep_segment_numbers_1based).
@@ -1139,7 +1146,7 @@ def _build_contiguous_split_ranges(
     if total_frames == 0:
         raise FootageTiersError(422, "cut_mismatch", "视频里没有读到画面，原片没有动。")
 
-    def _to_frame(item: Mapping[str, Any]) -> tuple[int, int]:
+    def _to_frame(item: Mapping[str, JsonValue]) -> tuple[int, int]:
         if "startFrame" in item and "endFrame" in item:
             sf, ef = int(item["startFrame"]), int(item["endFrame"])
         elif "startMs" in item and "endMs" in item:
@@ -1196,13 +1203,13 @@ def _build_contiguous_split_ranges(
 
 
 def _build_trash_confirmation(
-    entries: Sequence[dict[str, Any]],
+    entries: Sequence[JsonRecord],
     *,
     operator: str,
     operation_time: str,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Construct a B2-confirmed payload valid for MediaTrashFlow.trash_confirmed_candidates."""
-    candidates: list[dict[str, Any]] = []
+    candidates: list[JsonRecord] = []
     numbers: list[str] = []
     for entry in entries:
         reason_code = entry["reasonCode"]
@@ -1217,7 +1224,7 @@ def _build_trash_confirmation(
             image_health = "not_applicable"
             image_readable = True
             reason = REASON_DURATION_TOO_SHORT
-            reason_evidence: dict[str, Any] = {
+            reason_evidence: JsonRecord = {
                 "duration_sec": dur,
                 "threshold_sec": float(MIN_USABLE_VIDEO_DURATION_SECONDS),
                 "tier_reason_code": "short",
@@ -1245,7 +1252,7 @@ def _build_trash_confirmation(
             if entry.get("keepSha256"):
                 reason_evidence["keeper_sha256"] = entry["keepSha256"]
 
-        candidate: dict[str, Any] = {
+        candidate: JsonRecord = {
             "media_id": media_id,
             "relative_path": rel,
             "sha256": sha,
@@ -1281,7 +1288,7 @@ def _relative_under_root(path: Path, root: Path) -> str:
         raise FootageTiersError(422, "path_outside_work_root", "素材不在允许的文件夹里，没有动。") from exc
 
 
-def _load_skips(path: Path) -> dict[str, Any]:
+def _load_skips(path: Path) -> JsonRecord:
     data = _read_json_if_exists(path)
     if data is None:
         return {"schemaVersion": 1, "skipped": {}}
@@ -1302,7 +1309,7 @@ def _load_keys(path: Path) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-def _persist_receipt(r_path: Path, receipt: dict[str, Any]) -> None:
+def _persist_receipt(r_path: Path, receipt: JsonRecord) -> None:
     with _dir_lock(r_path):
         write_json_atomic(r_path, receipt, random_temp=True, fsync=True, cleanup="error", allow_nan=False)
 
@@ -1323,22 +1330,22 @@ def _clear_key_binding(keys_file: Path, safe_key: str, receipt_id: str) -> None:
 
 
 def _rollback_recorded(
-    trash_entries: Sequence[dict[str, Any]],
+    trash_entries: Sequence[JsonRecord],
     split_ids: Sequence[str],
     *,
-    effective_trash: Any,
+    effective_trash: TrashBackend,
     resolved_state: Path,
     idx_path: Path | None,
-    app: Any,
+    app: StudioApplication,
     operator: str,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[str], list[str]]:
+) -> tuple[list[JsonRecord], list[JsonRecord], list[JsonRecord], list[str], list[str]]:
     """Attempt to restore every recorded trash receipt and split receipt.
 
     Returns (restored_items, remaining_trash, undone_splits, remaining_splits, failure_reasons).
     """
-    restored_items: list[dict[str, Any]] = []
-    remaining_trash_rev: list[dict[str, Any]] = []
-    undone_splits: list[dict[str, Any]] = []
+    restored_items: list[JsonRecord] = []
+    remaining_trash_rev: list[JsonRecord] = []
+    undone_splits: list[JsonRecord] = []
     remaining_splits_rev: list[str] = []
     failure_reasons: list[str] = []
 
@@ -1415,24 +1422,24 @@ def _needs_attention_error(receipt_id: str, remaining_count: int) -> FootageTier
 
 def apply_tiers(
     batch_id: str,
-    decisions: Sequence[Mapping[str, Any]],
+    decisions: Sequence[Mapping[str, JsonValue]],
     *,
     key: str | None = None,
     ask_id: str | None = None,
-    items: Sequence[Mapping[str, Any]] | None = None,
+    items: Sequence[Mapping[str, JsonValue]] | None = None,
     cut_mode: str | None = None,
     work_root: str | Path | None = None,
     media_root: str | Path | None = None,
     output_dir: str | Path | None = None,
-    trash_backend: Any = None,
+    trash_backend: TrashBackend | None = None,
     asset_index_path: str | Path | None = None,
-    in_use_checker: Callable[[str], Any] | None = None,
+    in_use_checker: Callable[[str], JsonValue] | None = None,
     state_dir: str | Path | None = None,
-    app: Any = None,
+    app: StudioApplication | None = None,
     operator: str = "studio-user",
     require_approval: bool = False,
     approval_checker: Callable[[str | None], bool] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Apply confirmed tier decisions.
 
     - cut_mode="trash": moves library files into recoverable 30-day trash via
@@ -1520,8 +1527,8 @@ def apply_tiers(
     index = asset_library_index.load_index(idx_path_resolved) if (idx_path_resolved is not None and idx_path_resolved.is_file()) else None
 
     w_root = Path(work_root).expanduser().resolve() if work_root is not None else None
-    item_by_id: dict[str, dict[str, Any]] = {}
-    records_for_pairs: list[dict[str, Any]] = []
+    item_by_id: dict[str, JsonRecord] = {}
+    records_for_pairs: list[JsonRecord] = []
     for raw in items or ():
         if not isinstance(raw, Mapping):
             continue
@@ -1533,7 +1540,7 @@ def apply_tiers(
 
     live_pairs = _build_live_pairs(records_for_pairs)
     # Also support pairAssetId specified directly in decisions.
-    decision_map: dict[str, dict[str, Any]] = {}
+    decision_map: dict[str, JsonRecord] = {}
     for dec in decisions:
         if not isinstance(dec, Mapping):
             raise FootageTiersError(422, "invalid_decision", "有条决定格式不对，没有动任何文件。")
@@ -1573,7 +1580,7 @@ def apply_tiers(
             }
 
     # Resolve paths for all targeted items to determine cut_mode.
-    def _info_for(aid: str, dec: Mapping[str, Any]) -> tuple[Mapping[str, Any], Path | None, str]:
+    def _info_for(aid: str, dec: Mapping[str, JsonValue]) -> tuple[Mapping[str, JsonValue], Path | None, str]:
         meta = item_by_id.get(aid)
         raw = meta["raw"] if meta else {}
         path = _resolve_item_path(dec, source_root=w_root, work_root=w_root)
@@ -1583,7 +1590,7 @@ def apply_tiers(
         return raw, path, mt
 
     cut_paths: list[Path] = []
-    cut_raw_items: list[Mapping[str, Any]] = []
+    cut_raw_items: list[Mapping[str, JsonValue]] = []
     for aid, dec in decision_map.items():
         if dec["tier"] == TIER_CUT or dec.get("usableRanges") or (item_by_id.get(aid, {}).get("raw", {}).get("usableRanges")):
             raw, p, _ = _info_for(aid, dec)
@@ -1664,17 +1671,17 @@ def apply_tiers(
     archived: list[str] = []
     trashed: list[str] = []
     skipped: list[str] = []
-    split_parts: list[dict[str, Any]] = []
+    split_parts: list[JsonRecord] = []
     freed_bytes = 0
-    trash_receipts: list[dict[str, Any]] = []
+    trash_receipts: list[JsonRecord] = []
     split_receipt_ids: list[str] = []
-    skip_entries: list[dict[str, Any]] = []
+    skip_entries: list[JsonRecord] = []
     op_time = _now_iso()
     receipt_id = f"tier-{uuid.uuid4().hex[:16]}"
 
     # Split decisions into categories.
-    to_split: list[tuple[str, dict[str, Any], Mapping[str, Any], Path, list[dict[str, Any]]]] = []
-    to_cut: list[tuple[str, dict[str, Any], Mapping[str, Any], Path | None, str]] = []
+    to_split: list[tuple[str, JsonRecord, Mapping[str, JsonValue], Path, list[JsonRecord]]] = []
+    to_cut: list[tuple[str, JsonRecord, Mapping[str, JsonValue], Path | None, str]] = []
     for aid, dec in decision_map.items():
         raw, path, mt = _info_for(aid, dec)
         usable_ranges = _normalize_usable_ranges(
@@ -1792,9 +1799,9 @@ def apply_tiers(
     flow = MediaTrashFlow(effective_work_root, backend=effective_trash) if to_cut else None
 
     # Track trash flow work roots if split parts live in a different output dir.
-    trash_work_root_by_receipt: list[dict[str, Any]] = []
+    trash_work_root_by_receipt: list[JsonRecord] = []
     r_path = _receipt_path(receipt_id, state_dir=resolved_state)
-    receipt: dict[str, Any] = {
+    receipt: JsonRecord = {
         "schemaVersion": 1,
         "receiptId": receipt_id,
         "batchId": safe_batch,
@@ -1846,7 +1853,7 @@ def apply_tiers(
                 _persist_receipt(r_path, receipt)
 
             parts = split_res.get("parts") or []
-            unusable_entries: list[dict[str, Any]] = []
+            unusable_entries: list[JsonRecord] = []
             for part in parts:
                 if part["no"] in keep_nos:
                     split_parts.append({
@@ -1897,7 +1904,7 @@ def apply_tiers(
                     freed_bytes += entry["bytes"]
 
         # 2. Handle whole-file cuts via MediaTrashFlow (one item at a time for durable crash recovery).
-        whole_entries: list[dict[str, Any]] = []
+        whole_entries: list[JsonRecord] = []
         for aid, dec, raw, path, mt in to_cut:
             if path is None or not path.is_file():
                 raise FootageTiersError(404, "source_missing", "有份要移出的素材找不到了，没有继续删除。")
@@ -2005,7 +2012,7 @@ def apply_tiers(
 # ---------------------------------------------------------------------------
 
 
-def _parse_iso_utc(raw: Any) -> datetime | None:
+def _parse_iso_utc(raw: JsonValue) -> datetime | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     try:
@@ -2018,11 +2025,11 @@ def _parse_iso_utc(raw: Any) -> datetime | None:
 
 
 def list_recent_tier_trashed(
-    app: Any,
+    app: StudioApplication,
     *,
     days: int = TRASH_RETENTION_DAYS,
     now: datetime | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Return metadata-only un-restored trash entries written by apply_tiers within ``days``."""
     if type(days) is not int or days < 1 or days > 365:
         raise FootageTiersError(400, "invalid_days", "天数范围无效")
@@ -2031,7 +2038,7 @@ def list_recent_tier_trashed(
         return {"days": days, "items": [], "total": 0}
     now_dt = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
     cutoff = now_dt - timedelta(days=days)
-    items: list[dict[str, Any]] = []
+    items: list[JsonRecord] = []
     for path in sorted(r_dir.glob("*.json")):
         receipt = _read_json_if_exists(path)
         if not isinstance(receipt, dict):
@@ -2070,11 +2077,11 @@ def list_recent_tier_trashed(
 def restore_tier_trashed_item(
     receipt_ref: str,
     *,
-    trash_backend: Any = None,
+    trash_backend: TrashBackend | None = None,
     state_dir: str | Path | None = None,
-    app: Any = None,
+    app: StudioApplication | None = None,
     operator: str = "studio-user",
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Restore a single trashed item recorded inside an apply_tiers receipt."""
     parts = str(receipt_ref or "").split(":")
     if len(parts) != 3 or parts[0] != "tier" or not parts[2].isdigit():
@@ -2174,12 +2181,12 @@ def restore_tier_trashed_item(
 def undo_tiers(
     receipt_id: str,
     *,
-    trash_backend: Any = None,
+    trash_backend: TrashBackend | None = None,
     asset_index_path: str | Path | None = None,
     state_dir: str | Path | None = None,
-    app: Any = None,
+    app: StudioApplication | None = None,
     operator: str = "studio-user",
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Undo a previous apply_tiers call.
 
     - cutMode="trash": calls MediaTrashFlow.restore_receipt (verifying SHA-256)

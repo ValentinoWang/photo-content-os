@@ -9,6 +9,10 @@ import xml.etree.ElementTree as ET
 from ..interface import BackendError
 from .kdenlive_render import probe_media, sha256_file, timeline_tractor
 from .otio_kdenlive import FPS, audio_level_keyframes, frames
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 
 def properties(node):
@@ -33,7 +37,7 @@ def level_frames(value):
     return values
 
 
-def read_audio_graph(root, directory: Path) -> list[dict]:
+def read_audio_graph(root, directory: Path) -> 'list[JsonRecord]':
     """Traverse audible graph edges, including the pure audio editing tractors."""
     nodes = {node.get("id"): node for node in root if node.get("id")}
     profile = root.find("profile")
@@ -200,7 +204,7 @@ def read_edl_project(root, directory, plan, receipt, *, verify_inputs: bool = Tr
             "engine_revision": sha256_file(directory / "timeline.kdenlive")}
 
 
-def read_project(project_dir: Path, *, verify_inputs: bool = True) -> dict:
+def read_project(project_dir: Path, *, verify_inputs: bool = True) -> 'JsonRecord':
     directory = project_dir.resolve()
     project = directory / 'timeline.kdenlive'
     if not project.is_file():

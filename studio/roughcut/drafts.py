@@ -5,6 +5,7 @@ Run generation in a job, then recheck its input binding before publishing anythi
 """
 from __future__ import annotations
 
+
 import copy
 from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 import hashlib
@@ -22,6 +23,11 @@ import xml.etree.ElementTree as ET
 from scripts.runtime_paths import local_media_root, repository_root
 from scripts.creative.roughcut_planner import plan_roughcut
 from studio.roughcut.board_arrange import BOARD_PLAN_SCHEMA_VERSION, compile_board_plan
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 
 # Frozen editing consumers use top-level imports and the project's fixed runtime.
 if __package__:
@@ -52,7 +58,6 @@ from edit_backends.editors.concat_adapter import Backend as ConcatBackend
 from edit_backends.editors.kdenlive_readback import audio_graph_differences
 from edit_backends.editors.otio_kdenlive import prepare_edl_audio, require_otio, write_kdenlive_project
 from edit_backends import handoff_pack
-
 
 
 class DraftError(ValueError):
@@ -461,7 +466,7 @@ def _record_failure(directory, receipt, exc, *, default_code):
 def generate_preview(*, workspace, plan, planner_inputs=None, sources_by_media, music_sources=None,
                      project_id, project_revision, plan_revision,
                      board_inputs=None, allowed_source_roots=None, media_root=None,
-                     width=640, height=360, _keep_gap_sources=False) -> dict:
+                     width=640, height=360, _keep_gap_sources=False) -> JsonRecord:
     """Compile and render a workspace-local preview without an editing backend.
 
     Return artifacts/index in the same envelope as generate_draft, plus the

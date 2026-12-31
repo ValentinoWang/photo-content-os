@@ -2,6 +2,13 @@
 """Trending topic snapshots, local text-based footage matching, and inbox hints."""
 
 from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.routes import RequestContext
+    from studio.server import StudioApplication
+
 
 import sys as _sys
 from pathlib import Path as _Path
@@ -70,7 +77,7 @@ def _format_iso(dt: datetime) -> str:
     return _utc_now(dt).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def _parse_iso(raw: Any) -> datetime:
+def _parse_iso(raw: JsonValue) -> datetime:
     if not isinstance(raw, str) or not raw.strip():
         raise TopicError(503, "topics_unreadable", "主题记录有误，暂时读不到。")
     text = raw.strip()
@@ -85,11 +92,11 @@ def _parse_iso(raw: Any) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def _reject_json_constant(_value: str) -> Any:
+def _reject_json_constant(_value: str) -> JsonValue:
     raise ValueError("invalid JSON constant")
 
 
-def _resolve_state_dir(app: Any) -> Path:
+def _resolve_state_dir(app: StudioApplication) -> Path:
     store = getattr(app, "store", None)
     state_dir = getattr(store, "state_dir", None)
     if state_dir is None:
@@ -99,18 +106,18 @@ def _resolve_state_dir(app: Any) -> Path:
     return Path(state_dir)
 
 
-def _topics_dir(app: Any) -> Path:
+def _topics_dir(app: StudioApplication) -> Path:
     return _resolve_state_dir(app) / "topics"
 
 
-def _index_path(app: Any) -> Path:
+def _index_path(app: StudioApplication) -> Path:
     explicit = getattr(app, "asset_index_path", None)
     if explicit is not None:
         return Path(explicit)
     return _resolve_state_dir(app) / "asset-library" / asset_library_index.INDEX_NAME
 
 
-def _validate_topic_id(topic_id: Any) -> str:
+def _validate_topic_id(topic_id: JsonValue) -> str:
     if not isinstance(topic_id, str) or not _TOPIC_ID_RE.fullmatch(topic_id):
         raise TopicError(422, "invalid_topic", "主题编号格式不对，请重新打开一次。")
     return topic_id
@@ -136,7 +143,7 @@ def _locked(root: Path, *, create: bool = True) -> Iterator[None]:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _validate_topic_record(raw: Any, *, expected_id: str | None = None) -> dict[str, Any]:
+def _validate_topic_record(raw: JsonValue, *, expected_id: str | None = None) -> JsonRecord:
     if not isinstance(raw, dict):
         raise TopicError(503, "topics_unreadable", "主题记录格式不对，暂时读不到。")
     if raw.get("schema") != 1:
@@ -195,7 +202,7 @@ def _validate_topic_record(raw: Any, *, expected_id: str | None = None) -> dict[
     return record
 
 
-def _read_topic_file(path: Path, *, expected_id: str | None = None) -> dict[str, Any]:
+def _read_topic_file(path: Path, *, expected_id: str | None = None) -> JsonRecord:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
@@ -209,7 +216,7 @@ def _read_topic_file(path: Path, *, expected_id: str | None = None) -> dict[str,
     return _validate_topic_record(raw, expected_id=expected_id)
 
 
-def _write_topic_file(path: Path, topic: dict[str, Any]) -> None:
+def _write_topic_file(path: Path, topic: JsonRecord) -> None:
     try:
         write_json_atomic(
             path,
@@ -224,14 +231,14 @@ def _write_topic_file(path: Path, topic: dict[str, Any]) -> None:
         raise TopicError(503, "topics_unreadable", "主题暂时保存不上，请稍后再试。") from exc
 
 
-def _load_all_topics(root: Path, *, skip_corrupt: bool = False) -> list[dict[str, Any]]:
+def _load_all_topics(root: Path, *, skip_corrupt: bool = False) -> list[JsonRecord]:
     if not root.exists():
         return []
     try:
         paths = sorted(root.glob("*.json"))
     except OSError as exc:
         raise TopicError(503, "topics_unreadable", "主题目录暂时读不到。") from exc
-    topics: list[dict[str, Any]] = []
+    topics: list[JsonRecord] = []
     for path in paths:
         if path.name.startswith("."):
             continue
@@ -245,7 +252,7 @@ def _load_all_topics(root: Path, *, skip_corrupt: bool = False) -> list[dict[str
     return topics
 
 
-def _load_index(app: Any) -> dict[str, Any]:
+def _load_index(app: StudioApplication) -> JsonRecord:
     path = _index_path(app)
     if not path.exists():
         return asset_library_index.empty_index()
@@ -257,18 +264,18 @@ def _load_index(app: Any) -> dict[str, Any]:
         raise TopicError(503, "topics_unreadable", "素材索引暂时读不到，先没法配素材。") from exc
 
 
-def _is_expired(topic: dict[str, Any], now: datetime) -> bool:
+def _is_expired(topic: JsonRecord, now: datetime) -> bool:
     return _parse_iso(topic["expiresAt"]) <= now
 
 
-def _days_left(topic: dict[str, Any], now: datetime) -> int:
+def _days_left(topic: JsonRecord, now: datetime) -> int:
     remaining = (_parse_iso(topic["expiresAt"]) - now).total_seconds()
     if remaining <= 0:
         return 0
     return max(1, math.ceil(remaining / 86400.0))
 
 
-def _topic_label(topic: dict[str, Any]) -> str:
+def _topic_label(topic: JsonRecord) -> str:
     source = topic.get("source")
     if isinstance(source, dict):
         board_label = str(source.get("label") or "").strip()
@@ -287,9 +294,9 @@ def _topic_label(topic: dict[str, Any]) -> str:
     return "手写"
 
 
-def _normalize_wanted(wanted: Any) -> list[str]:
+def _normalize_wanted(wanted: JsonValue) -> list[str]:
     if isinstance(wanted, str):
-        raw_lines: Sequence[Any] = wanted.splitlines()
+        raw_lines: Sequence[JsonValue] = wanted.splitlines()
     elif isinstance(wanted, list):
         raw_lines = wanted
     else:
@@ -309,7 +316,7 @@ def _normalize_wanted(wanted: Any) -> list[str]:
     return lines
 
 
-def _normalize_days(days: Any, *, default: int | None = None) -> int:
+def _normalize_days(days: JsonValue, *, default: int | None = None) -> int:
     if days is None and default is not None:
         return default
     if type(days) is not int or days not in ALLOWED_DAYS:
@@ -317,7 +324,7 @@ def _normalize_days(days: Any, *, default: int | None = None) -> int:
     return days
 
 
-def _normalize_source(source: Any) -> dict[str, Any] | None:
+def _normalize_source(source: JsonValue) -> JsonRecord | None:
     if source is None:
         return None
     if not isinstance(source, dict):
@@ -355,7 +362,7 @@ def _normalize_source(source: Any) -> dict[str, Any] | None:
     }
 
 
-def _envelope_is_handler_missing(payload: Any) -> bool:
+def _envelope_is_handler_missing(payload: JsonValue) -> bool:
     if not isinstance(payload, dict):
         return False
     if payload.get("code") == "handler_missing":
@@ -374,7 +381,7 @@ def _is_missing_mediapilot_module(stderr: str) -> bool:
     return "no module named" in lower and "mediapilot" in lower
 
 
-def _parse_json_dict(text: str) -> dict[str, Any] | None:
+def _parse_json_dict(text: str) -> JsonRecord | None:
     stripped = (text or "").strip()
     if not stripped:
         return None
@@ -390,7 +397,7 @@ def read_board(
     *,
     timeout: float = RADAR_TIMEOUT_SECONDS,
     command: Sequence[str] | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Fetch one trending board through the installed mediapilot CLI envelope."""
     if not isinstance(platform, str) or platform not in BOARDS:
         raise TopicError(422, "invalid_topic", "不支持这个热榜，请从六个榜里选一个。")
@@ -437,7 +444,7 @@ def read_board(
     if not isinstance(raw_items, list):
         raise TopicError(503, "radar_offline", "热榜回复里没有条目，可以先手写一个主题。")
 
-    items: list[dict[str, Any]] = []
+    items: list[JsonRecord] = []
     for idx, entry in enumerate(raw_items, start=1):
         if not isinstance(entry, dict):
             raise TopicError(503, "radar_offline", "热榜条目格式不对，可以先手写一个主题。")
@@ -450,7 +457,7 @@ def read_board(
         heat = entry.get("heat")
         if isinstance(heat, bool):
             heat = None
-        item: dict[str, Any] = {
+        item: JsonRecord = {
             "itemId": str(item_id),
             "rank": rank,
             "title": raw_title.strip(),
@@ -472,15 +479,15 @@ def read_board(
 
 
 def save_topic(
-    app: Any,
+    app: StudioApplication,
     *,
     title: str,
     wanted: Sequence[str] | str,
     days: int,
-    source: dict[str, Any] | None = None,
+    source: JsonRecord | None = None,
     key: str | None = None,
     now: datetime | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Persist a new topic record with an immutable snapshot of its board source."""
     if not isinstance(title, str) or not title.strip():
         raise TopicError(422, "invalid_topic", "请先写个主题名。")
@@ -516,7 +523,7 @@ def save_topic(
         topic_id = secrets.token_hex(8)
         while _topic_path(root, topic_id).exists():
             topic_id = secrets.token_hex(8)
-        topic: dict[str, Any] = {
+        topic: JsonRecord = {
             "schema": 1,
             "topicId": topic_id,
             "title": clean_title,
@@ -537,13 +544,13 @@ def save_topic(
 
 
 def match_topic(
-    app: Any,
-    topic: dict[str, Any] | str,
+    app: StudioApplication,
+    topic: JsonRecord | str,
     *,
-    index: dict[str, Any] | None = None,
-    line_cache: dict[str, list[dict[str, Any]]] | None = None,
+    index: JsonRecord | None = None,
+    line_cache: dict[str, list[JsonRecord]] | None = None,
     validated: bool = False,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Match a topic's wanted lines against stored text only (zero model calls)."""
     if isinstance(topic, str):
         root = _topics_dir(app)
@@ -557,7 +564,7 @@ def match_topic(
     loaded_index = index if index is not None else _load_index(app)
     has_assets = bool(loaded_index.get("assets"))
 
-    segments: list[dict[str, Any]] = []
+    segments: list[JsonRecord] = []
     lacking: list[str] = []
     seen: set[tuple[str, int, int | None, int | None]] = set()
 
@@ -605,7 +612,7 @@ def match_topic(
     return {"segments": segments, "lacking": lacking}
 
 
-def _topic_card(topic: dict[str, Any], match_result: dict[str, Any], now: datetime) -> dict[str, Any]:
+def _topic_card(topic: JsonRecord, match_result: JsonRecord, now: datetime) -> JsonRecord:
     segments = match_result["segments"]
     first_frame = segments[0].get("frame") if segments else None
     return {
@@ -619,19 +626,19 @@ def _topic_card(topic: dict[str, Any], match_result: dict[str, Any], now: dateti
     }
 
 
-def _list_revision(topics: list[dict[str, Any]]) -> str:
+def _list_revision(topics: list[JsonRecord]) -> str:
     summary = [(t["topicId"], t["revision"], t["hidden"], t["expiresAt"]) for t in sorted(topics, key=lambda x: x["topicId"])]
     return stable_json_hash(summary)[:16]
 
 
-def _check_revision(expected: Any, actual: Any) -> None:
+def _check_revision(expected: JsonValue, actual: JsonValue) -> None:
     if expected is None:
         return
     if str(expected) != str(actual):
         raise TopicError(409, "stale_revision", "这个主题刚被改过，请刷新后再试。")
 
 
-def _album_item_texts(albums: Sequence[dict[str, Any]]) -> list[str]:
+def _album_item_texts(albums: Sequence[JsonRecord]) -> list[str]:
     texts: list[str] = []
     for album in albums:
         if not isinstance(album, dict):
@@ -748,12 +755,12 @@ def _item_matches_phrase(item_norm: str, item_words: list[str], phrase_norm: str
 
 
 def topic_hint(
-    albums: Sequence[dict[str, Any]],
+    albums: Sequence[JsonRecord],
     *,
-    app: Any = None,
+    app: StudioApplication | None = None,
     state_dir: Path | str | None = None,
     now: datetime | None = None,
-) -> dict[str, Any] | None:
+) -> JsonRecord | None:
     """Return the active topic matching the most album items, or None."""
     if not albums:
         return None
@@ -787,7 +794,7 @@ def topic_hint(
 
     prepared_items = [(text_search._normal(txt), text_search._words(txt)) for txt in item_texts]
 
-    best: tuple[int, str, dict[str, Any]] | None = None
+    best: tuple[int, str, JsonRecord] | None = None
     for topic in active:
         phrases = topic["wanted"] if topic["wanted"] else [topic["title"]]
         prepared_phrases = [
@@ -816,14 +823,14 @@ def topic_hint(
     }
 
 
-def topic_refs(app: Any, project_id: str) -> list[dict[str, Any]]:
+def topic_refs(app: StudioApplication, project_id: str) -> list[JsonRecord]:
     """Return recorded topic segment references belonging to project_id."""
     if not isinstance(project_id, str) or not project_id:
         return []
     root = _topics_dir(app)
     with _locked(root, create=False):
         topics = _load_all_topics(root)
-    refs: list[dict[str, Any]] = []
+    refs: list[JsonRecord] = []
     for topic in sorted(topics, key=lambda item: (item["createdAt"], item["topicId"])):
         for take in topic.get("takes", []):
             if take.get("projectId") == project_id and isinstance(take.get("assetId"), str):
@@ -837,7 +844,7 @@ def topic_refs(app: Any, project_id: str) -> list[dict[str, Any]]:
     return refs
 
 
-def footage_boot(app: Any) -> None:
+def footage_boot(app: StudioApplication) -> None:
     """Attach the inbox topic hint provider without blocking startup or raising."""
     try:
         app.topic_hint_provider = lambda albums: topic_hint(albums, app=app)
@@ -846,12 +853,12 @@ def footage_boot(app: Any) -> None:
 
 
 def _update_topic(
-    app: Any,
+    app: StudioApplication,
     topic_id: str,
     mutator,
     *,
-    expected_revision: Any = None,
-) -> dict[str, Any]:
+    expected_revision: JsonValue = None,
+) -> JsonRecord:
     root = _topics_dir(app)
     with _locked(root, create=False):
         path = _topic_path(root, topic_id)
@@ -863,7 +870,7 @@ def _update_topic(
     return updated
 
 
-def _normalize_take(raw: Any) -> dict[str, Any]:
+def _normalize_take(raw: JsonValue) -> JsonRecord:
     if not isinstance(raw, dict):
         raise TopicError(422, "invalid_topic", "选用记录格式不对。")
     asset_id = raw.get("assetId")
@@ -892,7 +899,7 @@ def _normalize_take(raw: Any) -> dict[str, Any]:
     }
 
 
-def _handle_topic(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _handle_topic(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     app = ctx.app
     now = _utc_now()
     try:
@@ -905,9 +912,9 @@ def _handle_topic(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[s
             with _locked(root, create=False):
                 topics = _load_all_topics(root)
             index = _load_index(app)
-            line_cache: dict[str, list[dict[str, Any]]] = {}
-            active: list[dict[str, Any]] = []
-            expired: list[dict[str, Any]] = []
+            line_cache: dict[str, list[JsonRecord]] = {}
+            active: list[JsonRecord] = []
+            expired: list[JsonRecord] = []
             ordered = sorted(topics, key=lambda item: (item["createdAt"], item["topicId"]), reverse=True)
             for topic in ordered:
                 if topic["hidden"]:
@@ -974,7 +981,7 @@ def _handle_topic(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[s
             topic_id = _validate_topic_id(value["topicId"])
             days = _normalize_days(value.get("days"), default=7)
 
-            def _extend(topic: dict[str, Any]) -> dict[str, Any]:
+            def _extend(topic: JsonRecord) -> JsonRecord:
                 base = max(now, _parse_iso(topic["expiresAt"]))
                 topic["expiresAt"] = _format_iso(base + timedelta(days=days))
                 return topic
@@ -989,7 +996,7 @@ def _handle_topic(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[s
         if op == "topics.hide":
             topic_id = _validate_topic_id(value["topicId"])
 
-            def _hide(topic: dict[str, Any]) -> dict[str, Any]:
+            def _hide(topic: JsonRecord) -> JsonRecord:
                 topic["hidden"] = True
                 return topic
 
@@ -1028,7 +1035,7 @@ def _handle_topic(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[s
                     raise TopicError(422, "invalid_topic", "补拍记录格式不对，请重新试一次。")
                 clean_line = line.strip()
 
-                def _mark_reshoot(topic: dict[str, Any]) -> dict[str, Any]:
+                def _mark_reshoot(topic: JsonRecord) -> JsonRecord:
                     reshoot = [x for x in topic["reshoot"] if x != clean_line]
                     if on:
                         reshoot.append(clean_line)
@@ -1039,7 +1046,7 @@ def _handle_topic(ctx: Any, op: str, value: dict[str, Any]) -> tuple[int, dict[s
             else:
                 take = _normalize_take(value["take"])
 
-                def _mark_take(topic: dict[str, Any]) -> dict[str, Any]:
+                def _mark_take(topic: JsonRecord) -> JsonRecord:
                     if take not in topic["takes"]:
                         topic["takes"] = [*topic["takes"], take]
                     return topic
@@ -1070,7 +1077,7 @@ def footage_bindings():
     revision = {"type": ["integer", "string"]}
     failure = {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": False}}}
 
-    def ok(*names: str) -> dict[str, Any]:
+    def ok(*names: str) -> JsonRecord:
         return {
             "type": "object",
             "required": ["ok", "data"],

@@ -12,6 +12,21 @@ from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Literal, TypedDict
+    from scripts.json_types import JsonRecord, JsonValue
+
+    StepName = Literal['transcribe', 'editor']
+
+    StepStatus = Literal['waiting', 'running', 'completed', 'blocked', 'failed']
+
+    class GateStep(TypedDict):
+        step: StepName
+        status: StepStatus
+        updatedAt: str
+        failureCode: str | None
 
 _SCRIPTS_ROOT_DIR = str(Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in sys.path:
@@ -49,7 +64,7 @@ class GateUnreadableError(Exception):
         self.code = code
 
 
-def _validate_job_id(job_id: Any) -> str:
+def _validate_job_id(job_id: JsonValue) -> str:
     if not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id):
         raise ValueError("invalid job_id")
     return job_id
@@ -62,7 +77,7 @@ def gate_path(state_root: Path | str, job_id: str) -> Path:
     return Path(state_root) / "first-cuts" / f"{digest}.json"
 
 
-def _normalize_step(item: Any, *, default_updated_at: str | None) -> dict[str, Any]:
+def _normalize_step(item: JsonValue, *, default_updated_at: str | None) -> GateStep:
     if not isinstance(item, Mapping):
         raise ValueError("step must be a mapping")
     step = item.get("step")
@@ -112,10 +127,10 @@ def write_gate(
     state_root: Path | str,
     job_id: str,
     *,
-    state: str,
-    steps: Sequence[Mapping[str, Any]],
+    state: Literal['working', 'ready', 'failed', 'release'],
+    steps: Sequence[GateStep],
     leave_release_reason: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Atomically write a validated first-cut gate file with mode 0600.
 
     Reads and writes under the same per-job lock. An existing ``release`` gate
@@ -155,7 +170,7 @@ def write_gate(
         return payload
 
 
-def read_gate(state_root: Path | str, job_id: str) -> dict[str, Any] | None:
+def read_gate(state_root: Path | str, job_id: str) -> JsonRecord | None:
     """Read and validate one first-cut gate file.
 
     Returns ``None`` only when the file genuinely does not exist. Any read
@@ -206,7 +221,7 @@ def read_gate(state_root: Path | str, job_id: str) -> dict[str, Any] | None:
     }
 
 
-def merge_gate_steps(existing: Sequence[Any] | None, gate_steps: Sequence[Mapping[str, Any]]) -> list[Any]:
+def merge_gate_steps(existing: Sequence[JsonValue] | None, gate_steps: Sequence[GateStep]) -> list[JsonValue]:
     """Merge gate steps into request steps, letting gate steps override same-named entries."""
     result = list(existing) if existing else []
     index_by_name: dict[str, int] = {}

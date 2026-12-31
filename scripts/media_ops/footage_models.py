@@ -13,6 +13,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from scripts.json_types import JsonRecord, JsonValue
 
 _SCRIPTS_ROOT = Path(__file__).resolve().parents[1]
 _REPO_ROOT = _SCRIPTS_ROOT.parent
@@ -74,7 +79,7 @@ def _provider_meta(provider: str | None = None) -> tuple[str, str, str, str]:
     return ("codex_cli", "Codex", "Claude Code", "codex login")
 
 
-def _format_quota_message(label: str, other_label: str, retry_at: Any) -> str:
+def _format_quota_message(label: str, other_label: str, retry_at: datetime | None) -> str:
     if isinstance(retry_at, datetime):
         if retry_at.date() == datetime.now().date():
             when = f"今天 {retry_at:%H:%M} 恢复"
@@ -161,7 +166,7 @@ def _load_vision_prompt_template() -> str:
     return "\n".join(cleaned_lines).strip()
 
 
-def _sanitize_window(window: Any) -> dict[str, Any]:
+def _sanitize_window(window: JsonValue) -> JsonRecord:
     if not isinstance(window, dict):
         return {}
     out: dict[str, Any] = {}
@@ -175,7 +180,7 @@ def _sanitize_window(window: Any) -> dict[str, Any]:
     return out
 
 
-def _build_safe_items(inputs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[tuple[bytes, str]], list[str]]:
+def _build_safe_items(inputs: list[JsonRecord]) -> tuple[list[JsonRecord], list[tuple[bytes, str]], list[str]]:
     """Extract only allowed non-path evidence fields and sheet bytes."""
     safe_items: list[dict[str, Any]] = []
     sheet_blobs: list[tuple[bytes, str]] = []
@@ -240,7 +245,7 @@ def _build_safe_items(inputs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]
     return safe_items, sheet_blobs, expected_ids
 
 
-def extract_optional_segment_fields(seg: dict[str, Any], start_ms: int, end_ms: int) -> dict[str, Any]:
+def extract_optional_segment_fields(seg: JsonRecord, start_ms: int, end_ms: int) -> JsonRecord:
     """Validate optional shot/bestMs/people fields for a segment range; drop invalid ones with a warning."""
     extras: dict[str, Any] = {}
     if "shot" in seg and seg["shot"] is not None:
@@ -273,7 +278,7 @@ def extract_optional_segment_fields(seg: dict[str, Any], start_ms: int, end_ms: 
     return extras
 
 
-def _validate_decision(entry: Any, *, provider: str | None, tier_locked: bool = False) -> dict[str, Any]:
+def _validate_decision(entry: Mapping[str, JsonValue], *, provider: str | None, tier_locked: bool = False) -> JsonRecord:
     if not isinstance(entry, dict):
         raise _friendly_error("invalid_output", provider, kind="vision")
     picture = entry.get("picture")
@@ -341,7 +346,7 @@ class FootageVision:
         _ = frames
         return 0
 
-    def analyze(self, inputs: list[dict[str, Any]], execution_id: str) -> dict[str, dict[str, Any]]:
+    def analyze(self, inputs: list[JsonRecord], execution_id: str) -> JsonRecord:
         _ = execution_id
         safe_items, sheet_blobs, expected_ids = _build_safe_items(inputs)
         canonical_provider, label, _, _ = _provider_meta(self._provider)
@@ -426,7 +431,7 @@ class FootageText:
     def via(self) -> str:
         return _provider_meta(self._provider)[1]
 
-    def price(self, *args: Any, **kwargs: Any) -> int:
+    def price(self, *args: JsonValue, **kwargs: JsonValue) -> int:
         _ = (args, kwargs)
         return 0
 

@@ -23,6 +23,10 @@ from atomic_write import atomic_write_stream
 from media import file_sha256, write_json_atomic, write_text_atomic
 from ..interface import BackendError
 from .concat_mcp import ConcatMCP
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 TAG = "v0.2.14"
 REPO_URL = "https://github.com/ValentinoWang/Concat.git"
@@ -286,7 +290,7 @@ def _cached(root, profile):
     return result
 
 
-def link_on_mac(package: Path, dmg: Path, isolatedRoot: Path = ROOT, *, profile="release") -> dict:
+def link_on_mac(package: Path, dmg: Path, isolatedRoot: Path = ROOT, *, profile="release") -> JsonRecord:
     """Publish only a signed, probed app. No paths into /Applications are used."""
     pins = _pins(profile)
     _require_profile_patches(profile)
@@ -324,7 +328,7 @@ def link_on_mac(package: Path, dmg: Path, isolatedRoot: Path = ROOT, *, profile=
         return {**result, "app": str(destination / app.name)}
 
 
-def _git_env() -> dict[str, str]:
+def _git_env() -> JsonRecord:
     return {
         **os.environ,
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -443,7 +447,7 @@ def _download_verified(
         os.replace(staged, destination)
 
 
-def _prepare_sources(root: Path) -> dict[str, Path | str]:
+def _prepare_sources(root: Path) -> JsonRecord:
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=True)
     repo_archive = root / REPO_ARCHIVE_NAME
@@ -532,7 +536,7 @@ def _prepare_sources(root: Path) -> dict[str, Path | str]:
     }
 
 
-def _stage_inputs(sources: dict[str, object], staging: Path) -> None:
+def _stage_inputs(sources: JsonRecord, staging: Path) -> None:
     if staging.is_symlink():
         raise BackendError("build_failed:staging_invalid")
     if staging.exists():
@@ -765,7 +769,7 @@ def _ensure_dmg(root: Path, *, timeout: int = 600, max_attempts: int = 5) -> Pat
     raise BackendError(f"build_failed:dmg_download:{last_reason}")
 
 
-def build_on_devbox(isolatedRoot: Path = ROOT, *, profile="release", link_only: bool = False) -> dict:
+def build_on_devbox(isolatedRoot: Path = ROOT, *, profile="release", link_only: bool = False) -> JsonRecord:
     """Reuse a verified build or saved link package, else build on devbox and link on Mac."""
     _pins(profile)
     _require_profile_patches(profile)
@@ -870,7 +874,7 @@ def _clear_dir_contents(folder: Path) -> None:
             shutil.rmtree(entry)
 
 
-def verify_build(app: Path) -> dict:
+def verify_build(app: Path) -> JsonRecord:
     """Probe a disposable clone so portable recents never dirty the signed bundle."""
     stage = "binary"
     try:

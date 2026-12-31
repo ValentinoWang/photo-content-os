@@ -12,6 +12,10 @@ import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
 
 SCRIPTS = Path(__file__).resolve().parents[2]
 if str(SCRIPTS) not in sys.path:
@@ -43,7 +47,7 @@ def melt_executable() -> str | None:
     return str(bundled) if bundled.is_file() and os.access(bundled, os.X_OK) else shutil.which("melt")
 
 
-def probe_media(path: Path) -> dict:
+def probe_media(path: Path) -> JsonRecord:
     try:
         result = subprocess.run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
                                 capture_output=True, text=True, check=True, timeout=30)
@@ -58,7 +62,7 @@ def seconds(value) -> float:
     return float(value)
 
 
-def plan_ranges(suggestions: dict, duration: float) -> tuple[list[dict], list[dict]]:
+def plan_ranges(suggestions: JsonRecord, duration: float) -> tuple[list[JsonRecord], list[JsonRecord]]:
     """Return frame-aligned retained ranges; review-only suggestions never cut."""
     total = frames(duration)
     if total <= 0:
@@ -103,7 +107,7 @@ def plan_ranges(suggestions: dict, duration: float) -> tuple[list[dict], list[di
     return retained, ignored
 
 
-def remap_span(start: float, end: float, ranges: list[dict]) -> list[tuple[float, float, float]]:
+def remap_span(start: float, end: float, ranges: list[JsonRecord]) -> list[tuple[float, float, float]]:
     spans = []
     for item in ranges:
         a, b = max(start, item["source_start"]), min(end, item["source_end"])
@@ -121,7 +125,7 @@ def srt_timestamp(seconds_value: float) -> str:
     return f"{h:02}:{m:02}:{sec:02},{ms:03}"
 
 
-def remap_subtitles(source: Path, destination: Path, ranges: list[dict], duration: float):
+def remap_subtitles(source: Path, destination: Path, ranges: list[JsonRecord], duration: float):
     cues = review_module().read_srt_cues(source)
     previous = 0
     mapped = []
@@ -139,8 +143,8 @@ def remap_subtitles(source: Path, destination: Path, ranges: list[dict], duratio
         for i, (a, b, text) in enumerate(mapped, 1)) + "\n", encoding="utf-8")
 
 
-def build_timeline(*, source: Path, suggestions: dict, subtitles: Path | None,
-                   animations: list[dict], output_dir: Path, project_id: str, project_revision: int) -> dict:
+def build_timeline(*, source: Path, suggestions: JsonRecord, subtitles: Path | None,
+                   animations: list[JsonRecord], output_dir: Path, project_id: str, project_revision: int) -> JsonRecord:
     metadata = probe_media(source)
     video = next((v for v in metadata["streams"] if v.get("codec_type") == "video"), None)
     audio = next((v for v in metadata["streams"] if v.get("codec_type") == "audio"), None)
@@ -236,7 +240,7 @@ def build_timeline(*, source: Path, suggestions: dict, subtitles: Path | None,
 
 
 def generate_from_edl(*, edl_path: Path, output_dir: Path, media_root: Path | None = None,
-                      project_id: str, project_revision: int) -> dict:
+                      project_id: str, project_revision: int) -> JsonRecord:
     """Explicit EDL-to-editable-project entry; the spoken suggestion route is separate."""
     edl_path, output_dir = edl_path.expanduser().resolve(), output_dir.expanduser().resolve()
     if output_dir.exists():
@@ -299,8 +303,8 @@ def generate_from_edl(*, edl_path: Path, output_dir: Path, media_root: Path | No
 
 
 def render(*, source: Path, suggestions_path: Path, output_dir: Path, subtitles: Path | None = None,
-           animations: list[dict] | None = None, project_id: str = "spoken-test", project_revision: int = 1,
-           timeout_seconds: float = 300) -> dict:
+           animations: list[JsonRecord] | None = None, project_id: str = "spoken-test", project_revision: int = 1,
+           timeout_seconds: float = 300) -> JsonRecord:
     if not isinstance(project_id, str) or not project_id.strip() or type(project_revision) is not int or project_revision < 1:
         raise ContractError("render_project_identity_invalid")
     source = source.expanduser().resolve()

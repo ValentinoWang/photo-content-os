@@ -11,6 +11,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+
 
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 _REPO_ROOT_DIR = str(_Path(__file__).resolve().parents[2])
@@ -40,6 +45,7 @@ from studio.script_sheet.desk_port import (
     DeskUnreadable,
 )
 
+
 logger = logging.getLogger("intake.phone_transfer")
 
 TRANSFER_SCHEMA_VERSION = 1
@@ -60,7 +66,7 @@ class PhoneTransferError(DeskPortError):
         code: str = "transfer_error",
         retry: str | None = None,
         exit_code: int | None = None,
-        data: dict[str, Any] | None = None,
+        data: JsonRecord | None = None,
     ) -> None:
         clean = phone_port.sanitize_error_say(say, fallback="照片传输操作未完成。")
         super().__init__(clean, code=code, retry=retry, exit_code=exit_code, data=data)
@@ -109,7 +115,7 @@ def _is_uncertain_error(exc: DeskPortError) -> bool:
     return False
 
 
-def _read_private_json_strict(path: Path, *, root_dir: Path) -> dict[str, Any] | None:
+def _read_private_json_strict(path: Path, *, root_dir: Path) -> JsonRecord | None:
     """Read a persisted JSON state object, strictly distinguishing missing vs unreadable (BE-11)."""
     if path.is_symlink():
         raise PhoneTransferError("本机传输状态文件为符号链接，已拒绝读取。", code="transfer_state_unreadable")
@@ -128,7 +134,7 @@ def _read_private_json_strict(path: Path, *, root_dir: Path) -> dict[str, Any] |
     return raw
 
 
-def _read_account_binding(transfer_root: Path) -> dict[str, Any] | None:
+def _read_account_binding(transfer_root: Path) -> JsonRecord | None:
     path = transfer_root / "account.json"
     data = _read_private_json_strict(path, root_dir=transfer_root)
     if data is None:
@@ -148,7 +154,7 @@ def _read_account_binding(transfer_root: Path) -> dict[str, Any] | None:
     return data
 
 
-def _read_batch_record(transfer_root: Path, batch_id: str) -> dict[str, Any] | None:
+def _read_batch_record(transfer_root: Path, batch_id: str) -> JsonRecord | None:
     batches_dir = transfer_root / "batches"
     path = batches_dir / f"{batch_id}.json"
     data = _read_private_json_strict(path, root_dir=batches_dir)
@@ -166,7 +172,7 @@ def _read_batch_record(transfer_root: Path, batch_id: str) -> dict[str, Any] | N
     return data
 
 
-def _read_trip_index(transfer_root: Path, triage_batch_id: str, trip_id: str) -> dict[str, Any] | None:
+def _read_trip_index(transfer_root: Path, triage_batch_id: str, trip_id: str) -> JsonRecord | None:
     trips_dir = transfer_root / "trips"
     slot = phone_pack._trip_slot_key(triage_batch_id, trip_id)
     path = trips_dir / f"{slot}.json"
@@ -178,7 +184,7 @@ def _read_trip_index(transfer_root: Path, triage_batch_id: str, trip_id: str) ->
     return data
 
 
-def _ensure_transfer_dirs(transfer_root: Path, media_root: Path, vol_identity: Any) -> None:
+def _ensure_transfer_dirs(transfer_root: Path, media_root: Path, vol_identity: tuple[Path, int]) -> None:
     try:
         photos_album_pull.verify_volume_identity(media_root, vol_identity)
         photos_triage._ensure_private_dir(transfer_root)
@@ -190,7 +196,7 @@ def _ensure_transfer_dirs(transfer_root: Path, media_root: Path, vol_identity: A
         raise
 
 
-def _write_state_json(path: Path, payload: Mapping[str, Any], *, media_root: Path, vol_identity: Any) -> None:
+def _write_state_json(path: Path, payload: Mapping[str, JsonValue], *, media_root: Path, vol_identity: tuple[Path, int]) -> None:
     try:
         photos_album_pull.write_json_checked(
             path,
@@ -206,9 +212,9 @@ def _write_state_json(path: Path, payload: Mapping[str, Any], *, media_root: Pat
 
 
 def _assert_account_matches(
-    live_account: Mapping[str, Any],
-    bound_account: Mapping[str, Any] | None,
-    record: Mapping[str, Any] | None = None,
+    live_account: Mapping[str, JsonValue],
+    bound_account: Mapping[str, JsonValue] | None,
+    record: Mapping[str, JsonValue] | None = None,
 ) -> None:
     live_key = str(live_account["accountKey"])
     if bound_account is not None and bound_account.get("accountKey") != live_key:
@@ -225,11 +231,11 @@ def _assert_account_matches(
 
 def _write_account_binding_if_missing(
     transfer_root: Path,
-    live_account: Mapping[str, Any],
+    live_account: Mapping[str, JsonValue],
     *,
     now_str: str,
     media_root: Path,
-    vol_identity: Any,
+    vol_identity: tuple[Path, int],
 ) -> None:
     existing = _read_account_binding(transfer_root)
     if existing is not None:
@@ -257,7 +263,7 @@ def _update_trip_index(
     withdrawn: bool,
     now_str: str,
     media_root: Path,
-    vol_identity: Any,
+    vol_identity: tuple[Path, int],
 ) -> None:
     slot = phone_pack._trip_slot_key(triage_batch_id, trip_id)
     path = transfer_root / "trips" / f"{slot}.json"
@@ -280,7 +286,7 @@ def _update_trip_index(
 
 def _clear_pack_trip_slot(
     media_root: Path,
-    vol_identity: Any,
+    vol_identity: tuple[Path, int],
     *,
     triage_batch_id: str | None,
     trip_id: str | None,
@@ -320,13 +326,13 @@ def _clear_pack_trip_slot(
 
 
 def _resolve_pack_input(
-    pack_or_triage_batch_id: Mapping[str, Any] | str,
+    pack_or_triage_batch_id: Mapping[str, JsonValue] | str,
     *,
     trip_id: str | None,
     title: str | None,
     media_root: Path,
     now_fn: Callable[[], datetime],
-) -> tuple[Mapping[str, Any], str | None, str | None, str | None]:
+) -> tuple[Mapping[str, JsonValue], str | None, str | None, str | None]:
     if isinstance(pack_or_triage_batch_id, str):
         built = phone_pack.build_pack(
             pack_or_triage_batch_id,
@@ -383,7 +389,7 @@ def _lookup_pack_trip_meta(media_root: Path, batch_id: str) -> tuple[str | None,
     )
 
 
-def _read_pack_mapping_strict(media_root: Path, batch_id: str) -> tuple[dict[str, Any] | None, str | None]:
+def _read_pack_mapping_strict(media_root: Path, batch_id: str) -> tuple[JsonRecord | None, str | None]:
     """Read phone-packs/by-batch/<batchId>.json strictly (BE-11)."""
     if not _HEX32_RE.fullmatch(batch_id):
         return None, "pack_mapping_unreadable"
@@ -406,7 +412,7 @@ def _read_pack_mapping_strict(media_root: Path, batch_id: str) -> tuple[dict[str
     return data, None
 
 
-def _iter_transfer_batch_records_strict(media_root: Path) -> tuple[list[dict[str, Any]] | None, str | None]:
+def _iter_transfer_batch_records_strict(media_root: Path) -> tuple[list[JsonRecord] | None, str | None]:
     """Read all transfer batch records strictly read-only, separating absent vs unreadable (BE-11)."""
     transfer_root = _transfer_state_root(media_root)
     if transfer_root.is_symlink():
@@ -464,7 +470,7 @@ def _has_sent_or_pending_triage_batch(media_root: Path, triage_batch_id: str) ->
     return False, None
 
 
-def _mapping_source_kind(mapping: Mapping[str, Any]) -> tuple[str | None, str | None]:
+def _mapping_source_kind(mapping: Mapping[str, JsonValue]) -> tuple[str | None, str | None]:
     """Resolve sourceKind from a persisted pack mapping (BE-11; legacy mappings default by localIdentifier)."""
     raw_kind = mapping.get("sourceKind")
     if raw_kind is not None:
@@ -517,7 +523,7 @@ def _collect_sent_local_ids(
 
 
 def send_pack(
-    pack_or_triage_batch_id: Mapping[str, Any] | str,
+    pack_or_triage_batch_id: Mapping[str, JsonValue] | str,
     *,
     trip_id: str | None = None,
     title: str | None = None,
@@ -526,7 +532,7 @@ def send_pack(
     media_root: str | Path | None = None,
     timeout: float | None = None,
     now_fn: Callable[[], datetime] = photos_triage._now_local,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Send one trip's sanitized two-tier JPEG pack to the bound paired account."""
     root = local_media_root(media_root)
     vol_identity, vol_err = photos_album_pull.capture_volume_identity(root)
@@ -762,7 +768,7 @@ def list_decisions(
     command: Sequence[str] | str | Path | None = None,
     media_root: str | Path | None = None,
     timeout: float | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Read confirmed, unfinished photo decisions strictly read-only (zero disk writes)."""
     root = local_media_root(media_root)
     transfer_root = _transfer_state_root(root)
@@ -808,7 +814,7 @@ def list_rules(
     command: Sequence[str] | str | Path | None = None,
     media_root: str | Path | None = None,
     timeout: float | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Read user photo-triage rules strictly read-only (zero disk writes)."""
     root = local_media_root(media_root)
     transfer_root = _transfer_state_root(root)
@@ -828,14 +834,14 @@ def list_rules(
 
 
 def report_result(
-    result_payload: Mapping[str, Any],
+    result_payload: Mapping[str, JsonValue],
     *,
     port: phone_port.PhonePort | None = None,
     command: Sequence[str] | str | Path | None = None,
     media_root: str | Path | None = None,
     timeout: float | None = None,
     now_fn: Callable[[], datetime] = photos_triage._now_local,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Validate and report execution progress/result to Planning Desk, persisting the receipt."""
     normalized = phone_port.validate_photo_result_payload(result_payload)
     batch_id = normalized["batchId"]
@@ -1010,7 +1016,7 @@ def withdraw(
     media_root: str | Path | None = None,
     timeout: float | None = None,
     now_fn: Callable[[], datetime] = photos_triage._now_local,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Withdraw a batch from Planning Desk, persist receipt, and clear the local trip batch slot."""
     root = local_media_root(media_root)
     vol_identity, vol_err = photos_album_pull.capture_volume_identity(root)

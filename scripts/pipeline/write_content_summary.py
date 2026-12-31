@@ -5,6 +5,12 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.creative.schemas import ManifestItem, TranscriptDocument
+    from scripts.json_types import JsonRecord
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -91,7 +97,7 @@ def _evenly_limit(paths: list[Path], limit: int) -> list[Path]:
     return result
 
 
-def item_image_paths(project: Path, item: dict[str, Any], *, max_images: int = 12) -> list[Path]:
+def item_image_paths(project: Path, item: ManifestItem, *, max_images: int = 12) -> list[Path]:
     """Return actual evidence files, never paths merely mentioned in a prompt."""
     paths: list[Path] = []
     if item.get("media_type") == "image":
@@ -105,7 +111,7 @@ def item_image_paths(project: Path, item: dict[str, Any], *, max_images: int = 1
     return _evenly_limit(paths, max_images)
 
 
-def transcript_payload(project: Path, item: dict[str, Any]) -> dict[str, Any]:
+def transcript_payload(project: Path, item: ManifestItem) -> TranscriptDocument:
     path = _safe_project_file(project, item.get("transcript_path"))
     declared_status = str(item.get("transcript_status") or "not_available")
     if path is None:
@@ -137,7 +143,7 @@ def transcript_payload(project: Path, item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def evidence_context(project: Path, item: dict[str, Any], images: list[Path], *, tier: str) -> str:
+def evidence_context(project: Path, item: ManifestItem, images: list[Path], *, tier: str) -> str:
     keyframe_refs = []
     for index, path in enumerate(images):
         try:
@@ -164,13 +170,13 @@ def evidence_context(project: Path, item: dict[str, Any], images: list[Path], *,
 def summary_cache_key(
     *,
     project: Path,
-    item: dict[str, Any],
+    item: ManifestItem,
     prompt_path: Path,
     images: list[Path],
     model: str,
     reasoning: str,
     tier: str,
-    creator_context: dict[str, Any] | None = None,
+    creator_context: JsonRecord | None = None,
 ) -> str:
     transcript = _safe_project_file(project, item.get("transcript_path"))
     payload = {
@@ -193,7 +199,7 @@ def _cache_file(cache_root: Path, cache_key: str) -> Path:
     return cache_root / cache_key[:2] / f"{cache_key}.summary.md"
 
 
-def metadata_summary(item: dict[str, Any]) -> str:
+def metadata_summary(item: ManifestItem) -> str:
     return "\n".join(
         [
             "# 作品内容概述",
@@ -219,7 +225,7 @@ def metadata_summary(item: dict[str, Any]) -> str:
 
 def generate_item_summary(
     project: Path,
-    item: dict[str, Any],
+    item: ManifestItem,
     prompt_path: Path,
     output_path: Path,
     *,
@@ -340,7 +346,7 @@ def generate_project_overview(
     atomic_write_text(analysis_dir(project) / "project-overview.md", overview.rstrip() + "\n", encoding="utf-8")
 
 
-def _load_analysis_plan(path: Path | None) -> dict[str, dict[str, Any]]:
+def _load_analysis_plan(path: Path | None) -> dict[str, JsonRecord]:
     if path is None or not path.is_file():
         return {}
     data = json.loads(path.read_text(encoding="utf-8"))

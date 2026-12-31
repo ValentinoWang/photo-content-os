@@ -33,6 +33,13 @@ from studio.script_sheet.desk_port import (
     validate_footage_defaults,
 )
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord, JsonValue
+    from studio.server import StudioApplication
+
+
 _CACHE_DIR_NAME = "trip-text-defaults"
 _PROFILES_DIR_NAME = "profiles"
 _ACTIVE_FILE_NAME = "active.json"
@@ -52,7 +59,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _parse_iso(raw: Any) -> datetime:
+def _parse_iso(raw: JsonValue) -> datetime:
     if type(raw) is not str or not raw.strip():
         raise _CacheCorruptedError("missing timestamp")
     try:
@@ -64,14 +71,14 @@ def _parse_iso(raw: Any) -> datetime:
     return parsed
 
 
-def _parse_json_strict(text: str) -> Any:
-    def _reject_constant(token: str) -> Any:
+def _parse_json_strict(text: str) -> JsonValue:
+    def _reject_constant(token: str) -> JsonValue:
         raise ValueError(f"invalid JSON constant: {token}")
 
     return json.loads(text, parse_constant=_reject_constant)
 
 
-def _normalize_service(raw: Any) -> str | None:
+def _normalize_service(raw: JsonValue) -> str | None:
     if type(raw) is not str:
         return None
     text = raw.strip()
@@ -115,7 +122,7 @@ def _identity_key(identity: Mapping[str, str]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _validate_identity_obj(raw: Any) -> dict[str, str]:
+def _validate_identity_obj(raw: JsonValue) -> dict[str, str]:
     if not isinstance(raw, dict) or set(raw.keys()) != _IDENTITY_KEYS:
         raise _CacheCorruptedError("invalid identity object")
     out: dict[str, str] = {}
@@ -127,7 +134,7 @@ def _validate_identity_obj(raw: Any) -> dict[str, str]:
     return out
 
 
-def _resolve_state_dir(app: Any) -> Path:
+def _resolve_state_dir(app: StudioApplication) -> Path:
     if isinstance(app, (Path, str)):
         return Path(app).expanduser().resolve()
     return trip_text._state_dir(app)
@@ -176,7 +183,7 @@ def _cache_lock(state_dir: Path):
         os.close(fd)
 
 
-def _read_json_file(path: Path) -> Any | None:
+def _read_json_file(path: Path) -> JsonValue | None:
     try:
         if path.is_symlink():
             raise _CacheCorruptedError("cache file is a symlink")
@@ -191,7 +198,7 @@ def _read_json_file(path: Path) -> Any | None:
         raise _CacheCorruptedError("cache file invalid JSON") from exc
 
 
-def _write_private_json(path: Path, payload: Mapping[str, Any]) -> None:
+def _write_private_json(path: Path, payload: Mapping[str, JsonValue]) -> None:
     if path.is_symlink():
         raise OSError("refusing to write through symlink")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,7 +236,7 @@ def _read_active_unlocked(state_dir: Path) -> tuple[dict[str, str], datetime] | 
     return identity, updated_at
 
 
-def _read_profile_unlocked(state_dir: Path, identity: Mapping[str, str]) -> dict[str, Any] | None:
+def _read_profile_unlocked(state_dir: Path, identity: Mapping[str, str]) -> JsonRecord | None:
     key = _identity_key(identity)
     parsed = _read_json_file(_profile_path(state_dir, key))
     if parsed is None:
@@ -287,9 +294,9 @@ def _clear_active_best_effort(state_dir: Path) -> None:
 def _save_profile(
     state_dir: Path,
     identity: Mapping[str, str],
-    defaults: Mapping[str, Any],
+    defaults: Mapping[str, JsonValue],
     fetched_at: str,
-) -> tuple[dict[str, Any], str, str | None]:
+) -> tuple[JsonRecord, str, str | None]:
     """Atomically store defaults for one identity without letting an older late reply overwrite a newer one."""
     key = _identity_key(identity)
     new_ts = _parse_iso(fetched_at)
@@ -362,12 +369,12 @@ _HOLD_MESSAGES = {
 
 
 def _live_result(
-    defaults: dict[str, Any],
+    defaults: JsonRecord,
     *,
     fetched_at: str,
     identity: dict[str, str],
     cache_error: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     msg = (
         "已读取管理员默认设置。"
         if defaults["autoSend"]
@@ -391,10 +398,10 @@ def _live_result(
 
 
 def _cached_result(
-    cached: dict[str, Any],
+    cached: JsonRecord,
     *,
     reason: str,
-) -> dict[str, Any]:
+) -> JsonRecord:
     defaults = cached["defaults"]
     return {
         "status": "cached",
@@ -417,7 +424,7 @@ def _hold_result(
     upstream_reason: str | None = None,
     identity: dict[str, str] | None = None,
     message: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     return {
         "status": "hold",
         "canSend": False,
@@ -438,7 +445,7 @@ def _fallback_from_active(
     *,
     upstream_reason: str,
     expected_service: str | None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     try:
         with _cache_lock(state_dir):
             active = _read_active_unlocked(state_dir)
@@ -463,7 +470,7 @@ def _fallback_for_identity(
     upstream_reason: str,
     switched_account: bool,
     recorded_at: str,
-) -> dict[str, Any]:
+) -> JsonRecord:
     try:
         with _cache_lock(state_dir):
             if switched_account:
@@ -491,12 +498,12 @@ def _fallback_for_identity(
 
 
 def load_send_defaults(
-    app: Any,
+    app: StudioApplication,
     *,
     port: DeskPort | None = None,
     timeout: float | None = None,
     service: str | None = None,
-) -> dict[str, Any]:
+) -> JsonRecord:
     """Read admin footage defaults before sending, with per-identity atomic cache fallback.
 
     Rules:

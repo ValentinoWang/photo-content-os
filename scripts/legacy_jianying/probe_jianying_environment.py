@@ -5,6 +5,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -43,7 +48,7 @@ def find_jianying_roots(*, platform: str | None = None, home: Path | None = None
     return roots
 
 
-def find_draft_markers(root: Path) -> dict[str, Any]:
+def find_draft_markers(root: Path) -> JsonRecord:
     content = list(root.rglob("draft_content.json"))[:20] if root.exists() else []
     mate = list(root.rglob("draft_mate_info.json"))[:20] if root.exists() else []
     meta = list(root.rglob("draft_meta_info.json"))[:20] if root.exists() else []
@@ -55,7 +60,7 @@ def find_draft_markers(root: Path) -> dict[str, Any]:
     }
 
 
-def create_probe_draft(work_dir: Path) -> dict[str, Any]:
+def create_probe_draft(work_dir: Path) -> JsonRecord:
     media_dir = ensure_dir(work_dir / "probe-media")
     drafts_dir = ensure_dir(work_dir / "probe-drafts")
     clip1 = media_dir / "clip1.mp4"
@@ -126,7 +131,7 @@ def create_probe_draft(work_dir: Path) -> dict[str, Any]:
     }
 
 
-def write_markdown(path: Path, report: dict[str, Any]) -> None:
+def write_markdown(path: Path, report: JsonRecord) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         "---",

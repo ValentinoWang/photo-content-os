@@ -3,8 +3,14 @@
 
 from __future__ import annotations
 
+
 import sys as _sys
 from pathlib import Path as _Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.json_types import JsonRecord
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -45,10 +51,6 @@ else:
         PROJECT_FIELD_LABELS,
         TITLE_REPLACEMENTS,
     )
-
-
-
-
 
 
 class ProjectBootstrapError(Exception):
@@ -204,7 +206,7 @@ def date_token_from_fields(fields: dict[str, str], batch_dir: Path) -> str:
     return now_iso()[:10].replace("-", "")
 
 
-def optional_task_text(task: dict[str, Any] | None, key: str) -> str:
+def optional_task_text(task: JsonRecord | None, key: str) -> str:
     if not task:
         return ""
     value = task.get(key, "")
@@ -234,7 +236,7 @@ def resolve_existing_project(raw: str, workspace_root: Path) -> Path | None:
     return None
 
 
-def declared_project_from_task(task: dict[str, Any] | None) -> str:
+def declared_project_from_task(task: JsonRecord | None) -> str:
     if not task:
         return ""
     for key in ("local_project_path", "target_project", "project_path"):
@@ -250,7 +252,7 @@ def declared_project_from_task(task: dict[str, Any] | None) -> str:
     return ""
 
 
-def generated_project_path(batch_dir: Path, fields: dict[str, str], task: dict[str, Any] | None, workspace_root: Path) -> Path:
+def generated_project_path(batch_dir: Path, fields: dict[str, str], task: JsonRecord | None, workspace_root: Path) -> Path:
     date_token = date_token_from_fields(fields, batch_dir)
     year = date_token[:4]
     batch_title = clean_title(strip_date_prefix(optional_task_text(task, "batch_id") or batch_dir.name), fallback="内容项目")
@@ -297,7 +299,7 @@ def update_batch_note_project_fields(note_path: Path, batch_dir: Path, project_d
     return changed
 
 
-def write_project_readme(project_dir: Path, batch_dir: Path, fields: dict[str, str], task: dict[str, Any] | None) -> Path:
+def write_project_readme(project_dir: Path, batch_dir: Path, fields: dict[str, str], task: JsonRecord | None) -> Path:
     readme = project_dir / "readme.md"
     if readme.exists() and readme.stat().st_size > 0:
         return readme
@@ -375,9 +377,9 @@ def write_project_link(batch_dir: Path, project_dir: Path, *, created: bool, war
 def ensure_formal_project_for_batch(
     batch_dir: Path,
     *,
-    task: dict[str, Any] | None = None,
+    task: JsonRecord | None = None,
     workspace_root: Path,
-) -> dict[str, Any]:
+) -> JsonRecord:
     batch_dir = batch_dir.expanduser().resolve()
     workspace_root = workspace_root.expanduser().resolve()
     note_path = batch_dir / BATCH_NOTE_NAME
