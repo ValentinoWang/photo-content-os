@@ -1400,6 +1400,14 @@
     "acceptance/human/2026-W53/未-2026-12-31-Pho_R41-cli-0-7-0/evidence/H-01-1dbccc898fad.png": {
       "reason": "开发机制作台连接弹窗，合成样本和示例数字，不含私人素材",
       "sha256": "1dbccc898fadd8aaff19625ed7588915807a7d6ba7b4019f45cd065e225fe3df"
+    },
+    "acceptance/human/2026-W53/未-2026-12-31-Pho_R42-pair-guide/evidence/H-01-abe8e58c49ce.png": {
+      "reason": "制作台未配对界面实拍，仅测试样例，无私人素材",
+      "sha256": "abe8e58c49ce1a4f78bff360622de67929b31468c847e2cbe0a24d97a780bbbb"
+    },
+    "acceptance/human/2026-W53/未-2026-12-31-Pho_R42-pair-guide/evidence/H-01-1b64d370c05d.png": {
+      "reason": "制作台未配对界面实拍，仅测试样例，无私人素材",
+      "sha256": "1b64d370c05d521c9b5ff2d84218f1fe9d4f8e9bcdea8ba84c41c1ad417c1bdc"
     }
   }
 }
