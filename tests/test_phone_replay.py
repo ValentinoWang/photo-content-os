@@ -36,6 +36,7 @@ import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 from PIL import Image, ImageCms, ImageDraw
@@ -2707,12 +2708,15 @@ def _run_scenario_four_tiers_r4(tmp_root: Path) -> dict[str, Any]:
         )
     batch_path.write_text(json.dumps(batch_doc, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    pack_res = phone_pack.build_pack(
-        "p07-r4-judged",
-        title=batch_title,
-        media_root=env.media_root,
-        now_fn=env.clock,
-    )
+    # 样例是第 4 版当天发出的包：把「当前版本」固定在 4，规矩以后升版不改动两边共用的样例。
+    _, rules_by_id = phone_pack._load_rulebook_index()
+    with mock.patch.object(phone_pack, "_load_rulebook_index", return_value=(4, rules_by_id)):
+        pack_res = phone_pack.build_pack(
+            "p07-r4-judged",
+            title=batch_title,
+            media_root=env.media_root,
+            now_fn=env.clock,
+        )
     assert pack_res["ok"], pack_res
     assert pack_res["pack"]["title"] == batch_title
     assert pack_res["counts"] == {"cut": 1, "cold": 1, "fine": 1, "good": 1, "total": 4}
