@@ -1,0 +1,16 @@
+{
+  "source_commit": "42bdc97ee52f8f0cfc1b1b74fdb3470b59d737ab",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-31/photo-task-paths/acceptance/unit/result.md",
+      "result_sha256": "85d103ea50e775b79b6fe4d0cc84347fc653e84d5d7872a8f69b458510914940",
+      "source_identity": "42bdc97ee52f8f0cfc1b1b74fdb3470b59d737ab",
+      "layer": "machine/unit",
+      "run_id": "paths-2"
+    }
+  ],
+  "patch_id": "53aae7e81ceff68c9bbb8b7b43d58bde714eca72",
+  "preimage": {
+    "docs/tasks/photo-judge-flow/TASK-D2.md": "cd17ddbd86be74c60799facbc6a3ec6cef2581f8"
+  }
+}
