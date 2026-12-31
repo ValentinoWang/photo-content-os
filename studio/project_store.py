@@ -10,11 +10,11 @@ from typing import Any, Iterator, Mapping
 from scripts.media import write_text_atomic
 from studio._project_paths import ProjectStoreError
 from studio.work_trash import WorkTrash
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from scripts.json_types import JsonRecord, JsonValue
-    from typing import BinaryIO, Literal, NotRequired, TypedDict
+    from typing import BinaryIO, Literal, NotRequired, Sequence, TypedDict
 
     class DocumentBlock(TypedDict):
         id: str
@@ -98,6 +98,30 @@ if TYPE_CHECKING:
         platform: str
         project_revision: int
 
+    class LegacyReview(TypedDict, total=False):
+        state: Literal["published", "reviewed", "not_published"]
+        published_at: str | None
+        links: list[str]
+        metrics: dict[str, int]
+        snapshot_version: int
+        account: str
+        platform: str
+        snapshot_id: str
+        snapshot_digest: str
+        review_conclusion: str
+        next_constraint: str
+        reviewed_at: str
+
+    AuditDetail = Mapping[str, JsonValue | list[str]]
+    EditableField = Literal["title", "platform", "account", "status"]
+
+    class AuditEntry(TypedDict):
+        id: str
+        at: str
+        actor: str
+        action: str
+        detail: AuditDetail
+
     class Project(TypedDict):
         schema_version: str
         id: str
@@ -117,7 +141,7 @@ if TYPE_CHECKING:
         publishing: Publication
         publishing_history: list[PublicationSnapshot]
         analysis: dict[str, str]
-        audit: list[JsonRecord]
+        audit: list[AuditEntry]
 
 
     class StoreSnapshot(TypedDict):
@@ -136,7 +160,7 @@ try:
 except ImportError:  # pragma: no cover - POSIX uses fcntl above.
     msvcrt = None  # type: ignore[assignment]
 
-if __package__:
+if TYPE_CHECKING or __package__:
     from .constants import (
         PROJECT_STORE_SCHEMA_VERSION as SCHEMA_VERSION,
         PROJECT_SCHEMA_VERSION,
@@ -339,8 +363,8 @@ def _normalize_project(project: Project) -> None:
         raise ProjectStoreError("store_schema_invalid", "交付过期来源格式无效")
     if not isinstance(delivery["consumed_inputs"], dict):
         raise ProjectStoreError("store_schema_invalid", "交付消费依据格式无效")
-    history = project.setdefault("publishing_history", [])
-    if not isinstance(history, list) or any(not isinstance(item, dict) for item in history):
+    publications = project.setdefault("publishing_history", [])
+    if not isinstance(publications, list) or any(not isinstance(item, dict) for item in publications):
         raise ProjectStoreError("store_schema_invalid", "发布历史存储格式无效")
     references = project.setdefault("references", [])
     if not isinstance(references, list):
@@ -466,7 +490,7 @@ class ProjectStore:
         if expected != int(project.get("revision", 0)):
             raise ProjectStoreError("revision_conflict", "项目已被更新，请刷新后重试")
     @staticmethod
-    def _touch(project: Project, actor: str, action: str, detail: Mapping[str, JsonValue]) -> None:
+    def _touch(project: Project, actor: str, action: str, detail: AuditDetail) -> None:
         project["revision"] = int(project.get("revision", 0)) + 1; project["updated_at"] = _now()
         project.setdefault("audit", []).append({"id": "audit-" + secrets.token_hex(8), "at": project["updated_at"], "actor": actor, "action": action, "detail": copy.deepcopy(detail)})
 
@@ -484,7 +508,7 @@ class ProjectStore:
             existing = [item for item in consumer.setdefault("stale_sources", []) if item.get("document") != document]
             consumer["stale_sources"] = existing + [copy.deepcopy(source)]
             labels = [DOCUMENT_LABELS.get(str(item.get("document")), str(item.get("document"))) for item in consumer["stale_sources"]]
-            consumer.update(stale=True, stale_reason="、".join(labels) + " 已更新")
+            consumer.update({"stale": True, "stale_reason": "、".join(labels) + " 已更新"})
             if target == "delivery" and consumer.get("state") != "not_started":
                 consumer["state"] = "stale"
 
@@ -517,7 +541,7 @@ class ProjectStore:
                 "document_version": stale_source.get("document_version"),
                 "consumer_surface_digest": stale_source.get("consumer_surface_digest"),
             }
-            actual = {
+            actual: JsonRecord = {
                 "document_version": supplied.get("document_version"),
                 "consumer_surface_digest": supplied.get("consumer_surface_digest"),
             }
@@ -527,7 +551,7 @@ class ProjectStore:
                 raise ProjectStoreError("stale_provenance_mismatch", "上游文档版本或消费面摘要不匹配")
             normalized[source_name] = {**current, "consumed_at": consumed_at}
         document["consumed_inputs"] = normalized
-        document.update(stale=False, stale_reason="", stale_sources=[])
+        document.update({"stale": False, "stale_reason": "", "stale_sources": []})
     def list_projects(self) -> list[Project]: return [_public(p) for p in sorted([p for p in self._read()["projects"] if not p.get("deletion")], key=lambda x: x.get("updated_at", ""), reverse=True)]
     def get_project(self, project_id: str) -> Project: return _public(self._find(self._read(), project_id))
     def deletion_preview(self, project_ids):
@@ -569,7 +593,7 @@ class ProjectStore:
                 if key not in {"title", "platform", "account", "status"}: raise ProjectStoreError("field_not_editable", f"字段不可编辑：{key}")
                 text = str(value or "").strip()
                 if key == "title" and not text: raise ProjectStoreError("title_required", "项目名称不能为空")
-                applied[key] = text[:120 if key == "title" else 80]; project[key] = applied[key]
+                applied[key] = text[:120 if key == "title" else 80]; project[cast("EditableField", key)] = applied[key]
             self._touch(project, actor, "project_updated", applied)
         return _public(project)
 
@@ -911,7 +935,7 @@ class ProjectStore:
                 "snapshot_version": snapshot["snapshot_version"],
                 "snapshot_digest": snapshot["snapshot_digest"],
             }
-            audit_detail: JsonRecord = {
+            audit_detail: AuditDetail = {
                 "snapshot_id": snapshot["snapshot_id"],
                 "snapshot_version": snapshot["snapshot_version"],
                 "snapshot_digest": snapshot["snapshot_digest"],
@@ -934,10 +958,17 @@ class ProjectStore:
         for project in data["projects"]:
             if project.get("deletion") or project.get("id") == current["id"]:
                 continue
-            snapshots = project.get("publishing_history") or []
+            snapshots: Sequence[PublicationSnapshot | LegacyReview] = project.get("publishing_history") or []
             if not snapshots:
                 legacy = project.get("publishing") or {}
-                snapshots = [{**legacy, "account": str(project.get("account") or "").strip(), "platform": str(project.get("platform") or "").strip(), "snapshot_id": "", "snapshot_digest": ""}]
+                review: LegacyReview = {
+                    **legacy,
+                    "account": str(project.get("account") or "").strip(),
+                    "platform": str(project.get("platform") or "").strip(),
+                    "snapshot_id": "",
+                    "snapshot_digest": "",
+                }
+                snapshots = [review]
             for snapshot in snapshots:
                 if str(snapshot.get("account") or "").strip() != account or str(snapshot.get("platform") or "").strip() != platform:
                     continue

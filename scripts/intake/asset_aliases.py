@@ -8,9 +8,12 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from scripts.json_types import JsonRecord
+    from typing import Literal
+
+    IdentityField = Literal["source", "relative_path", "legacyId", "assetId", "sha256"]
 
 
-if __package__ and "." in __package__:
+if TYPE_CHECKING or (__package__ and "." in __package__):
     from ..media import MediaIdentityError
 else:
     from media import MediaIdentityError
@@ -40,7 +43,7 @@ class ReconcilePlan(_PlanDigest):
     aliases: list[Alias]
     include: list[JsonRecord]
     exclude: list[JsonRecord]
-    ambiguous: list[JsonRecord]
+    ambiguous: list[Alias]
 
 
 def _invalid(message: str = "素材清单格式不正确。") -> MediaIdentityError:
@@ -89,7 +92,7 @@ def _reconcile(current: list[Alias], previous: list[Alias], plan: ReconcilePlan)
         matches = exact or by_hash[fingerprint]
         if (len(matches) > 1 or (matches and not exact and counts[fingerprint] > 1)
                 or (exact and exact[0]["sha256"] != row["sha256"])):
-            plan["ambiguous"].append(dict(row, reason="identity_ambiguous"))
+            plan["ambiguous"].append({**row, "reason": "identity_ambiguous"})
             continue
         if matches:
             old = matches[0]
@@ -103,8 +106,8 @@ def _reconcile(current: list[Alias], previous: list[Alias], plan: ReconcilePlan)
     claims = Counter(row["assetId"] for row in candidates)
     for row in candidates:
         if claims[row["assetId"]] > 1:
-            plan["ambiguous"].append(dict(row, reason="identity_ambiguous"))
+            plan["ambiguous"].append({**row, "reason": "identity_ambiguous"})
         else:
             plan["aliases"].append(row)
-            fields = ("source", "relative_path", "legacyId", "assetId", "sha256")
+            fields: tuple[IdentityField, ...] = ("source", "relative_path", "legacyId", "assetId", "sha256")
             plan["include"].append({key: row[key] for key in fields})

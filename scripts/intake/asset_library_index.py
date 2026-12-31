@@ -6,11 +6,11 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from scripts.json_types import JsonRecord
-    from typing import TypedDict
+    from typing import Literal, TypedDict
 
     class CopyLocation(TypedDict, total=False):
         locationId: str
@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         title: str
         relative_path: str
         source_relative_path: str
+        source_project: str
         source_sha256: str
         sha256: str
         versions: list[AssetVersion]
@@ -162,7 +163,7 @@ def stable_asset_id(source_project: str, source_relative_path: str) -> str:
     return media_id(f"{project}/{relative_path}")
 
 
-def _facet_counts(assets: list[Asset], field: str) -> list[Facet]:
+def _facet_counts(assets: list[Asset], field: Literal["category", "tags", "uses"]) -> list[Facet]:
     counts: dict[str, int] = {}
     for asset in assets:
         values = [asset[field]] if field == "category" else asset[field]
@@ -176,7 +177,7 @@ def _facet_counts(assets: list[Asset], field: str) -> list[Facet]:
 
 # The flat fields remain the Studio projection. Version-specific data lives
 # with its fingerprint, so a new edit cannot inherit the old transcript.
-_VERSION_DEFAULTS = {
+_VERSION_DEFAULTS: JsonRecord = {
     "facts": "", "story": "", "fit": "", "annotations": [], "segments": [],
     "thumbnails": [], "locations": [], "processing": [], "speech": [],
     "usage": {"favorites": [], "added": [], "used": []},
@@ -305,15 +306,17 @@ def _facets(assets):
 
 def validate_index(data: object) -> AssetIndex:
     _required(data, INDEX_FIELDS, "asset index")
-    if data["schema_version"] not in (SCHEMA_VERSION, LEGACY_VERSION):
+    index = cast("JsonRecord", data)
+    if index["schema_version"] not in (SCHEMA_VERSION, LEGACY_VERSION):
         raise AssetIndexError("unsupported index format")
-    legacy = data["schema_version"] == LEGACY_VERSION
-    _number(data["revision"])
-    assets = data["assets"]
-    if not isinstance(assets, list) or _number(data["asset_count"]) != len(assets):
+    legacy = index["schema_version"] == LEGACY_VERSION
+    _number(index["revision"])
+    raw_assets = index["assets"]
+    if not isinstance(raw_assets, list) or _number(index["asset_count"]) != len(raw_assets):
         raise AssetIndexError("invalid asset count")
-    for asset in assets:
+    for asset in raw_assets:
         _validate_asset(asset, legacy=legacy)
+    assets = cast("list[Asset]", raw_assets)
     keys = [a["asset_id"] for a in assets]
     if keys != sorted(keys) or len(set(keys)) != len(keys):
         raise AssetIndexError("unordered or duplicate asset_id")
@@ -322,19 +325,21 @@ def validate_index(data: object) -> AssetIndex:
     sources = {(a["source_project"] if legacy else a["source"], a["source_relative_path"]) for a in assets}
     if len(sources) != len(assets):
         raise AssetIndexError("duplicate source identities")
-    if not isinstance(data.get("facets", {}), dict):
+    facets = index.get("facets", {})
+    if not isinstance(facets, dict):
         raise AssetIndexError("invalid facets")
     expected = _facets(assets)
-    for group in ([data] if legacy else [data, data.get("facets", {})]):
+    for group in ([index] if legacy else [index, facets]):
         for key, counts in expected.items():
             actual = group.get(key)
             if not isinstance(actual, list) or len(actual) != len(counts):
                 raise AssetIndexError("invalid facet counts")
             for item, count in zip(actual, counts):
                 _required(item, ("name", "asset_count"), "facet")
-                if item["name"] != count["name"] or _number(item["asset_count"]) != count["asset_count"]:
+                facet = cast("JsonRecord", item)
+                if facet["name"] != count["name"] or _number(facet["asset_count"]) != count["asset_count"]:
                     raise AssetIndexError("invalid facet counts")
-    return data
+    return cast("AssetIndex", index)
 
 
 def _version_tags(values, old_tags, source):

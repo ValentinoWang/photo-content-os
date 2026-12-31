@@ -28,20 +28,31 @@ from studio.settings.archive_location_config import (
     _resolve_binding_live,
     resolve_locations,
 )
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from scripts.json_types import JsonRecord
     from scripts.intake.asset_library_index import Asset, AssetIndex, AssetVersion, CopyLocation
     from studio.server import StudioApplication
-    from studio.settings.archive_location_config import DiskProbe, LocationView, ResolvedLocations, VolumeProbe
+    from studio.settings.archive_location_config import DiskProbe, LocationRecord, LocationView, ResolvedLocations, VolumeProbe
     from typing import Literal, NotRequired, TypedDict
 
+    LoadError = Literal["denied", "unreadable"]
+
+    class ReceiptFile(TypedDict, total=False):
+        asset_id: str
+        relative_path: str
+        rel_in_batch: str
+        archived: str
+        kind: str
+        sha256: str
+        size: int
+
     class Receipt(TypedDict, total=False):
-        location_id: str
+        location_id: str | None
         published_dir: str
-        copied_files: list[dict[str, str]]
-        local_files: list[dict[str, str]]
+        copied_files: list[ReceiptFile]
+        local_files: list[ReceiptFile]
 
 
     class AssetCopies(TypedDict):
@@ -51,31 +62,48 @@ if TYPE_CHECKING:
         copies: dict[tuple[str, str], CopyLocation]
 
 
-    class VerifyJob(TypedDict, total=False):
-        schema_version: int
-        jobId: str
-        state: Literal["running", "stopping", "stopped", "done"]
+    JobState = Literal["running", "stopping", "stopped", "done", "interrupted"]
+
+    class JobProgress(TypedDict, total=False):
         stopReason: str | None
         result: Literal["issues", "offline", "verified"] | None
         locationId: str | None
-        targetDigest: str
         totalCount: int
         checkedCount: int
         verifiedCount: int
-        checkedKeys: list[str]
         currentTitle: str | None
         mismatches: list[JsonRecord]
         missing: list[JsonRecord]
         unreadable: list[JsonRecord]
         offlineVolumes: list[dict[str, str]]
         volumeChangedVolumes: list[dict[str, str]]
+        finishedAt: str | None
+
+    class VerifyJob(JobProgress, total=False):
+        schema_version: int
+        jobId: str
+        state: JobState
+        targetDigest: str
+        checkedKeys: list[str]
         startedAt: str
         updatedAt: str
-        finishedAt: str | None
+
+    class PublicJob(JobProgress, total=False):
+        jobId: str | None
+        state: JobState | None
+        startedAt: str | None
+        updatedAt: str | None
+
+    class LocalUsage(TypedDict):
+        label: str
+        volumeId: NotRequired[str]
+        online: bool
+        availableBytes: int | None
+        inUseCount: int | None
 
 
     class Verification(TypedDict):
-        job: VerifyJob | None
+        job: PublicJob | None
         alreadyRunning: NotRequired[bool]
         resumed: NotRequired[bool]
 
@@ -93,8 +121,8 @@ if TYPE_CHECKING:
         unreadableReceiptsCount: int | None
         primaryExternal: CountedVolume | None
         locations: list[LocationView] | list[CountedVolume]
-        local: JsonRecord
-        verifyJob: VerifyJob | None
+        local: LocalUsage
+        verifyJob: PublicJob | None
         autoCopy: dict[str, str | int | None] | None
         autoCopyState: str
         revision: int
@@ -163,7 +191,7 @@ def _receipts_dir(app: StudioApplication) -> Path:
     return _state_dir(app) / "archive-batches" / "receipts"
 
 
-def _load_index_state(app: StudioApplication) -> tuple[AssetIndex | None, str | None]:
+def _load_index_state(app: StudioApplication) -> tuple[AssetIndex | None, LoadError | None]:
     path = _index_path(app)
     try:
         return asset_library_index.load_index(path), None
@@ -177,7 +205,7 @@ def _load_index_state(app: StudioApplication) -> tuple[AssetIndex | None, str | 
         return None, "unreadable"
 
 
-def _load_receipts_state(app: StudioApplication) -> tuple[list[Receipt], int, str | None]:
+def _load_receipts_state(app: StudioApplication) -> tuple[list[Receipt], int, LoadError | None]:
     """Return ``(valid_receipts, unreadable_count, error_state)``."""
     rdir = _receipts_dir(app)
     try:
@@ -197,7 +225,7 @@ def _load_receipts_state(app: StudioApplication) -> tuple[list[Receipt], int, st
         except Exception:
             unreadable += 1
             continue
-        receipts.append(receipt)
+        receipts.append(cast("Receipt", receipt))
     return receipts, unreadable, None
 
 
@@ -369,7 +397,7 @@ def _save_verify_job(app: StudioApplication, job: VerifyJob) -> None:
     try:
         write_json_atomic(
             path,
-            dict(job),
+            cast("JsonRecord", dict(job)),
             random_temp=True,
             temp_prefix=".job.",
             temp_suffix=".tmp",
@@ -382,7 +410,7 @@ def _save_verify_job(app: StudioApplication, job: VerifyJob) -> None:
         raise SecondCopyError(503, "verify_unwritable", "核对进度没能保存") from exc
 
 
-def _public_verify_job(job: VerifyJob | None) -> VerifyJob | None:
+def _public_verify_job(job: VerifyJob | None) -> PublicJob | None:
     if job is None:
         return None
     return {
@@ -418,7 +446,7 @@ def _normalize_stale_running_job(app: StudioApplication, job: VerifyJob | None, 
     alive = active is not None and (active[0] is None or active[0].is_alive())
     if alive:
         return job
-    updated: VerifyJob = dict(job)
+    updated = job.copy()
     updated["state"] = "stopped"
     updated["stopReason"] = updated.get("stopReason") or "interrupted"
     updated["result"] = None
@@ -767,7 +795,7 @@ def _run_verify_worker(
     volume_probe: VolumeProbe | None = None,
     per_item_hook: Callable[[int, Mapping[str, str]], None] | None = None,
     chunk_size: int = _VERIFY_CHUNK_SIZE,
-) -> VerifyJob:
+) -> PublicJob:
     store, app_obj = _extract_store_and_app(app)
     effective_probe = volume_probe or getattr(app, "archive_volume_probe", None)
     bindings = _load_bindings(store)["bindings"]
@@ -818,7 +846,7 @@ def _run_verify_worker(
                 break
 
             lid = target["locationId"]
-            loc_meta = locations_by_id.get(lid, {})
+            loc_meta: LocationView | dict[str, str] = locations_by_id.get(lid, {})
             label = str(loc_meta.get("label") or "外接盘")
             binding = bindings.get(lid)
 
@@ -963,9 +991,12 @@ def _run_verify_worker(
             try:
                 if lid in location_failed:
                     reason = "volume_changed" if lid in changed_vols else "checksum_mismatch"
+                    def failed_readback(_loc: LocationRecord, _r: str = reason) -> ReadbackResult:
+                        return ReadbackResult.failed(_r)
+
                     store.readback_location(
                         lid,
-                        lambda _loc, _r=reason: ReadbackResult.failed(_r),
+                        failed_readback,
                         checked_at=finished_at,
                     )
                 else:
@@ -1043,7 +1074,7 @@ def verify_second_copy(
             and previous.get("targetDigest") == target_digest
             and int(previous.get("checkedCount") or 0) < len(targets)
         ):
-            job: VerifyJob = dict(previous)
+            job = previous.copy()
             job["state"] = "running"
             job["stopReason"] = None
             if previous.get("stopReason") == "disk_unplugged":

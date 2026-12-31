@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Literal, TypedDict
+    from scripts.json_types import JsonRecord
 
     class ModelChoice(TypedDict):
         schema_version: int
@@ -160,7 +161,7 @@ def save_choice(
         if expected_revision is not None and current["revision"] != expected_revision:
             raise ActiveModelError("revision_conflict", "模型选择刚被改过，请重新读取后再试。")
         next_revision = current["revision"] + 1
-        record = {
+        record: JsonRecord = {
             "schema_version": ACTIVE_MODEL_SCHEMA_VERSION,
             "revision": next_revision,
             "provider": canonical,

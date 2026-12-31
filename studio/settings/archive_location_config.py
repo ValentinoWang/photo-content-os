@@ -26,13 +26,12 @@ import subprocess
 import sys
 import threading
 import xml.parsers.expat
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
-    from scripts.json_types import JsonValue
+    from scripts.json_types import JsonRecord, JsonValue
     from studio.server import StudioApplication
-    from studio.settings.archive_location_config import DiskProbe, VolumeProbe
-    from typing import Literal, NotRequired, Protocol, TypedDict, Unpack
+    from typing import Literal, NoReturn, NotRequired, Protocol, TypedDict, Unpack
 
     class ReadbackSource(Protocol):
         def readback(self, location: LocationRecord) -> bool | ReadbackResult: ...
@@ -114,7 +113,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-if __package__:
+if TYPE_CHECKING or __package__:
     from ..constants import (
         ARCHIVE_LOCATION_CONFIG_SCHEMA_VERSION as SCHEMA_VERSION,
         CONFIG_FILE_NAME,
@@ -176,7 +175,7 @@ class ArchiveLocationConfigError(ValueError):
 ConfigError = ArchiveLocationConfigError
 
 
-def _reject(code: str, message: str) -> None:
+def _reject(code: str, message: str) -> NoReturn:
     raise ArchiveLocationConfigError(code, message)
 
 
@@ -630,7 +629,7 @@ class ArchiveLocationConfigStore:
         payload = config.to_dict()
         self._ensure_work_dir()
         try:
-            write_json_atomic(self.config_path, payload, random_temp=True,
+            write_json_atomic(self.config_path, cast("JsonRecord", payload), random_temp=True,
                               temp_prefix=f".{CONFIG_FILE_NAME}.", temp_suffix=".tmp",
                               sort_keys=True, fsync=True, cleanup='error',
                               ignore_cleanup_errors=True, create_parent=False)
@@ -782,7 +781,7 @@ def _save_bindings(store: ArchiveLocationConfigStore, payload: Bindings) -> None
     try:
         write_json_atomic(
             path,
-            dict(payload),
+            cast("JsonRecord", dict(payload)),
             random_temp=True,
             temp_prefix=f".{BINDINGS_FILE_NAME}.",
             temp_suffix=".tmp",
@@ -1103,8 +1102,8 @@ def _candidate_root_for_location(
         if isinstance(roots, Mapping) and location_id in roots:
             raw = roots[location_id]
             return Path(raw).expanduser() if raw is not None else None
-    if binding and isinstance(binding.get("bound_path"), str) and binding["bound_path"].strip():
-        return Path(binding["bound_path"]).expanduser()
+    if binding and isinstance(bound_path := binding.get("bound_path"), str) and bound_path.strip():
+        return Path(bound_path).expanduser()
     return None
 
 
@@ -1240,7 +1239,7 @@ def resolve_locations(
             volume_probe=effective_probe,
             disk_usage=effective_usage,
         )
-        status = "volume_changed" if volume_changed else ("online" if online else "offline")
+        status: Literal["volume_changed", "online", "offline"] = "volume_changed" if volume_changed else ("online" if online else "offline")
         items.append({
             "id": loc.location_id,
             "volumeId": bound_volume_id or actual_volume_id or "",
@@ -1408,7 +1407,7 @@ def register_location(
             "mount_rel_path": mount_rel_path,
             "registered_at": timestamp,
         }
-        updated_bindings_doc = {
+        updated_bindings_doc: Bindings = {
             "schema_version": BINDINGS_SCHEMA_VERSION,
             "revision": new_revision,
             "bindings": new_bindings,

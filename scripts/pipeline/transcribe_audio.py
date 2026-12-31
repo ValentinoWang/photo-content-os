@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from scripts.creative.schemas import SpokenSegment, TranscriptDocument, WordTiming
@@ -74,7 +74,7 @@ from typing import Any, Protocol, overload
 
 from media import load_manifest, project_path, safe_project_file as _safe_audio_path, save_manifest, transcripts_dir
 
-if __package__ and "." in __package__:
+if TYPE_CHECKING or (__package__ and "." in __package__):
     from ..constants import (
         TRANSCRIBE_AUDIO_SCHEMA_VERSION as SCHEMA_VERSION,
         DEFAULT_OPENAI_MODEL,
@@ -360,20 +360,21 @@ class SidecarProvider:
         path = next((candidate for candidate in self.candidates(audio_path) if candidate.is_file()), None)
         if path is None:
             raise TranscriptionError(f"transcript sidecar not found for {audio_path.name}")
-        words = []
+        words: list[WordTiming] = []
         if path.suffix.lower() == ".srt":
             segments = parse_srt(path.read_text(encoding="utf-8"))
         elif path.suffix.lower() == ".txt":
             text = path.read_text(encoding="utf-8").strip()
             segments = [{"start_sec": 0.0, "end_sec": 0.0, "speaker": None, "text": text, "confidence": None}] if text else []
         else:
-            data: ProviderPayload = json.loads(path.read_text(encoding="utf-8"))
+            data: ProviderPayload | TranscriptDocument = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict) and isinstance(data.get("segments"), list):
-                segments = data["segments"]
-                words = data.get("words", [])
-                language = data.get("language") or language
+                sidecar = cast("TranscriptDocument", data)
+                segments = sidecar["segments"]
+                words = sidecar.get("words", [])
+                language = sidecar.get("language") or language
             elif isinstance(data, dict) and any(key in data for key in ("transcripts", "sentence_info", "sentences", "timestamp")):
-                return normalize_asr_payload(data, local="timestamp" in data or "sentence_info" in data)
+                return normalize_asr_payload(cast("ProviderPayload", data), local="timestamp" in data or "sentence_info" in data)
             elif isinstance(data, dict) and isinstance(data.get("text"), str):
                 segments = [{"start_sec": 0.0, "end_sec": 0.0, "speaker": None, "text": data["text"], "confidence": None}]
             else:
@@ -734,16 +735,16 @@ class FunASRFileProvider:
                     timeout=min(self.timeout, remaining),
                 )
             except Exception as exc:
-                status: int | str | None = _error_http_status(exc)
-                if status == 404 or (isinstance(exc, TranscriptionError) and exc.code == "task_gone"):
+                http_status = _error_http_status(exc)
+                if http_status == 404 or (isinstance(exc, TranscriptionError) and exc.code == "task_gone"):
                     raise TranscriptionError("Fun-ASR task not found", code="task_gone", status=404) from exc
                 if self._is_retryable_poll_error(exc):
                     consecutive_failures += 1
                     if consecutive_failures >= self.max_poll_failures or deadline - time.monotonic() <= 0:
-                        raise TranscriptionError("Fun-ASR task poll failed repeatedly", code="poll_failed", status=status) from exc
+                        raise TranscriptionError("Fun-ASR task poll failed repeatedly", code="poll_failed", status=http_status) from exc
                     self._sleep_poll(deadline, should_stop=should_stop)
                     continue
-                raise TranscriptionError("Fun-ASR task poll failed", code="task_failed", status=status) from exc
+                raise TranscriptionError("Fun-ASR task poll failed", code="task_failed", status=http_status) from exc
 
             output = polled.get("output") if isinstance(polled, dict) else None
             if not isinstance(output, dict) or output.get("task_id", task_id) != task_id:

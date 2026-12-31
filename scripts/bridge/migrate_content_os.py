@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import sys as _sys
 from pathlib import Path as _Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
-    from typing import Literal
+    from typing import Literal, TypedDict
     from scripts.json_types import JsonRecord
 
     ProjectStatus = Literal["captured", "planned", "edit_ready", "editing", "final_ready", "published"]
@@ -22,6 +22,19 @@ if TYPE_CHECKING:
         "storyboard_ready", "script_publish_pack_draft_ready", "roughcut_plan_ready",
         "native_import_pack_ready", "draft_open_checked", "output_reviewed", "reviewed",
     ]
+
+    class ProjectHeader(TypedDict, total=False):
+        project_id: str
+        project_revision: str | float | int | None
+        status: SourceStatus
+        editor_backend: Literal["handoff_pack", "otio_kdenlive"]
+        blocked: bool
+        blocked_reason: str
+        reviewed_at: str | None
+        output_review_path: str
+        post_url: str
+        migration_source_status: SourceStatus
+
 _SCRIPTS_ROOT_DIR = str(_Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _SCRIPTS_ROOT_DIR)
@@ -30,13 +43,12 @@ import argparse
 import datetime as dt
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from llm import parse_markdown_frontmatter, render_markdown_frontmatter
 from media import write_text_atomic
 
 
-if __package__ and "." in __package__:
+if TYPE_CHECKING or (__package__ and "." in __package__):
     from ..constants import (
         V2_STATUSES,
         MIGRATE_CONTENT_OS_STATUS_LABELS as STATUS_LABELS,
@@ -88,16 +100,17 @@ def next_status(old_status: str) -> str:
     raise MigrationError(f"没有为旧项目阶段提供迁移映射：{old_status!r}")
 
 
-def migrated_frontmatter(frontmatter: JsonRecord, old_status: str, today: str) -> JsonRecord:
+def migrated_frontmatter(frontmatter: ProjectHeader, old_status: str, today: str) -> JsonRecord:
     project_id = str(frontmatter.get("project_id") or "").strip()
     if not project_id:
         raise MigrationError("项目总览缺少 project_id")
-    result = dict(frontmatter)
+    result = cast("JsonRecord", dict(frontmatter))
     result["spec_version"] = "content_os_v0.2"
     result["doc_type"] = "project_overview"
     result["status"] = next_status(old_status)
-    result["project_revision"] = int(result.get("project_revision") or 1)
-    if result["project_revision"] < 1:
+    revision = int(frontmatter.get("project_revision") or 1)
+    result["project_revision"] = revision
+    if revision < 1:
         raise MigrationError(f"项目版本必须为正整数：{project_id}")
     result["editor_backend"] = str(result.get("editor_backend") or "handoff_pack")
     if result["editor_backend"] not in {"handoff_pack", "otio_kdenlive"}:
@@ -122,7 +135,8 @@ def migration_note(old_status: str, new_status: str, today: str) -> str:
 
 
 def migrate_project(path: Path, *, apply: bool, today: str) -> ProjectMigration:
-    frontmatter, body = split_frontmatter(path)
+    metadata, body = split_frontmatter(path)
+    frontmatter = cast("ProjectHeader", metadata)
     old_status = str(frontmatter.get("status") or "").strip()
     new_frontmatter = migrated_frontmatter(frontmatter, old_status, today)
     project_id = str(new_frontmatter["project_id"])
@@ -133,7 +147,9 @@ def migrate_project(path: Path, *, apply: bool, today: str) -> ProjectMigration:
         changed = True
     if apply and changed:
         atomic_write_text(path, render_markdown_frontmatter(new_frontmatter, body), encoding="utf-8")
-    return ProjectMigration(path, project_id, old_status, str(new_frontmatter["status"]), changed)
+    # next_status has rejected any value outside the current and legacy status tables.
+    return ProjectMigration(path, project_id, cast("SourceStatus", old_status),
+                            cast("ProjectStatus", str(new_frontmatter["status"])), changed)
 
 
 def parse_frontmatter_for_projection(path: Path) -> JsonRecord:
@@ -142,7 +158,7 @@ def parse_frontmatter_for_projection(path: Path) -> JsonRecord:
 
 
 def generate_registry(project_paths: list[Path], registry_path: Path, today: str, *, apply: bool) -> str:
-    records: list[dict[str, Any]] = []
+    records: list[JsonRecord] = []
     for path in project_paths:
         data = parse_frontmatter_for_projection(path)
         if data.get("spec_version") != "content_os_v0.2":

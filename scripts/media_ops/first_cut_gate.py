@@ -11,22 +11,29 @@ import sys
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from typing import Literal, TypedDict
-    from scripts.json_types import JsonRecord, JsonValue
+    from scripts.json_types import JsonValue
 
     StepName = Literal['transcribe', 'editor']
 
     StepStatus = Literal['waiting', 'running', 'completed', 'blocked', 'failed']
+
+    GateState = Literal["working", "ready", "failed", "release"]
 
     class GateStep(TypedDict):
         step: StepName
         status: StepStatus
         updatedAt: str
         failureCode: str | None
+
+    class Gate(TypedDict):
+        jobId: str
+        state: GateState
+        steps: list[GateStep]
+        updatedAt: str
 
 _SCRIPTS_ROOT_DIR = str(Path(__file__).resolve().parents[1])
 if _SCRIPTS_ROOT_DIR not in sys.path:
@@ -77,7 +84,7 @@ def gate_path(state_root: Path | str, job_id: str) -> Path:
     return Path(state_root) / "first-cuts" / f"{digest}.json"
 
 
-def _normalize_step(item: JsonValue, *, default_updated_at: str | None) -> GateStep:
+def _normalize_step(item: JsonValue | GateStep, *, default_updated_at: str | None) -> GateStep:
     if not isinstance(item, Mapping):
         raise ValueError("step must be a mapping")
     step = item.get("step")
@@ -97,8 +104,8 @@ def _normalize_step(item: JsonValue, *, default_updated_at: str | None) -> GateS
     if failure_code is not None and not isinstance(failure_code, str):
         raise ValueError("step failureCode must be a string or None")
     return {
-        "step": step,
-        "status": status,
+        "step": cast("StepName", step),
+        "status": cast("StepStatus", status),
         "updatedAt": updated_at,
         "failureCode": failure_code,
     }
@@ -127,10 +134,10 @@ def write_gate(
     state_root: Path | str,
     job_id: str,
     *,
-    state: Literal['working', 'ready', 'failed', 'release'],
+    state: GateState,
     steps: Sequence[GateStep],
     leave_release_reason: str | None = None,
-) -> JsonRecord:
+) -> Gate:
     """Atomically write a validated first-cut gate file with mode 0600.
 
     Reads and writes under the same per-job lock. An existing ``release`` gate
@@ -144,7 +151,7 @@ def write_gate(
     if isinstance(steps, (str, bytes)) or not isinstance(steps, Sequence):
         raise ValueError("steps must be a sequence")
     now = utc_now_iso()
-    payload = {
+    payload: Gate = {
         "jobId": valid_job_id,
         "state": state,
         "steps": [_normalize_step(item, default_updated_at=now) for item in steps],
@@ -170,7 +177,7 @@ def write_gate(
         return payload
 
 
-def read_gate(state_root: Path | str, job_id: str) -> JsonRecord | None:
+def read_gate(state_root: Path | str, job_id: str) -> Gate | None:
     """Read and validate one first-cut gate file.
 
     Returns ``None`` only when the file genuinely does not exist. Any read
@@ -205,7 +212,7 @@ def read_gate(state_root: Path | str, job_id: str) -> JsonRecord | None:
     raw_steps = data.get("steps")
     if not isinstance(raw_steps, list):
         raise GateUnreadableError("first_cut_gate_unreadable")
-    steps: list[dict[str, Any]] = []
+    steps: list[GateStep] = []
     for item in raw_steps:
         if not isinstance(item, dict) or set(item.keys()) != _STEP_KEYS:
             raise GateUnreadableError("first_cut_gate_unreadable")
@@ -221,16 +228,16 @@ def read_gate(state_root: Path | str, job_id: str) -> JsonRecord | None:
     }
 
 
-def merge_gate_steps(existing: Sequence[JsonValue] | None, gate_steps: Sequence[GateStep]) -> list[JsonValue]:
+def merge_gate_steps(existing: Sequence[JsonValue | GateStep] | None, gate_steps: Sequence[GateStep]) -> list[JsonValue | GateStep]:
     """Merge gate steps into request steps, letting gate steps override same-named entries."""
     result = list(existing) if existing else []
     index_by_name: dict[str, int] = {}
     for idx, item in enumerate(result):
-        if isinstance(item, Mapping) and isinstance(item.get("step"), str):
-            index_by_name[item["step"]] = idx
+        if isinstance(item, Mapping) and isinstance(step_name := item.get("step"), str):
+            index_by_name[step_name] = idx
     for step in gate_steps:
         name = step.get("step")
-        copied = dict(step)
+        copied = step.copy()
         if isinstance(name, str) and name in index_by_name:
             result[index_by_name[name]] = copied
         else:

@@ -588,7 +588,7 @@ def _shift_and_clamp_document(
     return {**document, "segments": segments, "words": all_words}
 
 
-def _check_no_secret(payload: JsonValue, provider: SpeechProvider) -> None:
+def _check_no_secret(payload: TranscriptDocument, provider: SpeechProvider) -> None:
     secret = getattr(provider, "api_key", None)
     if isinstance(secret, str) and secret:
         serialized = json.dumps(payload, ensure_ascii=False)
@@ -601,7 +601,7 @@ def transcribe_take(
     sound: PreparedSound,
     receipts_dir: Path | str,
     *,
-    provider: SpeechProvider = None,
+    provider: SpeechProvider | None = None,
     allowed: bool,
     ack_double: bool = False,
     should_stop: Callable[[], bool] | None = None,
@@ -612,7 +612,10 @@ def transcribe_take(
     start_ms = _ms_number(take.get("startMs"), "startMs")
     end_ms = _ms_number(take.get("endMs"), "endMs")
     sound_path = Path(sound["path"])
-    seconds = float(sound.get("seconds") if sound.get("seconds") is not None else _take_seconds(take))
+    duration = sound.get("seconds")
+    if duration is None:
+        duration = _take_seconds(take)
+    seconds = float(duration)
 
     with _take_lock(root, key, should_stop=should_stop):
         receipt = read_receipt(root, key)
@@ -627,8 +630,7 @@ def transcribe_take(
         if receipt is not None and receipt["state"] == "unknown" and not ack_double:
             raise SpeechJobError("charge_unknown")
 
-        need_submit = receipt is None or receipt["state"] in {"failed", "unknown"}
-        if need_submit:
+        if receipt is None or receipt["state"] in {"failed", "unknown"}:
             if should_stop is not None and should_stop():
                 raise SpeechJobError("stopped")
             if not allowed:
@@ -645,7 +647,7 @@ def transcribe_take(
             _write_receipt(root, receipt)
 
             try:
-                task_id = provider.submit(sound_path, language="zh")
+                submitted_id = provider.submit(sound_path, language="zh")
             except TranscriptionError as exc:
                 err_code = exc.code or "submit_unknown"
                 if err_code == "key_missing":
@@ -661,11 +663,11 @@ def transcribe_take(
                 raise SpeechJobError("charge_unknown") from exc
 
             secret = getattr(provider, "api_key", None)
-            if not isinstance(task_id, str) or not task_id or (isinstance(secret, str) and secret and secret in task_id):
+            if not isinstance(submitted_id, str) or not submitted_id or (isinstance(secret, str) and secret and secret in submitted_id):
                 _write_receipt(root, {**receipt, "state": "unknown", "error": "submit_unknown"})
                 raise SpeechJobError("charge_unknown")
 
-            receipt = {**receipt, "state": "submitted", "taskId": task_id, "submittedAt": utc_now_iso(), "error": None}
+            receipt = {**receipt, "state": "submitted", "taskId": submitted_id, "submittedAt": utc_now_iso(), "error": None}
             _write_receipt(root, receipt)
 
         # Receipt is now guaranteed to be in `submitted` state.

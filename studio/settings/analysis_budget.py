@@ -8,10 +8,11 @@ import threading
 from pathlib import Path
 from typing import Any, Mapping
 from scripts.media import write_json_atomic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from typing import TypedDict
+    from scripts.json_types import JsonRecord
 
     class BudgetState(TypedDict):
         revision: int
@@ -33,7 +34,7 @@ def _path_lock(path: Path) -> threading.RLock:
         return lock
 
 
-if __package__:
+if TYPE_CHECKING or __package__:
     from ..constants import (
         ANALYSIS_BUDGET_SCHEMA_VERSION as SCHEMA_VERSION,
         FILE_NAME,
@@ -100,10 +101,10 @@ class AnalysisBudgetStore:
             raise AnalysisBudgetError("analysis_budget_state_invalid", "分析预算 revision 无效")
         return {"schema_version": SCHEMA_VERSION, "revision": revision, "budget": validate_budget(value["budget"])}
 
-    def _atomic_write(self, value: Mapping[str, object]) -> None:
+    def _atomic_write(self, value: BudgetState) -> None:
         self.settings_dir.mkdir(parents=True, exist_ok=True)
         try:
-            write_json_atomic(self.path, value, random_temp=True, temp_prefix=f".{FILE_NAME}.",
+            write_json_atomic(self.path, cast("JsonRecord", value), random_temp=True, temp_prefix=f".{FILE_NAME}.",
                               temp_suffix=".tmp", sort_keys=True, fsync=True, newline="\n",
                               cleanup='error', ignore_cleanup_errors=True, create_parent=False)
         except OSError as exc:
