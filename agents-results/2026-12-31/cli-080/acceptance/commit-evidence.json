@@ -1,0 +1,18 @@
+{
+  "source_commit": "70472024b76f8c83e38d93f34de024b81a970835",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-31/cli-080/acceptance/unit/result.md",
+      "result_sha256": "15d416a428a2947d543404db1194746258736fa7990365129675000b459a1b5e",
+      "source_identity": "70472024b76f8c83e38d93f34de024b81a970835",
+      "layer": "machine/unit",
+      "run_id": "cli080-1"
+    }
+  ],
+  "patch_id": "77370d81a955085fea886b16461a8851a1fe465c",
+  "preimage": {
+    "scripts/constants.py": "f29cd066abe2bb69822bdc809530ca0c536e9ba3",
+    "tests/test_p1a_installed_watch.py": "2c52aca3bc33b456a5f6fc3ad8ad11e85814dd42",
+    "tests/test_p1a_studio_project_pick.py": "19f3bb43baad2fdfe4caa8e00975731d098f2527"
+  }
+}
