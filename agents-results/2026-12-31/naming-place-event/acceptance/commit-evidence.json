@@ -1,0 +1,44 @@
+{
+  "source_commit": "73adc446ce9aa532dc00d958af9a670d3da5f342",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-31/naming-place-event/acceptance/unit/result.md",
+      "result_sha256": "e6f2477350d516959f25c62d816dff8926c6c391f8fb48c78d866862847cf12b",
+      "source_identity": "73adc446ce9aa532dc00d958af9a670d3da5f342",
+      "layer": "machine/unit",
+      "run_id": "nm-1-1"
+    }
+  ],
+  "patch_id": "f9fab4e1f4dcc4b844fb4634d4c0f31eea99be51",
+  "preimage": {
+    "docs/automation-checklist.md": "5f2d889f42c9ab5ac7e150bd977100e0634affe9",
+    "docs/decision-tables/frequent-decisions.md": "5172ce71e1a845328253aa1129116a3c30902449",
+    "docs/icloud-photos.md": "06a97aa952d6b73ea2b308faf77036dcf7ee3f62",
+    "docs/platform-and-cloud-boundaries.md": "28e7ff69848374fed088af7bfbe5cd5321db918d",
+    "docs/project-materials.md": "57b86b2db07505c20b1688586522957adffe46be",
+    "docs/tasks/naming-place-event/TASK.md": "",
+    "docs/terminology-and-layout.md": "60eaf489da1ecfbb4674f9680c43874856bfe3a9",
+    "docs/terminology-manifest.json": "3c11681433b78ca1ce1976591b635ae7b7e10baa",
+    "scripts/README.md": "02e98ea2b4c1c6a7614ce4040de17af63f44a050",
+    "scripts/intake/archive_batch.py": "ad59119850d1e979195e8b89bf6c4607884b7af5",
+    "scripts/intake/photo_judgment.py": "31ed401824579d6fb6a48b224f821aff5b0388c0",
+    "scripts/intake/photos_triage.py": "616f69f8d04415e240c5e87a8508d5d173fa60b9",
+    "scripts/media_ops/archive_rename.py": "0f865902d464b25c562e5081b979c9d0f4886eb2",
+    "scripts/media_ops/footage_models.py": "0b9d53fa37a5faad488df432a0767f66a1b9a6ce",
+    "scripts/media_ops/rename_media_file.py": "3d99c67ca439ad9912c986b670fec20727e36ba9",
+    "scripts/media_ops/validate_media_decisions.py": "e2bccade108520eb2d0847cd98b0fef045d33f4f",
+    "scripts/prompt-templates/batch-rename-plan-prompt.md": "0e51616b2cb72f09162ffafecc47266455f9a1e2",
+    "scripts/prompt-templates/clip-content-prompts.md": "40362772a3ebd97d1712571f139100f4412a7551",
+    "scripts/prompt-templates/file-rename-prompt.md": "32d7131b16c5f783f2b101cf312332b67188027a",
+    "scripts/prompt-templates/icloud-asset-delivery-prompt.md": "d49f52622f5dfdf9f880357f0433974524b914f7",
+    "scripts/prompt-templates/judge-rulebook/render.py": "63023d4f1fc179a3f07b4f728253da0778096d3f",
+    "scripts/prompt-templates/judge-rulebook/rules.json": "26a6c03ab9441c9c2f8fef761b0a1ef60508c40e",
+    "tests/test_archive_rename.py": "216c0f531c40bf73d0985700961fdaaf8e0c2a1a",
+    "tests/test_content_os_v2_document_links.py": "5e51c2811ee75ecc611a4acaa0cd420cf97bf1cf",
+    "tests/test_footage_naming.py": "65aa3ad864abf3461ef56b915080de343b12a2cf",
+    "tests/test_p5_local_prompts.py": "47dddd5ac2dddab9a8f4e83210cd9bb9ee53c243",
+    "tests/test_photo_judgment.py": "c4c984ab3490f31b52a5bd89d017a4104312792f",
+    "tests/test_photos_triage.py": "5dfb76d60638e1e8233f7cb2e4c0382a2a1dc458",
+    "tests/test_photos_viewing.py": "cad2a6a741f10f7dfb4ca2664db72d9265a0596b"
+  }
+}
