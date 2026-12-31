@@ -194,7 +194,9 @@ def test_list_uses_local_status_without_cli_or_full_row_assembly(tmp_path: Path,
     env = _make_env(tmp_path, [old_asset])
 
     # Startup freezes old_archive as legacy; then add new_archive and deliver with one thumbnail.
-    trip_text_jobs.run_once(env["app"])
+    # If this first pass pauses, the next one freezes both trips; fail here with the real reason.
+    first = trip_text_jobs.run_once(env["app"])
+    assert first["action"] == "checked", first
     new_asset, _ = _make_asset(
         media_root,
         f"{new_archive}/clip_new.mp4",
@@ -213,7 +215,7 @@ def test_list_uses_local_status_without_cli_or_full_row_assembly(tmp_path: Path,
         lambda *args, **kwargs: trip_text_thumb.ThumbResult(data=b"\xff\xd8\xff\xd9", reason=None, picked_ms=1500),
     )
     r = trip_text_jobs.run_once(env["app"], force=True)
-    assert r["action"] == "delivered"
+    assert r["action"] == "delivered", r
 
     tid_old = trip_text._trip_id_for(old_archive)
     tid_new = trip_text._trip_id_for(new_archive)
