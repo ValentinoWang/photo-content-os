@@ -1,0 +1,16 @@
+{
+  "source_commit": "b15bf58d28b9d1a6a3e50c799a8919be479a1892",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-31/2026-12-31-Pho_R42-pair-guide/acceptance/unit/result.md",
+      "result_sha256": "749d22f91a75f3295c8c6339848b5143c5800a68ebe983dc42a08e7cfc97ca32",
+      "source_identity": "b15bf58d28b9d1a6a3e50c799a8919be479a1892",
+      "layer": "machine/unit",
+      "run_id": "20261231T063810Z-rbox-b15bf5"
+    }
+  ],
+  "patch_id": "f695f837cf7068e7d251000c1d5d1d8ad5e18724",
+  "preimage": {
+    "scripts/repository-safety-media-allowlist.json": "1eb9685558bf4210d4daa83d766acc7ee2ef2521"
+  }
+}
