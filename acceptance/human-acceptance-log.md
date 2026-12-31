@@ -2,8 +2,8 @@
 
 本文件由验收事实确定性生成，禁止手工修改。人工验收集中在机器开发完成后的独立末端阶段；入队不会打断中间开发。
 
-- 事实时间：2026-12-31T06:41:39.642218Z
-- 来源事实 SHA-256：fd9204b1fcf01a1a8f07c48140259c7222fbac20455e7159204117030b2d6cdd
+- 事实时间：2026-12-31T14:36:43.890422Z
+- 来源事实 SHA-256：2ab13083d5725c24c77de682747bf2edb2c60dc071867534128a2431ec2ea516
 - 生成命令：`manage_acceptance_artifacts.py log --project-root <project-root>`
 
 ## 阻塞发布项
@@ -50,6 +50,7 @@
 
 | 时间 | 任务 | 业务闭环 | 角色 | 分钟 | 清单 | 最新记录 | 历史验证 |
 | --- | --- | --- | --- | ---: | --- | --- | --- |
+| 2026-12-31T14:36:43.890422Z | 2026-12-31-Pho_R43-speech-cut-fixes | 口播粗剪：重说能真的选第一遍，字幕不拆数字，警告不再被挤掉 | 产品负责人 | 4 | acceptance/human/2026-W53/未-2026-12-31-Pho_R43-speech-cut-fixes/checklist.md | - | - |
 | 2026-12-31T06:41:39.642218Z | 2026-12-31-Pho_R42-pair-guide | 设置里连策划台的说明，换成新的点法 | 产品负责人 | 2 | acceptance/human/2026-W53/未-2026-12-31-Pho_R42-pair-guide/checklist.md | - | - |
 | 2026-12-30T23:57:19.423090Z | 2026-12-31-Pho_R41-cli-0-7-0 | 电脑端连接 | 产品负责人 | 3 | acceptance/human/2026-W53/未-2026-12-31-Pho_R41-cli-0-7-0/checklist.md | - | - |
 | 2026-12-30T22:33:59.627956Z | 2026-12-31-Pho_R40-compare-fixes | 分镜表默认收起右边空栏，连接策划台的弹窗按稿重画 | 产品负责人 | 5 | acceptance/human/2026-W53/未-2026-12-31-Pho_R40-compare-fixes/checklist.md | - | - |
@@ -72,7 +73,7 @@
 
 | 时间 | 任务 | 业务闭环 | 角色 | 分钟 | 清单 | 最新记录 | 历史验证 |
 | --- | --- | --- | --- | ---: | --- | --- | --- |
-| - | Pho_R43-speech-cut-fixes | Pho_R43-speech-cut-fixes | - | - | acceptance/human/2026-W53/未-2026-12-31-Pho_R43-speech-cut-fixes/checklist.md | - | - |
+| - | - | - | - | - | - | - | - |
 
 ### 已通过
 

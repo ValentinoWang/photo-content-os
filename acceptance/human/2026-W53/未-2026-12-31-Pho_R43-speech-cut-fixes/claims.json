@@ -24,7 +24,7 @@
         "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
         "type": "unaffected",
         "reason": "电脑端 0.4.1 的版本识别和配对入口没有改动。精修页用已打开的项目试听，本次拍图未重测配对。",
-        "evidence_run": "r43-0851"
+        "evidence_run": "20261231T143005Z-rbox-c11f47"
       },
       {
         "target": "2026-12-31-Pho_R40-compare-fixes/H-02",
@@ -92,7 +92,7 @@
         "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
         "type": "unaffected",
         "reason": "从策划台接收视频发生在制作台创建初版之前。本次检查初版向 Concat 的交接，未改变或重复验证接收流程。",
-        "evidence_run": "r43-0851"
+        "evidence_run": "20261231T143005Z-rbox-c11f47"
       },
       {
         "target": "2026-12-31-Pho_R40-compare-fixes/H-01",

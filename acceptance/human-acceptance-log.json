@@ -1,7 +1,26 @@
 {
   "blocking_entries": [],
-  "generated_at": "2026-12-31T06:41:39.642218Z",
+  "generated_at": "2026-12-31T14:36:43.890422Z",
   "non_blocking_entries": [
+    {
+      "blocking": false,
+      "checklist_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R43-speech-cut-fixes/checklist.md",
+      "estimated_minutes": 4,
+      "handoff_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R43-speech-cut-fixes/handoff.json",
+      "invalidation_keys": [
+        "photo.speech-cut-fixes"
+      ],
+      "latest_run": null,
+      "loop_name": "口播粗剪：重说能真的选第一遍，字幕不拆数字，警告不再被挤掉",
+      "ready_at": "2026-12-31T14:36:43.890422Z",
+      "release_slice": "speech-cut-fixes",
+      "required_role": "产品负责人",
+      "scope_hints": [],
+      "status": "PENDING",
+      "summary": "选第一遍后只播一次，在 Concat 查看数字断行和视频轨道。",
+      "task_id": "2026-12-31-Pho_R43-speech-cut-fixes",
+      "workspace": "acceptance/human/2026-W53/2026-12-31-Pho_R43-speech-cut-fixes"
+    },
     {
       "blocking": false,
       "checklist_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R42-pair-guide/checklist.md",
@@ -123,25 +142,8 @@
       "summary": "把电脑端 0.4.1 加进制作台认得的版本，不认识的版本照旧拒绝。附开发机线上真包 126 条测试通过证据",
       "task_id": "2026-12-28-Pho_R37-accept-desktop-041",
       "workspace": "acceptance/human/2026-W53/2026-12-28-Pho_R37-accept-desktop-041"
-    },
-    {
-      "blocking": false,
-      "checklist_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R43-speech-cut-fixes/checklist.md",
-      "estimated_minutes": null,
-      "handoff_path": null,
-      "invalidation_keys": [],
-      "latest_run": null,
-      "loop_name": "Pho_R43-speech-cut-fixes",
-      "ready_at": null,
-      "release_slice": null,
-      "required_role": null,
-      "scope_hints": [],
-      "status": "PREPARING",
-      "summary": "人工验收工作区已建立，尚未完成机器验收递交。",
-      "task_id": "Pho_R43-speech-cut-fixes",
-      "workspace": "acceptance/human/2026-W53/2026-12-31-Pho_R43-speech-cut-fixes"
     }
   ],
   "schema_version": 1,
-  "source_facts_sha256": "fd9204b1fcf01a1a8f07c48140259c7222fbac20455e7159204117030b2d6cdd"
+  "source_facts_sha256": "2ab13083d5725c24c77de682747bf2edb2c60dc071867534128a2431ec2ea516"
 }

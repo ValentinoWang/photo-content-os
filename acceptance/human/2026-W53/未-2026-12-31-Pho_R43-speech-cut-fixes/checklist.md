@@ -1,13 +1,15 @@
 # 人工验收清单：2026-12-31-Pho_R43-speech-cut-fixes
 
 - 任务编号：2026-12-31-Pho_R43-speech-cut-fixes
-- 人工验收绑定：待递交
-- 验收合同：待绑定
-- 清单状态：草稿
+- 人工验收绑定：acceptance/human/2026-W53/2026-12-31-Pho_R43-speech-cut-fixes/binding.md
+- 验收合同：agents-results/2026-12-31/2026-12-31-Pho_R43-speech-cut-fixes/acceptance-contract.md
+- 合同版本：1
+- 清单状态：已批准
 - 清单可独立执行版本：1
 - 所需人工角色：产品负责人
 - 清单负责人：制作台交付组
-- 需求依据：acceptance/requests/2026-W53/2026-12-31-Pho_R43-speech-cut-fixes/request.json（提交 d16315c6c6c75a4c14cc338e9572d2f812efeffe）
+- 批准证据：按需求卡 2026-12-31-Pho_R43-speech-cut-fixes（提交 d16315c6c6c75a4c14cc338e9572d2f812efeffe）定稿，原话见需求卡 raw_request，沿用 H-01 和 H-02。
+- 执行结果：acceptance/human/2026-W53/2026-12-31-Pho_R43-speech-cut-fixes/runs/<run-id>/result.md
 
 ## H-01
 

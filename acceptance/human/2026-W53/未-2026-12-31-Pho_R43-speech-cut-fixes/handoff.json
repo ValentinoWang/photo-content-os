@@ -1,0 +1,154 @@
+{
+  "baseline": {
+    "base": "d16315c6c6c75a4c14cc338e9572d2f812efeffe",
+    "branch": "HEAD",
+    "head": "d16315c6c6c75a4c14cc338e9572d2f812efeffe",
+    "tree": "fa21f69611b400b30fe9c3f31561a38552e92af3"
+  },
+  "binding_sha256": "583a00683075b6d47d1167b3f812d922543c7e0e17bb87cc4de7f3e8a7cb3848",
+  "blocking": false,
+  "blocking_budget": 3,
+  "budget_exception": null,
+  "checklist_sha256": "3bd55ca1f291ca50b1d0775a40086af1736f98ff9765fdb854aeb63464080240",
+  "claims": [
+    {
+      "claim_key": "photo.speech.retake-first",
+      "item": "H-01",
+      "open_route": "note:制作台口播项目的「精修」页，在「要你听一下的」里找「讲错了重说」。",
+      "relations": [
+        {
+          "reason": "分镜预览要按网页选定的镜头顺序播放。口播重剪只比较同一句的两次录音，不能证明选镜顺序正确。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "分镜冲突需要人决定采用网页还是电脑版本。选择重说的第一遍只决定保留哪段声音，不处理两端冲突。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-03",
+          "type": "independent"
+        },
+        {
+          "reason": "自动传送要区分新旧素材。试听已有初版不会导入新视频，也无法判断自动传送是否启动。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-01",
+          "type": "independent"
+        },
+        {
+          "evidence_run": "20261231T143005Z-rbox-c11f47",
+          "reason": "电脑端 0.4.1 的版本识别和配对入口没有改动。精修页用已打开的项目试听，本次拍图未重测配对。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
+          "type": "unaffected"
+        },
+        {
+          "reason": "素材库的六位连接码过期后要换一组。切换两遍录音不申请连接码，无法覆盖过期换码操作。",
+          "target": "2026-12-31-Pho_R40-compare-fixes/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "原项断网后重试连接策划台。精修页重剪失败时恢复的是剪辑选择，两处的失败提示和重试结果各自判断。",
+          "target": "2026-12-31-Pho_R40-compare-fixes/H-03",
+          "type": "independent"
+        },
+        {
+          "reason": "电脑端 0.7.0 要能连接并收稿。在已有口播项目里播放重说片段无需升级电脑端，不能代替新版收稿检查。",
+          "target": "2026-12-31-Pho_R41-cli-0-7-0/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "设置里的说明引导未配对用户去策划台取码。已剪好初版的项目直接进入精修，不经过取码步骤。",
+          "target": "2026-12-31-Pho_R42-pair-guide/H-01",
+          "type": "independent"
+        }
+      ],
+      "screenshots": [
+        {
+          "caption": "精修页「要你听一下的」里有一处「讲错了重说」 · 390 像素宽全页",
+          "captured_at": "2026-12-31T14:19:01.012657+00:00",
+          "path": "evidence/H-01-717b476ccaef.jpg",
+          "sha256": "717b476ccaef9b43303d85c8f55606f2f77952030ed274e13d961bf9ef2a8949"
+        },
+        {
+          "caption": "「听两遍」切换前，当前留着第二遍，可点「用第一遍」 · 390 像素宽",
+          "captured_at": "2026-12-31T14:19:01.186512+00:00",
+          "path": "evidence/H-01-120599212ea8.jpg",
+          "sha256": "120599212ea8bc2eaace9dfcf5a7aec85df3294e03ab010f90e6865cd0fbdc1d"
+        }
+      ],
+      "surfaces": []
+    },
+    {
+      "claim_key": "photo.speech.concat-captions-track",
+      "item": "H-02",
+      "no_screenshot_reason": "需在本人电脑上用 Concat 打开实际工程，才能核对字幕断行和视频轨道。",
+      "open_route": "note:从制作台精修页点「去精修」，在 Concat 工程里查看字幕和视频轨。",
+      "relations": [
+        {
+          "reason": "原项核对电脑修改镜头起止后网页收到的数值。本项只看 Concat 本地工程的字幕与轨道，不触发写回。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "缺片或撤回时要逐镜解释原因。本项从已经剪好的口播工程检查排轨，未覆盖素材缺失时的提示。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-04",
+          "type": "independent"
+        },
+        {
+          "reason": "原项检查传给策划台的文字、小图和隐私过滤。工程内字幕的行宽只影响本地显示，无法判断实际传送内容。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "原项要求补传后已撤回的素材仍不可见。打开 Concat 工程不会补传素材，轨道位置也不能说明撤回结果。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-03",
+          "type": "independent"
+        },
+        {
+          "evidence_run": "20261231T143005Z-rbox-c11f47",
+          "reason": "从策划台接收视频发生在制作台创建初版之前。本次检查初版向 Concat 的交接，未改变或重复验证接收流程。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
+          "type": "unaffected"
+        },
+        {
+          "reason": "分镜页检查辅助栏收起后的候选宽度。Concat 的字幕行宽按文字计算，不由分镜表的宽度决定。",
+          "target": "2026-12-31-Pho_R40-compare-fixes/H-01",
+          "type": "independent"
+        }
+      ],
+      "screenshots": [
+        {
+          "caption": "入口参考 · 在制作台精修页右下角点「去精修」打开工程，图中未展示 Concat 内部",
+          "captured_at": "2026-12-31T14:19:01.354865+00:00",
+          "path": "evidence/H-02-38e60db9e09c.jpg",
+          "sha256": "38e60db9e09c0db4bc4b2d053fa5f0c4fbec48de639e09b323d77ac8105cc49a"
+        }
+      ],
+      "surfaces": []
+    }
+  ],
+  "contract_path": "agents-results/2026-12-31/2026-12-31-Pho_R43-speech-cut-fixes/acceptance-contract.md",
+  "contract_sha256": "4ce3d5604487faefacb65d0c48376ae86e47f982fe30c80797137f2faadc288c",
+  "contract_version": "1",
+  "estimated_minutes": 4,
+  "execution_policy": "terminal-after-machine-green",
+  "invalidation_keys": [
+    "photo.speech-cut-fixes"
+  ],
+  "loop_name": "口播粗剪：重说能真的选第一遍，字幕不拆数字，警告不再被挤掉",
+  "machine_evidence": [
+    {
+      "layer": "machine/unit",
+      "result_path": "agents-results/2026-12-31/2026-12-31-Pho_R43-speech-cut-fixes/acceptance/machine/unit/runs/20261231T143005Z-rbox-c11f47/result.md",
+      "result_sha256": "177177b25e55ae10b244f0f19384b792b2125371cf7777656c07334961ac3314",
+      "run_id": "20261231T143005Z-rbox-c11f47",
+      "source_identity": "d16315c6c6c75a4c14cc338e9572d2f812efeffe"
+    }
+  ],
+  "open_route": null,
+  "ready_at": "2026-12-31T14:36:43.890422Z",
+  "release_slice": "speech-cut-fixes",
+  "request_id": "2026-12-31-Pho_R43-speech-cut-fixes",
+  "required_role": "产品负责人",
+  "schema_version": 2,
+  "scope_hints": [],
+  "source_commit": "d16315c6c6c75a4c14cc338e9572d2f812efeffe",
+  "summary": "选第一遍后只播一次，在 Concat 查看数字断行和视频轨道。",
+  "task_id": "2026-12-31-Pho_R43-speech-cut-fixes"
+}
