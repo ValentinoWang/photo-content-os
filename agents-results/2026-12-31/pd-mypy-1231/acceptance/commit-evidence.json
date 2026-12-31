@@ -1,0 +1,26 @@
+{
+  "source_commit": "e212e7ed4503e7485fa6c91ccf3c8d2e641c8413",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-31/pd-mypy-1231/acceptance/unit/result.md",
+      "result_sha256": "404c85e867e8145af36697b00b113be54cdc7c76646d0b0615256a82e668d51a",
+      "source_identity": "e212e7ed4503e7485fa6c91ccf3c8d2e641c8413",
+      "layer": "machine/unit",
+      "run_id": "mypy-1231-regression"
+    }
+  ],
+  "patch_id": "a4bb51a0814ee907c72795c9220796e514db23ae",
+  "preimage": {
+    "scripts/bridge/migrate_content_os.py": "044a368b86981130adf5ae36e8080e068880da40",
+    "scripts/creative/speech_job.py": "3fced71bddc31a18b030b7563f80d200d7f18126",
+    "scripts/intake/asset_aliases.py": "a67a0a981898f352ad926345fc6e19ec90bca555",
+    "scripts/intake/asset_library_index.py": "c25d35fc7ba5e44419ac0f029750c89feb95bfa6",
+    "scripts/media_ops/first_cut_gate.py": "5e8137e64a52695dba45252ed50d1cc1d503413e",
+    "scripts/pipeline/transcribe_audio.py": "ebb847aacc7c935d65aca9991a1b6948c177274f",
+    "studio/project_store.py": "74b24cb214ea801f7639a2153b6cbb0c6848c7d0",
+    "studio/settings/active_model.py": "3cb80f7e3e8c6a24d0b8c9ccadb5b38e465bf9da",
+    "studio/settings/analysis_budget.py": "7bed47dab11b09e95e348f943fbc1922783fa3a8",
+    "studio/settings/archive_location_config.py": "b4c23ce86417f51709ce193d29056f8a2478ada2",
+    "studio/settings/second_copy.py": "4b22c2cde4f57e2edae706175a1b53846b33c396"
+  }
+}
