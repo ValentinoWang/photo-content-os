@@ -1,0 +1,27 @@
+{
+  "source_commit": "61f5f1908a2ebc7d227bdf31260b3a85c165de1b",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-31/photo-source-send/acceptance/unit/result.md",
+      "result_sha256": "2c83193fd3fa34bc46db3d320ecd814f18b1e76f6dc0e23c893cf3323f9b4bf2",
+      "source_identity": "61f5f1908a2ebc7d227bdf31260b3a85c165de1b",
+      "layer": "machine/unit",
+      "run_id": "s2"
+    }
+  ],
+  "patch_id": "4d817231e1f61e6b42c1705b5d2ba01a1a1c2c22",
+  "preimage": {
+    "docs/tasks/photo-judge-flow/TASK-D2.md": "",
+    "scripts/intake/phone_desk.py": "c211c499e79b5a0d0150ef795baef52f677a5a8d",
+    "scripts/intake/phone_pack.py": "237e2cf7a120036d2c2dab280b3a02f72a089f4d",
+    "scripts/intake/phone_port.py": "2525f10e0c2dfb54a76543186d8065e87e498bb7",
+    "scripts/intake/phone_transfer.py": "85536bdd9bfe043b7071b6fc66b8192b2d1890cf",
+    "studio/script_sheet/constants.py": "bb95e17903128c955191fa4a73ec38d8cbf89496",
+    "tests/fixtures/desk-phone-replay.json": "7b7e1ff56574a1c2da9bf0b7d41a67d78e1a896d",
+    "tests/fixtures/desk-phone.json": "b4345b1a53c38ccfc44efedd48c63b8a98098600",
+    "tests/fixtures/desk-phone.source.sha256": "918b9710a1c6128ad47db23b187daf748ca1bf18",
+    "tests/test_phone_pack.py": "62e9870ff3da6f63a487554913d1cd2b75a8dc5e",
+    "tests/test_phone_replay.py": "495bab66e060d96c63441b6eeb7c2862542aad9f",
+    "tests/test_phone_transfer.py": "10ca109bf40487f343640a24aa64e940c6d32e31"
+  }
+}
