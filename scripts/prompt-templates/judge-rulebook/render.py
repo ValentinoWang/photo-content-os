@@ -379,7 +379,12 @@ def render_html(
     if out_path is not None:
         out_path = Path(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(doc, encoding="utf-8")
+        scripts_dir = str(Path(__file__).resolve().parents[2])
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from atomic_write import atomic_write_text
+
+        atomic_write_text(out_path, doc)
     summary = {"total": len(rules), "by": {v: sum(r["by"] == k for r in rules) for k, v in BY.items()}}
     return doc, summary
 
