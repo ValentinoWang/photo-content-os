@@ -1,0 +1,17 @@
+{
+  "source_commit": "9bfec9d539ac4f518ace6fd84291addb6c9c6283",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2026-12-31/pd-avatar-types/acceptance/unit/result.md",
+      "result_sha256": "9e7f82d9c60ed95ef9b046c8d31fa95bdb20443dae6b0bad7a0cc099071f6c64",
+      "source_identity": "9bfec9d539ac4f518ace6fd84291addb6c9c6283",
+      "layer": "machine/unit",
+      "run_id": "avatar-types-card"
+    }
+  ],
+  "patch_id": "b7d0c3bc6658e0e8999eb556c5709f2ae3187614",
+  "preimage": {
+    "scripts/avatar/videoretalk.py": "8f3d2e8a6b55e4ef47f620e718694ae3d9fa6a97",
+    "tests/test_avatar_videoretalk.py": "c8f77c442dd6a47ddcf5831fad9d5ca41ac60953"
+  }
+}
