@@ -3,7 +3,7 @@
 本文件由验收事实确定性生成，禁止手工修改。人工验收集中在机器开发完成后的独立末端阶段；入队不会打断中间开发。
 
 - 事实时间：2026-12-31T06:41:39.642218Z
-- 来源事实 SHA-256：e3d6967717f3a1fb6297e60ca141cea1690dcd89a86b4d4e62f24f36fe459c15
+- 来源事实 SHA-256：fd9204b1fcf01a1a8f07c48140259c7222fbac20455e7159204117030b2d6cdd
 - 生成命令：`manage_acceptance_artifacts.py log --project-root <project-root>`
 
 ## 阻塞发布项
@@ -72,7 +72,7 @@
 
 | 时间 | 任务 | 业务闭环 | 角色 | 分钟 | 清单 | 最新记录 | 历史验证 |
 | --- | --- | --- | --- | ---: | --- | --- | --- |
-| - | - | - | - | - | - | - | - |
+| - | Pho_R43-speech-cut-fixes | Pho_R43-speech-cut-fixes | - | - | acceptance/human/2026-W53/未-2026-12-31-Pho_R43-speech-cut-fixes/checklist.md | - | - |
 
 ### 已通过
 

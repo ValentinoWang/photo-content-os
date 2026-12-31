@@ -123,8 +123,25 @@
       "summary": "把电脑端 0.4.1 加进制作台认得的版本，不认识的版本照旧拒绝。附开发机线上真包 126 条测试通过证据",
       "task_id": "2026-12-28-Pho_R37-accept-desktop-041",
       "workspace": "acceptance/human/2026-W53/2026-12-28-Pho_R37-accept-desktop-041"
+    },
+    {
+      "blocking": false,
+      "checklist_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R43-speech-cut-fixes/checklist.md",
+      "estimated_minutes": null,
+      "handoff_path": null,
+      "invalidation_keys": [],
+      "latest_run": null,
+      "loop_name": "Pho_R43-speech-cut-fixes",
+      "ready_at": null,
+      "release_slice": null,
+      "required_role": null,
+      "scope_hints": [],
+      "status": "PREPARING",
+      "summary": "人工验收工作区已建立，尚未完成机器验收递交。",
+      "task_id": "Pho_R43-speech-cut-fixes",
+      "workspace": "acceptance/human/2026-W53/2026-12-31-Pho_R43-speech-cut-fixes"
     }
   ],
   "schema_version": 1,
-  "source_facts_sha256": "e3d6967717f3a1fb6297e60ca141cea1690dcd89a86b4d4e62f24f36fe459c15"
+  "source_facts_sha256": "fd9204b1fcf01a1a8f07c48140259c7222fbac20455e7159204117030b2d6cdd"
 }

@@ -1,0 +1,37 @@
+{
+  "schema": "dev-shots/v1",
+  "items": {
+    "H-01": {
+      "fingerprint": "05c60ec5ea33fcf49d2456db53b108e5627b942c397b112f3e96b97a81ae028b",
+      "screenshots": [
+        {
+          "path": "evidence/H-01-717b476ccaef.jpg",
+          "sha256": "717b476ccaef9b43303d85c8f55606f2f77952030ed274e13d961bf9ef2a8949",
+          "caption": "精修页「要你听一下的」里有一处「讲错了重说」 · 390 像素宽全页",
+          "captured_at": "2026-12-31T14:19:01.012657+00:00",
+          "captured_commit": "d16315c6c6c75a4c14cc338e9572d2f812efeffe"
+        },
+        {
+          "path": "evidence/H-01-120599212ea8.jpg",
+          "sha256": "120599212ea8bc2eaace9dfcf5a7aec85df3294e03ab010f90e6865cd0fbdc1d",
+          "caption": "「听两遍」切换前，当前留着第二遍，可点「用第一遍」 · 390 像素宽",
+          "captured_at": "2026-12-31T14:19:01.186512+00:00",
+          "captured_commit": "d16315c6c6c75a4c14cc338e9572d2f812efeffe"
+        }
+      ]
+    },
+    "H-02": {
+      "fingerprint": "bd83d84b86560097b21f1774c7f14a3fd0120967cf0efa9e53651de449160d7b",
+      "no_screenshot_reason": "需在本人电脑上用 Concat 打开实际工程，才能核对字幕断行和视频轨道。",
+      "screenshots": [
+        {
+          "path": "evidence/H-02-38e60db9e09c.jpg",
+          "sha256": "38e60db9e09c0db4bc4b2d053fa5f0c4fbec48de639e09b323d77ac8105cc49a",
+          "caption": "入口参考 · 在制作台精修页右下角点「去精修」打开工程，图中未展示 Concat 内部",
+          "captured_at": "2026-12-31T14:19:01.354865+00:00",
+          "captured_commit": "d16315c6c6c75a4c14cc338e9572d2f812efeffe"
+        }
+      ]
+    }
+  }
+}
