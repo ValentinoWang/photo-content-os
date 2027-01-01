@@ -1,0 +1,48 @@
+{
+  "schema": "dev-shots/v1",
+  "items": {
+    "H-01": {
+      "fingerprint": "7e0b3d33b8cca780677172ae07d2cead1143779521f816f3b5f0921f2b0c5e41",
+      "screenshots": [
+        {
+          "path": "evidence/H-01-20a3b63e9abe.png",
+          "sha256": "20a3b63e9abe4fb436f7a64bacd6f874410e969b8e1a42381c87b3fa197f50e6",
+          "caption": "手机上搜 Apellea · 390 像素宽",
+          "captured_at": "2027-01-01T10:57:08.661158+00:00",
+          "captured_commit": "923186727448fc678d41e7a22c0185818ef72bc2"
+        }
+      ]
+    },
+    "H-03": {
+      "fingerprint": "ba505e57bfef2f8f2031477cad0c6b60f5fc8edf69c4cf10bbce42374581d2e1",
+      "screenshots": [
+        {
+          "path": "evidence/H-03-8e58529f1b58.png",
+          "sha256": "8e58529f1b58a7563ad9742c649b8c2de91cf27b8871ac407214de94999b0103",
+          "caption": "暂停后点第 6 镜 · 1594 像素宽",
+          "captured_at": "2027-01-01T10:57:08.996401+00:00",
+          "captured_commit": "c86ed758d0d5594d404cb07c4f6db02380cf7efd"
+        },
+        {
+          "path": "evidence/H-03-2b3f5f0d2557.png",
+          "sha256": "2b3f5f0d2557c72119de3e983e9169ce53cafda157bee149bba710974c089bcf",
+          "caption": "暂停后点第 6 镜 · 390 像素宽",
+          "captured_at": "2027-01-01T10:57:09.268473+00:00",
+          "captured_commit": "c86ed758d0d5594d404cb07c4f6db02380cf7efd"
+        }
+      ]
+    },
+    "H-02": {
+      "fingerprint": "2adaf92af9b0e9a28517520e046219ee0edd187a173cdbf9941efb2f0551aec2",
+      "screenshots": [
+        {
+          "path": "evidence/H-02-1c908dcb4dbc.png",
+          "sha256": "1c908dcb4dbc2f709cf791f7138d0629694deb54a7b8cc81837b58be7b4df22c",
+          "caption": "讨论结论页 · 390 像素宽",
+          "captured_at": "2027-01-01T10:57:18.398758+00:00",
+          "captured_commit": "923186727448fc678d41e7a22c0185818ef72bc2"
+        }
+      ]
+    }
+  }
+}

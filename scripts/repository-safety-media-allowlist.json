@@ -1432,6 +1432,22 @@
     "acceptance/requests/2026-W53/2026-12-31-Pho_R43-speech-cut-fixes/evidence/H-02-38e60db9e09c.jpg": {
       "reason": "Pho_R43 口播粗剪验收截图，已随 e2aca705 公开，用户 2026-12-31 看到说明后回复没有问题",
       "sha256": "38e60db9e09c0db4bc4b2d053fa5f0c4fbec48de639e09b323d77ac8105cc49a"
+    },
+    "acceptance/human/2026-W53/未-2027-01-01-Pho_R46-visual-agent-borrowing/evidence/H-01-20a3b63e9abe.png": {
+      "reason": "开源与竞品库手机页，公开项目信息，无私人素材",
+      "sha256": "20a3b63e9abe4fb436f7a64bacd6f874410e969b8e1a42381c87b3fa197f50e6"
+    },
+    "acceptance/human/2026-W53/未-2027-01-01-Pho_R46-visual-agent-borrowing/evidence/H-03-8e58529f1b58.png": {
+      "reason": "制作台改镜头弹窗实拍，仅测试样例，无私人素材",
+      "sha256": "8e58529f1b58a7563ad9742c649b8c2de91cf27b8871ac407214de94999b0103"
+    },
+    "acceptance/human/2026-W53/未-2027-01-01-Pho_R46-visual-agent-borrowing/evidence/H-03-2b3f5f0d2557.png": {
+      "reason": "制作台改镜头弹窗实拍，仅测试样例，无私人素材",
+      "sha256": "2b3f5f0d2557c72119de3e983e9169ce53cafda157bee149bba710974c089bcf"
+    },
+    "acceptance/human/2026-W53/未-2027-01-01-Pho_R46-visual-agent-borrowing/evidence/H-02-1c908dcb4dbc.png": {
+      "reason": "讨论结论手机页，只有文字和实测数字，无私人素材",
+      "sha256": "1c908dcb4dbc2f709cf791f7138d0629694deb54a7b8cc81837b58be7b4df22c"
     }
   }
 }
