@@ -2,8 +2,8 @@
 
 本文件由验收事实确定性生成，禁止手工修改。人工验收集中在机器开发完成后的独立末端阶段；入队不会打断中间开发。
 
-- 事实时间：2026-12-31T14:36:43.890422Z
-- 来源事实 SHA-256：2ab13083d5725c24c77de682747bf2edb2c60dc071867534128a2431ec2ea516
+- 事实时间：2027-01-01T11:02:16.450428Z
+- 来源事实 SHA-256：dd228c14dc164eaca5e7fd45be23562071b7e065a7b48f8a759be39d25c6c97a
 - 生成命令：`manage_acceptance_artifacts.py log --project-root <project-root>`
 
 ## 阻塞发布项
@@ -50,6 +50,7 @@
 
 | 时间 | 任务 | 业务闭环 | 角色 | 分钟 | 清单 | 最新记录 | 历史验证 |
 | --- | --- | --- | --- | ---: | --- | --- | --- |
+| 2027-01-01T11:02:16.450428Z | 2027-01-01-Pho_R46-visual-agent-borrowing | 成片暂停在哪就改哪，三个来源讨论有结论 | 产品负责人 | 4 | acceptance/human/2026-W53/未-2027-01-01-Pho_R46-visual-agent-borrowing/checklist.md | - | - |
 | 2026-12-31T14:36:43.890422Z | 2026-12-31-Pho_R43-speech-cut-fixes | 口播粗剪：重说能真的选第一遍，字幕不拆数字，警告不再被挤掉 | 产品负责人 | 4 | acceptance/human/2026-W53/未-2026-12-31-Pho_R43-speech-cut-fixes/checklist.md | - | - |
 | 2026-12-31T06:41:39.642218Z | 2026-12-31-Pho_R42-pair-guide | 设置里连策划台的说明，换成新的点法 | 产品负责人 | 2 | acceptance/human/2026-W53/未-2026-12-31-Pho_R42-pair-guide/checklist.md | - | - |
 | 2026-12-30T23:57:19.423090Z | 2026-12-31-Pho_R41-cli-0-7-0 | 电脑端连接 | 产品负责人 | 3 | acceptance/human/2026-W53/未-2026-12-31-Pho_R41-cli-0-7-0/checklist.md | - | - |

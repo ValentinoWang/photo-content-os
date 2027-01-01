@@ -1,7 +1,26 @@
 {
   "blocking_entries": [],
-  "generated_at": "2026-12-31T14:36:43.890422Z",
+  "generated_at": "2027-01-01T11:02:16.450428Z",
   "non_blocking_entries": [
+    {
+      "blocking": false,
+      "checklist_path": "acceptance/human/2026-W53/未-2027-01-01-Pho_R46-visual-agent-borrowing/checklist.md",
+      "estimated_minutes": 4,
+      "handoff_path": "acceptance/human/2026-W53/未-2027-01-01-Pho_R46-visual-agent-borrowing/handoff.json",
+      "invalidation_keys": [
+        "photo.direct-pause-edit"
+      ],
+      "latest_run": null,
+      "loop_name": "成片暂停在哪就改哪，三个来源讨论有结论",
+      "ready_at": "2027-01-01T11:02:16.450428Z",
+      "release_slice": "direct-pause-edit",
+      "required_role": "产品负责人",
+      "scope_hints": [],
+      "status": "PENDING",
+      "summary": "看三条入库、讨论综合稿，再试一次暂停后改镜头。",
+      "task_id": "2027-01-01-Pho_R46-visual-agent-borrowing",
+      "workspace": "acceptance/human/2026-W53/2027-01-01-Pho_R46-visual-agent-borrowing"
+    },
     {
       "blocking": false,
       "checklist_path": "acceptance/human/2026-W53/未-2026-12-31-Pho_R43-speech-cut-fixes/checklist.md",
@@ -145,5 +164,5 @@
     }
   ],
   "schema_version": 1,
-  "source_facts_sha256": "2ab13083d5725c24c77de682747bf2edb2c60dc071867534128a2431ec2ea516"
+  "source_facts_sha256": "dd228c14dc164eaca5e7fd45be23562071b7e065a7b48f8a759be39d25c6c97a"
 }

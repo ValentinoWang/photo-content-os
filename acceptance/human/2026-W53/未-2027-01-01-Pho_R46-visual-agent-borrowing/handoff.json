@@ -1,0 +1,192 @@
+{
+  "baseline": {
+    "base": "b45b1743c2a8c34d5956923f1f211a6aa6cf466d",
+    "branch": "HEAD",
+    "head": "012c2a749c4a4ec69bff92a6cd964980fa8e1aa7",
+    "tree": "450bcb7a19a9f3bcf57b30d86beff2aed8488ed6"
+  },
+  "binding_sha256": "c6f0af470c87e8034c36014a2051ad21939c2f9ee03ddb122427877794534abd",
+  "blocking": false,
+  "blocking_budget": 3,
+  "budget_exception": null,
+  "checklist_sha256": "672e25427aa7488e00e318fab25dad7f3e1b1821e9c6dc4a682ea42f3d724053",
+  "claims": [
+    {
+      "claim_key": "refshelf.visual-agents",
+      "item": "H-01",
+      "open_route": "note:开源与竞品库的手机页",
+      "relations": [],
+      "screenshots": [
+        {
+          "caption": "手机上搜 Apellea · 390 像素宽",
+          "captured_at": "2027-01-01T10:57:08.661158+00:00",
+          "path": "evidence/H-01-20a3b63e9abe.png",
+          "sha256": "20a3b63e9abe4fb436f7a64bacd6f874410e969b8e1a42381c87b3fa197f50e6"
+        }
+      ],
+      "surfaces": [
+        "acceptance.artifacts",
+        "photo.documentation",
+        "photo.tests-scripts",
+        "photo.video-pipeline",
+        "studio.frontend"
+      ]
+    },
+    {
+      "claim_key": "photo.apellea-discussion.synthesis",
+      "item": "H-02",
+      "open_route": "file:photo-content-os/docs/discussions/2027-01-01-apellea-visual-agent/synthesis.md",
+      "relations": [],
+      "screenshots": [
+        {
+          "caption": "讨论结论页 · 390 像素宽",
+          "captured_at": "2027-01-01T10:57:18.398758+00:00",
+          "path": "evidence/H-02-1c908dcb4dbc.png",
+          "sha256": "1c908dcb4dbc2f709cf791f7138d0629694deb54a7b8cc81837b58be7b4df22c"
+        }
+      ],
+      "surfaces": [
+        "acceptance.artifacts",
+        "photo.documentation",
+        "photo.tests-scripts",
+        "photo.video-pipeline",
+        "studio.frontend"
+      ]
+    },
+    {
+      "claim_key": "studio.direct.pause-edit",
+      "item": "H-03",
+      "open_route": "note:制作台「脚本直出」的成片页",
+      "relations": [
+        {
+          "reason": "旧项看网页选的素材在粗剪页的顺序和起止，本项在脚本直出的成片里暂停并改一镜，不经过同一个页面，可分别判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项看电脑改的镜头写回策划台，本项在脚本直出的成片里暂停并改一镜，不经过同一个页面，可分别判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项看网页和电脑同改一镜时的选择，本项在脚本直出的成片里暂停并改一镜，不经过同一个页面，可分别判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-03",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项看粗剪页缺片和撤回的原因，本项在脚本直出的成片里暂停并改一镜，不经过同一个页面，可分别判定。",
+          "target": "2026-12-30-Pho_R34-web-shots-to-rough-cut-desk/H-04",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项看新视频自动传到策划台，本项在脚本直出的成片里暂停并改一镜，不经过同一个页面，可分别判定。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项核对传出去的文字和小图，本项在脚本直出的成片里暂停并改一镜，不经过同一个页面，可分别判定。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项看撤回和补传素材，本项在脚本直出的成片里暂停并改一镜，不经过同一个页面，可分别判定。",
+          "target": "2026-12-26-Pho_R35-footage-text-to-planning/H-03",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项看分镜表宽度和辅助栏，本项在脚本直出的成片里暂停并改一镜，不经过同一个页面，可分别判定。",
+          "target": "2026-12-31-Pho_R40-compare-fixes/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项看素材库六格数字过期换组，本项在脚本直出的成片里暂停并改一镜，不经过同一个页面，可分别判定。",
+          "target": "2026-12-31-Pho_R40-compare-fixes/H-02",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项看断网时的连接提示，本项在脚本直出的成片里暂停并改一镜，不经过同一个页面，可分别判定。",
+          "target": "2026-12-31-Pho_R40-compare-fixes/H-03",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项看新版命令行工具能否连上策划台，本项在脚本直出的成片里暂停并改一镜，不经过同一个页面，可分别判定。",
+          "target": "2026-12-31-Pho_R41-cli-0-7-0/H-01",
+          "type": "independent"
+        },
+        {
+          "reason": "旧项照设置里的说明生成配对码，本项在脚本直出的成片里暂停并改一镜，不经过同一个页面，可分别判定。",
+          "target": "2026-12-31-Pho_R42-pair-guide/H-01",
+          "type": "independent"
+        },
+        {
+          "evidence_run": "20270101T110000Z-rbox-012c2a",
+          "reason": "旧项看旧版命令行工具能否连接。本次只改直出写镜头的思考强度和成片暂停处的提示，没有动版本判断和收稿代码。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-01",
+          "type": "unaffected"
+        },
+        {
+          "evidence_run": "20270101T110000Z-rbox-012c2a",
+          "reason": "旧项看连接后收到视频稿。本次只改直出写镜头的思考强度和成片暂停处的提示，没有动版本判断和收稿代码。",
+          "target": "2026-12-28-Pho_R37-accept-desktop-041/H-02",
+          "type": "unaffected"
+        }
+      ],
+      "screenshots": [
+        {
+          "caption": "暂停后点第 6 镜 · 1594 像素宽",
+          "captured_at": "2027-01-01T10:57:08.996401+00:00",
+          "path": "evidence/H-03-8e58529f1b58.png",
+          "sha256": "8e58529f1b58a7563ad9742c649b8c2de91cf27b8871ac407214de94999b0103"
+        },
+        {
+          "caption": "暂停后点第 6 镜 · 390 像素宽",
+          "captured_at": "2027-01-01T10:57:09.268473+00:00",
+          "path": "evidence/H-03-2b3f5f0d2557.png",
+          "sha256": "2b3f5f0d2557c72119de3e983e9169ce53cafda157bee149bba710974c089bcf"
+        }
+      ],
+      "surfaces": [
+        "acceptance.artifacts",
+        "photo.documentation",
+        "photo.tests-scripts",
+        "photo.video-pipeline",
+        "studio.frontend"
+      ]
+    }
+  ],
+  "contract_path": "agents-results/2027-01-01/2027-01-01-Pho_R46-visual-agent-borrowing/acceptance-contract.md",
+  "contract_sha256": "e53d1f4c57275cf7882644c8ed4629b4bf74506c175feb6a7a6a51dcdb1e5f47",
+  "contract_version": "1",
+  "estimated_minutes": 4,
+  "execution_policy": "terminal-after-machine-green",
+  "invalidation_keys": [
+    "photo.direct-pause-edit"
+  ],
+  "loop_name": "成片暂停在哪就改哪，三个来源讨论有结论",
+  "machine_evidence": [
+    {
+      "layer": "machine/unit",
+      "result_path": "agents-results/2027-01-01/2027-01-01-Pho_R46-visual-agent-borrowing/acceptance/machine/unit/runs/20270101T110000Z-rbox-012c2a/result.md",
+      "result_sha256": "2133beee3f240e652db7bb796b6a65d1c3ad71b12d97e525020755d7025afb61",
+      "run_id": "20270101T110000Z-rbox-012c2a",
+      "source_identity": "012c2a749c4a4ec69bff92a6cd964980fa8e1aa7",
+      "surfaces": [
+        "acceptance.artifacts",
+        "photo.documentation",
+        "photo.tests-scripts",
+        "photo.video-pipeline",
+        "studio.frontend"
+      ]
+    }
+  ],
+  "open_route": null,
+  "ready_at": "2027-01-01T11:02:16.450428Z",
+  "release_slice": "direct-pause-edit",
+  "request_id": "2027-01-01-Pho_R46-visual-agent-borrowing",
+  "required_role": "产品负责人",
+  "schema_version": 2,
+  "scope_hints": [],
+  "source_commit": "012c2a749c4a4ec69bff92a6cd964980fa8e1aa7",
+  "summary": "看三条入库、讨论综合稿，再试一次暂停后改镜头。",
+  "task_id": "2027-01-01-Pho_R46-visual-agent-borrowing"
+}
