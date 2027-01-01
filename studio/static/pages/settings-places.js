@@ -669,6 +669,12 @@ export function mount(ctx) {
       if (state.data) state.data.verifyJob = payload.job || null;
       state.offline = false;
       render();
+      if (!isRunningState(payload.job)) {
+        state.busyVerify = false;
+        stopPolling();
+        await loadStatus();
+        return;
+      }
       schedulePoll();
     } catch (error) {
       if (disposed || signal.aborted) return;

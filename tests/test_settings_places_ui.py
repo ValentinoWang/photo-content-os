@@ -640,6 +640,42 @@ async function mountPlacesScenario(page, payload, status = 200, openDrawer = tru
 
 let tyBodySize = '';
 
+// A fast POST can finish before the first poll.
+{
+  const {ctx, page} = await createCtx(1440, 900);
+  await prepShell(page, 'settings');
+  const disk = {...READY_COPY.primaryExternal, online: true, readbackState: null, readbackAt: null};
+  const payload = {...READY_COPY, primaryExternal: disk, locations: [disk]};
+  await mountPlacesScenario(page, payload);
+  const slot = page.locator('[data-slot="places"]');
+  assert.ok((await slot.innerText()).includes('已插上'));
+  let verifyPosts = 0;
+  await page.route('**/api/settings/archive/second-copy/verify', route => {
+    assert.equal(route.request().method(), 'POST');
+    verifyPosts += 1;
+    const job = {
+      jobId: 'vfy-fast', locationId: disk.id, state: 'done', result: 'verified',
+      totalCount: 3189, checkedCount: 3189, verifiedCount: 3189,
+      mismatches: [], missing: [], unreadable: [], offlineVolumes: [], volumeChangedVolumes: [],
+    };
+    payload.verifyJob = job;
+    disk.readbackState = 'verified';
+    disk.readbackAt = '2026-12-25T03:00:00Z';
+    return route.fulfill({json: {ok: true, job}});
+  });
+  await slot.locator('[data-setplc-verify]').click();
+  await slot.getByText('已核对一致', {exact: false}).first().waitFor({timeout: 10000});
+  const verify = slot.locator('[data-setplc-verify]');
+  assert.equal(await verify.isDisabled(), false, '再核对应可再次点击');
+  assert.equal(verifyPosts, 1);
+  await Promise.all([
+    page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/second-copy/verify')),
+    verify.click(),
+  ]);
+  assert.equal(verifyPosts, 2);
+  await ctx.close();
+}
+
 // 0. Settings card (set-places-card-pc) reads the same second-copy numbers in orange
 {
   const {ctx, page} = await createCtx(1440, 900);
