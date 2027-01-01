@@ -1,0 +1,16 @@
+{
+  "source_commit": "e55e44728963b1e7bc28ac8cca479cb72d0299d3",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2027-01-01/photo-ai-egress/acceptance/unit/result.md",
+      "result_sha256": "473c24b7708e83d986e4d99017ccd4b202fff76bba941c4ea7f1df4b289451b6",
+      "source_identity": "e55e44728963b1e7bc28ac8cca479cb72d0299d3",
+      "layer": "machine/unit",
+      "run_id": "ai-egress-20270101"
+    }
+  ],
+  "patch_id": "7c5807ad6db80757baeba6dd5155995e42cf5960",
+  "preimage": {
+    ".harness/overlays/project-harness-adapter.yaml": "eac4e830ff44fd1c9e1dbb2f2670aa8058715b3f"
+  }
+}
