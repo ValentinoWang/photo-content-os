@@ -10,11 +10,16 @@ exec 9>.venv-photo.lock
 flock -w 600 9
 stamp=.venv/.photo-dependencies
 digest=$(sha256sum requirements-dev.txt)
-key="${digest%% *}:$full"
+python_range='>=3.12,<3.14'
+key="${digest%% *}:$full:$python_range"
+python_ok=0
+if [[ -x .venv/bin/python ]] && .venv/bin/python -c 'import sys; sys.exit(sys.version_info[:2] not in ((3, 12), (3, 13)))'; then
+  python_ok=1
+fi
 if [[ $full == 0 ]]; then
   echo '[photo] 若缺少 torch、torchvision、open_clip_torch 或 musicdl，请在 rbox 前加 PHOTO_FULL_DEPS=1' >&2
 fi
-if [[ -x .venv/bin/python && -f $stamp && $(<"$stamp") == "$key" ]]; then
+if [[ $python_ok == 1 && -f $stamp && $(<"$stamp") == "$key" ]]; then
   echo '[photo] .venv HIT' >&2
 else
   req=$(mktemp)
@@ -50,8 +55,12 @@ os.replace(target + '.new', target)
 PY
   fi
   rm -f "$stamp"
-  if [[ ! -x .venv/bin/python ]]; then
-    timeout 180 uv venv --python python3 .venv >&2
+  if [[ $python_ok == 0 ]]; then
+    timeout -k 5 180 uv venv --clear --python "$python_range" .venv >&2 || {
+      rc=$?
+      echo "[photo] 创建 Python $python_range 环境失败（退出码 $rc），退回 python3。若版本不符，策划台安装包 mediapilot 0.9.0 会装不上。" >&2
+      timeout -k 5 180 uv venv --clear --python python3 .venv >&2
+    }
   fi
   timeout 900 uv pip install --python .venv/bin/python -r "$req" >&2 || {
     rc=$?
