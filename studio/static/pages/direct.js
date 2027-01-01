@@ -430,6 +430,7 @@ export async function mount(ctx) {
   let promoCache = null;
   let pollTimer = null;
   let activeSheet = null;
+  let moment = null;
   let detailContainer = null;
   let makeDispose = null;
   let makeOpenSeq = 0;
@@ -1316,6 +1317,7 @@ export async function mount(ctx) {
       job,
       shot,
       projectId,
+      moment,
       api: directApi,
       loadPromo: loadPromoData,
       pickerHost: activeSheet,
@@ -1327,6 +1329,7 @@ export async function mount(ctx) {
   }
 
   function selectShot(shotId, {openDetail = false, trigger = null} = {}) {
+    moment = null;
     selectedShotId = shotId;
     saveLocalDraft();
     renderShots();
@@ -1334,7 +1337,19 @@ export async function mount(ctx) {
     else {
       syncVideoPoster();
       const idx = (job.shots || []).findIndex(s => s.shotId === shotId);
-      if (idx >= 0) seekPlayer(shotStartAt(job, idx));
+      if (idx >= 0) {
+        const video = outputView.querySelector('video');
+        const shot = job.shots[idx];
+        const start = shotStartAt(job, idx);
+        const offset = video?.currentTime - start;
+        if (openDetail && !videoFailed && video?.paused && video.readyState >= 1 &&
+            offset > 0.3 && offset < shotDurationSec(job, shot) && shotAtTime(job, video.currentTime).index === idx &&
+            Date.parse(shot.renderedAt) <= Date.parse(job.output.composedAt)) {
+          moment = {sec: Number(offset.toFixed(1)), version: shot.currentVersion};
+        } else {
+          seekPlayer(start);
+        }
+      }
     }
     if (openDetail) {
       if (activeSheet) {

@@ -287,6 +287,24 @@ def test_input_invalid(body):
         parse_shots(body)
 
 
+@pytest.mark.parametrize('effort', [None, 'low'])
+def test_first_write_effort(tmp_path, monkeypatch, effort):
+    monkeypatch.setitem(Generator.call.__globals__, 'FIRST_WRITE_EFFORT', effort)
+    model = FakeModel(bad=1)
+    calls = []
+
+    def capture(**kwargs):
+        calls.append(kwargs)
+        return model(**kwargs)
+
+    gen, job, _, _ = ready(tmp_path, model=capture, script='一句话。')
+    gen.rewrite('project1', job['jobId'], '01', '放大主图')
+    wait(gen, job)
+    assert [c.get('reasoning_effort', 'default') for c in calls] == ['default', effort or 'default', 'default', 'default']
+    events = json.loads((gen.path('project1', job['jobId']) / 'metrics.json').read_text())
+    assert [e['effort'] for e in events if e['phase'] == 'write'] == [effort or 'default', 'default', 'default']
+
+
 def test_automatic_retry_once_and_immediate_render(tmp_path):
     gen, job, model, media = ready(tmp_path, model=FakeModel(bad=1), script='一句话。')
     assert job['status'] == 'ready'

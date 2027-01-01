@@ -903,6 +903,29 @@ try {
   await page.unroute('**/output.mp4*');
   await page.unroute('**/api/settings');
 
+  const player = page.locator('[data-design-id="direct-player"] video');
+  const extra = page.locator('dialog.dr-detail-sheet [data-extra]');
+  const pauseInSix = async () => {
+    await page.waitForFunction(() => document.querySelector('[data-design-id="direct-player"] video')?.readyState >= 1);
+    await player.evaluate(v => { v.pause(); v.currentTime = 31; });
+  };
+  await pauseInSix();
+  await page.locator('button[data-dr-shot="02"]').click();
+  assert.ok(Math.abs(await player.evaluate(v => v.currentTime) - 5.2) < 0.1);
+  assert.equal(await extra.getAttribute('placeholder'), '再补一句（可不填），例：底色不动');
+  await page.locator('dialog.dr-detail-sheet .icon-button').click();
+
+  await pauseInSix();
+  await page.locator('button[data-dr-shot="06"]').click();
+  await page.locator('dialog.dr-detail-sheet [data-whole]').first().click();
+  await page.route('**/shots/06/revise', route => route.fulfill({json:{ok:true}}), {times:1});
+  const preset = page.waitForRequest('**/shots/06/revise');
+  await page.locator('dialog.dr-detail-sheet [data-revise]').click();
+  const approval = page.locator('dialog.home-askd [data-start]');
+  if (await approval.waitFor({state:'visible',timeout:2500}).then(()=>true).catch(()=>false)) await approval.click();
+  assert.equal(JSON.stringify((await preset).postDataJSON()).includes('这一镜第'), false);
+  await page.locator('dialog.dr-detail-sheet .icon-button').click();
+
   // Item 16: Select shot 6 in the real UI, close detail, reload -> video seeks to shot 6 (~29.5s) on metadata load
   await page.locator('button[data-dr-shot="06"]').click();
   await waitFor(() => page.locator('dialog.dr-detail-sheet').isVisible(), 'shot 6 detail for reload test');
@@ -964,15 +987,25 @@ try {
     return imgs.length === 7 && imgs.every(img => img.complete && img.naturalWidth > 0);
   }, undefined, {timeout: 15000});
   await page.waitForTimeout(100);
+  await pauseInSix();
   posterRequests.length = 0;
   await page.locator('button[data-dr-shot="06"]').click();
   await waitFor(() => page.locator('dialog.dr-detail-sheet').isVisible(), 'shot detail dialog');
-  await page.locator('dialog.dr-detail-sheet [data-extra]').fill('数字放大一点');
+  await page.screenshot({path: path.join(EVIDENCE_DIR, 'direct-detail-moment-u.png')});
+  await page.setViewportSize({width: 390, height: 844});
+  await page.waitForTimeout(150);
+  await page.screenshot({path: path.join(EVIDENCE_DIR, 'direct-detail-moment-m.png')});
+  await page.setViewportSize({width: 1594, height: 884});
+  assert.equal(await player.evaluate(v => v.currentTime), 31);
+  assert.equal(await extra.getAttribute('placeholder'), '第 1.5 秒这里要怎么改（可不填）');
+  const revision = page.waitForRequest('**/shots/06/revise');
+  await extra.fill('数字放大一点');
   await page.locator('dialog.dr-detail-sheet [data-revise]').click();
   const startBtn = page.locator('dialog.home-askd [data-start]');
   if (await startBtn.waitFor({state: 'visible', timeout: 2500}).then(() => true).catch(() => false)) {
     await startBtn.click();
   }
+  assert.equal((await revision).postDataJSON().lines.at(-1).text, '这一镜第 1.5 秒处：数字放大一点');
   await waitFor(async () => /第 6 镜改过了，成片还是旧的/.test((await page.locator('[data-design-id="direct-sub"] h2').textContent()) || ''), 'stale output notice');
   // Item 10: step 3 says 要重新合成
   assert.match(await page.locator('[data-dr-step="3"]').textContent(), /要重新合成/);

@@ -1,0 +1,96 @@
+{
+  "id": "2027-01-01-Pho_R46-visual-agent-borrowing",
+  "title": "和 6.3A 讨论 Apellea 等三个来源里哪些值得吸收",
+  "raw_request": "[手机回复] 你先别管license的问题，然后那个这个可以寄到我们的开元仓库里面，然后有意义的东西和6.3A讨论之后可以吸收到我们的项目里面",
+  "author": {
+    "agent": "claude",
+    "session": "ad69bf63-a857-4ef7-9cb6-42e37d0953f4"
+  },
+  "understanding": [
+    "「寄到开元仓库」理解成记进开源与竞品库",
+    "先由两个模型各自独立作答，再互相质询，最后写出结论",
+    "讨论定下值得做的，接着在对应项目里落地",
+    "讨论记录在制作台的讨论目录，主题是 Apellea"
+  ],
+  "out_of_scope": [
+    "许可证问题",
+    "安装 Apellea"
+  ],
+  "criteria": [
+    {
+      "steps": [
+        "打开开源与竞品库的手机页，搜 Apellea、VibeTrace、lucida"
+      ],
+      "expected": "三条都在，各写明能借什么",
+      "key": "H-01"
+    },
+    {
+      "steps": [
+        "打开这次讨论的综合稿"
+      ],
+      "expected": "每条都有证据和理由，分歧单独列出",
+      "key": "H-02"
+    },
+    {
+      "key": "H-03",
+      "steps": [
+        "在制作台打开一条脚本直出的成片，放到某一镜中间按暂停",
+        "点这一镜，在输入框里写一句要怎么改，点「重写这一镜」"
+      ],
+      "expected": "成片停在原来那一秒，没跳回这一镜开头；输入框里提示的秒数和暂停的位置对得上"
+    }
+  ],
+  "confirmation_required": false,
+  "executors": [],
+  "project": "photo-content-os",
+  "schema": "request-card/v1",
+  "created_at": "2027-01-01T09:47:48.972717Z",
+  "status": "待确认",
+  "confirmation": null,
+  "revisions": [
+    {
+      "id": "2027-01-01-Pho_R46-visual-agent-borrowing",
+      "title": "和 6.3A 讨论 Apellea 等三个来源里哪些值得吸收",
+      "raw_request": "[手机回复] 你先别管license的问题，然后那个这个可以寄到我们的开元仓库里面，然后有意义的东西和6.3A讨论之后可以吸收到我们的项目里面",
+      "author": {
+        "agent": "claude",
+        "session": "ad69bf63-a857-4ef7-9cb6-42e37d0953f4"
+      },
+      "understanding": [
+        "「寄到开元仓库」理解成记进开源与竞品库",
+        "先由两个模型各自独立作答，再互相质询，最后写出结论",
+        "讨论定下值得做的，接着在对应项目里落地",
+        "讨论记录在制作台的讨论目录，主题是 Apellea"
+      ],
+      "out_of_scope": [
+        "许可证问题",
+        "安装 Apellea"
+      ],
+      "criteria": [
+        {
+          "steps": [
+            "打开开源与竞品库的手机页，搜 Apellea、VibeTrace、lucida"
+          ],
+          "expected": "三条都在，各写明能借什么",
+          "key": "H-01"
+        },
+        {
+          "steps": [
+            "打开这次讨论的综合稿"
+          ],
+          "expected": "每条都有证据和理由，分歧单独列出",
+          "key": "H-02"
+        }
+      ],
+      "confirmation_required": false,
+      "executors": [],
+      "project": "photo-content-os",
+      "schema": "request-card/v1",
+      "created_at": "2027-01-01T09:47:48.972717Z",
+      "status": "待确认",
+      "confirmation": null,
+      "remote_read_warnings": []
+    }
+  ],
+  "remote_read_warnings": []
+}

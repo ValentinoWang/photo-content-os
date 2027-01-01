@@ -20,6 +20,9 @@ LICENSE_URL = "https://raw.githubusercontent.com/motiontemplates/385712/9dfbe7d7
 
 # --- generate.py ---
 MODEL = 'claude-opus-5-5'
+# 首写用低强度：2027-01-01 七镜同稿对比，中位 61.7 秒对默认 145.4 秒，检查错误 0 对 1；
+# 检查不过的重试和按意见重写仍用默认强度。依据见 docs/discussions/2027-01-01-apellea-visual-agent/record.md。
+FIRST_WRITE_EFFORT: str | None = 'low'
 RULES = Path(__file__).with_name('rules') / 'shots.md'
 PROMO_RULES = """
 ## 本片是横屏宣传片（以下几条覆盖上面规则里的对应数字）

@@ -20,6 +20,23 @@ summary_module = load_script("pipeline/write_content_summary.py", "content_summa
 
 
 class LLMAndEvidenceTests(unittest.TestCase):
+    def test_claude_effort(self):
+        with patch.object(llm.shutil, "which", return_value="/fake/claude"), patch.object(llm.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = '{"result":"ok"}'
+            for value, expected in [(None, None), ("", None), ("low", "low"), ("minimal", "low"), ("none", "low"), ("ultra", "max")]:
+                llm.generate_text_with_claude_cli(system_prompt="系统", user_prompt="输入", reasoning_effort=value)
+                args = run.call_args.args[0]
+                if expected:
+                    self.assertEqual(args[args.index("--effort") + 1], expected)
+                else:
+                    self.assertNotIn("--effort", args)
+            run.reset_mock()
+            with self.assertRaises(llm.LLMError) as error:
+                llm.generate_text_with_claude_cli(system_prompt="系统", user_prompt="输入", reasoning_effort="bad")
+            self.assertEqual(error.exception.error_code, "invalid_reasoning")
+            run.assert_not_called()
+
     def test_codex_subprocess_is_utf8_and_receives_real_image(self):
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / "证据.png"

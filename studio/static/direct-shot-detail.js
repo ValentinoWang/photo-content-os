@@ -14,7 +14,7 @@ export const wholeIssues=kind=>WHOLE.filter(([issue])=>kind!=='promo'||issue!=='
 export const detailContent=(kind,shot)=>kind==='promo'?[['要表现什么',shot.visual],['屏幕上的字',shot.text]].filter(([,value])=>value):[['口播',shot.dialogue]];
 const actText=(action,name)=>({main:`${name}做成这一镜唯一的主角：数字 150px 以上，柱子至少占画面高度的四分之一。`,dim:`${name}缩小一档、改成灰色，不和主角抢。`,del:`删掉${name}。`,short:`${name}只留关键词，不超过 8 个字。`})[action];
 const rules=[['animation_cut_short','动画在这一镜时长内做完'],['header_missing','页眉标好了'],['subtitle_band','字幕带里没放字'],['external_resource','不读网络和外部文件'],['forbidden_runtime','不用定时器和随机数']];
-const linesFor=draft=>[...draft.items.map(({key,...line})=>line),...(draft.extra.trim()?[{text:draft.extra.trim(),own:true}]:[])];
+const linesFor=draft=>[...draft.items.map(({key,...line})=>line),...(draft.extra.trim()?[{text:(draft.moment?`这一镜第 ${draft.moment.sec} 秒处：`:'')+draft.extra.trim(),own:true}]:[])];
 const decisionKey=(projectId,job,shot)=>`direct-version:${projectId}:${job.jobId}:${shot.shotId}:${shot.currentVersion}`;
 function accepted(key){try{return localStorage.getItem(key)==='yes';}catch{return false;}}
 
@@ -50,7 +50,7 @@ function positionMarkers(stage){
   }
 }
 
-export function renderShotDetail(container,{job,shot,projectId,api,onRewrite,loadPromo,pickerHost}) {
+export function renderShotDetail(container,{job,shot,projectId,api,onRewrite,loadPromo,pickerHost,moment}) {
   let state=views.get(container);
   if(!state||state.jobId!==job.jobId){clearTimeout(state?.timer);state?.markerObserver?.disconnect();state={jobId:job.jobId,key:null,drafts:new Map(),codes:new Map()};views.set(container,state);}
   const previous=container.querySelector('[data-extra]'),focus=previous===container.ownerDocument.activeElement;
@@ -59,12 +59,13 @@ export function renderShotDetail(container,{job,shot,projectId,api,onRewrite,loa
   if(old){if(previous)old.extra=previous.value;for(const details of container.querySelectorAll('details'))old.open[details.dataset.designId]=details.open;}
   let draft=state.drafts.get(shot.shotId);
   if(!draft){draft={pick:'',items:[],extra:'',open:{},busy:false,error:'',sentCount:null,acceptedVersion:null};state.drafts.set(shot.shotId,draft);}
+  draft.moment=moment&&moment.version===shot.currentVersion?moment:null;
   const versions=shot.versions||[],current=versions.find(v=>v.version===shot.currentVersion),latest=versions.reduce((a,b)=>b.version>a.version?b:a,{version:0});
   const pending=['writing','rendering'].includes(shot.status),locked=pending||job.output?.status==='composing'||job.failureCode==='claude_cli_unavailable'||draft.busy;
   // R276 stops job polling once rendering ends; look/verify may still be running.
   clearTimeout(state.timer);
   if(!shouldPoll(job)&&(shot.look?.status==='running'||current?.verify?.status==='running'))state.timer=setTimeout(()=>{if(container.isConnected&&views.get(container)===state)onRewrite(shot.shotId);},2000);
-  const key=JSON.stringify([shot.shotId,shot.status,shot.posterRevision,shot.checks,shot.attempts,shot.currentVersion,versions.map(v=>[v.version,v.posterRevision,v.verify?.status]),shot.boxes,shot.look?.status,shot.look?.findings,shot.sample,shot.recipe,shot.bars,shot.visual,shot.text,job.kind,job.promo?.bpm,locked,draft.acceptedVersion]);
+  const key=JSON.stringify([draft.moment,shot.shotId,shot.status,shot.posterRevision,shot.checks,shot.attempts,shot.currentVersion,versions.map(v=>[v.version,v.posterRevision,v.verify?.status]),shot.boxes,shot.look?.status,shot.look?.findings,shot.sample,shot.recipe,shot.bars,shot.visual,shot.text,job.kind,job.promo?.bpm,locked,draft.acceptedVersion]);
   if(state.key===key){const clock=container.querySelector('[data-busy-clock]');if(clock)clock.textContent=busyText();return;}
   const sameShot=state.shotId===shot.shotId;
   state.shotId=shot.shotId;state.key=key;
@@ -94,7 +95,7 @@ export function renderShotDetail(container,{job,shot,projectId,api,onRewrite,loa
     const lead=!boxes.length?`<button class="btn btn--sm" data-look ${disabled}>让 Opus 看一遍</button>`:pending?'':shot.look?.status==='failed'?`<p class="rv-warnline">${message('look_failed')}<button class="rv-link" data-look>重试</button></p>`:count?`<p>画面上 <i class="rv-pin inline" aria-hidden="true">!</i> ${D(`是 Opus 自己看出的 ${count} 处问题，点开看它怎么说。`)}</p>`:shot.look?.status==='done'?'<p>Opus 看了这一镜，没看出要改的地方。</p>':'';
     return `<section class="rv-insp empty" data-design-id="RV-INSPECT"><h4>${!boxes.length?'这一镜还没有可以点的块':pending?'正在重写，先别点':'在左边画面上点要改的地方'}</h4>${lead}</section>`;
   }
-  function changeList(){return `<section class="rv-list" data-design-id="RV-BRIEF"><header><h4>要改的</h4><span data-item-count data-design-data></span></header><div data-items></div><div class="rv-whole" data-design-id="RV-WHOLE"><small>整镜</small>${wholeIssues(job.kind).map(([issue,label])=>`<button class="rv-chip" data-whole="${issue}" aria-pressed="${draft.items.some(l=>l.issue===issue)}" ${disabled}>${label}</button>`).join('')}</div><input id="dv-ask" type="text" data-extra placeholder="再补一句（可不填），例：底色不动" ${disabled}><footer><span class="rv-count" aria-live="polite" data-design-data></span><button class="btn btn--pri rv-go" data-revise data-design-data></button></footer><small class="rv-foot" data-design-data>只重写这一镜，其他${job.shots.length-1===6?'六':Math.max(0,job.shots.length-1)}镜不动。</small></section>`;}
+  function changeList(){return `<section class="rv-list" data-design-id="RV-BRIEF"><header><h4>要改的</h4><span data-item-count data-design-data></span></header><div data-items></div><div class="rv-whole" data-design-id="RV-WHOLE"><small>整镜</small>${wholeIssues(job.kind).map(([issue,label])=>`<button class="rv-chip" data-whole="${issue}" aria-pressed="${draft.items.some(l=>l.issue===issue)}" ${disabled}>${label}</button>`).join('')}</div><input id="dv-ask" type="text" data-extra placeholder="${draft.moment?`第 ${draft.moment.sec} 秒这里要怎么改（可不填）`:'再补一句（可不填），例：底色不动'}" ${disabled}><footer><span class="rv-count" aria-live="polite" data-design-data></span><button class="btn btn--pri rv-go" data-revise data-design-data></button></footer><small class="rv-foot" data-design-data>只重写这一镜，其他${job.shots.length-1===6?'六':Math.max(0,job.shots.length-1)}镜不动。</small></section>`;}
   function changed(){const verify=current.verify;return `<section class="rv-list done" data-design-id="RV-CHANGED"><header><h4>这次改的</h4><span>${verify?.status==='done'?'Opus 对着新画面核过':verify?.status==='running'?'正在核对':''}</span></header>${verify?.status==='failed'?`<p class="rv-warnline">${message('verify_failed')}</p>`:''}<ol>${current.request.lines.map((line,i)=>{const item=verify?.items?.find(v=>v.index===i);return `<li><b class="rv-num ok" data-design-data>${i+1}</b><p data-design-data>${clean(line.text)}${verify?.status==='done'&&item?.result==='missed'?`<span class="rv-reason">${clean(item.reason)}</span>`:''}</p>${verify?.status==='running'?'<em>正在核对</em>':verify?.status==='done'&&item?`<em class="${item.result==='done'?'ok':'w'}">${item.result==='done'?'做到了':'没做到'}</em>`:''}</li>`;}).join('')}</ol></section>`;}
   function more(){const errors=shot.checks?.errors||[],warnings=shot.checks?.warnings||[],count=errors.length+warnings.length;
     return `<div class="rv-more" ${locked?'inert':''}>${detailContent(job.kind,shot).map(([label,value],i)=>`<details data-design-id="${i===0?'DV-SAY':'DV-PROMO-TEXT'}"><summary>${label}${D(safeText(value).slice(0,22)+'…')}</summary><p data-design-data>${clean(value)}</p></details>`).join('')}<details data-design-id="DV-CHECKS"><summary>规则检查<span class="${count?'w':''}" data-design-data>${count?`${count} 项要看`:'都过了'}</span></summary><ul>${[...errors,...warnings].map(e=>`<li class="w" data-design-data>${clean(e.message||message(e.code))}</li>`).join('')}${shot.codeChars>0?rules.filter(([code])=>!errors.some(e=>e.code===code)).map(([,label])=>`<li>${label}</li>`).join(''):''}</ul></details><details data-design-id="DV-CODE"><summary>代码${D(`${Number.isFinite(shot.codeChars)?shot.codeChars.toLocaleString():0} 字 · 上限 100,000`)}</summary><pre data-design-data></pre></details></div>`;
@@ -109,7 +110,7 @@ export function renderShotDetail(container,{job,shot,projectId,api,onRewrite,loa
   const stages=[...container.querySelectorAll('.rv-stage')];
   state.markerObserver=new ResizeObserver(()=>{if(!container.isConnected){state.markerObserver.disconnect();return;}for(const stage of stages)positionMarkers(stage);});
   for(const stage of stages){positionMarkers(stage);state.markerObserver.observe(stage);}
-  const redraw=()=>{state.key=null;renderShotDetail(container,{job,shot,projectId,api,onRewrite,loadPromo,pickerHost});};
+  const redraw=()=>{state.key=null;renderShotDetail(container,{job,shot,projectId,api,onRewrite,loadPromo,pickerHost,moment});};
   const input=container.querySelector('[data-extra]');
   function updateBrief(){if(!input)return;const lines=linesFor(draft),count=lines.reduce((n,l)=>n+Array.from(l.text).length,0),retry=!lines.length&&['failed','interrupted'].includes(shot.status);
     container.querySelector('[data-item-count]').textContent=draft.items.length?`${draft.items.length} 处`:'';
@@ -130,7 +131,7 @@ export function renderShotDetail(container,{job,shot,projectId,api,onRewrite,loa
       if(suffix==='rewrite')draft.sentCount=null;
       if(payload.job){job=payload.job;shot=job.shots.find(s=>s.shotId===shot.shotId)||shot;}
       if(container.isConnected)onRewrite(shot.shotId);
-    }catch(e){if(e?.code==='cancelled')return;draft.error=message();}finally{draft.busy=false;if(container.isConnected&&state.shotId===shot.shotId){state.key=null;renderShotDetail(container,{job,shot,projectId,api,onRewrite,loadPromo,pickerHost});}}
+    }catch(e){if(e?.code==='cancelled')return;draft.error=message();}finally{draft.busy=false;if(container.isConnected&&state.shotId===shot.shotId){state.key=null;renderShotDetail(container,{job,shot,projectId,api,onRewrite,loadPromo,pickerHost,moment});}}
   }
   container.querySelector('[data-change-recipe]')?.addEventListener('click',async()=>{
     if(locked)return;

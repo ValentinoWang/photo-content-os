@@ -730,6 +730,11 @@ def generate_text_with_claude_cli(
         "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
         "--no-session-persistence",
     ]
+    if reasoning_effort not in (None, ""):
+        effort = {"none": "low", "minimal": "low", "ultra": "max"}.get(reasoning_effort, reasoning_effort)
+        if effort not in ("low", "medium", "high", "xhigh", "max"):
+            raise LLMError("Invalid Claude reasoning effort", error_code="invalid_reasoning")
+        args.extend(["--effort", effort])
     prompt = codex_prompt(system_prompt, user_prompt)
     if images:
         args[args.index("json")] = "stream-json"

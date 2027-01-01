@@ -92,6 +92,7 @@ from direct_video.revision_library import RevisionLibrary, read_json
 
 if __package__:
     from .constants import (
+        FIRST_WRITE_EFFORT,
         MODEL,
         RULES,
         PROMO_RULES,
@@ -100,6 +101,7 @@ if __package__:
 else:
     try:
         from scripts.direct_video.constants import (
+            FIRST_WRITE_EFFORT,
             MODEL,
             RULES,
             PROMO_RULES,
@@ -107,6 +109,7 @@ else:
         )
     except ImportError:
         from constants import (
+            FIRST_WRITE_EFFORT,
             MODEL,
             RULES,
             PROMO_RULES,
@@ -855,8 +858,10 @@ class Generator(StyleMixin, RevisionMixin):
             raise JobError('charge_unknown', 409)
         return job
 
-    def call(self, system: str, user: JsonRecord, *, image_paths=None):
+    def call(self, system: str, user: JsonRecord, *, effort=None, image_paths=None):
         options = {'image_paths': image_paths} if image_paths else {}
+        if effort is not None:
+            options['reasoning_effort'] = effort
         text = self.model_call(provider='claude_cli', model=MODEL, system_prompt=system,
                                user_prompt=json.dumps(user, ensure_ascii=False), **options)
         try:
@@ -872,7 +877,9 @@ class Generator(StyleMixin, RevisionMixin):
             events.append({'phase': phase, 'recordedAt': now(), **details})
             dump(path, events)
 
-    def timed_call(self, root: Path, phase: str, system: str, user: JsonRecord, *, image_paths=None, **details):
+    def timed_call(self, root: Path, phase: str, system: str, user: JsonRecord, *, effort=None, image_paths=None, **details):
+        if phase == 'write':
+            details['effort'] = effort or 'default'
         started = time.perf_counter()
         status, code = 'passed', None
         probe = None
@@ -886,7 +893,7 @@ class Generator(StyleMixin, RevisionMixin):
                 if self._checkpoint(root, current, call_id=call_id)['state'] == 'stopped':
                     raise DirectVideoError('process_interrupted')
             call_started = True
-            result = self.call(system, user, image_paths=image_paths)
+            result = self.call(system, user, image_paths=image_paths, effort=effort)
             with self.lock:
                 settled = self._checkpoint(root, self.read(root.parent.name, root.name),
                                            call_id=call_id, charged=True)
@@ -1288,9 +1295,11 @@ class Generator(StyleMixin, RevisionMixin):
                         self.save(root, current)
                     value = {}
                     try:
+                        kind = 'retry' if retry_errors is not None else 'requested' if instruction else 'initial'
                         value = self.timed_call(root, 'write', self._shot_system_prompt(shot, promo=promo), context,
                                                 image_paths=sample_images,
-                                                shotId=sid, attempt=attempt + 1, instructionKind='retry' if retry_errors is not None else 'requested' if instruction else 'initial')
+                                                shotId=sid, attempt=attempt + 1, instructionKind=kind,
+                                                effort=FIRST_WRITE_EFFORT if kind == 'initial' and attempt == 0 else None)
                         if isinstance(value.get('code'), str):
                             atomic_bytes(root / 'checks' / 'code-attempts' / f'{sid}-{uuid.uuid4().hex}.html', value['code'].encode())
                         code = validate_code(value)
