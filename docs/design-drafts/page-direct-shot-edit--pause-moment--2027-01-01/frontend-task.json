@@ -1,0 +1,49 @@
+{
+  "mode": "改旧页",
+  "device": "桌面",
+  "section": null,
+  "public": false,
+  "session_id": "ad69bf63-a857-4ef7-9cb6-42e37d0953f4",
+  "controller": "claude",
+  "pages": [
+    {
+      "draft": "index.html",
+      "route": "/direct",
+      "states": [
+        "paused"
+      ],
+      "files": [
+        "studio/static/pages/direct.js",
+        "studio/static/direct-shot-detail.js"
+      ],
+      "answers": {
+        "normal": [
+          "paused"
+        ],
+        "empty": {
+          "none": true,
+          "reason": "没出成片时没有播放器，走原来的样子"
+        },
+        "offline": {
+          "none": true,
+          "reason": "提示按本机播放位置算，不随联网变化"
+        },
+        "error": {
+          "none": true,
+          "reason": "成片放不出来时不带秒数，仍用原来的提示"
+        },
+        "loading": {
+          "none": true,
+          "reason": "成片没读完时不带秒数，仍用原来的提示"
+        }
+      }
+    }
+  ],
+  "role": "子对话",
+  "created_at": "2027-01-01T10:51:05.144211+00:00",
+  "owner": {
+    "pid": 57524,
+    "started_at": "2027-01-01T09:35:05Z"
+  },
+  "design_tool": "ok"
+}
