@@ -139,3 +139,17 @@ reuse_ownership:
 
 test_pruning:
   check_dirs: ["scripts/qa"]
+
+ai_egress:
+  # 创作、看图、转写、口型合成与音乐生成各有独立的模型调用入口。
+  gateways:
+    - runtime_root: scripts
+      gateway: scripts/llm.py
+    - runtime_root: scripts
+      gateway: scripts/intake/photo_viewers.py
+    - runtime_root: scripts
+      gateway: scripts/pipeline/transcribe_audio.py
+    - runtime_root: scripts
+      gateway: scripts/avatar/videoretalk.py
+    - runtime_root: scripts
+      gateway: scripts/music_library/sources/ai_generate.py
