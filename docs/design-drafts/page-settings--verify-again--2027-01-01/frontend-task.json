@@ -1,0 +1,48 @@
+{
+  "mode": "改旧页",
+  "device": "桌面",
+  "section": null,
+  "public": false,
+  "session_id": "ad69bf63-a857-4ef7-9cb6-42e37d0953f4",
+  "controller": "claude",
+  "pages": [
+    {
+      "draft": "index.html",
+      "route": "/settings",
+      "states": [
+        "verified"
+      ],
+      "files": [
+        "studio/static/pages/settings-places.js"
+      ],
+      "answers": {
+        "normal": [
+          "verified"
+        ],
+        "empty": {
+          "none": true,
+          "reason": "没有外接盘记录时没有再核对按钮，本次没动"
+        },
+        "offline": {
+          "none": true,
+          "reason": "核对只读本机和外接盘，不随联网变化"
+        },
+        "error": {
+          "none": true,
+          "reason": "核对失败时原来就会解除忙碌并提示，本次没动"
+        },
+        "loading": {
+          "none": true,
+          "reason": "核对还在跑时按钮照旧是灰的，本次没动"
+        }
+      }
+    }
+  ],
+  "role": "子对话",
+  "created_at": "2027-01-01T12:59:50.903525+00:00",
+  "owner": {
+    "pid": 57524,
+    "started_at": "2027-01-01T09:35:05Z"
+  },
+  "design_tool": "ok"
+}
