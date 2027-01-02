@@ -47,7 +47,12 @@ def test_scope_presence_stacks_guest_and_questions(tmp_path):
     from studio.desk.people.inbox import prepare
     db = roster.empty()
     ids = [0,4,16,27,28,29,30,31,32,33,35,36]
-    result = prepare(db, fake(tmp_path/"sample"), [f"asset{i}" for i in ids], today=date(2001,2,6))
+    path = fake(tmp_path / "sample")
+    with sqlite3.connect(path) as sql:
+        sql.executemany("UPDATE ZDETECTEDFACE SET ZCENTERX=?, ZCENTERY=?, ZSIZE=? WHERE Z_PK=?", [
+            (.3, .9, .08, 4), (.3, .1, .08, 16), (.02, .98, .2, 32), (.98, .02, .2, 36),
+        ])
+    result = prepare(db, path, [f"asset{i}" for i in ids], today=date(2001,2,6))
     rows = result["items"]
     assert len(rows) == len(ids)
     assert [rows[f"asset{i}"]["stack"] for i in (4,0,16,35)] == ["me","us","they","none"]
@@ -58,6 +63,10 @@ def test_scope_presence_stacks_guest_and_questions(tmp_path):
     assert "asset" not in json.dumps([r["wire"] for r in rows.values()])
     assert rows["asset33"]["wire"]["faces"] == []
     face = lambda n: rows[f"asset{n}"]["wire"]["faces"][0]
+    assert face(4)["box"] == pytest.approx([.26, .05, .08, .1])
+    assert face(16)["box"] == pytest.approx([.26, .85, .08, .1])
+    assert face(32)["box"] == pytest.approx([0, 0, .12, .145])
+    assert face(36)["box"] == pytest.approx([.88, .855, .12, .145])
     assert face(27)["question"] == "可能认错"
     assert face(29)["question"] == "可能漏认" and face(29)["group"] == face(30)["group"]
     assert all("question" not in face(i) for i in (31,32,36))

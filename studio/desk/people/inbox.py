@@ -92,6 +92,8 @@ def _questions(photos, details, mine, ids, corrections, skipped, today):
 def _box(sample, w, h):
     _, x, y, size = sample
     require(0 <= x <= 1 and 0 <= y <= 1)
+    # 照片库的 ZCENTERY 从底边向上量，网页脸框从顶边向下量。
+    y = 1 - y
     edge = size * max(w, h) if w and h else size
     dx, dy = edge / (2*(w or 1)), edge / (2*(h or 1))
     left, top = max(0., x-dx), max(0., y-dy)
