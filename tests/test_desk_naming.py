@@ -205,6 +205,24 @@ def test_content_decision_four_tier_precedence_and_human_naming_null():
     confirmed = dict(meal, humanNaming={"place": meal["place"]})
     assert naming.content_decision(unlocated, {}, {}, "", "", judgment=confirmed)["place"] == meal["place"]
 
+    places = {
+        "青禾大学": "讲台校徽及发言台印有青禾大学",
+        "青禾创新谷": "白色大理石景石写有青禾创新谷",
+        "青禾社区": "玻璃幕墙外立面竖向大字招牌写明青禾社区",
+        "青禾大学 C2 栋": "海报写明活动举办地点为青禾大学 C2 栋",
+        "某市某区": "营业执照公章显示某市某区",
+    }
+    kept = []
+    for place, why in places.items():
+        info = {"place": place, "text": [place], "place_why": why}
+        kept.append(naming.content_decision(unlocated, {}, {}, "", "", judgment=info)["place"])
+    assert kept == list(places)
+
+    for why in ("", None, "餐盘和门口招牌都有店名", "没有拍到门头，但墙面有店名，另有餐具"):
+        assert naming._photo_place(dict(meal, place_why=why)) == meal["place"]
+    for why in ("餐盘上的字，不是门头", "桌贴显示店名，没有拍到招牌", "纸袋上的标志和标识"):
+        assert naming._photo_place(dict(meal, place_why=why)) == ""
+
 
 def test_sequence_allocation_shift_skip_burst_and_time_excluded_from_filename():
     u1 = _unit("1")

@@ -224,12 +224,13 @@ def test_folder_auto_archive_full_matrix_human_naming_cold_ask_info_and_deletabl
                 "suggestedTier": "冷处理",
                 "rule": "冷1",
                 "aiDest": "info_keep",
-                "aiPlace": "海滨广场",
+                "aiPlace": "",
                 "aiPicture": "告示牌",
                 "info": {
                     "place": "海滨广场",
+                    "place_why": "玻璃幕墙外立面竖向大字招牌写明海滨广场",
                     "event": "办事",
-                    "text": ["WiFi密码：topsecret88", "窗口时间：9:00-17:00"],
+                    "text": ["WiFi密码：topsecret88", "窗口时间：9:00-17:00", "海滨广场"],
                     "address": "海滨路 66 号",
                 },
             },
@@ -361,6 +362,8 @@ def test_folder_auto_archive_full_matrix_human_naming_cold_ask_info_and_deletabl
     idx = asset_library_index.load_index(h.studio_state_dir / "asset-library" / "index.json")
     idx_by_sha = {a["sha256"]: a for a in idx["assets"]}
     assert idx_by_sha[sha["p2_cold_info.jpg"]]["versions"][-1]["tier"] == "冷处理"
+    assert idx_by_sha[sha["p2_cold_info.jpg"]]["place"] == "海滨广场"
+    assert "缺地点" not in idx_by_sha[sha["p2_cold_info.jpg"]]["tags"]
     assert idx_by_sha[sha["p1_best.jpg"]]["versions"][-1]["tier"] == "完美"
 
     # 4. Ask item recorded in skippedAsk and NOT archived, NOT deletable.

@@ -4766,15 +4766,18 @@ class PhotosTriageTests(unittest.TestCase):
         for shop, text, why in (
             ("厨老家社区厨房", ["厨老家社区厨房"], "餐盘上的字"),
             ("绝味卤肉饭店", ["午餐", "绝味卤肉饭店外卖"], "餐盒上的招牌"),
+            ("某某社区厨房", ["某某社区厨房"], "盘边印有“某某社区厨房”，无法确定具体分店地址"),
+            ("某某卤肉饭", ["某某卤肉饭"], "餐具和桌贴显示某某卤肉饭"),
+            ("某某卤肉饭", ["卤肉饭"], "餐具和桌贴显示某某卤肉饭"),
         ):
-            with self.subTest(shop=shop):
+            with self.subTest(shop=shop, text=text):
                 info = dict(sample_info, place=shop, text=text, place_why=why, event="去屯门")
                 meal = dict(item, place="", info=info, picture="吃午饭")
                 self.assertEqual(triage_mod.archive_stem_for_item(meal),
                                  ("20261231_去屯门_吃午饭", ("缺地点",)))
                 self.assertEqual(triage_mod.archive_stem_for_item(dict(meal, place="香港")),
                                  ("20261231_香港_去屯门_吃午饭", ()))
-        for landmark in ("门头", "站牌", "路牌", "建筑名"):
+        for landmark in ("门头", "站牌", "路牌", "建筑名", "站台", "导视"):
             info = dict(sample_info, place="屯门站", text=["屯门站"], place_why=f"拍到了{landmark}", event="去屯门")
             self.assertEqual(triage_mod.archive_stem_for_item(dict(item, place="", info=info, picture="换乘")),
                              ("20261231_屯门站_去屯门_换乘", ()))
@@ -4816,6 +4819,16 @@ class PhotosTriageTests(unittest.TestCase):
         retried = json.loads(Path(retry["batch_file"]).read_text(encoding="utf-8"))["items"][0]
         self.assertEqual(retried["info"]["text"], ["厨老家社区厨房"])
         self.assertEqual(triage_mod.archive_stem_for_item(retried)[1], ("缺地点",))
+
+        opinions["R5-ITEM-1"]["info"] = dict(
+            sample_info, place="青禾大学", text=["青禾大学"], place_why="讲台校徽及发言台印有青禾大学",
+        )
+        (vdir / "opinions.json").write_text(json.dumps(opinions, ensure_ascii=False), encoding="utf-8")
+        restored = triage_mod.apply_opinions("batch-r5-info-local", model_name="gemini-helium-high", media_root=self.media_root)
+        self.assertTrue(restored["ok"], restored)
+        restored_item = json.loads(Path(restored["batch_file"]).read_text(encoding="utf-8"))["items"][0]
+        self.assertEqual(triage_mod.archive_stem_for_item(restored_item),
+                         ("20261231_青禾大学_校园春季运动会_起跑线前俯身系鞋带", ()))
 
         r4_opinions = {"R5-ITEM-1": {k: v for k, v in opinions["R5-ITEM-1"].items() if k not in ("info", "infoTruncated")}}
         (vdir / "opinions.json").write_text(json.dumps(r4_opinions, ensure_ascii=False), encoding="utf-8")

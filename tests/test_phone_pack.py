@@ -1593,7 +1593,9 @@ class TestPhonePack(unittest.TestCase):
         items[2].update(place="", info={"place": "屯门站", "text": ["屯门站"], "place_why": "站牌上的字"})
         items[3].update(dest="info_del", info={"place": "操场", "event": "运动会",
                           "text": ["密码：秘密", "路/私有/文件", "123456789012345"], "numbers": ["2026"]})
-        items[5]["priorSource"] = "你收藏过"
+        items[5].update(priorSource="你收藏过", place="", info={
+            "place": "青禾创新谷", "text": ["青禾创新谷"], "place_why": "白色大理石景石写有青禾创新谷",
+        })
         bdir = _write_synthetic_batch(
             self.media_root,
             "triage-r4-pack",
@@ -1620,6 +1622,7 @@ class TestPhonePack(unittest.TestCase):
         mapping = json.loads(Path(res["mappingFile"]).read_text(encoding="utf-8"))
         self.assertEqual(mapping["tierMode"], "four")
         self.assertEqual([it["naming"]["place"] for it in norm_pack["items"][:3]], ["", "香港", "屯门站"])
+        self.assertEqual(norm_pack["items"][5]["naming"]["place"], "青禾创新谷")
         row = norm_pack["items"][3]
         self.assertIsNone(row["naming"]["seq"])
         self.assertEqual(phone_pack.clean_info(["密码：测试", "文字：/tmp/demo", "号码：" + "1" * 15]),

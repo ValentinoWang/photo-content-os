@@ -316,7 +316,10 @@ def test_load_judgments_multiple_runs_human_wins_then_latest(tmp_path: Path) -> 
         "batch-01",
         [
             _folder_item(sha_a, tier="建议删", detail="判图觉得糊", picture="海边侧影", flaw="糊"),
-            _folder_item(sha_b, tier="可能有用", detail="旧判图", picture="旧短语", flaw="无"),
+            {
+                **_folder_item(sha_b, tier="可能有用", detail="旧判图", picture="旧短语", flaw="无"),
+                "info": {"place": "青禾大学", "text": ["青禾大学"], "place_why": "讲台校徽"},
+            },
         ],
         created_at="2026-12-28T10:00:00+00:00",
         prompt_version="v1.1",
@@ -340,7 +343,10 @@ def test_load_judgments_multiple_runs_human_wins_then_latest(tmp_path: Path) -> 
         "batch-02",
         [
             _folder_item(sha_a, tier="可能有用", detail="新判图", picture="新短语A", flaw="无"),
-            _folder_item(sha_b, tier="特别好", detail="新判图更佳", picture="新短语B", flaw="无"),
+            {
+                **_folder_item(sha_b, tier="特别好", detail="新判图更佳", picture="新短语B", flaw="无"),
+                "info": {"place": "某某卤肉饭", "text": ["卤肉饭"], "place_why": "餐具和桌贴显示某某卤肉饭"},
+            },
         ],
         created_at="2026-12-30T10:00:00+00:00",
         prompt_version="v1.3",
@@ -360,6 +366,7 @@ def test_load_judgments_multiple_runs_human_wins_then_latest(tmp_path: Path) -> 
     assert res["bySha256"][sha_b]["tier"] == "特别好"
     assert res["bySha256"][sha_b]["tierReason"] == "新判图更佳"
     assert res["bySha256"][sha_b]["picture"] == "新短语B"
+    assert res["bySha256"][sha_b]["place"] == ""
     assert res["bySha256"][sha_b]["promptVersion"] == "v1.3"
 
 
@@ -420,7 +427,8 @@ def test_four_level_per_field_precedence_and_non_manual_picture(tmp_path: Path, 
             },
             {
                 **_folder_item(sha2, tier="特别好", detail="判图理由2", picture="判图短语2", flaw="无"),
-                "info": {"place": "青禾体育场", "event": "第8届青禾田径赛"},
+                "info": {"place": "青禾体育场", "event": "第8届青禾田径赛",
+                         "text": ["青禾体育场"], "place_why": "海报写明活动举办地点为青禾体育场"},
             },
         ],
         prompt_version="v1.3",
@@ -531,6 +539,8 @@ def test_four_level_per_field_precedence_and_non_manual_picture(tmp_path: Path, 
 
     # p2: picture/tier/tierReason from photo judge (NOT overwritten by model); facts/story/fit/tags/scene from model.
     assert by_name["2"]["picture"] == "判图短语2"
+    assert by_name["2"]["place"] == "青禾体育场"
+    assert "缺地点" not in by_name["2"]["tags"]
     assert by_name["2"]["tier"] == "特别好"
     assert by_name["2"]["tierReason"] == "判图理由2"
     assert by_name["2"]["tierBy"] == "photo_judge"

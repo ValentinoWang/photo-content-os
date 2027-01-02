@@ -1614,20 +1614,36 @@ def _part(text):
     return cleaned[:28].rstrip(" ._")
 
 
+_PORTABLE_ITEM = (
+    r"(?:包装|餐盒|餐盘|盘边|盘子|托盘|餐具|桌贴|碗|杯|筷|纸袋|袋子|打包|礼盒|"
+    r"衣服|T恤|队服|票据|小票|发票|收据|手机屏|电脑屏)"
+)
+_SITE_EVIDENCE = (
+    r"(?:门头|招牌|站牌|路牌|建筑名|外墙|外立面|墙面|墙上|景石|导视|检票口|"
+    r"讲台|场馆|站台|黑板|清单|定位)"
+)
+
+
 def _photo_place(info, location=None):
-    """Prefer a known location. Transcribed names need a fixed landmark."""
+    """Prefer location data. Reject a model place only for portable-only evidence."""
     from intake.photos_viewing import _clean_place_name
 
     located = _clean_place_name(location)
     if located:
         return located
     place = _clean_place_name(info.get("place"))
-    lines = info.get("text")
-    if place and isinstance(lines, list) and any(isinstance(line, str) and place in line for line in lines):
-        why = info.get("place_why")
-        if not isinstance(why, str) or not any(mark in why for mark in ("门头", "站牌", "路牌", "建筑名")):
-            return ""
-    return place
+    why = info.get("place_why")
+    if not place or not isinstance(why, str) or not re.search(_PORTABLE_ITEM, why):
+        return place
+
+    # Exclude denied landmarks and signs printed on an object, keeping independent clues.
+    evidence = re.sub(
+        rf"(?:不是|并非|没有|没|未|无)(?:拍到|看到|见到|见|出现|显示)?(?:现场的?)?"
+        rf"{_SITE_EVIDENCE}(?:[、或和]{_SITE_EVIDENCE})*",
+        "", why,
+    )
+    evidence = re.sub(rf"{_PORTABLE_ITEM}上的?{_SITE_EVIDENCE}", "", evidence)
+    return place if re.search(_SITE_EVIDENCE, evidence) else ""
 
 
 def _event_part(value):
