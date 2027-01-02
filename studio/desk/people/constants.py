@@ -20,3 +20,7 @@ TIMEOUT = 30
 
 FACE_MIN_PIXELS = 60
 EXAM_SIZE = 300
+
+ALBUM_PREFIX = "人物·"
+ALBUM_BATCH = 500
+ALBUM_RECORD = "people-albums.json"

@@ -35,6 +35,9 @@ def _parser():
     command("pending", "--to")
     command("send", "--to").add_argument("--dry-run", action="store_true")
     command("list")
+    albums = command("albums")
+    albums.add_argument("--db")
+    albums.add_argument("--apply", action="store_true")
     rel = command("relation").add_subparsers(dest="action", required=True)
     for action in ("add", "switch", "fix"):
         p = command(action, "ref", group=rel)
@@ -178,6 +181,9 @@ def _apply(db, a):
 def run(state, argv):
     def execute(db):
         args = _parser().parse_args(argv)
+        if args.cmd == "albums":
+            from .albums import _sync
+            return _sync(state, db, args.db, args.apply)
         if args.cmd == "undo" or not db.get("peopleSerial"):
             return _apply(db, args)
         from .answers import track_local_changes
