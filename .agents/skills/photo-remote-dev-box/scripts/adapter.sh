@@ -3,6 +3,13 @@
 RBOX_PROJECT_ROOT=/Users/vsiyo/Desktop/创业项目/内容创作/production-desk
 # shellcheck disable=SC2034 # Core rbox reads HOST after sourcing this adapter.
 HOST="${RBOX_HOST:-auto}"
+# 上传和清理不能各选一台机器。
+# shellcheck disable=SC2034 # Core dispatches to rbox_media_*.
+RBOX_COMMANDS=(media-push media-clean)
+case ${1:-} in
+  media-push|media-clean)
+    if [ "$HOST" = auto ]; then RBOX_HOST=he-dev; fi ;;
+esac
 RBOX_PROJECT_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 RBOX_REMOTE_ROOT=/root/pco
 RBOX_LOGDIR=/root/.prbox
@@ -43,6 +50,86 @@ rbox_validate_path() {
     [[ "$1" == "$root" || "$1" == "$root/"* ]] && return 0
   done
   return 1
+}
+
+# Core 的 list 把 abs 放在命令替换中，路径被拒后仍可能列出当前目录。
+if [ "${1:-}" = list ]; then
+  LOCAL_ROOT=${RBOX_LOCAL_ROOT:-$RBOX_PROJECT_ROOT}
+  photo_list_root=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${2:-$LOCAL_ROOT}") || exit $?
+  rbox_validate_path "$photo_list_root" || { echo '清单路径不在本项目允许范围' >&2; exit 2; }
+fi
+
+photo_media_task() {
+  local LC_ALL=C
+  [[ ${1:-} =~ ^[A-Za-z0-9-]+$ ]] || { echo '任务名只能含英文字母、数字和连字符' >&2; return 2; }
+}
+
+# 两端使用同一计数方法。拒绝同名输入、软链接和凭据，避免覆盖或误传。
+photo_media_count() {
+  "$@" <<'PY'
+import stat, sys
+from pathlib import Path
+
+def measure(path):
+    info = path.lstat()
+    if (path.name.startswith(".") or path.name.lower() in {"auth.json", "id_rsa", "id_ed25519", "secrets"}
+            or path.name.lower().endswith((".key", ".pem", ".token", ".local.json", ".local.env", ".local.txt"))):
+        sys.exit("素材包含隐藏文件或私密配置，已停止")
+    if stat.S_ISREG(info.st_mode):
+        yield info.st_size
+    elif stat.S_ISDIR(info.st_mode):
+        for item in path.iterdir():
+            if item.name != ".DS_Store":
+                yield from measure(item)
+    else:
+        sys.exit("素材不能包含软链接或特殊文件")
+
+sources = list(map(Path, sys.argv[1:]))
+if len({p.name for p in sources}) != len(sources):
+    sys.exit("素材顶层名称重复，请分开任务")
+count = size = 0
+for source in sources:
+    for n in measure(source):
+        count += 1
+        size += n
+if not count:
+    sys.exit("没有可上传的文件")
+print(count, size)
+PY
+}
+
+rbox_media_push() {
+  local task=${1:-} src expected actual dest
+  local -a sources=()
+  photo_media_task "$task" || return $?
+  shift
+  [ "$#" -gt 0 ] || { echo '用法：media-push <任务名> <本机文件或目录…>' >&2; return 2; }
+  for src in "$@"; do
+    while [[ $src == */ ]]; do src=${src%/}; done
+    case ${src##*/} in ''|.|..) echo '请指定有名称的文件或目录' >&2; return 2 ;; esac
+    [[ $src == /* ]] || src="$PWD/$src"
+    sources+=("$src")
+  done
+  expected=$(photo_media_count python3 - "${sources[@]}") || return $?
+  rbox_select_local_rsync || return $?
+  dest="/root/media-root/tasks/$task"
+  printf '%s %s 待传 %s 件，%s 字节\n' "$HOST" "$task" "${expected% *}" "${expected#* }"
+  rs "umask 077; test \"\$(realpath -m -- '$dest')\" = '$dest' && mkdir -p -- '$dest'" || return $?
+  "$RBOX_LOCAL_RSYNC" -rtc --partial --exclude='.*' --exclude='auth.json' --exclude='*.key' --exclude='*.pem' \
+    -e "ssh ${SSH_OPTS[*]}" -- \
+    "${sources[@]}" "$HOST:$dest/" || return $?
+  actual=$(photo_media_count rs "python3 - '$dest'") || return $?
+  [ "$expected" = "$actual" ] || { echo "核对失败（件数 字节）：本机 ${expected}，开发机 ${actual}" >&2; return 1; }
+  printf '%s:%s/ 核对通过 %s 件，%s 字节\n' "$HOST" "$dest" "${actual% *}" "${actual#* }"
+}
+
+rbox_media_clean() {
+  local dest
+  [ "$#" -eq 1 ] || { echo '用法：media-clean <任务名>' >&2; return 2; }
+  photo_media_task "$1" || return $?
+  dest="/root/media-root/tasks/$1"
+  rs "test \"\$(realpath -m -- '$dest')\" = '$dest' && rm -rf -- '$dest' && test ! -e '$dest'" || return $?
+  printf '%s:%s/ 已确认不存在\n' "$HOST" "$dest"
 }
 
 rbox_init() {

@@ -13,4 +13,18 @@ if [ "${1:-}" = run ] && [ "${2:-}" = -- ]; then
   set -- run "${RBOX_LOCAL_ROOT:-/Users/vsiyo/Desktop/创业项目/内容创作/production-desk}" "$@"
 fi
 
-exec bash /Users/vsiyo/Desktop/Opensource_Tool/Harness_Engineering/Core/skills/remote-dev-box/scripts/rbox "$@"
+core=/Users/vsiyo/Desktop/Opensource_Tool/Harness_Engineering/Core/skills/remote-dev-box/scripts/rbox
+# 点名查看附加文本证据时，仍让 Core 过滤目录内的私密文件。代码同步不自动带证据。
+if [ "${1:-}" = list ] && [ -n "${RBOX_WITH:-}" ]; then
+  root=${2:-$PWD}
+  bash "$core" list "$root"
+  [[ $RBOX_WITH == evidence/* && $RBOX_WITH != *..* && -d "$root/evidence" && ! -L "$root/evidence" ]] || exit 2
+  bash "$core" list "$root/evidence" | while IFS= read -r entry; do
+    case "evidence/$entry" in
+      "$RBOX_WITH"/*)
+        case "$entry" in *.html|*.txt|*.md) printf 'evidence/%s\n' "$entry" ;; esac ;;
+    esac
+  done
+  exit 0
+fi
+exec bash "$core" "$@"
