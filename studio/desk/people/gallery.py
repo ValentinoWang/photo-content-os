@@ -72,7 +72,8 @@ def _read(path, offset, details=None):
         if size is None and body is None and group is None:
             continue
         size, body = float(size or 0), float(body or 0)
-        require(0 <= size <= 1 and 0 <= body <= 1)
+        require(0 <= size <= 1 and 0 <= body < 2)
+        body = min(body, 1.0)  # 画面外的身体也可能计入估宽。
         sample = None
         if size:
             require(x is not None and y is not None)

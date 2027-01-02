@@ -131,6 +131,10 @@ def test_references_and_capture_day(tmp_path):
     from studio.desk.people import inbox
     from types import SimpleNamespace
     path = fake(tmp_path / "gallery")
+    with sqlite3.connect(path) as sql:
+        # 同一张照片有两张本人的脸，跨年再留一份样本。
+        sql.execute("INSERT INTO ZDETECTEDFACE VALUES(200,5,91,.7,.5,.2,.2,1)")
+        sql.execute("UPDATE ZASSET SET ZDATECREATED=370*86400 WHERE Z_PK=15")
     db = roster.empty()
     pid = roster.add(db, "甲")["id"]
     db["guests"]["常客01"] = pid
@@ -140,14 +144,30 @@ def test_references_and_capture_day(tmp_path):
     assets = ["asset0", "asset1", "asset27", "asset29"]
     rows = inbox.prepare(db, path, assets)["items"]
     assert [rows[a]["wire"]["faces"][1]["role"] for a in assets[:2]] == ["同学", "朋友"]
+    samples = db["gallery"]["samples"]
+    assert [s[0] for s in samples[0]] == ["asset0", "asset15"]
+    with sqlite3.connect(path) as sql:
+        # 重选样本会选到更早的 asset14。
+        sql.execute("UPDATE ZASSET SET ZDATECREATED=366*86400 WHERE Z_PK=14")
     def key(asset):
         return next(iter(rows[asset]["refs"].values()))["key"]
     db["faceAnswers"] = {key("asset0"): "unknown", key("asset29"): "me"}
     db["unclear"] = {key("asset27"): True}
-    updated = inbox.prepare(db, path, assets)["items"]
+    result = inbox.prepare(db, path, assets)
+    assert result["why"] is None
+    assert db["gallery"]["active"] and db["gallery"]["samples"] == samples
+    updated = result["items"]
+    assert updated["asset1"]["wire"]["presence"] == "有你"
     assert updated["asset1"]["wire"]["faces"][1]["days"] == 2
     assert updated["asset29"]["wire"]["presence"] == "有你"
     assert all("question" not in updated[a]["wire"]["faces"][0] for a in assets)
+
+    for active, group in ((False, 91), (True, 82), (True, None)):
+        db["gallery"]["active"] = active
+        with sqlite3.connect(path) as sql:
+            sql.execute("UPDATE ZDETECTEDFACE SET ZPERSONFORFACE=? WHERE Z_PK=15", (group,))
+        assert inbox.prepare(db, path, assets)["why"] == "需重新核对本人样本"
+        assert db["gallery"]["active"] is active and db["gallery"]["samples"] == samples
 
 
 def test_manual_tag_and_named_single_face(tmp_path):

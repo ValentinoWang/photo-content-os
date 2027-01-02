@@ -128,12 +128,19 @@ def prepare(db, path, assets, *, today=None, offset=480, events=None):
             return dict(items=blank, why="没有可用的人脸分组")
         state = deepcopy(db.get("gallery", {}))
         mine, _, indexes, mixed = gallery._identity(groups, state, SimpleNamespace(skip=False, confirm=None))
-        if not mine and state.get("samples"):
-            return dict(items=blank, why="需重新核对本人样本")
         if not mine:
             largest = max(groups, key=lambda k: len(groups[k]))
             mine = {largest}
-            state.update(active=True, samples=[gallery._samples(groups[largest])])
+            if state.get("samples"):
+                # 同图多脸会让 _identity 停用副本，是否仍启用以原名册为准。
+                if not db["gallery"].get("active") or not all(
+                    samples and all(indexes[tuple(s)] == mine for s in samples)
+                    for samples in state["samples"]
+                ):
+                    return dict(items=blank, why="需重新核对本人样本")
+            else:
+                state["samples"] = [gallery._samples(groups[largest])]
+            state["active"] = True
         corrections = db.get("faceAnswers", {})
         guests = gallery._guests(groups, photos, mine, state, indexes, mixed, co_days, corrections)
         for ref in guests.values():
