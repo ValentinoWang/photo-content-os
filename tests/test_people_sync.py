@@ -707,7 +707,9 @@ def test_trip_assign_sync_retry(tmp_path, monkeypatch):
         commands.run(state, ["add", "甲"])
         commands.run(state, ["link", "常客01", "甲"])
 
-    state, result, _, _ = _trip(tmp_path, [0, 29], setup=setup)
+    state, result, args, _ = _trip(tmp_path, [0, 29], setup=setup)
+    monkeypatch.setenv("PHOTOS_DB", str(args["people_db"]))
+    monkeypatch.setattr("studio.desk.people.albums._call", Mock(side_effect=OSError("offline")))
     monkeypatch.setattr(phone_people, "_state", lambda: state)
     port = _port()
     bid = result["batchId"]
@@ -755,3 +757,44 @@ def test_trip_assign_after_local_rename(tmp_path):
     restored = _read(state)
     for key in ("people", "faceAnswers", "relations"):
         assert restored[key] == before[key]
+
+
+def test_people_album_retry_without_new_phone_decisions(tmp_path, monkeypatch):
+    from test_desk_people_albums import Library
+    from intake import phone_people, phone_sync, phone_transfer
+
+    state, result, args, _ = _trip(tmp_path, [4])
+    library = Library(state, monkeypatch)
+    library.denied = True
+    monkeypatch.setenv("PHOTOS_DB", str(args["people_db"]))
+    monkeypatch.setattr(phone_people, "_state", lambda: state)
+    port = _port()
+    bid, did = result["batchId"], "a"*32
+    port.send_photo_batch.return_value = dict(batchId=bid, revision=1, state="sent")
+    phone_transfer.send_pack(result, port=port, media_root=tmp_path)
+    item = result["pack"]["items"][0]
+    decision = dict(_reply(item, dict(op="self", answer="不是我")),
+                    tier="fine", reviewed="viewed", reason=None, toEdit=False)
+    port.list_photo_decisions.return_value = [dict(batchId=bid, decisionId=did, revision=2, items=[decision])]
+    later = Mock(return_value={"ok": False, "code": "record_failed"})
+    monkeypatch.setattr(phone_sync.photos_triage, "record_decisions", later)
+    root = phone_sync._sync_state_root(tmp_path)
+
+    def receipt():
+        return phone_sync._read_decision_receipt(root, bid, did)["peopleAlbums"]
+
+    assert phone_sync.sync_once(port=port, media_root=tmp_path)["code"] == "record_failed"
+    later.assert_called_once()
+    saved = _read(state)
+    assert did in saved["phoneAnswers"] and "unknown" in saved["faceAnswers"].values()
+    assert not library.writes and "权限" in receipt()["why"]
+    port.list_photo_decisions.return_value = []
+    library.denied = False
+    assert phone_sync.sync_once(port=port, media_root=tmp_path)["ok"]
+    assert receipt()["ok"] and _read(state) == saved
+    assert "asset4/L0/001" not in library.row("我")["assets"]
+    assert "asset3/L0/001" in library.row("我")["assets"]
+    calls = library.calls
+    assert phone_sync.sync_once(port=port, media_root=tmp_path)["ok"]
+    assert library.calls == calls
+    later.assert_called_once()

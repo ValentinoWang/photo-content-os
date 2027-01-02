@@ -762,6 +762,50 @@ def _deliver_final_report(
     )
 
 
+def _sync_people_albums() -> JsonRecord:
+    # Local only. Never put names, album contents or error details on the wire.
+    try:
+        from intake import phone_people
+        from studio.desk.people import commands
+        result = commands.run(phone_people._state(), ["albums", "--apply"])[1]["data"]
+        return {"ok": result["ok"], "why": result["why"]}
+    except Exception as exc:
+        logger.warning("phone_sync.people_albums_failed error=%s", type(exc).__name__)
+        return {"ok": False, "why": "人物相册没能同步，下次会重试。"}
+
+
+def _retry_people_albums(sync_root, root, vol_identity, account_key, only_batch, now_fn):
+    """The phone can stop listing a decision once the normal report is delivered."""
+    outcome = None
+    for marker in sync_root.glob("people-albums-*.json"):
+        try:
+            pending = _read_sync_json_strict(marker, root_dir=sync_root)
+            if not pending or pending.get("accountKey") != account_key:
+                continue
+            bid, did = pending["batchId"], pending["decisionId"]
+            if not _HEX32_RE.fullmatch(bid) or not _HEX32_RE.fullmatch(did):
+                raise _SyncStateError("sync_state_unreadable")
+            if only_batch is not None and bid != only_batch:
+                continue
+            receipt = _read_decision_receipt(sync_root, bid, did)
+            index = _read_batch_index(sync_root, bid)
+            if not receipt or not index or receipt["accountKey"] != account_key or index["accountKey"] != account_key:
+                raise _SyncStateError("sync_state_unreadable")
+            # All failures share one roster. Reconcile it once under the root sync lock.
+            if not receipt["peopleAlbums"]["ok"]:
+                if outcome is None:
+                    outcome = _sync_people_albums()
+                if outcome != receipt["peopleAlbums"]:
+                    receipt["peopleAlbums"] = outcome
+                    _save_receipt(sync_root, receipt, index, media_root=root, vol_identity=vol_identity,
+                                  now_iso=now_fn().isoformat())
+            if receipt["peopleAlbums"]["ok"]:
+                photos_album_pull.verify_volume_identity(root, vol_identity)
+                marker.unlink()
+        except (OSError, _SyncStateError, KeyError, TypeError) as exc:
+            logger.warning("phone_sync.people_retry_unreadable error=%s", type(exc).__name__)
+
+
 def _process_single_decision(
     decision: Mapping[str, JsonValue],
     *,
@@ -1139,6 +1183,18 @@ def _process_single_decision(
                     return _reject("people_unreadable")
                 if result.get("stale"):
                     return _reject("stale_revision")
+                if "peopleAlbums" not in receipt and not is_folder_source:
+                    receipt["peopleAlbums"] = _sync_people_albums()
+                    try:
+                        _persist_stage()
+                        if not receipt["peopleAlbums"]["ok"]:
+                            marker = sync_root / f"people-albums-{batch_id}-{decision_id}.json"
+                            _write_sync_json(marker, {
+                                "schemaVersion": SYNC_SCHEMA_VERSION, "accountKey": account_key,
+                                "batchId": batch_id, "decisionId": decision_id,
+                            }, media_root=root, vol_identity=vol_identity)
+                    except (OSError, _SyncStateError) as exc:
+                        logger.warning("phone_sync.people_receipt_failed error=%s", type(exc).__name__)
 
             # Stage 1: Record human decisions into one-file-per-submission triage history.
             if not stages.get("decisionsRecorded"):
@@ -1437,6 +1493,8 @@ def sync_once(
                                if only_batch is None or entry["batchId"] == only_batch]
             transfers = listed.get("transfers") or {}
 
+            if lock_held:
+                _retry_people_albums(sync_root, root, vol_identity, account_key, only_batch, now_fn)
             if not pending_batches:
                 return _sync_response(ok=True, code="empty", account_key=account_key)
 
