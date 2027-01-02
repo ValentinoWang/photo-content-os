@@ -45,18 +45,14 @@ def _snapshot(path, details=None):
                   ORDER BY a.ZDATECREATED,a.ZUUID,f.ZCENTERX"""
         if details is not None:
             face_columns = tables["ZDETECTEDFACE"]
-            prints = {col[1] for col in copy.execute("PRAGMA table_info(ZDETECTEDFACEPRINT)")}
-            features = "Z_PK" in face_columns and {"ZFACE", "ZDATA"} <= prints
             geometry = {"ZWIDTH", "ZHEIGHT"} <= assets
             dims = "a.ZWIDTH,a.ZHEIGHT" if geometry else "NULL,NULL"
             eyes = "f.ZEYESSTATE" if "ZEYESSTATE" in face_columns else "NULL"
-            blob = "fp.ZDATA" if features else "NULL"
-            join = "LEFT JOIN ZDETECTEDFACEPRINT fp ON fp.ZFACE=f.Z_PK" if features else ""
-            extra = f"""SELECT a.ZUUID,f.ZCENTERX,f.ZCENTERY,f.ZSIZE,{dims},{eyes},{blob}
-                        FROM ZASSET a JOIN ZDETECTEDFACE f ON f.ZASSETFORFACE=a.Z_PK {join}
+            extra = f"""SELECT a.ZUUID,f.ZCENTERX,f.ZCENTERY,f.ZSIZE,{dims},{eyes}
+                        FROM ZASSET a JOIN ZDETECTEDFACE f ON f.ZASSETFORFACE=a.Z_PK
                         WHERE {where} AND f.ZSIZE>0"""
-            for asset, x, y, size, width, height, eye, data in copy.execute(extra):
-                details[(asset, x, y, size)] = (width, height, eye, data)
+            for asset, x, y, size, width, height, eye in copy.execute(extra):
+                details[(asset, x, y, size)] = (width, height, eye)
         return list(copy.execute(sql))
 
 
@@ -91,39 +87,49 @@ def _samples(group):
     return list(by_year.values())
 
 
-def _identity(groups, state, a):
-    options = []
-    lookup = {}
+def _sample_key(samples):
+    return hashlib.sha256(json.dumps(samples).encode()).hexdigest()[:16]
+
+
+def _clear_selected(answers):
+    for key in [key for key, row in answers.items() if row["is"]]:
+        del answers[key]
+
+
+def _identity(groups, state, answers, *, confirm=None, skip=False):
+    options = {}
     indexes = defaultdict(set)
     mixed = set()
     for group, entries in groups.items():
         samples = _samples(entries)
-        key = hashlib.sha256(json.dumps(samples).encode()).hexdigest()[:16]
         days = {p["day"] for p, _ in entries if p["front"]}
-        if days:
-            options.append(dict(key=key, days=len(days), samples=samples))
-        lookup[key] = samples
+        count = len({sample[0] for _, sample in entries})
+        options[group] = dict(key=_sample_key(samples), days=len(days), count=count, samples=samples)
         for _, sample in entries:
             indexes[tuple(sample)].add(group)
-        if len({sample[0] for _, sample in entries}) != len(entries):
+        if count != len(entries):
             mixed.add(group)
-    options.sort(key=lambda x: -x["days"])
-    if a.skip:
-        state["active"] = False
-    if a.confirm:
-        require(all(key in lookup for key in a.confirm))
-        state.update(active=True, samples=[lookup[key] for key in a.confirm])
+
+    if confirm:
+        lookup = {row["key"]: row["samples"] for row in options.values()}
+        require(all(key in lookup for key in confirm))
+        state.update(confirmed=True, samples=[lookup[key] for key in confirm])
+    elif skip:
+        state["confirmed"] = False
+    if confirm or skip:
+        _clear_selected(answers)
+    chosen = (state["samples"] if state.get("confirmed") else
+              [row["samples"] for row in answers.values() if row["is"]])
     mine = set()
-    if state.get("active"):
-        for samples in state["samples"]:
-            matches = [indexes[tuple(s)] for s in samples]
-            ids = set().union(*matches)
-            if not all(matches) or len(ids) != 1 or ids & mixed:
-                state["active"] = False
-                mine.clear()
-                break
-            mine.update(ids)
-    return mine, options[:8], indexes, mixed
+    for samples in chosen:
+        ids = set().union(*(indexes[tuple(s)] for s in samples))
+        if len(ids) != 1:
+            state["confirmed"] = False
+            mine.clear()
+            break
+        mine.update(ids)
+    state["active"] = bool(mine)
+    return mine, options, indexes, mixed
 
 
 def face_key(sample):
@@ -237,10 +243,13 @@ def scan(db, a):
         return dict(me="unknown", why=f"无法核对图库（{type(exc).__name__}），本人在不在不知道。")
     state = db.setdefault("gallery", {})
     state["unreadable"] = False
-    mine, options, indexes, mixed = _identity(groups, state, a)
-    answer = dict(me="confirmed" if mine else "unknown", candidates=options, guests=[], photos=len(photos))
+    mine, options, indexes, mixed = _identity(groups, state, db["selfGroups"], confirm=a.confirm, skip=a.skip)
+    if a.confirm or a.skip:
+        state["overrideSerial"] = db.get("peopleSerial", 0)
+    candidates = sorted(options.values(), key=lambda row: -row["days"])[:8]
+    answer = dict(me="confirmed" if mine else "unknown", candidates=candidates, guests=[], photos=len(photos))
     if not mine:
-        answer["why"] = "需重新核对本人样本。" if state.get("samples") else "尚未认定本人。"
+        answer["why"] = "还没确认哪个是你"
         return answer
     guests = _guests(groups, photos, mine, state, indexes, mixed, answers=db.get("faceAnswers"))
     answer["guests"] = sorted(guests.values())

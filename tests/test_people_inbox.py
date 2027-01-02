@@ -1,10 +1,8 @@
 import json
 import sqlite3
-import struct
-from datetime import date
 
 import pytest
-from studio.desk.people import roster
+from studio.desk.people import commands, roster
 
 
 def fake(path):
@@ -15,44 +13,45 @@ def fake(path):
             CREATE TABLE ZEXTENDEDATTRIBUTES(ZASSET INT,ZLENSMODEL TEXT);
             CREATE TABLE ZDETECTEDFACE(Z_PK INTEGER PRIMARY KEY,ZASSETFORFACE INT,
                 ZPERSONFORFACE INT,ZCENTERX REAL,ZCENTERY REAL,ZSIZE REAL,ZBODYWIDTH REAL,ZEYESSTATE INT);
-            CREATE TABLE ZDETECTEDFACEPRINT(ZFACE INT,ZDATA BLOB);
         """)
         for n in range(37):
             sql.execute("INSERT INTO ZASSET VALUES(?,?,?,1000,800,?,0)",
                         (n, f"asset{n}", n*86400, int(n == 33)))
             if n == 35:
                 continue
-            def add(key, group, x, dim, size=.2, trail=b""):
+            def add(key, group, x, size=.2):
                 sql.execute("INSERT INTO ZDETECTEDFACE VALUES(?,?,?,?,?,?,.2,1)", (key,n,group,x,.5,size))
-                v = [0.]*128
-                v[dim] = 1.
-                data = struct.pack("<II128f",512,128,*v) + trail
-                sql.execute("INSERT INTO ZDETECTEDFACEPRINT VALUES(?,?)", (key,data))
             if n < 16:
-                add(n, 91, .3, 0)
+                add(n, 91, .3)
                 if n < 3:
-                    add(n+100, 82, .7, 1)
+                    add(n+100, 82, .7)
             elif n < 27:
-                add(n, 82, .7, 1)
-            elif n == 27:
-                add(n, 91, .3, 1)
-            elif n == 28:
-                add(n, 91, .3, 0, 0)
+                add(n, 82, .7)
+            elif n in (27, 28):
+                add(n, 91, .3, 0 if n == 28 else .2)
             else:
-                add(n, None, .4, 0, .059 if n == 31 else .2, b"x" if n == 32 else b"")
+                add(n, None, .4, .059 if n == 31 else .2)
     return path
+
+
+def confirm(state, path):
+    scan = ["scan", "--db", str(path)]
+    options = commands.run(state, scan)[1]["data"]["candidates"]
+    key = next(o["key"] for o in options if o["samples"][0][:2] == ["asset0", .3])
+    assert commands.run(state, [*scan, "--confirm", key])[1]["data"]["me"] == "confirmed"
+    return json.loads((state / "people.json").read_text())
 
 
 def test_scope_presence_stacks_guest_and_questions(tmp_path):
     from studio.desk.people.inbox import prepare
-    db = roster.empty()
     ids = [0,4,16,27,28,29,30,31,32,33,35,36]
     path = fake(tmp_path / "sample")
     with sqlite3.connect(path) as sql:
         sql.executemany("UPDATE ZDETECTEDFACE SET ZCENTERX=?, ZCENTERY=?, ZSIZE=? WHERE Z_PK=?", [
             (.3, .9, .08, 4), (.3, .1, .08, 16), (.02, .98, .2, 32), (.98, .02, .2, 36),
         ])
-    result = prepare(db, path, [f"asset{i}" for i in ids], today=date(2001,2,6))
+    db = confirm(tmp_path, path)
+    result = prepare(db, path, [f"asset{i}" for i in ids])
     rows = result["items"]
     assert len(rows) == len(ids)
     assert [rows[f"asset{i}"]["stack"] for i in (4,0,16,35)] == ["me","us","they","none"]
@@ -67,8 +66,7 @@ def test_scope_presence_stacks_guest_and_questions(tmp_path):
     assert face(16)["box"] == pytest.approx([.26, .85, .08, .1])
     assert face(32)["box"] == pytest.approx([0, 0, .12, .145])
     assert face(36)["box"] == pytest.approx([.88, .855, .12, .145])
-    assert face(27)["question"] == "可能认错"
-    assert face(29)["question"] == "可能漏认" and face(29)["group"] == face(30)["group"]
+    assert all("question" not in f for row in rows.values() for f in row["wire"]["faces"])
     assert all("question" not in face(i) for i in (31,32,36))
     assert "question" not in rows["asset0"]["wire"]["faces"][1]
 
@@ -116,7 +114,7 @@ def test_exam_and_tier_rules(tmp_path):
     assert not passed(db)
 
 
-def test_bad_features_and_permission_retry(tmp_path, monkeypatch):
+def test_small_faces_and_permission_retry(tmp_path, monkeypatch):
     from studio.desk.people import gallery, inbox
     path = fake(tmp_path / "gallery")
     db = roster.empty()
@@ -127,11 +125,10 @@ def test_bad_features_and_permission_retry(tmp_path, monkeypatch):
         failure = inbox.prepare(db, path, ["asset29"])
         assert "PermissionError" in failure["why"] and db == roster.empty()
     with sqlite3.connect(path) as sql:
-        sql.execute("UPDATE ZDETECTEDFACEPRINT SET ZDATA=zeroblob(520) WHERE ZFACE=29")
-        sql.execute("UPDATE ZDETECTEDFACEPRINT SET ZDATA=substr(ZDATA,1,519) WHERE ZFACE=30")
-    result = inbox.prepare(db, path, ["asset29", "asset30", "asset32", "asset34"])
-    assert not result["why"]
-    for n in (29, 30, 32):
+        sql.execute("UPDATE ZDETECTEDFACE SET ZPERSONFORFACE=55 WHERE Z_PK IN (31,34)")
+    result = inbox.prepare(db, path, ["asset29", "asset30", "asset31", "asset32", "asset34"])
+    assert result["why"] == "还没确认哪个是你" and not result.get("unavailable")
+    for n in (29, 30, 31, 32):
         assert "question" not in result["items"][f"asset{n}"]["wire"]["faces"][0]
     assert result["items"]["asset34"]["wire"]["faces"][0]["question"] == "可能漏认"
 
@@ -144,7 +141,7 @@ def test_references_and_capture_day(tmp_path):
         # 同一张照片有两张本人的脸，跨年再留一份样本。
         sql.execute("INSERT INTO ZDETECTEDFACE VALUES(200,5,91,.7,.5,.2,.2,1)")
         sql.execute("UPDATE ZASSET SET ZDATECREATED=370*86400 WHERE Z_PK=15")
-    db = roster.empty()
+    db = confirm(tmp_path, path)
     pid = roster.add(db, "甲")["id"]
     db["guests"]["常客01"] = pid
     for kind, start, end in [("同学", "2000", "2001-01-01"), ("朋友", "2001-01-02", None)]:
@@ -171,12 +168,19 @@ def test_references_and_capture_day(tmp_path):
     assert updated["asset29"]["wire"]["presence"] == "有你"
     assert all("question" not in updated[a]["wire"]["faces"][0] for a in assets)
 
-    for active, group in ((False, 91), (True, 82), (True, None)):
-        db["gallery"]["active"] = active
+    # A surviving sample still identifies one group, even with a mirror in the frame.
+    with sqlite3.connect(path) as sql:
+        sql.execute("UPDATE ZDETECTEDFACE SET ZPERSONFORFACE=NULL WHERE Z_PK=15")
+    assert inbox.prepare(db, path, assets)["why"] is None
+    for first, second in ((91, 82), (None, None)):
         with sqlite3.connect(path) as sql:
-            sql.execute("UPDATE ZDETECTEDFACE SET ZPERSONFORFACE=? WHERE Z_PK=15", (group,))
-        assert inbox.prepare(db, path, assets)["why"] == "需重新核对本人样本"
-        assert db["gallery"]["active"] is active and db["gallery"]["samples"] == samples
+            sql.execute("UPDATE ZDETECTEDFACE SET ZPERSONFORFACE=? WHERE Z_PK=0", (first,))
+            sql.execute("UPDATE ZDETECTEDFACE SET ZPERSONFORFACE=? WHERE Z_PK=15", (second,))
+        db = json.loads((tmp_path / "people.json").read_text())
+        result = inbox.prepare(db, path, assets)
+        assert result["why"] == "还没确认哪个是你"
+        assert not db["gallery"]["active"] and db["gallery"]["samples"] == samples
+        assert result["items"]["asset1"]["wire"]["faces"][0]["question"] == "可能漏认"
 
 
 def test_manual_tag_and_named_single_face(tmp_path):
@@ -200,7 +204,7 @@ def test_guest_dates_after_corrections(tmp_path, monkeypatch):
     path = fake(tmp_path / "gallery")
     with sqlite3.connect(path) as sql:
         sql.execute("UPDATE ZASSET SET ZDATECREATED=-86400 WHERE Z_PK=0")
-    db = roster.empty()
+    db = confirm(tmp_path, path)
     assets = ["asset0", "asset1", "asset2", "asset16", "asset29"]
     rows = inbox.prepare(db, path, assets)["items"]
     guest = rows["asset16"]["wire"]["faces"][0]

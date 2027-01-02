@@ -32,7 +32,7 @@ def project(path, state, batch, items, tiers, duplicates, previews, downgraded, 
 
     def build(db):
         result = inbox.prepare(db, path, assets.values(), events=events)
-        if result["why"]:
+        if result.get("unavailable"):
             return {"why": result["why"]}
         rows, samples = {}, {}
         for order, (lid, asset) in enumerate(assets.items()):

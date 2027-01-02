@@ -17,6 +17,8 @@ def update(state, operation):
             raise DeskError(502, "roster_unreadable", "无法读取本机名册，已停止写入。") from exc
         try:
             book = roster.empty() if raw is None else json.loads(raw)
+            if isinstance(book, dict):
+                book.setdefault("selfGroups", {})  # Earlier rosters predate group confirmation.
             if not isinstance(book, dict) or not all(isinstance(book.get(k), dict) for k in roster.empty()):
                 raise ValueError
         except ValueError as exc:

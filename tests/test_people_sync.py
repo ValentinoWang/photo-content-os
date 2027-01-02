@@ -1,10 +1,11 @@
 import json
+import sqlite3
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
-from test_people_inbox import fake
+from test_people_inbox import confirm, fake
 from test_phone_pack import _make_batch_item, _make_jpeg_with_metadata, _write_synthetic_batch
 from intake import phone_pack, phone_port
 from studio.desk.people import commands, store
@@ -30,6 +31,7 @@ def test_retry_and_local_preview(tmp_path, monkeypatch, capsys):
     state = tmp_path/"state"
     state.mkdir()
     path = fake(tmp_path/"db")
+    confirm(state, path)
     result, args = batch(tmp_path,state,path)
     raw = result["pack"]
     assert "asset0" not in json.dumps(raw)
@@ -52,7 +54,9 @@ def test_replay_late_undo_meeting(tmp_path):
     from studio.desk.people import answers
     state = tmp_path/"state"
     state.mkdir()
-    result, args = batch(tmp_path,state,fake(tmp_path/"db"))
+    path = fake(tmp_path/"db")
+    confirm(state, path)
+    result, args = batch(tmp_path,state,path)
     item = result["pack"]["items"][0]
     me, guest = item["people"]["faces"]
     mapping = json.loads(Path(result["mappingFile"]).read_text())
@@ -82,7 +86,9 @@ def test_manual_changes_win(tmp_path):
     from studio.desk.people import answers
     state = tmp_path/"state"
     state.mkdir()
-    result, args = batch(tmp_path,state,fake(tmp_path/"db"))
+    path = fake(tmp_path/"db")
+    confirm(state, path)
+    result, args = batch(tmp_path,state,path)
     item = result["pack"]["items"][0]
     guest = item["people"]["faces"][1]
     mapping = json.loads(Path(result["mappingFile"]).read_text())
@@ -93,10 +99,13 @@ def test_manual_changes_win(tmp_path):
     assert [p["name"] for p in db["people"].values()] == ["乙"]
 
 
-def _data(tmp_path):
+def _data(tmp_path, *, confirmed=True):
     state = tmp_path / "state"
     state.mkdir()
-    result, args = batch(tmp_path, state, fake(tmp_path / "gallery"))
+    path = fake(tmp_path / "gallery")
+    if confirmed:
+        confirm(state, path)
+    result, args = batch(tmp_path, state, path)
     return state, result, args, json.loads(Path(result["mappingFile"]).read_text())
 
 
@@ -108,7 +117,7 @@ def _port():
 
 def test_pending_send_and_sync_retry(tmp_path, monkeypatch):
     from intake import phone_people, phone_transfer, phone_sync
-    state, result, args, mapping = _data(tmp_path)
+    state, result, args, mapping = _data(tmp_path, confirmed=False)
     monkeypatch.setattr(phone_people, "_state", lambda: state)
     bid = result["batchId"]
     port = _port()
@@ -141,6 +150,7 @@ def test_pending_send_and_sync_retry(tmp_path, monkeypatch):
     assert sync()["code"] == "record_failed"
     before = (state / "people.json").read_bytes()
     assert "unknown" in json.loads(before)["faceAnswers"].values()
+    assert [row["is"] for row in json.loads(before)["selfGroups"].values()] == [False]
     assert sync()["code"] == "record_failed" and (state / "people.json").read_bytes() == before
     port.list_photo_decisions.return_value[0].update(decisionId="c"*32, revision=1)
     assert sync()["code"] == "stale_revision"
@@ -218,7 +228,7 @@ def test_relationship_switch_and_manual_priority(tmp_path):
 
 def test_new_batch_wins_and_no_private_metadata(tmp_path):
     from studio.desk.people import answers
-    state, result, args, mapping = _data(tmp_path)
+    state, result, args, mapping = _data(tmp_path, confirmed=False)
     new, _ = batch(tmp_path, state, args["people_db"], "triage-second")
     other = json.loads(Path(new["mappingFile"]).read_text())
     def put(n, result, mapping, answer):
@@ -228,6 +238,15 @@ def test_new_batch_wins_and_no_private_metadata(tmp_path):
     put(1, new, other, "不是我")
     put(2, result, mapping, "是我")
     assert list(json.loads((state / "people.json").read_text())["faceAnswers"].values()) == ["unknown"]
+
+    def first_face():
+        return _wires(state, args["people_db"], 4)[4]["faces"][0]
+    assert "question" not in first_face() and "person" not in first_face()
+    assert [row["is"] for row in _read(state)["selfGroups"].values()] == [False]
+    commands.run(state, ["undo", "1"*32])
+    assert first_face()["person"] == "me"
+    commands.run(state, ["undo", "2"*32])
+    assert first_face()["question"] == "可能漏认" and not _read(state)["selfGroups"]
     raw = json.dumps(new["pack"], ensure_ascii=False)
     for blocked in ("asset0", "ZPERSON", "faceprint", "latitude", "longitude", "localIdentifier", str(tmp_path), "常客01"):
         assert blocked not in raw
@@ -236,7 +255,7 @@ def test_new_batch_wins_and_no_private_metadata(tmp_path):
 
 def test_one_trip_receive_and_send_by_id(tmp_path, monkeypatch):
     from intake import phone_port, phone_people, phone_transfer, phone_sync
-    state, result, args, mapping = _data(tmp_path)
+    state, result, args, mapping = _data(tmp_path, confirmed=False)
     monkeypatch.setattr(phone_people, "_state", lambda: state)
     port = _port()
     monkeypatch.setattr(phone_port, "PhonePort", lambda *a, **kw: port)
@@ -265,6 +284,7 @@ def test_video_and_unchanged_legacy_digest(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
     path = fake(tmp_path / "gallery")
+    confirm(state, path)
     lids = ["asset0/L0/001", "asset1/L0/001"]
     items = [_make_batch_item(lid, trip_id="trip-a", media_type="video" if i else "image",
                               suggested_tier="冷处理", preview_filename=f"preview_{i+1:04d}.jpg") for i, lid in enumerate(lids)]
@@ -277,6 +297,8 @@ def test_video_and_unchanged_legacy_digest(tmp_path):
         return phone_pack.build_pack("triage-video", trip_id="trip-a", media_root=tmp_path, **kwargs)
     base = build()
     assert base["ok"] and build()["digest"] == base["digest"]
+    failed = build(people_db=tmp_path / "missing", people_state=state)
+    assert failed["code"] == "gallery_unavailable" and not _read(state).get("peopleSerial")
     result = build(people_db=path, people_state=state)
     assert result["ok"], result
     pack = result["pack"]
@@ -309,10 +331,12 @@ def test_bad_roster_recovery_and_hand_tag(tmp_path):
     assert json.loads(path.read_text())["photos"] == old
 
 
-def _trip(root, numbers, *, fields=None, setup=None, baseline=None):
+def _trip(root, numbers, *, fields=None, setup=None, baseline=None, confirmed=True):
     state = root / "state"
     state.mkdir()
     path = fake(root / "gallery")
+    if confirmed:
+        confirm(state, path)
     if setup:
         setup(state, path)
     items, previews = [], {}
@@ -344,6 +368,142 @@ def _read(state):
 def _reply(item, *edits):
     face = item["people"]["faces"][-1]["id"]
     return dict(itemId=item["itemId"], people=[dict(face=face, **edit) for edit in edits])
+
+
+def _wires(state, path, *numbers):
+    from studio.desk.people import inbox
+    rows = inbox.prepare(_read(state), path, [f"asset{n}" for n in numbers])["items"]
+    return {n: rows[f"asset{n}"]["wire"] for n in numbers}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_first_group_exceptions_switch_and_single_correction(tmp_path, reverse):
+    from studio.desk.people import answers
+    legacy = {}
+    state, result, args, mapping = _trip(tmp_path, [4, 16, 17], confirmed=False, baseline=legacy)
+    path = args["people_db"]
+    large, small, excluded = items = result["pack"]["items"]
+    assert all(item["people"]["presence"] == "不知道" for item in items)
+    faces = [item["people"]["faces"][0] for item in items]
+    assert all(f["question"] == "可能漏认" and "person" not in f for f in faces)
+    assert faces[0]["group"] != faces[1]["group"] == faces[2]["group"]
+    assert all(len(f["group"]) == 32 for f in faces)
+    wire = json.dumps([item["people"] for item in items])
+    assert all(secret not in wire for secret in ("asset", "samples", "selfGroups", "ZPERSON", '"91"', '"82"'))
+    assert phone_port.validate_photo_batch_payload(result["pack"])[1] == result["digest"]
+    clean = [dict(item) for item in items]
+    for item in clean:
+        item.pop("people")
+    assert json.dumps(dict(result["pack"], items=clean)).encode() == json.dumps(legacy["pack"]).encode()
+    assert phone_pack.build_pack("triage-many", **args)["digest"] == result["digest"]
+
+    replies = [_reply(small, dict(op="self", answer="是我")), _reply(excluded, dict(op="self", answer="不是我"))]
+    if reverse:
+        replies.reverse()
+    answers.receive(state, mapping, "a"*32, 1, replies)
+    before = _read(state)
+    assert answers.receive(state, mapping, "a"*32, 1, replies) == {"duplicate": True}
+    assert _read(state) == before
+    assert [row["is"] for row in before["selfGroups"].values()] == [True]
+    rows = _wires(state, path, 4, 16, 17, 18)
+    assert [row["presence"] for row in rows.values()] == ["不知道", "有你", "不知道", "有你"]
+    assert all("question" not in f for row in rows.values() for f in row["faces"])
+
+    new, _ = batch(tmp_path, state, path, "triage-correction")
+    source = json.loads(Path(new["mappingFile"]).read_text())
+    item = new["pack"]["items"][0]
+    face = item["people"]["faces"][0]
+    assert "samples" not in source["people"]["rows"]["asset0/L0/001"]["refs"][face["id"]]
+    edit = dict(op="self", face=face["id"], answer="是我")
+    answers.receive(state, source, "b"*32, 1, [dict(itemId=item["itemId"], people=[edit])])
+    rows = _wires(state, path, 0, 4)
+    assert rows[0]["faces"][0]["person"] == "me" and rows[4]["presence"] == "不知道"
+    assert _read(state)["selfGroups"] == before["selfGroups"]
+    commands.run(state, ["undo", "b"*32])
+    assert _wires(state, path, 0)[0]["faces"][0].get("person") != "me"
+
+    answers.receive(state, mapping, "c"*32, 2, [_reply(large, dict(op="self", answer="是我"))])
+    rows = _wires(state, path, 4, 16, 18)
+    assert [r["presence"] for r in rows.values()] == ["有你", "不知道", "不知道"]
+    commands.run(state, ["undo", "c"*32])
+    assert _wires(state, path, 18)[18]["presence"] == "有你"
+    commands.run(state, ["undo", "a"*32])
+    assert all(r["faces"][0]["question"] == "可能漏认" for r in _wires(state, path, 4, 16).values())
+
+
+def test_old_roster_candidate_priority_refill_and_cli(tmp_path):
+    from studio.desk.people import answers, roster
+
+    def setup(state, path):
+        with sqlite3.connect(path) as sql:
+            sql.execute("INSERT INTO ZDETECTEDFACE VALUES(200,4,91,.7,.5,.2,.2,1)")
+            sql.execute("UPDATE ZDETECTEDFACE SET ZPERSONFORFACE=55 WHERE Z_PK IN (29,30)")
+            sql.execute("UPDATE ZDETECTEDFACE SET ZPERSONFORFACE=66 WHERE Z_PK=32")
+            sql.executemany("INSERT INTO ZEXTENDEDATTRIBUTES VALUES (?, 'front')", [(29,), (30,), (32,)])
+        old = roster.empty()
+        del old["selfGroups"]
+        old["gallery"] = dict(active=True, samples=[[["asset0", .3, .5, .2]]])
+        (state / "people.json").write_text(json.dumps(old))
+
+    numbers = [4, 16, 29, 30, 32]
+    state, result, args, mapping = _trip(tmp_path, numbers, setup=setup, confirmed=False)
+    path = args["people_db"]
+    items = result["pack"]["items"]
+    assert all(i["people"]["presence"] == "不知道" for i in items)
+    assert _read(state)["gallery"]["samples"] == [[["asset0", .3, .5, .2]]]
+    assert [sum("question" in f for f in i["people"]["faces"]) for i in items] == [1, 0, 1, 1, 1]
+    assert items[2]["people"]["faces"][0]["group"] == items[3]["people"]["faces"][0]["group"]
+    replies = [_reply(items[2], dict(op="self", answer="不是我")),
+               _reply(items[4], dict(op="self", answer="看不清"))]
+    answers.receive(state, mapping, "d"*32, 1, replies)
+    assert [row["is"] for row in _read(state)["selfGroups"].values()] == [False]
+    rows = _wires(state, path, *numbers)
+    assert [n for n, row in rows.items() if "question" in row["faces"][0]] == [4, 16]
+    commands.run(state, ["undo", "d"*32])
+    assert _wires(state, path, 30)[30]["faces"][0]["question"] == "可能漏认"
+    confirm(state, path)
+    face = items[0]["people"]["faces"][0]["id"]
+    late = [dict(itemId=items[0]["itemId"], people=[dict(op="self", face=face, answer="不是我")]),
+            _reply(items[1], dict(op="name", name="甲", kind="同学"))]
+    answers.receive(state, mapping, "f"*32, 2, late)
+    rows = _wires(state, path, 4, 16)
+    assert rows[16]["faces"][0]["name"] == "甲" and rows[16]["faces"][0]["role"] == "同学"
+    assert [f["person"] for f in rows[4]["faces"]] == ["me", "me"]
+    assert "question" not in rows[16]["faces"][0]
+    scan = ["scan", "--db", str(path)]
+    assert commands.run(state, scan + ["--skip"])[1]["data"]["me"] == "unknown"
+    answers.receive(state, mapping, "e"*32, 3, [_reply(items[2], dict(op="self", answer="是我"))])
+    assert _wires(state, path, 30)[30]["faces"][0]["question"] == "可能漏认"
+    assert not _read(state)["selfGroups"]
+
+
+def test_phone_sample_split_reconfirm_and_skip(tmp_path):
+    from studio.desk.people import answers
+
+    def setup(state, path):
+        with sqlite3.connect(path) as sql:
+            sql.execute("UPDATE ZASSET SET ZDATECREATED=370*86400 WHERE Z_PK=15")
+
+    state, result, args, mapping = _trip(tmp_path, [4], setup=setup, confirmed=False)
+    path = args["people_db"]
+    reply = _reply(result["pack"]["items"][0], dict(op="self", answer="是我"))
+    answers.receive(state, mapping, "a"*32, 1, [reply])
+    scan = ["scan", "--db", str(path)]
+    assert commands.run(state, scan)[1]["data"]["me"] == "confirmed"
+    assert _wires(state, path, 5)[5]["presence"] == "有你"
+    with sqlite3.connect(path) as sql:
+        sql.execute("UPDATE ZDETECTEDFACE SET ZPERSONFORFACE=82 WHERE Z_PK=15")
+    rows = _wires(state, path, 4, 16)
+    assert all(row["presence"] == "不知道" and row["faces"][0]["question"] == "可能漏认"
+               for row in rows.values())
+    again, _ = batch(tmp_path, state, path, "triage-reconfirm")
+    source = json.loads(Path(again["mappingFile"]).read_text())
+    choice = _reply(again["pack"]["items"][0], dict(op="self", answer="是我"))
+    answers.receive(state, source, "b"*32, 1, [choice])
+    assert [r["presence"] for r in _wires(state, path, 4, 16).values()] == ["不知道", "有你"]
+    assert commands.run(state, scan + ["--skip"])[1]["data"]["me"] == "unknown"
+    commands.run(state, ["undo", "b"*32])
+    assert _wires(state, path, 4)[4]["faces"][0]["question"] == "可能漏认"
 
 
 def test_undo_item(tmp_path):
@@ -457,7 +617,6 @@ def test_event_keys(tmp_path):
 
 
 def test_defect_and_rescue(tmp_path, monkeypatch):
-    import sqlite3
     from studio.desk.people import inbox, ranking
 
     def setup(state, path):

@@ -77,7 +77,11 @@ def test_wal_claim_days_split_mix_and_priority(tmp_path, monkeypatch, capsys):
     run(*scan, "--confirm", sample["key"])
     conn.execute("UPDATE ZDETECTEDFACE SET ZPERSONFORFACE=99 WHERE ZPERSONFORFACE=77")
     conn.commit()
+    assert run(*scan)["me"] == "confirmed"  # Two reflections do not split the samples.
+    conn.execute("UPDATE ZDETECTEDFACE SET ZPERSONFORFACE=NULL WHERE ZPERSONFORFACE=99")
+    conn.commit()
     assert run(*scan)["me"] == "unknown"
+    conn.execute("UPDATE ZDETECTEDFACE SET ZPERSONFORFACE=99 WHERE ZPERSONFORFACE IS NULL")
     for size, width in ((.2, 2), (.2, 2.5), (.2, -.1), (1.2, .2)):
         conn.execute("UPDATE ZDETECTEDFACE SET ZSIZE=?, ZBODYWIDTH=? WHERE ZASSETFORFACE=4 AND ZPERSONFORFACE=99",
                      (size, width))

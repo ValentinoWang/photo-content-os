@@ -1,92 +1,23 @@
-"""Project a snapshot onto a single phone batch. Feature vectors live only here."""
+"""Project a snapshot onto a single phone batch."""
 from collections import defaultdict
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
 import sqlite3
-from types import SimpleNamespace
 from uuid import uuid4
-
-import numpy as np
 
 from . import constants as c, gallery, roster
 from .format import require
 
 
-def _vector(data):
-    header = c.PRINT_HEADER
-    if not isinstance(data, bytes) or not data.startswith(header) or len(data) != len(header) + 512:
-        return None
-    v = np.frombuffer(data, "<f4", 128, len(header))
-    length = np.linalg.norm(v)
-    if not np.isfinite(length) or length <= 0:
-        return None
-    return v / length
-
-
-def _questions(photos, details, mine, ids, corrections, skipped, today):
-    refs, other, todo = [], [], []
-    counts = defaultdict(int)
-    for photo in photos.values():
-        for g, size, _, _ in photo["faces"]:
-            if g and size:
-                counts[g] += 1
-    for asset, photo in photos.items():
-        with_me = any(g in mine and size for g, size, _, _ in photo["faces"])
-        for g, size, _, sample in photo["faces"]:
-            if not size:
-                continue
-            if gallery.face_key(sample) in skipped:
-                continue
-            key = tuple(sample)
-            w, h, _, data = details[key]
-            if not w or not h or size * max(w, h) < c.FACE_MIN_PIXELS:
-                continue
-            v = _vector(data)
-            if v is None:
-                continue
-            day = photo["day"]
-            if g in mine:
-                refs.append((day, v))
-            elif (g and counts[g] >= c.SELF_NEIGHBOURS) or gallery.face_key(sample) in corrections:
-                other.append((day, v))
-            if asset in ids and gallery.face_key(sample) not in corrections and (g in mine or not with_me and day < today):
-                todo.append((key, day, v, g in mine))
-    if not todo or len(refs) < c.SELF_NEIGHBOURS:
-        return {}
-
-    def score(rows, k):
-        if len(rows) < k:
-            return np.full(len(todo), -1.)
-        days, vectors = zip(*rows)
-        days, vectors = np.asarray(days), np.asarray(vectors)
-        scores = []
-        for start in range(0, len(todo), 64):
-            batch = todo[start:start+64]
-            sim = np.array([r[2] for r in batch]) @ vectors.T
-            sim[np.array([r[1] for r in batch])[:, None] == days] = -1
-            sim.partition(-k, axis=1)
-            scores.extend(sim[:, -k])
-        return scores
-
-    groups, result = defaultdict(list), {}
-    for (key, _, v, own), s, o in zip(todo, score(refs, c.SELF_NEIGHBOURS), score(other, c.OTHER_NEIGHBOURS)):
-        if s < 0:
+def _candidates(options, answers):
+    ranked = sorted(options.items(), key=lambda pair: (-pair[1]["days"], -pair[1]["count"]))
+    selected = {}
+    for group, row in ranked:
+        if answers.get(row["key"], {}).get("is") is False:
             continue
-        if own and o >= 0 and s - o < c.SELF_MARGIN:
-            label = "可能认错"
-        elif not own and s >= c.SELF_SIMILARITY and s > o:
-            label = "可能漏认"
-        else:
-            continue
-        for anchor, assets, group in groups[label]:
-            if key[0] not in assets and v @ anchor >= c.QUESTION_SIMILARITY:
-                assets.add(key[0])
-                break
-        else:
-            group = uuid4().hex
-            groups[label].append((v, {key[0]}, group))
-        result[key] = dict(question=label, group=group)
-    return result
+        selected[group] = (uuid4().hex, row["samples"])
+        if len(selected) == 3:
+            break
+    return selected
 
 
 def _box(sample, w, h):
@@ -121,28 +52,15 @@ def _guest(db, face, ref, event, day, ids, links, history):
         face["role"] = roster.label(selected)
 
 
-def prepare(db, path, assets, *, today=None, offset=480, events=None):
+def prepare(db, path, assets, *, offset=480, events=None):
     blank = {a: dict(wire=dict(presence="不知道", faces=[]), stack="none") for a in assets}
     details, co_days = {}, defaultdict(set)
     try:
         photos, groups = gallery._read(path, offset, details)
-        if not groups:
-            return dict(items=blank, why="没有可用的人脸分组")
         state = deepcopy(db.get("gallery", {}))
-        mine, _, indexes, mixed = gallery._identity(groups, state, SimpleNamespace(skip=False, confirm=None))
-        if not mine:
-            largest = max(groups, key=lambda k: len(groups[k]))
-            mine = {largest}
-            if state.get("samples"):
-                # 同图多脸会让 _identity 停用副本，是否仍启用以原名册为准。
-                if not db["gallery"].get("active") or not all(
-                    samples and all(indexes[tuple(s)] == mine for s in samples)
-                    for samples in state["samples"]
-                ):
-                    return dict(items=blank, why="需重新核对本人样本")
-            else:
-                state["samples"] = [gallery._samples(groups[largest])]
-            state["active"] = True
+        answers = db.get("selfGroups", {})
+        mine, options, indexes, mixed = gallery._identity(groups, state, answers)
+        candidates = {} if mine else _candidates(options, answers)
         corrections = db.get("faceAnswers", {})
         guests = gallery._guests(groups, photos, mine, state, indexes, mixed, co_days, corrections)
         for ref in guests.values():
@@ -150,9 +68,6 @@ def prepare(db, path, assets, *, today=None, offset=480, events=None):
                 co_days[db["guests"][ref]].update(co_days.pop(ref, ()))
         history = {ref: dict(days=len(dates), since=min(dates)[:7])
                    for ref, dates in co_days.items() if dates}
-        day = today or datetime.now(timezone(timedelta(minutes=offset))).date()
-        questions = _questions(photos, details, mine, set(assets), corrections,
-                               db.get("unclear", {}), day.isoformat())
         result, ids = blank.copy(), {}
         for asset in assets:
             p = photos.get(asset)
@@ -167,22 +82,31 @@ def prepare(db, path, assets, *, today=None, offset=480, events=None):
                 continue
             tag = gallery._classify(p, mine, guests, {})
             faces, private, links, eyes, main = [], {}, {}, [], []
+            asked = set()
             maybe = False
             for idx, (g, size, body, sample) in enumerate(p["faces"]):
                 if not size:
                     tag["people"][idx]["presence"] = "maybe"
                     maybe |= g in mine and bool(body)
                     continue
-                key = tuple(sample)
-                w, h, eye, _ = details[key]
-                face = dict(id=uuid4().hex, box=_box(sample, w, h), **questions.get(key, {}))
-                ref = corrections.get(gallery.face_key(sample), tag["people"][idx]["person"])
+                key = gallery.face_key(sample)
+                w, h, eye = details[tuple(sample)]
+                face = dict(id=uuid4().hex, box=_box(sample, w, h))
+                ref = corrections.get(key, tag["people"][idx]["person"])
+                if not mine and ref == "me":
+                    ref = "unknown"
                 tag["people"][idx]["person"] = ref
                 if ref == "me":
                     face["person"] = "me"
                 elif ref.startswith("常客") or ref in db["people"]:
                     _guest(db, face, ref, event, p["day"], ids, links, history)
-                private[face["id"]] = dict(key=gallery.face_key(sample), ref=ref, index=idx)
+                private[face["id"]] = dict(key=key, ref=ref, index=idx)
+                if (g in candidates and g not in asked and w and h and size * max(w, h) >= c.FACE_MIN_PIXELS
+                        and key not in db.get("unclear", {})):
+                    token, samples = candidates[g]
+                    face.update(question="可能漏认", group=token)
+                    private[face["id"]]["samples"] = samples
+                    asked.add(g)
                 faces.append(face)
                 eyes.append(eye == 1)
                 if "person" in face:
@@ -197,6 +121,6 @@ def prepare(db, path, assets, *, today=None, offset=480, events=None):
                                  tag=tag, eyes=(bool(eyes) and all(eyes), bool(main) and all(main)))
         state["unreadable"] = False
         db["gallery"] = state
-        return dict(items=result, why=None)
+        return dict(items=result, why=None if mine else "还没确认哪个是你")
     except (ValueError, TypeError, KeyError, OverflowError, OSError, sqlite3.Error) as exc:
-        return dict(items=blank, why=f"无法核对图库（{type(exc).__name__}）")
+        return dict(items=blank, unavailable=True, why=f"无法核对图库（{type(exc).__name__}）")

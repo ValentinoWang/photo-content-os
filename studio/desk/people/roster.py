@@ -8,7 +8,7 @@ from .format import bound, display, require, text, validate
 
 def empty():
     return {key: {} for key in ("people", "relations", "events", "photos", "guests", "confirmed",
-                                "excluded", "manual", "versions", "plugins", "delivery", "withdrawals")}
+                                "excluded", "selfGroups", "manual", "versions", "plugins", "delivery", "withdrawals")}
 
 
 def uid(prefix):

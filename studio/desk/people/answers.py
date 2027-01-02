@@ -1,13 +1,14 @@
 """Apply validated phone edits under the same lock as local roster commands."""
 from copy import deepcopy
+from itertools import groupby
 from types import SimpleNamespace
 
 from scripts.intake import people_wire
-from . import roster, store
+from . import gallery, roster, store
 from .format import require
 
 _TABLES = ("people", "relations", "guests", "events", "photos", "confirmed", "excluded",
-           "withdrawals", "faceAnswers", "unclear")
+           "withdrawals", "faceAnswers", "unclear", "selfGroups")
 
 
 def _snapshot(book):
@@ -26,7 +27,7 @@ def track_local_changes(db, operation):
     before = _snapshot(db)
     data = operation()
     for table, key, _, row in _changes(before, db):
-        if table in ("photos", "events") and row and row.get("set_by") == "ai":
+        if table == "selfGroups" or (table in ("photos", "events") and row and row.get("set_by") == "ai"):
             continue
         pins = db.setdefault("localEdits", {})
         pins.setdefault(table, {})[key] = True
@@ -98,7 +99,7 @@ def _relationship(db, edit, row, pid, event):
         _stable(db, "relations", rel, edit)
 
 
-def _apply_item(db, item):
+def _apply_item(db, item, votes, serial):
     row, asset = item["row"], item["asset"]
     photo = db["photos"].get(asset, {})
     if photo.get("set_by") == "user" or _pinned(db, "photos", asset):
@@ -126,6 +127,9 @@ def _apply_item(db, item):
         if op == "name" and _pinned(db, "guests", ref):
             continue
         if op in ("self", "assign"):
+            samples = face.get("samples") if op == "self" else None
+            if samples and edit["answer"] == "是我" and serial <= db.get("gallery", {}).get("overrideSerial", -1):
+                continue  # A later local confirmation or skip supersedes this group.
             if edit.get("answer") == "看不清":
                 db["unclear"][key] = True
                 db["faceAnswers"].pop(key, None)
@@ -136,7 +140,15 @@ def _apply_item(db, item):
                 else:
                     ref = item["persons"].get(edit["person"], "unknown")
                 db["unclear"].pop(key, None)
-                db["faceAnswers"][key] = member["person"] = ref
+                member["person"] = ref
+                if samples and ref == "me":
+                    votes[gallery._sample_key(samples)] = {"samples": samples, "is": True}
+                    # A group choice must not survive a switch as a single-face correction.
+                    db["faceAnswers"].pop(key, None)
+                else:
+                    if samples:
+                        votes.setdefault(gallery._sample_key(samples), {"samples": samples, "is": False})
+                    db["faceAnswers"][key] = ref
             photo["me"] = roster.members(db, photo).get("me", "unknown")
             continue
         pid = db["guests"].get(ref, ref)
@@ -194,11 +206,18 @@ def _rebuild(db):
             if item.get("undone"):
                 continue
             if item["edits"]:
-                pending.append(item)
+                pending.append(((decision["serial"], decision["revision"]), item))
             else:
-                pending = [x for x in pending if x["id"] != item["id"]]
-    for item in pending:
-        _apply_item(db, item)
+                pending = [x for x in pending if x[1]["id"] != item["id"]]
+    groups = db.setdefault("selfGroups", {})
+    for (serial, _), items in groupby(pending, key=lambda pair: pair[0]):
+        # Resolve exclusions within one reply before applying later decisions.
+        votes = {}
+        for _, item in items:
+            _apply_item(db, item, votes, serial)
+        if any(row["is"] for row in votes.values()):
+            gallery._clear_selected(groups)
+        groups.update(votes)
     db["phoneChanges"] = list(_changes(before, db))
 
 
@@ -214,7 +233,7 @@ def undo(db, decision, item_id=None):
     return {"undone": decision}
 
 
-def _decode(mapping, items):
+def _decode(mapping, items, *, stale_groups):
     rows = mapping["people"]["rows"]
     persons = {face["person"]: row["refs"][face["id"]]["ref"]
                for row in rows.values() for face in row["wire"]["faces"]
@@ -227,6 +246,11 @@ def _decode(mapping, items):
         lid = mapping["itemsByItemId"][iid]["localIdentifier"]
         row = rows[lid]
         edits = people_wire.answers(item["people"], row["wire"], persons)
+        if stale_groups and edits:
+            # Keep other edits from an old batch, without turning a stale vote into a clear.
+            edits = [e for e in edits if e["op"] != "self" or "samples" not in row["refs"][e["face"]]]
+            if not edits:
+                continue
         assigned = {e["person"]: persons[e["person"]] for e in edits
                     if e["op"] == "assign" and e["person"] != "unknown"}
         decoded.append(dict(id=iid, asset=lid.split("/", 1)[0], row=row,
@@ -245,8 +269,10 @@ def receive(state, mapping, decision, revision, items):
             return {"duplicate": True}
         if any(v["batch"] == batch and v["revision"] >= revision for v in history.values()):
             return {"stale": True}
-        history[decision] = dict(batch=batch, serial=mapping["people"]["serial"], revision=revision,
-                                 source=source, items=_decode(mapping, items))
+        serial = mapping["people"]["serial"]
+        stale_groups = serial <= db.get("gallery", {}).get("overrideSerial", -1)
+        history[decision] = dict(batch=batch, serial=serial, revision=revision,
+                                 source=source, items=_decode(mapping, items, stale_groups=stale_groups))
         _rebuild(db)
         return {"received": decision}
     return store.update(state, apply)[1]["data"]
