@@ -69,7 +69,7 @@ Set `OBSIDIAN_ROOT` explicitly for document synchronization. Use the fixed
 
 证据里的图片、视频和音频放在仓库外 `~/.photo-content-os/evidence/<任务>/`，避免私人媒体随 Git 推送泄露；证据文本使用相对素材根的路径。
 
-上面的检查、pytest、门禁、拍图和渲染都在开发机上跑，不在本机跑：用项目技能 `photo-remote-dev-box`（`.agents/skills/photo-remote-dev-box/`），`$R run <worktree> -- <命令>`，全量和门禁用 `RBOX_QUEUE=heavy $R bg …`，其中 `R=.agents/skills/photo-remote-dev-box/scripts/rbox`。R277、R278 门禁要用的真实 Studio 数据，用户同意放到开发机（`rbox studio-data`）。用法、门禁命令、哪些文件不推、开发机和本机的差异、装机和提速经验，见该技能的 `SKILL.md`。在本机跑只有两种情况：Harness 判开发机不在线；R277 门禁（它的标注框位置按 Mac 的中文字体量，开发机上量不出同样的数，原因见 SKILL.md）。在本机跑时守本机预算：浏览器只开无头的、同一时间只开一个，跑之前先数本机重活进程。
+测试、门禁、拍图、渲染一律在开发机执行，连不上就排队或停下报原因，禁止在本机执行。按项目技能 `photo-remote-dev-box` 设 `R=.agents/skills/photo-remote-dev-box/scripts/rbox`，单项用 `$R run <worktree> -- <命令>`，全量和门禁用 `RBOX_QUEUE=heavy $R bg …`。R276 `--real`、R277 也在开发机跑，R277 字体步骤未通过前标为未验证。用户同意照片、视频、音频传到开发机，优先 he-dev 固定机。素材不进 Git、不随代码推，按任务用 `$R media-push` 单独传，处理完用 `$R media-clean` 删除。开发机不放 Claude、Codex 或 AI 凭据。
 
 ## Document synchronization
 
