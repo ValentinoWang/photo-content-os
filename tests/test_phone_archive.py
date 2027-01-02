@@ -799,7 +799,11 @@ def test_info_store_failure_blocks_deletable_and_stops_before_archive(tmp_path: 
         tmp_path,
         triage_batch_id="triage-info-fail",
         items_spec=[
-            {"filename": "keep1.jpg", "suggestedTier": "完美", "rule": "完1", "aiDest": "photo"},
+            {
+                "filename": "keep1.jpg", "suggestedTier": "完美", "rule": "完1", "aiDest": "photo",
+                "aiPlace": "", "aiPicture": "吃午饭",
+                "info": {"place": "厨老家社区厨房", "text": ["厨老家社区厨房"], "place_why": "餐盘上的字", "event": "去屯门"},
+            },
             {
                 "filename": "info_cut.jpg",
                 "suggestedTier": "删除",
@@ -852,6 +856,14 @@ def test_info_store_failure_blocks_deletable_and_stops_before_archive(tmp_path: 
     assert b_ok["stages"]["archived"] is True
     assert b_ok["deletable"] == [{"itemId": iid["info_cut.jpg"], "infoStored": True}]
     assert len(_archived_files(h.media_root)) == 1
+    assert _archived_files(h.media_root)[0].name == "20261228_去屯门_吃午饭_01.jpg"
+    idx = asset_library_index.load_index(h.studio_state_dir / "asset-library" / "index.json")
+    assert idx["assets"][0]["place"] == ""
+    assert "缺地点" in idx["assets"][0]["tags"]
+    meal = next(e for e in info_archive.search_info("", media_root=h.media_root)["entries"]
+                if e["sha256"] == setup["sha_by_fname"]["keep1.jpg"])
+    assert not meal.get("place")
+    assert "文字：厨老家社区厨房" in meal["items"]
 
 
 def test_interrupt_after_decisions_after_info_and_mid_archive_all_resume_once(tmp_path: Path) -> None:

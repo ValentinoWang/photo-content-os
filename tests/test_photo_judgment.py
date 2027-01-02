@@ -414,7 +414,10 @@ def test_four_level_per_field_precedence_and_non_manual_picture(tmp_path: Path, 
         tmp_path,
         "batch-prec",
         [
-            _folder_item(sha1, tier="建议删", detail="判图理由1", picture="判图短语1", flaw="闭眼"),
+            {
+                **_folder_item(sha1, tier="建议删", detail="判图理由1", picture="判图短语1", flaw="闭眼"),
+                "info": {"place": "厨老家社区厨房", "text": ["厨老家社区厨房"], "place_why": "餐盘上的字"},
+            },
             {
                 **_folder_item(sha2, tier="特别好", detail="判图理由2", picture="判图短语2", flaw="无"),
                 "info": {"place": "青禾体育场", "event": "第8届青禾田径赛"},
@@ -520,6 +523,8 @@ def test_four_level_per_field_precedence_and_non_manual_picture(tmp_path: Path, 
     by_name = {n["assetId"]: n for n in body["data"]["names"]}
     # p1: picture from desk manual; tier & tierReason from phone human override.
     assert by_name["1"]["picture"] == "整理台手写短语1"
+    assert not by_name["1"]["place"]
+    assert "缺地点" in by_name["1"]["tags"]
     assert by_name["1"]["tier"] == "特别好"
     assert by_name["1"]["tierReason"] == "手机人工改判理由"
     assert by_name["1"]["tierBy"] == "human"

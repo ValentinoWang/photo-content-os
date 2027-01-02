@@ -1614,6 +1614,22 @@ def _part(text):
     return cleaned[:28].rstrip(" ._")
 
 
+def _photo_place(info, location=None):
+    """Prefer a known location. Transcribed names need a fixed landmark."""
+    from intake.photos_viewing import _clean_place_name
+
+    located = _clean_place_name(location)
+    if located:
+        return located
+    place = _clean_place_name(info.get("place"))
+    lines = info.get("text")
+    if place and isinstance(lines, list) and any(isinstance(line, str) and place in line for line in lines):
+        why = info.get("place_why")
+        if not isinstance(why, str) or not any(mark in why for mark in ("门头", "站牌", "路牌", "建筑名")):
+            return ""
+    return place
+
+
 def _event_part(value):
     from intake.photos_viewing import _clean_place_name
 
@@ -1768,8 +1784,6 @@ def content_decision(unit, manual, analysis, place, scene, judgment=None):
       3. photo judge (judgment)
       4. retagging vision model (analysis)
     """
-    from intake.photos_viewing import _clean_place_name
-
     valid_tiers = ("特别好", "可能有用", "建议删")
     row = unit["row"]
     auto = analysis.get(unit["leader"], {})
@@ -1802,8 +1816,7 @@ def content_decision(unit, manual, analysis, place, scene, judgment=None):
     else:
         location = (
             row.get("place") or place
-            or _clean_place_name((judge or {}).get("place"))
-            or _clean_place_name(auto.get("place"))
+            or (_photo_place(judge) if judge and "place" in judge else _photo_place(auto))
         )
         place_by = "batch"
 

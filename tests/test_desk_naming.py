@@ -193,6 +193,18 @@ def test_content_decision_four_tier_precedence_and_human_naming_null():
     assert rec_clear["time"] == ""
     assert rec_clear["manualSeq"] is None
 
+    meal = {"place": "厨老家社区厨房", "text": ["厨老家社区厨房"], "place_why": "餐盘上的字"}
+    unlocated = _unit("1")
+    for judge, model in ((meal, {}), ({}, {"1": meal}), ({"place": ""}, {"1": {"place": meal["place"]}})):
+        missing = naming.content_decision(unlocated, {}, model, "", "", judgment=judge)
+        assert missing["place"] == ""
+        assert "缺地点" in missing["tags"]
+        corrected = naming.content_decision(unlocated, manual, model, "", "", judgment=judge)
+        assert corrected["place"] == "整理台地点"
+        assert "缺地点" not in corrected["tags"]
+    confirmed = dict(meal, humanNaming={"place": meal["place"]})
+    assert naming.content_decision(unlocated, {}, {}, "", "", judgment=confirmed)["place"] == meal["place"]
+
 
 def test_sequence_allocation_shift_skip_burst_and_time_excluded_from_filename():
     u1 = _unit("1")

@@ -1587,6 +1587,10 @@ class TestPhonePack(unittest.TestCase):
             _make_batch_item("R4-UNREAD", trip_id="trip-r4", preview_filename="preview_0005.jpg", suggested_tier="删除", preview_ok=False),
             _make_batch_item("R4-FAV", trip_id="trip-r4", preview_filename="preview_0006.jpg", suggested_tier="完美", detail="你收藏过"),
         ]
+        meal = {"place": "厨老家社区厨房", "text": ["厨老家社区厨房"], "place_why": "餐盘上的字"}
+        items[0].update(place="", info=meal)
+        items[1].update(place="香港", info=meal)
+        items[2].update(place="", info={"place": "屯门站", "text": ["屯门站"], "place_why": "站牌上的字"})
         items[3].update(dest="info_del", info={"place": "操场", "event": "运动会",
                           "text": ["密码：秘密", "路/私有/文件", "123456789012345"], "numbers": ["2026"]})
         items[5]["priorSource"] = "你收藏过"
@@ -1615,6 +1619,7 @@ class TestPhonePack(unittest.TestCase):
         self.assertEqual([it["tier"] for it in norm_pack["items"]], tiers)
         mapping = json.loads(Path(res["mappingFile"]).read_text(encoding="utf-8"))
         self.assertEqual(mapping["tierMode"], "four")
+        self.assertEqual([it["naming"]["place"] for it in norm_pack["items"][:3]], ["", "香港", "屯门站"])
         row = norm_pack["items"][3]
         self.assertIsNone(row["naming"]["seq"])
         self.assertEqual(phone_pack.clean_info(["密码：测试", "文字：/tmp/demo", "号码：" + "1" * 15]),

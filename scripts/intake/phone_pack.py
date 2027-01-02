@@ -681,12 +681,14 @@ def clean_info(lines, forbidden_ids=()):
 
 def _photo_context(item, forbidden_ids, excluded_albums):
     from intake.photos_viewing import _clean_place_name
-    from media_ops.rename_media_file import _event_part
+    from media_ops.rename_media_file import _event_part, _photo_place
 
     data = item.get("info") if isinstance(item.get("info"), dict) else {}
     naming = dict(place="", event="", date="", time="", seq=None)
-    for key in ("place", "event"):
-        text = _clean_place_name(data.get(key))
+    place = _photo_place(data, item.get("place"))
+    for key, text in (("place", place), ("event", _clean_place_name(data.get("event")))):
+        if key == "place" and any(album and album in text for album in excluded_albums):
+            continue
         if not text or any(lid and lid in text for lid in forbidden_ids):
             continue
         # Suppress machine identifiers in model output.

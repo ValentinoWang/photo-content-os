@@ -211,7 +211,6 @@ def archive_stem_for_item(
     The optional existing names are used only to allocate a sequence number.
     Only the picture phrase may contain a clearly visible race bib number.
     """
-    from intake import photos_viewing
     from media_ops import rename_media_file
 
     dt = _parse_datetime(item.get("creationDate"))
@@ -219,8 +218,7 @@ def archive_stem_for_item(
 
     info = item.get("info")
     info = info if isinstance(info, Mapping) else {}
-    place = (photos_viewing._clean_place_name(item.get("place"))
-             or photos_viewing._clean_place_name(info.get("place")))
+    place = rename_media_file._photo_place(info, item.get("place"))
     place_part = rename_media_file._part(place)
     event_part = rename_media_file._event_part(info.get("event"))
     raw_picture = item.get("picture")

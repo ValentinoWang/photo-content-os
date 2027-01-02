@@ -3293,6 +3293,16 @@ class TestJudgeRulebookSingleSource(unittest.TestCase):
                 self.assertIn(token, prompt)
 
         for prompt in (photo_prompt, video_prompt):
+            place_line = next(line for line in prompt.splitlines() if '"place"' in line)
+            for token in (
+                "地点写人在哪", "城市、校区、车站、场馆、街区",
+                "包装、餐盒、餐盘、杯子、衣服、票据、屏幕上的店名和品牌名不算地点",
+                "只有拍到门头、站牌、路牌、建筑名时", "拿不准写空，不猜",
+            ):
+                self.assertIn(token, place_line)
+            why_line = next(line for line in prompt.splitlines() if '"place_why"' in line)
+            self.assertIn("门头、站牌、路牌、建筑名", why_line)
+            self.assertNotIn("招牌", why_line)
             for token in ("手机截图", "电脑截图", "正式活动用全名", "号码布加动作", "最多12字", "2到8字"):
                 self.assertIn(token, prompt)
 

@@ -43,7 +43,6 @@ from intake import (
     photo_judgment,
     photos_album_pull,
     photos_triage,
-    photos_viewing,
 )
 from media import file_sha256, stable_json_hash
 from media_ops import rename_media_file
@@ -325,14 +324,8 @@ def _resolve_naming_fields(
         raw_place = "" if human_map["place"] is None else str(human_map["place"])
         place_part = rename_media_file._part(raw_place)
     else:
-        raw_place = str(
-            judgment.get("place")
-            or batch_item.get("place")
-            or info_map.get("place")
-            or ""
-        )
-        cleaned_place = photos_viewing._clean_place_name(raw_place) or raw_place
-        place_part = rename_media_file._part(cleaned_place)
+        evidence = {**info_map, "place": judgment["place"]} if "place" in judgment else info_map
+        place_part = rename_media_file._part(rename_media_file._photo_place(evidence, batch_item.get("place")))
 
     # Event
     if "event" in human_map:
@@ -1048,7 +1041,7 @@ def archive_phone_decision(
                     "tierReason": str(j.get("tierReason") or ""),
                     "picture": nm["picture"],
                     "judgePromptVersion": str(j.get("promptVersion") or ""),
-                    "tags": [],
+                    "tags": [] if nm["place"] else ["缺地点"],
                     "note": "",
                 })
 

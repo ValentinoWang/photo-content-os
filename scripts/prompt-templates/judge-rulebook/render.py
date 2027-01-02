@@ -182,7 +182,18 @@ def build_prompt(kind: str, *, rules_path: Path | None = None, version: str | No
 
     hits_text = "、".join(PERFECT_HITS)
 
-    place_hint = "地点写到能确认的最细一级，拿不准写到城市；截图写手机截图或电脑截图；认不出写空"
+    if book["edition"] >= 6:
+        place_hint = (
+            "地点写人在哪（城市、校区、车站、场馆、街区），写到能确认的最细一级。"
+            "包装、餐盒、餐盘、杯子、衣服、票据、屏幕上的店名和品牌名不算地点。"
+            "画面里的文字只有拍到门头、站牌、路牌、建筑名时才可作地点依据。拿不准写空，不猜。"
+            "截图按来源写手机截图或电脑截图"
+        )
+        place_why_hint = "写出画面中可核实的门头、站牌、路牌、建筑名，没有写空"
+    else:
+        # Frozen batches must reproduce the original photo and video prompts byte for byte.
+        place_hint = "地点写到能确认的最细一级，拿不准写到城市；截图写手机截图或电脑截图；认不出写空"
+        place_why_hint = "凭什么这么说：招牌、路牌、地标、车牌归属地、校服；没有写空"
     event_hint = "正式活动用全名，带可确认的年份或届次；其他写做了什么，如修电动车坐垫；不用日常、资料留存、随拍、记录、打卡、留档；认不出写空"
     picture_hint = "画面短语，写谁或什么在做什么，2到8字，不重复地点和事件；同一画面用同一个词；比赛写号码布加动作，最多12字，号码只抄看得清的，如A23冲线"
 
@@ -208,7 +219,7 @@ def build_prompt(kind: str, *, rules_path: Path | None = None, version: str | No
             f'"picture":"{picture_hint}","info":{{\n'
             ' "scene":"具体是什么场合，如 校园田径赛、机场候机、火锅店吃饭",\n'
             f' "place":"{place_hint}",\n'
-            ' "place_why":"凭什么这么说：招牌、路牌、地标、车牌归属地、校服；没有写空",\n'
+            f' "place_why":"{place_why_hint}",\n'
             ' "text":["画面里所有看得清的字，原样抄：招牌、横幅、号码布、屏幕标题、票据、包装"],\n'
             ' "numbers":["号码布号、车牌、门牌、航班、房号、电话、价格、比分、成绩，注明是什么，如 号码布 A1023"],\n'
             ' "address":"看得到的完整地址，没有写空",\n'
@@ -266,7 +277,7 @@ def build_prompt(kind: str, *, rules_path: Path | None = None, version: str | No
         '      "info": {\n'
         '        "scene": "具体是什么场合，如 校园田径赛、机场候机、火锅店吃饭",\n'
         f'        "place": "{place_hint}",\n'
-        '        "place_why": "凭什么这么说：招牌、路牌、地标、车牌归属地、校服；没有写空",\n'
+        f'        "place_why": "{place_why_hint}",\n'
         '        "text": ["画面里所有看得清的字，原样抄：招牌、横幅、号码布、屏幕标题、票据、包装"],\n'
         '        "numbers": ["号码布号、车牌、门牌、航班、房号、电话、价格、比分、成绩，注明是什么，如 号码布 A1023"],\n'
         '        "address": "看得到的完整地址，没有写空",\n'

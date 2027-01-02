@@ -158,12 +158,19 @@ def _build_judgment_record(
         tier = raw_tier
         tier4 = ""
 
+    from media_ops.rename_media_file import _photo_place
+
     info = item.get("info")
     info = info if isinstance(info, Mapping) else {}
-    naming_fields = {
-        field: info[field] for field in ("place", "event")
-        if isinstance(info.get(field), str) and info[field].strip()
-    }
+    # Check the evidence before flattening the record and dropping the transcription.
+    naming_fields = {}
+    place = _photo_place(info, item.get("place"))
+    # An explicitly rejected place must stay blank even if a later model repeats it.
+    if place or (isinstance(info.get("place"), str) and info["place"].strip()):
+        naming_fields["place"] = place
+    event = info.get("event")
+    if isinstance(event, str) and event.strip():
+        naming_fields["event"] = event
     wire = phone_pack._TIER4_CN_TO_WIRE
     rules = {}
     if "dest" not in item and item.get("rule") and photos_triage.is_four_tier_batch(batch):
