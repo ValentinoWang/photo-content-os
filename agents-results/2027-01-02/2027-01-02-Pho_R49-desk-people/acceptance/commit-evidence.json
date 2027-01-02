@@ -1,0 +1,50 @@
+{
+  "source_commit": "3e5c647da96264915c6fefdb8fe0c27ef5c81044",
+  "machine_evidence": [
+    {
+      "result_path": "agents-results/2027-01-02/2027-01-02-Pho_R49-desk-people/acceptance/unit/result.md",
+      "result_sha256": "3d1a5373b0c1d80d300cec20bd34515e787c31da6ade211315bdc5dad79bd6f4",
+      "source_identity": "3e5c647da96264915c6fefdb8fe0c27ef5c81044",
+      "layer": "machine/unit",
+      "run_id": "20270102T053627Z-rbox-r49"
+    }
+  ],
+  "patch_id": "b4ec93573bacb89d78d4d6ebeaf8270c720978d5",
+  "preimage": {
+    "acceptance/requests/2026-W53/2027-01-02-Pho_R49-desk-people/request.json": "",
+    "acceptance/requests/2026-W53/2027-01-02-Pho_R49-desk-people/request.md": "",
+    "scripts/intake/desk_people_rules.json": "",
+    "scripts/intake/people_wire.py": "",
+    "scripts/intake/phone_desk.py": "615802e55369f609b02b69ae3f0419635462bb20",
+    "scripts/intake/phone_pack.py": "2b4025d0b077698133e55111d1074c31a94236f9",
+    "scripts/intake/phone_people.py": "",
+    "scripts/intake/phone_port.py": "f2976a8db127abd9753ec8e9253998bd41e1c554",
+    "scripts/intake/phone_sync.py": "4dca18c20ddedd9577513102150d320c52640f21",
+    "scripts/intake/phone_transfer.py": "051945e7e09ffc01ade5cc8a9b0f3d80cfc3c3e0",
+    "studio/desk/cli.py": "dbf57064b763bf87d3d06c3500e66b2140c64db5",
+    "studio/desk/people/__init__.py": "",
+    "studio/desk/people/answers.py": "",
+    "studio/desk/people/commands.py": "",
+    "studio/desk/people/constants.py": "",
+    "studio/desk/people/example.jsonl": "",
+    "studio/desk/people/exchange.py": "",
+    "studio/desk/people/format.py": "",
+    "studio/desk/people/gallery.py": "",
+    "studio/desk/people/inbox.py": "",
+    "studio/desk/people/plugins.py": "",
+    "studio/desk/people/ranking.py": "",
+    "studio/desk/people/roster.py": "",
+    "studio/desk/people/store.py": "",
+    "studio/script_sheet/constants.py": "e7178226e7f2ca65d6e184ad93fe835b661188d5",
+    "tests/fixtures/desk-people.source.sha256": "",
+    "tests/test_desk_people_e2e.py": "",
+    "tests/test_desk_people_format.py": "",
+    "tests/test_desk_people_gallery.py": "",
+    "tests/test_desk_people_plugins.py": "",
+    "tests/test_desk_people_roster.py": "",
+    "tests/test_people_inbox.py": "",
+    "tests/test_people_sync.py": "",
+    "tests/test_people_wire.py": ""
+  },
+  "binding": "folded-patch/v1"
+}

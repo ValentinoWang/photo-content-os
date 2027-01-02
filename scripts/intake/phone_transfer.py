@@ -332,10 +332,12 @@ def _resolve_pack_input(
     title: str | None,
     media_root: Path,
     now_fn: Callable[[], datetime],
+    people_db: Path | None,
 ) -> tuple[Mapping[str, JsonValue], str | None, str | None, str | None]:
     if isinstance(pack_or_triage_batch_id, str):
         built = phone_pack.build_pack(
             pack_or_triage_batch_id,
+            **({"people_db": people_db} if people_db else {}),
             trip_id=trip_id,
             title=title,
             media_root=media_root,
@@ -527,6 +529,7 @@ def send_pack(
     *,
     trip_id: str | None = None,
     title: str | None = None,
+    people_db: Path | None = None,
     port: phone_port.PhonePort | None = None,
     command: Sequence[str] | str | Path | None = None,
     media_root: str | Path | None = None,
@@ -541,6 +544,7 @@ def send_pack(
 
     raw_pack, triage_batch_id, selected_trip, expected_digest = _resolve_pack_input(
         pack_or_triage_batch_id,
+        people_db=people_db,
         trip_id=trip_id,
         title=title,
         media_root=root,
@@ -551,6 +555,10 @@ def send_pack(
         raise DeskRefused("图包摘要与打包结果不一致，已拒绝发送。", code="desk_photo_digest_mismatch")
 
     batch_id = normalized_pack["batchId"]
+    if any("people" in item for item in normalized_pack["items"]):
+        mapping, error = _read_pack_mapping_strict(root, batch_id)
+        if error or not mapping or not mapping.get("people") or mapping.get("digest") != batch_digest:
+            raise PhoneTransferError("本机人物映射与图包不一致，已停止发送。", code="pack_mapping_unreadable")
     if triage_batch_id is None or selected_trip is None:
         looked_triage, looked_trip = _lookup_pack_trip_meta(root, batch_id)
         triage_batch_id = triage_batch_id or looked_triage

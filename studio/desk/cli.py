@@ -393,8 +393,14 @@ def _result(status, body, port, *, allow_error_message=False):
 
 def main(argv=None, *, port=8765):
     try:
-        _ensure_studio(port)
-        op, status, body = _run_op(port, list(sys.argv[1:] if argv is None else argv))
+        args = list(sys.argv[1:] if argv is None else argv)
+        if args[:1] == ["people"]:
+            from studio.desk.people.commands import run
+            op = "people"
+            status, body = run(_state(), args[1:])
+        else:
+            _ensure_studio(port)
+            op, status, body = _run_op(port, args)
         code, result = _result(status, body, port, allow_error_message=(op == "footage.open"))
     except DeskError as exc:
         code, result = _result(exc.status, {"ok": False, "error": {"code": exc.code, "say": str(exc)}}, port)

@@ -1,0 +1,79 @@
+{
+  "schemaVersion": "desk-people-v1",
+  "validatorSha256": "c862b1015b611056d498b1a83ceaa386faedfa7d10c49d588145187388377d19",
+  "transport": "items[].people / changes[].people / decisions.batches[].items[].people",
+  "box": "normalized left, top, width, height; image coordinates",
+  "presence": [
+    "有你",
+    "可能有你",
+    "不知道"
+  ],
+  "questions": [
+    "可能认错",
+    "可能漏认"
+  ],
+  "photo": {
+    "presence": "有你",
+    "faces": [
+      {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "box": [
+          0.1,
+          0.2,
+          0.3,
+          0.4
+        ],
+        "person": "me",
+        "question": "可能认错",
+        "group": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "id": "cccccccccccccccccccccccccccccccc",
+        "box": [0.5, 0.2, 0.3, 0.4],
+        "person": "dddddddddddddddddddddddddddddddd",
+        "days": 12,
+        "since": "2024-02"
+      }
+    ]
+  },
+  "faceOptional": [
+    "person",
+    "days",
+    "since",
+    "name",
+    "relations",
+    "role",
+    "question",
+    "group"
+  ],
+  "answer": [
+    {
+      "op": "self",
+      "face": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "answer": "是我"
+    }
+  ],
+  "operations": {
+    "self": "face answer",
+    "assign": "face person",
+    "name": "face name [kind [from]]",
+    "switch": "face kind [from [relation]]",
+    "fix": "face relation kind [from]",
+    "once": "face kind",
+    "meet": "face",
+    "skip": "face",
+    "position": "position"
+  },
+  "selfAnswers": [
+    "是我",
+    "不是我",
+    "看不清"
+  ],
+  "positions": [
+    "lead",
+    "together",
+    "shooting",
+    "watching"
+  ],
+  "semantics": "Ordered edits per item. Empty list clears draft. References are batch-local. switch closes only explicit relation."
+}

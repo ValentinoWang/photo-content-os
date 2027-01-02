@@ -1,0 +1,9 @@
+{"type":"head","schema":"people-events/v1","made_by":"photo-desk","made_at":"2027-01-01T12:00:00+08:00"}
+{"type":"person","id":"p_01","name":"云团","aliases":[],"links":{}}
+{"type":"person","id":"p_02","name":"飞星","aliases":[],"links":{}}
+{"type":"relation","id":"r_01","person":"p_01","kind":"classmate","label":null,"from":"2024-09","to":"2026-06"}
+{"type":"relation","id":"r_02","person":"p_01","kind":"teammate","label":null,"from":"2025-03","to":null}
+{"type":"relation","id":"r_03","person":"p_01","kind":"colleague","label":null,"from":"2026-07","to":null}
+{"type":"relation","id":"r_04","person":"p_02","kind":"coach","direction":"to_me","label":null,"from":"2025","to":null}
+{"type":"meeting","key":"evt_a:p_01","person":"p_01","date":"2026-12-05","place":"云谷馆","event":"运动会","relation":"r_02","basis":"same_frame"}
+{"type":"withdraw","target":"meeting","key":"evt_a:p_01","reason":"认错人"}

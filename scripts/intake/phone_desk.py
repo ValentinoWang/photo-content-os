@@ -934,6 +934,7 @@ def run_once(
     folder: str | Path | None = None,
     title: str | None = None,
     dry_run: bool = False,
+    people_db: Path | None = None,
     now: bool = False,
     limit: int = photos_triage.DEFAULT_SCAN_LIMIT,
     floor_bytes: int = photos_album_pull.DEFAULT_FLOOR_BYTES,
@@ -1521,6 +1522,7 @@ def run_once(
                         triage_batch_id,
                         trip_id=trip_id,
                         title=pack_title,
+                        **({"people_db": people_db} if people_db else {}),
                         media_root=root,
                         now_fn=now_fn,
                     )
@@ -1703,6 +1705,7 @@ def run_once(
                         triage_batch_id,
                         trip_id=trip_id,
                         title=pack_title,
+                        **({"people_db": people_db} if people_db else {}),
                         media_root=root,
                         now_fn=now_fn,
                     )
@@ -1869,6 +1872,7 @@ def run_once(
 
 def sync(
     *,
+    only_batch: str | None = None,
     media_root: str | Path | None = None,
     port: phone_port.PhonePort | None = None,
     desk_command: Sequence[str] | str | Path | None = None,
@@ -1925,6 +1929,7 @@ def sync(
             }
 
         res = phone_sync.sync_once(
+            **({"only_batch": only_batch} if only_batch else {}),
             port=port,
             command=desk_command,
             media_root=root,
@@ -2309,6 +2314,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--since", default=None, help="起始日期或时间（不写则从上次截止往前看 30 天且不早于首次起点，首次取最近 7 天）")
     p_run.add_argument("--folder", type=Path, default=None, help="只读扫描一个本机文件夹（不能和 --since 同用）")
     p_run.add_argument("--title", default=None, help="文件夹批次标题（配合 --folder 使用，不写默认用文件夹名）")
+    p_run.add_argument("--people-db", type=Path, help="从本机照片库为本趟出人物题")
     p_run.add_argument("--dry-run", action="store_true", help="走到打包为止，不发给手机")
     p_run.add_argument("--now", action="store_true", help="不等凑够 30 张或满 7 天，立刻看图并发送")
     p_run.add_argument("--limit", type=int, default=photos_triage.DEFAULT_SCAN_LIMIT, help="单次最多扫描张数")
@@ -2345,6 +2351,7 @@ def main(argv: list[str] | None = None) -> int:
             folder=args.folder,
             title=args.title,
             dry_run=args.dry_run,
+            people_db=args.people_db,
             now=args.now,
             limit=args.limit,
             floor_bytes=args.floor_bytes,

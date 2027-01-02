@@ -57,6 +57,7 @@ DESK_WHOAMI_COMMAND = ("whoami", "--studio")
 # Planning Desk phone photos CLI contract (mediapilot >= 0.6.0).
 PHOTOS_CAPABILITY = "desk_photos_v1"
 PHOTO_SOURCE_CAPABILITY = "desk_photo_source_v1"
+PHOTO_PEOPLE_CAPABILITY = "desk_photo_people_v1"
 PHOTO_NAMING_CAPABILITY = "desk_photo_naming_v1"
 PHOTO_FOUR_TIERS_CAPABILITY = "desk_photo_four_tiers_v1"
 FOOTAGE_VERSION_TIMEOUT_SECONDS = 10.0

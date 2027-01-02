@@ -679,20 +679,11 @@ def clean_info(lines, forbidden_ids=()):
     return chunks[:40]
 
 
-def _naming_fields(item, tier, rules_by_id, forbidden_ids):
+def _photo_context(item, forbidden_ids, excluded_albums):
     from intake.photos_viewing import _clean_place_name
     from media_ops.rename_media_file import _event_part
 
-    dest = _resolve_dest(item, tier, rules_by_id)
-    info = item.get("info")
-    lines = list(info) if isinstance(info, list) else []
-    data = info if isinstance(info, dict) else {}
-    if not isinstance(info, list) and dest in ("info_del", "info_keep"):
-        for key, label in (("text", "文字"), ("numbers", "号码"), ("address", "地址")):
-            values = data.get(key)
-            for value in values if isinstance(values, list) else [values]:
-                if isinstance(value, str) and value.strip():
-                    lines.append(f"{label}：{value.strip()}")
+    data = item.get("info") if isinstance(item.get("info"), dict) else {}
     naming = dict(place="", event="", date="", time="", seq=None)
     for key in ("place", "event"):
         text = _clean_place_name(data.get(key))
@@ -709,6 +700,22 @@ def _naming_fields(item, tier, rules_by_id, forbidden_ids):
     if dt:
         local = dt.astimezone(_UTC8)
         naming.update(date=local.date().isoformat(), time=local.strftime("%H:%M"))
+    event = _resolve_four_tier_event(item.get("creationDate"), item.get("place"),
+                                     forbidden_local_ids=forbidden_ids, excluded_albums=excluded_albums)
+    return naming, event
+
+
+def _naming_fields(item, tier, rules_by_id, forbidden_ids, naming):
+    dest = _resolve_dest(item, tier, rules_by_id)
+    info = item.get("info")
+    lines = list(info) if isinstance(info, list) else []
+    data = info if isinstance(info, dict) else {}
+    if not isinstance(info, list) and dest in ("info_del", "info_keep"):
+        for key, label in (("text", "文字"), ("numbers", "号码"), ("address", "地址")):
+            values = data.get(key)
+            for value in values if isinstance(values, list) else [values]:
+                if isinstance(value, str) and value.strip():
+                    lines.append(f"{label}：{value.strip()}")
     result = {"naming": naming, "dest": dest}
     # A truncated local object cannot serve as a complete transcription.
     if lines or not item.get("infoTruncated"):
@@ -742,6 +749,8 @@ def build_pack(
     trip_id: str | None = None,
     title: str | None = None,
     media_root: str | Path | None = None,
+    people_db: Path | None = None,
+    people_state: Path | None = None,
     now_fn: Callable[[], datetime] = photos_triage._now_local,
 ) -> JsonRecord:
     """Build a sanitized phone-review pack for a single triaged trip and persist its private ID mapping."""
@@ -1069,6 +1078,33 @@ def build_pack(
                 valid_dup_keepers.add(keep_lid)
                 dup_keeper_for_local[lid] = keep_lid
 
+            # The destination depends on the final tier. The event and naming do not.
+            contexts = {lid: _photo_context(raw, forbidden_local_ids, excluded_albums)
+                        for lid, raw in packable_by_local.items()} if is_four_tier else {}
+            projection = (existing_mapping or {}).get("people")
+            if projection is not None and people_db is None:
+                return {"ok": False, "code": "people_required", "message": "请沿用人物批次的发送入口。"}
+            if people_db is not None:
+                from intake import phone_people
+                if not is_four_tier or batch_source_kind == photos_triage.SOURCE_KIND_FOLDER:
+                    return {"ok": False, "code": "invalid_argument", "message": "人物题需要照片库的四档批次。"}
+                try:
+                    if projection is None:
+                        projection = phone_people.project(
+                            people_db, people_state or phone_people._state(), remote_batch_id, packable_by_local,
+                            prelim_tier_by_local, dup_keeper_for_local, preview_results, dup_downgrade_by_local,
+                            contexts, probes_by_id)
+                    if projection.get("why"):
+                        return {"ok": False, "code": "gallery_unavailable",
+                                "message": projection["why"] + "，本人在不在不知道。"}
+                    if set(projection["tiers"]) != set(packable_by_local):
+                        raise ValueError
+                    prelim_tier_by_local = projection["tiers"]
+                    dup_keeper_for_local = projection["duplicates"]
+                    valid_dup_keepers = set(dup_keeper_for_local.values())
+                except (phone_people.DeskError, OSError, ValueError, KeyError, TypeError, AttributeError):
+                    return {"ok": False, "code": "people_unreadable", "message": "名册或人物映射无法核对，未打包。"}
+
             # Assign a shared opaque groupKey to every member of each similarity group from find_similarity_groups.
             sim_candidates = [
                 raw
@@ -1205,7 +1241,11 @@ def build_pack(
                     forbidden_local_ids=forbidden_local_ids,
                     excluded_albums=excluded_albums,
                 )
-                naming_fields = _naming_fields(raw, tier, rules_by_id, forbidden_local_ids) if is_four_tier else {}
+                naming, event_field = contexts.get(lid, ({}, {}))
+                naming_fields = (_naming_fields(raw, tier, rules_by_id, forbidden_local_ids, naming)
+                                 if is_four_tier else {})
+                if projection and lid in projection["rows"]:
+                    naming_fields["people"] = projection["rows"][lid]["wire"]
                 picture_field = {"picture": picture} if picture is not None else {}
                 if is_four_tier:
                     rule_fields = _resolve_four_tier_rule_fields(
@@ -1214,15 +1254,8 @@ def build_pack(
                         current_edition=current_rule_edition,
                         rules_by_id=rules_by_id,
                     )
-                    event_field = _resolve_four_tier_event(
-                        raw.get("creationDate"),
-                        raw.get("place"),
-                        forbidden_local_ids=forbidden_local_ids,
-                        excluded_albums=excluded_albums,
-                    )
                 else:
                     rule_fields = {}
-                    event_field = {}
 
                 if p_state == "ok" and thumb_raw is not None and large_raw is not None:
                     thumb_b64: str | None = base64.b64encode(thumb_raw).decode("ascii")
@@ -1311,6 +1344,9 @@ def build_pack(
                 source_kind=batch_source_kind,
             )
 
+            if projection and (existing_mapping or {}).get("people") and existing_mapping["digest"] != batch_digest:
+                return {"ok": False, "code": "pack_changed", "message": "本趟内容已变，请新建批次。"}
+
             # Persist private mapping strictly locally (0700 dir / 0600 file).
             persisted_item_by_local = dict(existing_item_by_local)
             persisted_item_by_local.update(item_id_by_local)
@@ -1327,6 +1363,7 @@ def build_pack(
                 "updatedAt": now_fn().isoformat(),
                 "itemByLocalId": persisted_item_by_local,
                 "itemsByItemId": private_items_by_item_id,
+                **({"people": projection} if projection else {}),
             }
             slot_payload = {
                 "schemaVersion": PACK_MAPPING_SCHEMA_VERSION,

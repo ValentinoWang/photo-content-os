@@ -32,10 +32,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from intake import phone_pack, photos_triage
+from intake import people_wire, phone_pack, photos_triage
 from studio.script_sheet.constants import (
     PHOTO_FOUR_TIERS_CAPABILITY,
     PHOTO_NAMING_CAPABILITY,
+    PHOTO_PEOPLE_CAPABILITY,
     PHOTO_SOURCE_CAPABILITY,
     PHOTOS_CAPABILITY,
 )
@@ -118,6 +119,8 @@ _ITEM_RULE_EVENT_KEYS = ("ruleId", "ruleEdition", "ruleText", "event")
 _FOUR_TIER_ONLY_VALUES = frozenset({"fine", "cold"})
 _NAMING_KEYS = frozenset({"naming", "dest", "info"})
 _ITEM_OPTIONAL_KEYS = frozenset({"picture", *_ITEM_RULE_EVENT_KEYS})
+# desk-people-v1 is negotiated separately from the frozen desk-phone-v1 fields.
+_PEOPLE_KEYS = frozenset({"people"})
 _RULE_ITEM_KEYS = frozenset({"ruleId", "text", "createdAt"})
 _SEND_RECEIPT_KEYS = frozenset({"batchId", "revision", "state"})
 _DECISION_BATCH_KEYS = frozenset({"batchId", "decisionId", "revision", "items"})
@@ -437,7 +440,7 @@ def validate_photo_batch_payload(payload: Mapping[str, JsonValue]) -> tuple[Json
     for idx, raw_item in enumerate(raw_items, start=1):
         loc = f"第 {idx} 项照片"
         item = _check_exact_keys(
-            raw_item, _ITEM_KEYS, optional=_ITEM_OPTIONAL_KEYS | _NAMING_KEYS,
+            raw_item, _ITEM_KEYS, optional=_ITEM_OPTIONAL_KEYS | _NAMING_KEYS | _PEOPLE_KEYS,
             error_cls=DeskRefused, code="invalid_arguments", location=loc,
         )
         item_id = _check_hex32(
@@ -601,6 +604,11 @@ def validate_photo_batch_payload(payload: Mapping[str, JsonValue]) -> tuple[Json
                         raise ValueError
             except ValueError:
                 raise DeskRefused(f"{loc}命名、去处或信息无效。", code="invalid_arguments") from None
+        if "people" in item:
+            try:
+                extra["people"] = people_wire.photo(item["people"], kind, tier)
+            except ValueError:
+                raise DeskRefused(f"{loc}人物字段无效。", code="invalid_arguments") from None
         normalized_items.append({
             "itemId": item_id,
             "ordinal": ordinal,
@@ -888,7 +896,7 @@ def validate_decisions_payload(data: JsonValue) -> list[JsonRecord]:
             i_loc = f"{b_loc}第 {i_idx} 项"
             item = _check_exact_keys(
                 raw_item,
-                _DECISION_ITEM_KEYS, optional=frozenset({"naming"}),
+                _DECISION_ITEM_KEYS, optional=frozenset({"naming"}) | _PEOPLE_KEYS,
                 error_cls=DeskUnreadable,
                 code="invalid_decisions",
                 location=i_loc,
@@ -920,6 +928,11 @@ def validate_decisions_payload(data: JsonValue) -> list[JsonRecord]:
             if type(to_edit) is not bool:
                 raise DeskUnreadable(f"{i_loc} toEdit 必须是布尔值。", code="invalid_decisions")
             correction = {}
+            if "people" in item:
+                try:
+                    correction["people"] = people_wire.answers(item["people"])
+                except ValueError:
+                    raise DeskUnreadable(f"{i_loc}人物答案无效。", code="invalid_decisions") from None
             if "naming" in item:
                 try:
                     correction["naming"] = phone_pack.clean_naming(item["naming"])
@@ -1189,6 +1202,8 @@ class PhonePort(DeskPort):
         if args[0] == "photos":
             capabilities = self.ensure_photos_supported(timeout=timeout)
             if tuple(args[1:2]) == ("send",) and payload is not None:
+                if PHOTO_PEOPLE_CAPABILITY not in capabilities and any("people" in i for i in payload["items"]):
+                    raise DeskUnsupported("请更新照片通道后再发送人物信息。", code="unsupported_operation")
                 if PHOTO_NAMING_CAPABILITY not in capabilities:
                     payload = _strip_naming_fields(payload)
                 has_four_tier = _has_four_tier_only_values(payload)

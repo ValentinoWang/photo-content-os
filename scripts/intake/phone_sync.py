@@ -136,6 +136,7 @@ _SAFE_CODE_MESSAGES: Mapping[str, str] = {
     "batch_not_found": "本机找不到对应的分档批次，已拒绝执行。",
     "batch_unreadable": "本机分档批次文件损坏或不可读，已停止执行。",
     "decisions_unreadable": "本机判断记录损坏或不可读，已停止执行。",
+    "people_unreadable": "人物答案与本机名册无法核对，已停止执行。",
     "unknown_item_id": "确认决定包含不属于本趟映射的项目，已拒绝执行。",
     "trip_mismatch": "确认决定与本趟隔离映射不一致，已拒绝执行。",
     "modification_mismatch": "映射中的修改时间与本机扫描记录不一致，已拒绝执行。",
@@ -353,6 +354,7 @@ def _compute_decision_digest(items: Sequence[Mapping[str, JsonValue]]) -> str:
     ordered = sorted(
         (
             {"itemId": r["itemId"], "tier": r["tier"], "reason": r["reason"], "reviewed": r["reviewed"], "toEdit": bool(r["toEdit"]),
+             **({"people": r["people"]} if "people" in r else {}),
              **({"naming": r["naming"]} if "naming" in r else {})}
             for r in items
         ),
@@ -1126,6 +1128,18 @@ def _process_single_decision(
                     receipt["lastErrorCode"] = str(arch_res.get("code") or "archive_failed")
                     _persist_stage(mark_undelivered=True)
 
+            if any("people" in d for d in dec_items):
+                from intake import phone_people
+                from studio.desk.people import answers
+                if not mapping.get("people"):
+                    return _reject("pack_mapping_unreadable")
+                try:
+                    result = answers.receive(phone_people._state(), mapping, decision_id, revision, dec_items)
+                except (phone_people.DeskError, OSError, ValueError, TypeError, KeyError, IndexError):
+                    return _reject("people_unreadable")
+                if result.get("stale"):
+                    return _reject("stale_revision")
+
             # Stage 1: Record human decisions into one-file-per-submission triage history.
             if not stages.get("decisionsRecorded"):
                 history = photos_triage._read_history(batch_dir, batch_doc)
@@ -1367,6 +1381,7 @@ def _sync_response(
 
 def sync_once(
     *,
+    only_batch: str | None = None,
     port: phone_port.PhonePort | None = None,
     command: Sequence[str] | str | Path | None = None,
     media_root: str | Path | None = None,
@@ -1418,7 +1433,8 @@ def sync_once(
 
             live_account = listed["account"]
             account_key = str(live_account["accountKey"])
-            pending_batches = list(listed["batches"])
+            pending_batches = [entry for entry in listed["batches"]
+                               if only_batch is None or entry["batchId"] == only_batch]
             transfers = listed.get("transfers") or {}
 
             if not pending_batches:
