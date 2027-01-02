@@ -651,19 +651,97 @@ def test_scoped_album_and_one_naming(tmp_path):
 def test_ambiguous_action_uses_authorized_model(tmp_path):
     album = _put_target()
     album["selectedBatch"] = "b1"
+
+    # Shared rule now resolves "在大鹏海边看日出" locally without a model
+    local_put = ts.hear_sentence("put", album["targetRef"], "在大鹏海边看日出", target=album, state_dir=tmp_path)
+    assert local_put["modelCalls"] == 0
+    assert {f["key"]: f["to"] for f in local_put["fields"]} == {"b1:place": "大鹏海边", "b1:event": "看日出"}
+    local_one = ts.hear_sentence("one", "clip-001", "在大鹏海边看日出", target=_one_target(), state_dir=tmp_path)
+    assert local_one["modelCalls"] == 0
+    assert {f["key"]: f["to"] for f in local_one["fields"]} == {"place": "大鹏海边", "event": "看日出"}
+
+    # Phrase that cannot be resolved structurally (only hits fallback) uses model when allowed
+    phrase = "大鹏海边日出那段"
     for scope, target, prefix in [("put", album, "b1:"), ("one", _one_target(), "")]:
         def fake(**kwargs):
-            assert kwargs["text"] == "在大鹏海边看日出"
+            assert kwargs["text"] == phrase
             return {"fields": [{"key": prefix + "place", "to": "大鹏海边"},
                                {"key": prefix + "event", "to": "看日出"}]}
 
+        def broken(**kwargs):
+            raise ConnectionError("offline")
+
         def hear(**kwargs):
-            return ts.hear_sentence(scope, target["targetRef"], "在大鹏海边看日出",
+            return ts.hear_sentence(scope, target["targetRef"], phrase,
                                     target=target, state_dir=tmp_path, **kwargs)
 
         offline = hear()
-        assert offline["unheard"] and not offline["fields"]
+        if scope == "put":
+            assert offline["unheard"] and not offline["fields"]
+        else:
+            # one scope falls back to picture (what) when no model is available or model fails
+            assert {f["key"]: f["to"] for f in offline["fields"]} == {"what": phrase}
+            failed_model = hear(text_model=broken, allow_model=True)
+            assert {f["key"]: f["to"] for f in failed_model["fields"]} == {"what": phrase}
         assert hear(text_model=fake)["needsModel"]
         result = hear(text_model=fake, allow_model=True)
         assert {f["key"]: f["to"] for f in result["fields"]} == {
             prefix + "place": "大鹏海边", prefix + "event": "看日出"}
+
+
+def test_one_and_put_three_fields_and_clear_undo(tmp_path):
+    state = tmp_path / "told"
+    one_t = _one_target()
+    one_t["fields"]["date"] = {"key": "date", "name": "拍摄日期", "kind": "date", "value": "2026-05-15"}
+    one_t["fields"]["time"] = {"key": "time", "name": "拍摄时间", "kind": "time", "value": ""}
+    one_t["fields"]["seq"] = {"key": "seq", "name": "序号", "kind": "seq", "value": None}
+    ts.save_target("clip-three", one_t, state_dir=state)
+
+    heard = ts.hear_sentence(
+        "one",
+        "clip-three",
+        "早上六点半在大鹏海边看日出，她踩着浪走，排第 3 张，放进湖边，加上逆光",
+        today="2026-12-31",
+        state_dir=state,
+    )
+    fmap = {f["key"]: f["to"] for f in heard["fields"]}
+    assert fmap == {
+        "time": "06:30",
+        "place": "大鹏海边",
+        "event": "看日出",
+        "what": "她踩着浪走",
+        "seq": 3,
+        "scene": "03 湖边",
+        "tags": ["空镜", "模糊", "逆光"],
+    }
+
+    applied = ts.apply_sentence(
+        "one",
+        "clip-three",
+        [
+            {"key": "date", "to": "2026-06-01", "by": "human"},
+            {"key": "time", "to": "06:30", "by": "human"},
+            {"key": "seq", "to": 3, "by": "human"},
+        ],
+        expected_revision=2,
+        state_dir=state,
+    )
+    after = ts.load_target("clip-three", state_dir=state)
+    assert after["fields"]["date"]["value"] == "2026-06-01"
+    assert after["fields"]["time"]["value"] == "06:30"
+    assert after["fields"]["seq"]["value"] == 3
+
+    # Clear commands must not be hijacked by tag-removal regex
+    cleared_preview = ts.hear_sentence(
+        "one", "clip-three", "不要时间，序号按顺序排，去掉拍摄日期", state_dir=state
+    )
+    cmap = {f["key"]: f["to"] for f in cleared_preview["fields"]}
+    assert cmap == {"time": None, "seq": None, "date": None}
+
+    # Undo restores all three fields
+    ts.undo_sentence(applied["undoToken"], state_dir=state)
+    restored = ts.load_target("clip-three", state_dir=state)
+    assert restored["fields"]["date"]["value"] == "2026-05-15"
+    assert restored["fields"]["time"]["value"] == ""
+    assert restored["fields"]["seq"]["value"] is None
+

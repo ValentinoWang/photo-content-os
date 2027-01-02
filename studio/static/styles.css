@@ -185,6 +185,7 @@ dialog.desk-sheet{inset:0 0 0 auto;margin:0;height:100dvh;max-width:100%;border-
 .air .fixed-val{color:var(--ink-2);padding:6px 0;min-width:0;overflow-wrap:anywhere}
 .air.on:not(.mine) input,.air.on:not(.mine) select{border-color:color-mix(in srgb,var(--ai-violet) 42%,var(--rule-2));background-color:color-mix(in srgb,var(--ai-lilac) 16%,var(--panel))}
 .airn{flex:1 1 200px;display:flex;align-items:center;gap:8px;min-width:0;margin:0;color:var(--ink-3)}
+.airn>[data-air-desc]:empty{display:none}
 .airn .btn{margin-left:auto}
 .aitag{flex:0 0 auto;padding:1px 8px;border:1px solid transparent;border-radius:var(--r-pill);color:var(--ai-ink);background:linear-gradient(var(--panel),var(--panel)) padding-box,var(--ai-edge) border-box;white-space:nowrap}
 .air.chips{display:block;margin-top:0}
@@ -221,12 +222,19 @@ dialog.desk-sheet{inset:0 0 0 auto;margin:0;height:100dvh;max-width:100%;border-
 @keyframes aipulse{50%{opacity:.45;transform:scale(.86)}}
 @media (prefers-reduced-motion:reduce){.busy .aimk{animation:none}}
 @container (max-width:620px){
+  .airs:has(>.air.half+.air.half){grid-template-columns:repeat(2,minmax(0,1fr));column-gap:10px}
+  .airs:has(>.air.half+.air.half)>.air{grid-column:1/-1}
+  .airs:has(>.air.half+.air.half)>.air.half:has(+.air.half),.airs:has(>.air.half+.air.half)>.air.half+.air.half{grid-column:auto;align-self:start}
   .air:not(.chips){display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:5px 12px}
+  .air.half:not(.chips){column-gap:6px}
   .air:not(.chips) label{display:contents}
   .air label>:first-child{grid-area:1/1}
+  .air.half label>:first-child{white-space:nowrap}
   .air label>:last-child{grid-area:2/1/auto/span 2}
   .air:not(.chips) .airn{grid-area:1/2;flex-wrap:wrap;justify-content:flex-end;row-gap:2px}
   .air:not(.chips) .airn>span:last-child{min-width:0;text-align:right}
+  .air.half:has([aria-invalid=true]) .airn{grid-area:3/1/auto/span 2;justify-content:flex-start}
+  .air.half:has([aria-invalid=true]) .airn>span:last-child{text-align:left}
   .air .fixed-val{padding:0}
   .air .airn .btn[data-airm]{margin-block:-6px}
   .aif>.acts .btn{flex:1}

@@ -842,7 +842,7 @@ def test_contract_mirror_matches_fixed_sha256():
     assert limits["maxEventLength"] == phone_pack.MAX_EVENT_LENGTH
 
     web_get_resp = contract["webApi"]["getBatch"]["response"]
-    expected_item_fields = (phone_port._ITEM_KEYS - {"thumbJpeg", "largeJpeg"}) | phone_port._ITEM_OPTIONAL_KEYS
+    expected_item_fields = (phone_port._ITEM_KEYS - {"thumbJpeg", "largeJpeg"}) | phone_port._ITEM_OPTIONAL_KEYS | phone_port._NAMING_KEYS
     for row in web_get_resp["items"]:
         assert set(row.keys()) == expected_item_fields
     assert set(web_get_resp["counts"].keys()) == set(enums["tier"]) | {"total"}

@@ -84,6 +84,7 @@ def _write_decision(
     decided_at: str = "2026-12-30T11:00:00+00:00",
     review_mode: str = "viewed",
     based_on: str | None = None,
+    naming: dict | None = None,
 ) -> str:
     row = {
         "schema_version": photos_triage.DECISION_SCHEMA_VERSION,
@@ -101,6 +102,8 @@ def _write_decision(
         "decidedAt": decided_at,
         "basedOn": based_on,
     }
+    if naming is not None:
+        row["naming"] = naming
     row["decisionFingerprint"] = photos_triage._decision_fingerprint(row)
     rows = [row]
     doc = {
@@ -1196,7 +1199,7 @@ def test_load_judgments_four_tier_desk_conversion_and_human_survives_rerun(tmp_p
         prompt_version="r4",
     )
     # Human overrides sha_best (which was 完美) -> 冷处理, and overrides sha_fine (不错) -> 删除.
-    _write_decision(
+    first = _write_decision(
         bdir1,
         "batch-r4-1",
         seq=1,
@@ -1207,6 +1210,14 @@ def test_load_judgments_four_tier_desk_conversion_and_human_survives_rerun(tmp_p
         human_tier="冷处理",
         override_reason="暂时用不到",
         decided_at="2026-12-31T08:30:00+00:00",
+        naming={"place": "跑道", "event": "比赛"},
+    )
+
+    _write_decision(
+        bdir1, "batch-r4-1", seq=2, submission_id="2" * 32, based_on=first,
+        local_identifier=f"folder:sha256:{sha_best}", modification_date=None,
+        suggested_tier="完美", human_tier="冷处理", override_reason="暂时用不到",
+        naming={"event": None, "picture": "起跑"}, decided_at="2026-12-31T08:45:00+00:00",
     )
 
     # Newer AI re-run batch tries to judge sha_best back to 完美 (e.g. even with favorite=True).
@@ -1229,6 +1240,7 @@ def test_load_judgments_four_tier_desk_conversion_and_human_survives_rerun(tmp_p
     assert by_sha[sha_best]["tier"] == "可能有用"
     assert by_sha[sha_best]["tier4"] == "冷处理"
     assert by_sha[sha_best]["tierReason"] == "暂时用不到"
+    assert by_sha[sha_best]["humanNaming"] == {"place": "跑道", "event": None, "picture": "起跑"}
 
     # AI four-tier conversions to desk three-tier + preserved tier4:
     assert by_sha[sha_fine]["tier"] == "可能有用"

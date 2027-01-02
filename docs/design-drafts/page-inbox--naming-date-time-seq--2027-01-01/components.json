@@ -1,0 +1,11 @@
+{
+  "source": "整理台现有表单",
+  "components": [
+    {
+      "name": "说一句填表",
+      "file": "studio/static/ui/sayline.js",
+      "category": "business",
+      "selector": ".wrap"
+    }
+  ]
+}

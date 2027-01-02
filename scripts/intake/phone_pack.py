@@ -27,6 +27,7 @@ import secrets
 import struct
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -378,10 +379,10 @@ def _parse_rule_edition(version: JsonValue) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def _load_rulebook_index() -> tuple[int, dict[str, Mapping[str, JsonValue]]]:
+def _load_rulebook_index(version: str | None = None) -> tuple[int, dict[str, Mapping[str, JsonValue]]]:
     from intake import photos_viewing
 
-    book = photos_viewing._load_rulebook_module().load_rulebook()
+    book = photos_viewing._load_rulebook_module().load_batch_rulebook(version)
     edition = int(book["edition"])
     rules_by_id = {
         str(rule["id"]): rule
@@ -583,6 +584,136 @@ def _resolve_whitelisted_reason(
     if tier == "cold":
         return "模型建议冷处理" if has_model else "电脑初判先留着"
     return "模型建议先留着" if has_model else "电脑初判先留着"
+
+
+@lru_cache(maxsize=1)
+def _naming_rules():
+    rules = json.loads(Path(__file__).with_name("desk_naming_rules.json").read_text(encoding="utf-8"))
+    if rules["schemaVersion"] != "desk-naming-v1":
+        raise ValueError("照片命名规则版本不匹配。")
+    return rules
+
+
+def clean_naming(value):
+    """Validate a partial human correction, retaining explicit resets."""
+    fields = {field["key"]: field for field in _naming_rules()["fields"]}
+    if not isinstance(value, dict) or not value or value.keys() - fields.keys():
+        raise ValueError("改名字段为空或无法识别。")
+    result = {}
+    for key, raw in value.items():
+        field = fields[key]
+        if raw is None:
+            result[key] = None
+            continue
+        if key == "seq":
+            valid = type(raw) is int and field["min"] <= raw <= field["max"]
+        elif key in ("date", "time"):
+            fmt = "%Y-%m-%d" if key == "date" else "%H:%M"
+            try:
+                datetime.strptime(raw, fmt)
+                valid = len(raw) == len(field["format"]) and raw.isascii()
+            except (TypeError, ValueError):
+                valid = False
+        else:
+            if not isinstance(raw, str) or _CONTROL_OR_NEWLINE_RE.search(raw):
+                raise ValueError(f'{field["label"]}必须是单行文字。')
+            raw = raw.strip()
+            valid = (_is_clean_text(raw, max_length=field["maxLength"])
+                     and not any(c in raw for c in "<>/\\")
+                     and not any(p.search(raw) for p in (_URL_RE, _EMAIL_RE, _ANY_PATH_RE, _UUID_RE)))
+        if not valid:
+            raise ValueError(f'{field["label"]}无效，请检查格式或清空后重试。')
+        result[key] = raw
+    return result
+
+
+def _resolve_dest(item, tier, rules_by_id):
+    rule = item.get("rule")
+    matched = rules_by_id.get(rule.strip(), {}) if isinstance(rule, str) else {}
+    dest = item.get("dest", matched.get("dest", "photo"))
+    table = _naming_rules()["destByTier"].get(dest) if isinstance(dest, str) else None
+    if not table or table.get(tier, table["*"]) != dest:
+        _LOG.warning("照片去处与分档不符，已按照片处理")
+        return "photo"
+    return dest
+
+
+def _info_has_blocked_path(line):
+    # Exclude numeric dates only from the shared ASCII path check.
+    without_dates = re.sub(r"(?<![\w/])\d+(?:/\d+){2,}(?![\w/.-])", " ", line)
+    return (_ANY_PATH_RE.search(without_dates)
+            or any(part.startswith("/") for part in line.replace("：", " ").replace(":", " ").split()))
+
+
+def _info_has_relative_path(line):
+    for token in re.findall(r"[^\s：，。；,;]+", line):
+        if _URL_RE.search(token):
+            continue
+        segments = token.split("/")
+        if len(segments) >= 3 and all(segments) and not all(s.isdecimal() for s in segments):
+            return True
+        if len(segments) == 2 and segments[0] and re.fullmatch(r".+\.\w+", segments[1]):
+            return True
+    return False
+
+
+def clean_info(lines, forbidden_ids=()):
+    chunks = []
+    sensitive = ("密码", "验证码", "口令", "密钥", "卡号", "证件号", "身份证")
+    for line in lines:
+        if (not isinstance(line, str) or not line.strip() or _has_lone_surrogate(line)
+                or any(p.search(line) for p in (_PHOTOS_ASSET_ID_RE, _UUID_RE, _HEX32_INLINE_RE, _HEX64_INLINE_RE))
+                or any(lid and lid in line for lid in forbidden_ids)
+                or _info_has_blocked_path(line)):
+            continue
+        parts = line.replace(":", "：").split("：")
+        labels = parts[:-1] or parts
+        if (_info_has_relative_path(line)
+                or any(word in label for label in labels for word in sensitive)
+                or re.search(r"\d{15}", line)):
+            prefix = parts[0] + "：" if len(parts) > 1 and not re.search(r"\d{15}", parts[0]) else ""
+            line = prefix + "没有抄录"
+        chunks.extend(line[i:i + 200] for i in range(0, len(line), 200))
+    if len(chunks) > 40:
+        _LOG.warning("信息共 %d 条，仅发送前 40 条", len(chunks))
+    return chunks[:40]
+
+
+def _naming_fields(item, tier, rules_by_id, forbidden_ids):
+    from intake.photos_viewing import _clean_place_name
+    from media_ops.rename_media_file import _event_part
+
+    dest = _resolve_dest(item, tier, rules_by_id)
+    info = item.get("info")
+    lines = list(info) if isinstance(info, list) else []
+    data = info if isinstance(info, dict) else {}
+    if not isinstance(info, list) and dest in ("info_del", "info_keep"):
+        for key, label in (("text", "文字"), ("numbers", "号码"), ("address", "地址")):
+            values = data.get(key)
+            for value in values if isinstance(values, list) else [values]:
+                if isinstance(value, str) and value.strip():
+                    lines.append(f"{label}：{value.strip()}")
+    naming = dict(place="", event="", date="", time="", seq=None)
+    for key in ("place", "event"):
+        text = _clean_place_name(data.get(key))
+        if not text or any(lid and lid in text for lid in forbidden_ids):
+            continue
+        # Suppress machine identifiers in model output.
+        if text.isascii() and "_" in text:
+            continue
+        try:
+            naming[key] = clean_naming({key: _event_part(text) if key == "event" else text})[key]
+        except ValueError:
+            continue
+    dt = photos_triage._parse_datetime(item.get("creationDate"))
+    if dt:
+        local = dt.astimezone(_UTC8)
+        naming.update(date=local.date().isoformat(), time=local.strftime("%H:%M"))
+    result = {"naming": naming, "dest": dest}
+    # A truncated local object cannot serve as a complete transcription.
+    if lines or not item.get("infoTruncated"):
+        result["info"] = clean_info(lines, forbidden_ids)
+    return result
 
 
 def _compute_batch_digest(
@@ -890,7 +1021,7 @@ def build_pack(
             # Determine preliminary tiers and resolve valid duplicate clusters within this pack.
             is_four_tier = photos_triage.is_four_tier_batch(batch)
             batch_rule_edition = _parse_rule_edition(batch.get("judgePromptVersion")) if is_four_tier else None
-            current_rule_edition, rules_by_id = _load_rulebook_index() if is_four_tier else (0, {})
+            current_rule_edition, rules_by_id = _load_rulebook_index(f"r{batch_rule_edition}") if is_four_tier and batch_rule_edition is not None else (0, {})
             fallback_wire = "cold" if is_four_tier else "keep"
             tier_cn_to_wire = _TIER4_CN_TO_WIRE if is_four_tier else _TIER_CN_TO_WIRE
             packable_by_local = {it["localIdentifier"]: it for it in packable_raw}
@@ -1074,6 +1205,7 @@ def build_pack(
                     forbidden_local_ids=forbidden_local_ids,
                     excluded_albums=excluded_albums,
                 )
+                naming_fields = _naming_fields(raw, tier, rules_by_id, forbidden_local_ids) if is_four_tier else {}
                 picture_field = {"picture": picture} if picture is not None else {}
                 if is_four_tier:
                     rule_fields = _resolve_four_tier_rule_fields(
@@ -1123,6 +1255,7 @@ def build_pack(
                         "groupKey": group_key,
                         "keepItemId": keep_item_id,
                         "reasonText": reason_text,
+                        **naming_fields,
                         **picture_field,
                         **rule_fields,
                         **event_field,
@@ -1142,6 +1275,7 @@ def build_pack(
                         "groupKey": group_key,
                         "keepItemId": keep_item_id,
                         "reasonText": reason_text,
+                        **naming_fields,
                         **picture_field,
                         **rule_fields,
                         **event_field,

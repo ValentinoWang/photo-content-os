@@ -303,10 +303,17 @@ def _decision_fingerprint(row: Mapping[str, JsonValue]) -> str:
     return stable_json_hash({k: row[k] for k in (
         "submissionId", "localIdentifier", "modificationDate", "modelName", "suggestedTier",
         "suggestedReason", "humanTier", "overrideReason", "reviewMode",
-    )} | {k: row[k] for k in ("shownTier", "toEdit") if k in row})
+    )} | {k: row[k] for k in ("shownTier", "toEdit", "naming") if k in row})
 
 
 def _valid_phone_fields(row):
+    if "naming" in row:
+        from intake import phone_pack
+
+        try:
+            phone_pack.clean_naming(row["naming"])
+        except ValueError:
+            return False
     return (("shownTier" not in row or row["shownTier"] in tuple(ALL_VALID_TIERS))
             and ("toEdit" not in row or isinstance(row["toEdit"], bool)))
 
@@ -314,6 +321,7 @@ def _valid_phone_fields(row):
 @dataclass
 class _History:
     latest: dict[str, JsonRecord] = field(default_factory=dict)
+    naming: dict[str, JsonRecord] = field(default_factory=dict)
     submissions: dict[str, tuple[Path, str, str]] = field(default_factory=dict)
     sequence: int = 0
     count: int = 0
@@ -361,6 +369,8 @@ def _read_history(batch_dir: Path, batch: Mapping[str, JsonValue]) -> _History |
                         or row["decisionFingerprint"] != _decision_fingerprint(row)):
                     return None
                 seen.add(lid)
+                if "naming" in row:
+                    history.naming.setdefault(lid, {}).update(row["naming"])
                 history.latest[lid] = row
             history.submissions[sid] = (path, doc["submissionDigest"], doc["recordedAt"])
             history.sequence = sequence
@@ -1082,10 +1092,10 @@ def _normalize_recheck_opinion(opinion: Mapping[str, JsonValue]) -> JsonRecord:
     return op
 
 
-def _load_made_album_names() -> frozenset[str]:
+def _load_made_album_names(version: str = "") -> frozenset[str]:
     from intake import photos_viewing
 
-    book = photos_viewing._load_rulebook_module().load_rulebook()
+    book = photos_viewing._load_rulebook_module().load_batch_rulebook(version)
     for group in book.get("groups", ()):
         for rule in group.get("rules", ()):
             if rule.get("id") == "好3":
@@ -1679,7 +1689,7 @@ def _build_batch_payload(
 
     # Prepare items and preview-safe probe function for footage_tiers.suggest_tiers.
     excluded_set = set(cleaned_excludes)
-    made_album_set = _load_made_album_names()
+    made_album_set = _load_made_album_names(prompt_version)
     probes_by_id: dict[str, dict[str, Any]] = {}
     meta_by_path: dict[Path, dict[str, Any]] = {}
     tier_inputs: list[dict[str, Any]] = []
@@ -2894,8 +2904,12 @@ def record_decisions(
                 "decidedAt": decided_at,
             }
             if not _valid_phone_fields(row):
-                return {"ok": False, "code": "invalid_decisions", "message": "实发档或剪辑选择无效。"}
-            rec.update({k: row[k] for k in ("shownTier", "toEdit") if k in row})
+                return {"ok": False, "code": "invalid_decisions", "message": "实发档、剪辑选择或照片改名无效，请检查后重试。"}
+            rec.update({k: row[k] for k in ("shownTier", "toEdit", "naming") if k in row})
+            if "naming" in row:
+                from intake import phone_pack
+
+                rec["naming"] = phone_pack.clean_naming(row["naming"])
             rec["decisionFingerprint"] = _decision_fingerprint(rec)
             if lid in seen_in_submission:
                 if seen_in_submission[lid] != rec:

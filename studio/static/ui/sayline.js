@@ -158,6 +158,9 @@ function safeActionText(field, value) {
     const d = diffTags(field.was, value);
     return d.text || `${field.name || '标签'}未改动`;
   }
+  if (value === null || value === '') {
+    return `${field.name || field.key}清空（改回自动）`;
+  }
   return `${field.name || field.key}改成「${Array.isArray(value) ? value.join('、') : value}」`;
 }
 
@@ -179,6 +182,9 @@ export function mountSayline(host, opts = {}) {
 
   let currentState = 'idle';
   let pendingAbort = null;
+  let previewAbort = null;
+  let previewTimer = null;
+  let previewSeq = 0;
   let lastText = '';
   let lastUndoToken = null;
   let busyApply = false;
@@ -274,21 +280,102 @@ export function mountSayline(host, opts = {}) {
     formNote.dataset.typoRole = 'heading';
     if (split.preview) {
       const block = el('p', 'name-preview');
-      block.append(el('small', 'ty-body', '入库后的名字，例如第一张'), preview);
+      block.append(el('small', 'ty-body', split.previewLabel || '入库后的名字，例如第一张'), preview);
       form.insertBefore(block, formActs);
     }
     cancelBtn.hidden = true;
     cancelBtn.disabled = true;
   }
 
-  function syncSplit() {
+  function clearPreviewPending() {
+    if (previewTimer !== null) {
+      clearTimeout(previewTimer);
+      previewTimer = null;
+    }
+    if (previewAbort) {
+      previewAbort.abort();
+      previewAbort = null;
+    }
+    previewSeq += 1;
+  }
+
+  function applyPreviewResult(res) {
+    if (res == null) return;
+    const text = typeof res === 'string' ? res : String(res.name ?? '');
+    if (text) preview.textContent = text;
+    const seqNotice = typeof res === 'object' && res.seqNotice ? String(res.seqNotice) : '';
+    const seqRow = rowsList.querySelector('[data-key="seq"]');
+    if (seqRow) {
+      seqRow._seqNotice = seqNotice;
+      updateRow(seqRow);
+    }
+  }
+
+  function applyPreviewError() {
+    preview.textContent = '名字没算出来，再改一下试试';
+    const seqRow = rowsList.querySelector('[data-key="seq"]');
+    if (seqRow && seqRow._seqNotice) {
+      seqRow._seqNotice = '';
+      updateRow(seqRow);
+    }
+  }
+
+  function isAbortErr(err, signal) {
+    if (signal?.aborted) return true;
+    if (!err || typeof err !== 'object') return false;
+    return err.name === 'AbortError' || err.code === 'aborted' || err.state === 'cancelled';
+  }
+
+  function runPreviewNow() {
+    previewTimer = null;
+    if (!split?.preview || form.hidden) return;
+    const hasFormatInvalid = [...rowsList.children].some(
+      row => !row._field.required && row.querySelector('[aria-invalid="true"]'),
+    );
+    if (hasFormatInvalid) return;
+    const values = Object.fromEntries([...rowsList.children].map(row => [row._field.key, rowValue(row)]));
+    if (previewAbort) previewAbort.abort();
+    const ctrl = new AbortController();
+    previewAbort = ctrl;
+    const seq = ++previewSeq;
+    try {
+      const out = split.preview(values, {signal: ctrl.signal});
+      if (out && typeof out.then === 'function') {
+        out.then(res => {
+          if (ctrl.signal.aborted || seq !== previewSeq || form.hidden) return;
+          applyPreviewResult(res);
+        }).catch(err => {
+          if (seq !== previewSeq || form.hidden || isAbortErr(err, ctrl.signal)) return;
+          applyPreviewError();
+        });
+      } else {
+        applyPreviewResult(out);
+      }
+    } catch (err) {
+      if (!isAbortErr(err, ctrl.signal)) applyPreviewError();
+    }
+  }
+
+  function schedulePreview(immediate = false) {
+    if (!split?.preview || form.hidden) return;
+    if (previewTimer !== null) {
+      clearTimeout(previewTimer);
+      previewTimer = null;
+    }
+    if (immediate) {
+      runPreviewNow();
+    } else {
+      previewTimer = setTimeout(runPreviewNow, 250);
+    }
+  }
+
+  function syncSplit(previewMode = 'none') {
     const loading = currentState === 'loading';
     submitBtn.disabled = loading || busyApply || !textarea.value.trim();
     submitWord.textContent = loading ? '正在拆' : form.hidden ? '拆解' : '重新识别';
     submitBtn.setAttribute('aria-label', submitWord.textContent);
-    if (split.preview && !form.hidden) {
-      const values = Object.fromEntries([...rowsList.children].map(row => [row._field.key, rowValue(row)]));
-      preview.textContent = split.preview(values);
+    if (split.preview && !form.hidden && previewMode !== 'none') {
+      schedulePreview(previewMode === 'immediate');
     }
     confirmBtn.disabled = loading || busyApply || Boolean(rowsList.querySelector('[aria-invalid=true]'));
   }
@@ -433,18 +520,38 @@ export function mountSayline(host, opts = {}) {
     }
 
     if (f.required) {
-      note.hidden = Boolean(value.trim());
-      li.querySelector('input').setAttribute('aria-invalid', String(!note.hidden));
+      const empty = !value.trim();
+      const customErr = !empty && typeof f.validate === 'function' ? f.validate(value) : '';
+      const invalidMsg = empty ? `还差${f.name}，补上才能入库` : customErr;
+      note.hidden = !invalidMsg;
+      li.querySelector('input').setAttribute('aria-invalid', String(Boolean(invalidMsg)));
       tag.hidden = true;
-      desc.textContent = `还差${f.name}，补上才能入库`;
+      desc.textContent = invalidMsg || `还差${f.name}，补上才能入库`;
+      return;
+    }
+    if (typeof f.validate === 'function') {
+      const err = f.validate(value);
+      const inputEl = li.querySelector('input');
+      if (inputEl) inputEl.setAttribute('aria-invalid', String(Boolean(err)));
+      if (err) {
+        note.hidden = false;
+        tag.hidden = true;
+        desc.textContent = err;
+        return;
+      }
+    }
+    if (li._seqNotice) {
+      note.hidden = false;
+      tag.hidden = true;
+      desc.textContent = li._seqNotice;
       return;
     }
     note.hidden = !on;
     tag.hidden = own;
-    desc.textContent = originText(f, own, value);
+    desc.textContent = f.half && !own ? '' : originText(f, own, value);
   }
 
-  function syncCount() {
+  function syncCount(previewMode = 'none') {
     const open = !form.hidden;
     const activeRows = [...rowsList.querySelectorAll('.air.on')];
     const total = activeRows.reduce((sum, li) => sum + (li._count || 0), 0);
@@ -453,7 +560,7 @@ export function mountSayline(host, opts = {}) {
     root.classList.toggle('asking', open);
     const hostPanel = host.closest('.bp, .peek, .tage');
     if (hostPanel && !split) hostPanel.classList.toggle('asking', open);
-    if (split) syncSplit();
+    if (split) syncSplit(previewMode);
     else lockDock(open, total);
     return total;
   }
@@ -461,20 +568,22 @@ export function mountSayline(host, opts = {}) {
   function buildRow(field) {
     const isChips = Boolean(field.chips || field.kind === 'chips');
     const isFixed = Boolean(field.fixed || field.kind === 'fixed');
+    const isHalf = Boolean(field.half) && !isChips;
     const isSelect = !isChips && !isFixed && (field.kind === 'select' || Array.isArray(field.options));
     const was = isChips ? asArray(field.was) : (field.was == null ? '' : String(field.was));
     const initialValue = field.value !== undefined
-      ? (isChips ? asArray(field.value) : String(field.value))
+      ? (isChips ? asArray(field.value) : (field.value == null ? '' : String(field.value)))
       : was;
     const normalized = {
       ...field,
       chips: isChips,
       fixed: isFixed,
+      half: isHalf,
       kind: isChips ? 'chips' : isFixed ? 'fixed' : isSelect ? 'select' : 'text',
       was,
     };
 
-    const li = el('li', `air${isChips ? ' chips' : ''}`);
+    const li = el('li', `air${isChips ? ' chips' : ''}${isHalf ? ' half' : ''}`);
     li._field = normalized;
     if (split) li.dataset.key = field.key;
     li._aiSet = field.baseline ?? (isChips ? initialValue.slice() : initialValue);
@@ -661,6 +770,7 @@ export function mountSayline(host, opts = {}) {
   }
 
   function fold(silent = false) {
+    clearPreviewPending();
     form.hidden = true;
     if (split) {
       rowsList.replaceChildren();
@@ -705,7 +815,7 @@ export function mountSayline(host, opts = {}) {
     submitWord.textContent = buttonLabel;
 
     form.hidden = false;
-    syncCount();
+    syncCount('immediate');
     root.scrollIntoView?.({ block: 'nearest' });
   }
 
@@ -782,7 +892,9 @@ export function mountSayline(host, opts = {}) {
           const row = prior.get(f.key);
           const manual = row?.classList.contains('mine');
           if (manual && !hits.has(f.key)) names.push(f.name);
-          const value = hits.has(f.key) ? hits.get(f.key) : row ? rowValue(row) : f.was;
+          const rawHit = hits.get(f.key);
+          const hitVal = rawHit == null ? '' : String(rawHit);
+          const value = hits.has(f.key) ? hitVal : row ? rowValue(row) : f.was;
           return {...f, show: true, value, baseline: manual && !hits.has(f.key) ? row._aiSet : value};
         });
         kept.textContent = names.length ? `保留了你改的${names.join('、')}` : '';
@@ -905,16 +1017,18 @@ export function mountSayline(host, opts = {}) {
     }
     const row = event.target.closest('.air');
     if (row && rowsList.contains(row)) {
+      if (row._seqNotice) row._seqNotice = '';
       updateRow(row);
-      syncCount();
+      syncCount('debounce');
     }
   };
 
   const onChange = event => {
     const row = event.target.closest('.air');
     if (row && rowsList.contains(row)) {
+      if (row._seqNotice) row._seqNotice = '';
       updateRow(row);
-      syncCount();
+      syncCount('debounce');
     }
   };
 
@@ -980,6 +1094,7 @@ export function mountSayline(host, opts = {}) {
     getChanges,
     destroy: () => {
       if (pendingAbort) pendingAbort.abort();
+      clearPreviewPending();
       if (!split) lockDock(false, 0);
       resizeObserver?.disconnect();
       root.removeEventListener('input', onInput);

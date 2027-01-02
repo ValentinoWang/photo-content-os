@@ -35,6 +35,7 @@ from typing import Any
 from intake import phone_pack, photos_triage
 from studio.script_sheet.constants import (
     PHOTO_FOUR_TIERS_CAPABILITY,
+    PHOTO_NAMING_CAPABILITY,
     PHOTO_SOURCE_CAPABILITY,
     PHOTOS_CAPABILITY,
 )
@@ -115,6 +116,7 @@ _ITEM_KEYS = frozenset({
 })
 _ITEM_RULE_EVENT_KEYS = ("ruleId", "ruleEdition", "ruleText", "event")
 _FOUR_TIER_ONLY_VALUES = frozenset({"fine", "cold"})
+_NAMING_KEYS = frozenset({"naming", "dest", "info"})
 _ITEM_OPTIONAL_KEYS = frozenset({"picture", *_ITEM_RULE_EVENT_KEYS})
 _RULE_ITEM_KEYS = frozenset({"ruleId", "text", "createdAt"})
 _SEND_RECEIPT_KEYS = frozenset({"batchId", "revision", "state"})
@@ -435,7 +437,7 @@ def validate_photo_batch_payload(payload: Mapping[str, JsonValue]) -> tuple[Json
     for idx, raw_item in enumerate(raw_items, start=1):
         loc = f"第 {idx} 项照片"
         item = _check_exact_keys(
-            raw_item, _ITEM_KEYS, optional=_ITEM_OPTIONAL_KEYS,
+            raw_item, _ITEM_KEYS, optional=_ITEM_OPTIONAL_KEYS | _NAMING_KEYS,
             error_cls=DeskRefused, code="invalid_arguments", location=loc,
         )
         item_id = _check_hex32(
@@ -584,6 +586,21 @@ def validate_photo_batch_payload(payload: Mapping[str, JsonValue]) -> tuple[Json
         if type(unsure) is not bool:
             raise DeskRefused(f"{loc} unsure 必须是布尔值。", code="invalid_arguments")
 
+        extra = {key: item[key] for key in _NAMING_KEYS if key in item}
+        if extra:
+            naming = extra.get("naming")
+            lines = extra.get("info", [])
+            try:
+                if (not isinstance(naming, dict) or set(naming) != {"place", "event", "date", "time", "seq"}
+                        or naming["seq"] is not None or tier == "keep"
+                        or extra.get("dest") != phone_pack._resolve_dest(item, tier, {})
+                        or not isinstance(lines, list) or phone_pack.clean_info(lines) != lines):
+                    raise ValueError
+                for key, value in naming.items():
+                    if key != "seq" and value != "" and (value is None or phone_pack.clean_naming({key: value})[key] != value):
+                        raise ValueError
+            except ValueError:
+                raise DeskRefused(f"{loc}命名、去处或信息无效。", code="invalid_arguments") from None
         normalized_items.append({
             "itemId": item_id,
             "ordinal": ordinal,
@@ -593,6 +610,7 @@ def validate_photo_batch_payload(payload: Mapping[str, JsonValue]) -> tuple[Json
             "groupKey": group_key,
             "keepItemId": keep_item_id,
             "reasonText": reason_text,
+            **extra,
             **picture_field,
             **rule_fields,
             **event_field,
@@ -610,6 +628,7 @@ def validate_photo_batch_payload(payload: Mapping[str, JsonValue]) -> tuple[Json
             "groupKey": group_key,
             "keepItemId": keep_item_id,
             "reasonText": reason_text,
+            **extra,
             **picture_field,
             **rule_fields,
             **event_field,
@@ -654,6 +673,13 @@ def _has_four_tier_only_values(batch: Mapping[str, JsonValue]) -> bool:
         row.get("tier") in _FOUR_TIER_ONLY_VALUES
         for row in batch.get("items") or ()
     )
+
+
+def _strip_naming_fields(batch):
+    return {**batch, "items": [
+        {key: value for key, value in row.items() if key not in _NAMING_KEYS}
+        for row in batch["items"]
+    ]}
 
 
 def _strip_rule_event_fields(batch: Mapping[str, JsonValue]) -> JsonRecord:
@@ -862,7 +888,7 @@ def validate_decisions_payload(data: JsonValue) -> list[JsonRecord]:
             i_loc = f"{b_loc}第 {i_idx} 项"
             item = _check_exact_keys(
                 raw_item,
-                _DECISION_ITEM_KEYS,
+                _DECISION_ITEM_KEYS, optional=frozenset({"naming"}),
                 error_cls=DeskUnreadable,
                 code="invalid_decisions",
                 location=i_loc,
@@ -893,7 +919,14 @@ def validate_decisions_payload(data: JsonValue) -> list[JsonRecord]:
             to_edit = item["toEdit"]
             if type(to_edit) is not bool:
                 raise DeskUnreadable(f"{i_loc} toEdit 必须是布尔值。", code="invalid_decisions")
+            correction = {}
+            if "naming" in item:
+                try:
+                    correction["naming"] = phone_pack.clean_naming(item["naming"])
+                except ValueError as exc:
+                    raise DeskUnreadable(f"{i_loc}{exc}", code="invalid_decisions") from None
             items.append({
+                **correction,
                 "itemId": item_id,
                 "tier": tier,
                 "reason": reason,
@@ -1156,6 +1189,8 @@ class PhonePort(DeskPort):
         if args[0] == "photos":
             capabilities = self.ensure_photos_supported(timeout=timeout)
             if tuple(args[1:2]) == ("send",) and payload is not None:
+                if PHOTO_NAMING_CAPABILITY not in capabilities:
+                    payload = _strip_naming_fields(payload)
                 has_four_tier = _has_four_tier_only_values(payload)
                 has_rule_event = _has_rule_event_fields(payload)
                 if (has_four_tier or has_rule_event) and PHOTO_FOUR_TIERS_CAPABILITY not in capabilities:

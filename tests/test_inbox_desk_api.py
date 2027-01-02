@@ -1429,3 +1429,260 @@ def test_selected_album_tell_commit(partial_archive_desk):
                                       "albumId": road["id"], "expectedRevision": rev, "key": "single"})
     assert [r["albumId"] for r in result["receipts"]] == [road["id"]]
     assert len(archived) == 1
+
+
+def test_three_fields_edit_clear_undo_refresh_and_preview_parity(env_roots):
+    from types import SimpleNamespace
+    from scripts.intake import told_sentence as ts
+
+    tmp_path, media = env_roots
+    scan_id, plan_id, _ = _write_148_fixture(media, external=True)
+    app = _make_app(tmp_path)
+    app.state_dir = tmp_path / "desk-state"
+    ctx = SimpleNamespace(app=app, headers={})
+
+    desk0 = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    lake = next(a for a in desk0["albums"] if a["place"] == "湖边")
+    item0 = lake["scenes"][0]["items"][0]
+    aid0 = item0["assetId"]
+    orig_date = item0["date"]
+    assert orig_date == "2026-05-14"
+    assert item0["time"] == ""
+    assert item0["seq"] is None
+    assert item0["autoSeq"]
+    orig_preview = inbox_desk._preview_op(app, {
+        "scanId": scan_id,
+        "planId": plan_id,
+        "assetId": aid0,
+        "fields": {},
+    })
+    assert orig_preview["name"].startswith("20260514_湖边_郊游_画面put_lake_01_")
+
+    # 1) Read-only preview returns exact backend filename without mutating revision
+    rev_before = desk0["revision"]
+    prev = inbox_desk._preview_op(app, {
+        "scanId": scan_id,
+        "planId": plan_id,
+        "assetId": aid0,
+        "fields": {"place": "大鹏海边", "event": "看日出", "what": "踩浪", "date": "2026-06-01", "time": "06:30", "seq": 5},
+    })
+    assert prev["name"].startswith("20260601_大鹏海边_看日出_踩浪_05.")
+    assert "0630" not in prev["name"]
+    assert inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)["revision"] == rev_before
+
+    # 2) Apply three fields on single item -> matches preview byte-for-byte, survives refresh
+    applied = ts.apply_sentence(
+        "one",
+        f"{plan_id}/{aid0}",
+        [
+            {"key": "place", "to": "大鹏海边", "by": "human"},
+            {"key": "event", "to": "看日出", "by": "human"},
+            {"key": "what", "to": "踩浪", "by": "human"},
+            {"key": "date", "to": "2026-06-01", "by": "human"},
+            {"key": "time", "to": "06:30", "by": "human"},
+            {"key": "seq", "to": 5, "by": "human"},
+        ],
+        expected_revision=rev_before,
+        ctx=ctx,
+    )
+    desk1 = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    it1 = next(it for a in desk1["albums"] for sc in a["scenes"] for it in sc["items"] if it["assetId"] == aid0)
+    assert it1["fileName"] == prev["name"]
+    assert it1["date"] == "2026-06-01" and it1["time"] == "06:30" and it1["seq"] == 5
+
+    # 3) Undo reverts all three fields together and restores original rendered filename
+    ts.undo_sentence(applied["undoToken"], ctx=ctx)
+    desk2 = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    it2 = next(it for a in desk2["albums"] for sc in a["scenes"] for it in sc["items"] if it["assetId"] == aid0)
+    assert it2["date"] == orig_date and it2["time"] == "" and it2["seq"] is None
+    assert it2["fileName"] == orig_preview["name"]
+
+    # 4) Album seqStart + date + time edit, refresh persistence, and clear back to auto
+    ref_album = f"{plan_id}/{lake['id']}"
+    alb_applied = ts.apply_sentence(
+        "put",
+        ref_album,
+        [
+            {"key": f"{lake['id']}:date", "to": "2026-07-02", "by": "human"},
+            {"key": f"{lake['id']}:time", "to": "09:15", "by": "human"},
+            {"key": f"{lake['id']}:seq", "to": 5, "by": "human"},
+        ],
+        expected_revision=desk2["revision"],
+        ctx=ctx,
+    )
+    desk3 = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    lake3 = next(a for a in desk3["albums"] if a["id"] == lake["id"])
+    assert lake3["date"] == "20260702" and lake3["time"] == "09:15" and lake3["seqStart"] == 5
+    lake3_items = [it for sc in lake3["scenes"] for it in sc["items"]]
+    assert lake3_items[0]["seq"] == 5 and lake3_items[1]["seq"] == 6
+
+    # Clear back to auto
+    ts.apply_sentence(
+        "put",
+        ref_album,
+        [
+            {"key": f"{lake['id']}:date", "to": None, "by": "human"},
+            {"key": f"{lake['id']}:time", "to": None, "by": "human"},
+            {"key": f"{lake['id']}:seq", "to": None, "by": "human"},
+        ],
+        expected_revision=desk3["revision"],
+        ctx=ctx,
+    )
+    desk4 = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    lake4 = next(a for a in desk4["albums"] if a["id"] == lake["id"])
+    assert lake4["date"] == "20260514" and lake4["time"] == "" and lake4["seqStart"] is None
+    assert all(it["seq"] is None and it["time"] == "" for sc in lake4["scenes"] for it in sc["items"])
+
+
+def test_album_seq_start_groups_live_photo_pairs_without_skipping_and_undoes(env_roots):
+    from types import SimpleNamespace
+    from media_ops.rename_media_file import draft_names
+    from scripts.intake import told_sentence as ts
+
+    tmp_path, media = env_roots
+    scan_id = "e" * 64
+    base_dir = Path("/Volumes/FakeCardTest/DCIM")
+    rows = [
+        {
+            "media_id": "lp_still",
+            "assetId": "lp_still",
+            "group_id": "live:1",
+            "live_photo_role": "still",
+            "sha256": _sha("lp_still"),
+            "filename": "IMG_0001.heic",
+            "extension": ".heic",
+            "relative_path": "IMG_0001.heic",
+            "absolute_path": str(base_dir / "IMG_0001.heic"),
+            "media_type": "image",
+            "bytes": 4_000_000,
+            "captured_local": "2026-05-14T08:00:00",
+            "place": "湖边",
+        },
+        {
+            "media_id": "lp_mov",
+            "assetId": "lp_mov",
+            "group_id": "live:1",
+            "live_photo_role": "video",
+            "sha256": _sha("lp_mov"),
+            "filename": "IMG_0001.mov",
+            "extension": ".mov",
+            "relative_path": "IMG_0001.mov",
+            "absolute_path": str(base_dir / "IMG_0001.mov"),
+            "media_type": "video",
+            "bytes": 6_000_000,
+            "duration_sec": 3.0,
+            "duration_ms": 3000,
+            "captured_local": "2026-05-14T08:00:00",
+            "place": "湖边",
+        },
+        {
+            "media_id": "raw_jpg",
+            "assetId": "raw_jpg",
+            "group_id": "pair:2",
+            "sha256": _sha("raw_jpg"),
+            "filename": "IMG_0002.jpg",
+            "extension": ".jpg",
+            "relative_path": "IMG_0002.jpg",
+            "absolute_path": str(base_dir / "IMG_0002.jpg"),
+            "media_type": "image",
+            "bytes": 5_000_000,
+            "captured_local": "2026-05-14T08:01:00",
+            "place": "湖边",
+        },
+        {
+            "media_id": "raw_dng",
+            "assetId": "raw_dng",
+            "group_id": "pair:2",
+            "sha256": _sha("raw_dng"),
+            "filename": "IMG_0002.dng",
+            "extension": ".dng",
+            "relative_path": "IMG_0002.dng",
+            "absolute_path": str(base_dir / "IMG_0002.dng"),
+            "media_type": "image",
+            "bytes": 18_000_000,
+            "captured_local": "2026-05-14T08:01:00",
+            "place": "湖边",
+        },
+        {
+            "media_id": "single_3",
+            "assetId": "single_3",
+            "sha256": _sha("single_3"),
+            "filename": "IMG_0003.jpg",
+            "extension": ".jpg",
+            "relative_path": "IMG_0003.jpg",
+            "absolute_path": str(base_dir / "IMG_0003.jpg"),
+            "media_type": "image",
+            "bytes": 4_000_000,
+            "captured_local": "2026-05-14T08:02:00",
+            "place": "湖边",
+        },
+    ]
+    write_json_atomic(
+        staging_root() / f"{scan_id}.json",
+        {"scanId": scan_id, "sourceKind": "camera_card", "source_root": str(base_dir), "items": rows, "incomplete": False},
+        random_temp=True,
+        fsync=True,
+    )
+    plan = draft_names(
+        scan_id,
+        place="湖边",
+        manual=[
+            {"assetId": "lp_still", "event": "散步", "picture": "晨光", "seq": 2, "confirmed": True},
+            {"assetId": "raw_jpg", "event": "散步", "picture": "晨光", "confirmed": True},
+            {"assetId": "single_3", "event": "散步", "picture": "晨光", "confirmed": True},
+        ],
+    )
+    plan_id = plan["planId"]
+    app = _make_app(tmp_path)
+    app.state_dir = tmp_path / "desk-state"
+    ctx = SimpleNamespace(app=app, headers={})
+
+    desk0 = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    alb0 = desk0["albums"][0]
+    orig_by_id = {it["assetId"]: (it["fileName"], it["seq"]) for sc in alb0["scenes"] for it in sc["items"]}
+    assert orig_by_id["lp_still"][0] == "20260514_湖边_散步_晨光_02.heic"
+    assert orig_by_id["lp_mov"][0] == "20260514_湖边_散步_晨光_02.mov"
+    assert orig_by_id["lp_still"][1] == 2
+
+    # 3 naming units (5 files): 998 overflows (998,999,1000) in both _preview_op and _album_op; 997 succeeds
+    with pytest.raises(inbox_desk.DeskError) as exc_prev:
+        inbox_desk._preview_op(app, {"scanId": scan_id, "planId": plan_id, "albumId": alb0["id"], "fields": {"seq": 998}})
+    assert exc_prev.value.status == 422
+    with pytest.raises(inbox_desk.DeskError) as exc_alb:
+        inbox_desk._album_op(app, {"scanId": scan_id, "planId": plan_id, "albumId": alb0["id"], "seqStart": 998, "expectedRevision": desk0["revision"]})
+    assert exc_alb.value.status == 422
+    ok_997 = inbox_desk._preview_op(app, {"scanId": scan_id, "planId": plan_id, "albumId": alb0["id"], "fields": {"seq": 997}})
+    assert [n["seq"] for n in ok_997["names"]] == ["997", "997", "998", "998", "999"]
+
+    # Starting from 5 produces continuous 05, 06, 07 across the 3 naming units
+    preview5 = inbox_desk._preview_op(app, {"scanId": scan_id, "planId": plan_id, "albumId": alb0["id"], "fields": {"seq": 5}})
+    preview_map = {n["assetId"]: n["name"] for n in preview5["names"]}
+    assert preview_map == {
+        "lp_still": "20260514_湖边_散步_晨光_05.heic",
+        "lp_mov": "20260514_湖边_散步_晨光_05.mov",
+        "raw_jpg": "20260514_湖边_散步_晨光_06.jpg",
+        "raw_dng": "20260514_湖边_散步_晨光_06.dng",
+        "single_3": "20260514_湖边_散步_晨光_07.jpg",
+    }
+
+    applied = ts.apply_sentence(
+        "put",
+        f"{plan_id}/{alb0['id']}",
+        [{"key": f"{alb0['id']}:seq", "to": 5, "by": "human"}],
+        expected_revision=desk0["revision"],
+        ctx=ctx,
+    )
+    desk1 = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    alb1 = desk1["albums"][0]
+    saved_map = {it["assetId"]: it["fileName"] for sc in alb1["scenes"] for it in sc["items"]}
+    assert saved_map == preview_map
+
+    # Undo restores every unit back to original (including lp_still's prior manual seq=2)
+    ts.undo_sentence(applied["undoToken"], ctx=ctx)
+    desk2 = inbox_desk.read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    alb2 = desk2["albums"][0]
+    restored_by_id = {it["assetId"]: (it["fileName"], it["seq"]) for sc in alb2["scenes"] for it in sc["items"]}
+    assert alb2["seqStart"] is None
+    assert restored_by_id == orig_by_id
+
+

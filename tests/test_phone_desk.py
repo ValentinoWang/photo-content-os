@@ -2686,8 +2686,11 @@ def test_p24_connect_and_studio_connection_matrix(tmp_path: Path, capsys: pytest
     assert ["login", "--studio", "--agent-dir", str(agent_dir), "--name", "制作台", "--json"] in override_calls
 
 
-def test_unit_b_folder_run_end_to_end_isolation_pagination_and_hash_guard(tmp_path: Path) -> None:
+def test_unit_b_folder_run_end_to_end_isolation_pagination_and_hash_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Folder --folder flow: CLI guards, dedup, screenshot/unreadable counts, pagination, mid-view hash stop, iCloud isolation."""
+    monkeypatch.setenv("STUDIO_STATE_DIR", str(tmp_path / "studio_state"))
     media_root = tmp_path / "media"
     media_root.mkdir()
     tz = timezone(timedelta(hours=8))

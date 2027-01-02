@@ -34,9 +34,13 @@ if _SCRIPTS_ROOT not in sys.path:
 
 try:
     from scripts.atomic_write import write_json_atomic
+    from scripts.intake import desk_naming
+    from scripts.intake.desk_naming import DeskNamingRulesError, parse_cn_int
     from scripts.media import stable_json_hash
 except ImportError:
     from atomic_write import write_json_atomic  # type: ignore
+    from intake import desk_naming  # type: ignore
+    from intake.desk_naming import DeskNamingRulesError, parse_cn_int  # type: ignore
     from media import stable_json_hash  # type: ignore
 
 from studio.desk.sessions import DeskError, _locked
@@ -55,11 +59,6 @@ SCOPE_ALIASES = {
     "one": "one",
     "item": "one",
     "tags": "tags",
-}
-
-_CN_DIGIT = {
-    "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
-    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
 }
 
 _CLAUSE_SPLIT_RE = re.compile(r"[^，。；！,;\n]+")
@@ -84,11 +83,7 @@ _TAG_OP_RE = re.compile(
 )
 _PUT_TO_RE = re.compile(r"^(?:放进|放到|放在|归到|归档到|加到)(?P<val>.+)$")
 _PUT_ARCHIVE_ONLY_RE = re.compile(r"^(?:只入库|只归档|不放进作品|先不放进作品|暂不归作品|仅入库)$")
-_PLACE_RE = re.compile(r"^(?:这是|这个是|是在|是|都在|就)?在(?P<place>.+?)拍(?:的(?P<rest>.*)|$)")
-_PLACE_EXPLICIT_RE = re.compile(r"^地点(?:是|在|叫|改成|改为|：|:)\s*(?P<place>.+)$")
-_PLACE_SIMPLE_RE = re.compile(r"^在(?P<place>[^，。；]+)$")
 _ONE_SCENE_RE = re.compile(r"^(?:放进|放到|放在|归到|换到|改成场景|场景(?:是|叫|改成|改为|：|:))\s*(?P<val>.+)$")
-_ONE_WHAT_RE = re.compile(r"^(?:这是|这个是|其实是|应该是|画面是|标题是|名字是|是|叫|改叫|改成|改为)\s*(?P<val>.+)$")
 _CN_DATE_VAL_RE = re.compile(
     r"^(?:(?P<year>\d{4})\s*年\s*)?(?:(?P<month>\d{1,2}|[一二三四五六七八九十]{1,2})\s*月\s*)?"
     r"(?P<day>\d{1,2}|[一二三四五六七八九十]{1,3})\s*(?:日|号)(?:拍的?)?$"
@@ -106,6 +101,7 @@ _REF_TYPE_MAP = {
 _BATCH_NOISE_TAIL = r"(?:那批|这批|那本|这本|那天拍的|那天|的)?"
 _TAG_SPLIT_RE = re.compile(r"[、/]+|\s+")
 _SAFE_TARGET_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}(?:/[A-Za-z0-9_.:-]{1,128})?$")
+_CLEARABLE_SUBKEYS = frozenset({"date", "time", "seq"})
 
 
 def normalize_scope(scope: str) -> str:
@@ -115,32 +111,6 @@ def normalize_scope(scope: str) -> str:
     if canonical is None:
         raise DeskError(422, "invalid_scope", "不支持这个填表范围。")
     return canonical
-
-
-def parse_cn_int(token: str) -> int | None:
-    """Parse ASCII digits or Chinese numerals (1..99, incl. 一到十, 两)."""
-    text = token.strip()
-    if not text:
-        return None
-    if text.isdigit():
-        value = int(text)
-        return value if value >= 1 else None
-    if text == "十":
-        return 10
-    if "十" in text:
-        left, _, right = text.partition("十")
-        if left and left not in _CN_DIGIT:
-            return None
-        if right and right not in _CN_DIGIT:
-            return None
-        tens = _CN_DIGIT[left] if left else 1
-        ones = _CN_DIGIT[right] if right else 0
-        value = tens * 10 + ones
-        return value if value >= 1 else None
-    if len(text) == 1 and text in _CN_DIGIT:
-        value = _CN_DIGIT[text]
-        return value if value >= 1 else None
-    return None
 
 
 def _clean(value: str) -> str:
@@ -325,8 +295,14 @@ def _adapt_name_plan(plan_id: str, plan: JsonRecord, scope: str) -> JsonRecord:
     elif scope == "one":
         entries = plan.get("names", [])
         first = entries[0] if entries else {}
-        fields["what"] = {"key": "what", "name": "画面", "kind": "what", "value": first.get("picture", "")}
+        raw_date = str(first.get("date") or "")
+        iso_date = f"{raw_date[:4]}-{raw_date[4:6]}-{raw_date[6:8]}" if len(raw_date) == 8 and raw_date.isdigit() else raw_date
         fields["place"] = {"key": "place", "name": "地点", "kind": "place", "value": first.get("place", plan.get("place", ""))}
+        fields["event"] = {"key": "event", "name": "事件", "kind": "event", "value": first.get("event", "")}
+        fields["what"] = {"key": "what", "name": "画面", "kind": "what", "value": first.get("picture", "")}
+        fields["date"] = {"key": "date", "name": "拍摄日期", "kind": "date", "value": iso_date}
+        fields["time"] = {"key": "time", "name": "拍摄时间", "kind": "time", "value": str(first.get("time") or "")}
+        fields["seq"] = {"key": "seq", "name": "序号", "kind": "seq", "value": first.get("manualSeq")}
         fields["scene"] = {"key": "scene", "name": "场景", "kind": "scene", "value": first.get("scene", plan.get("scene", ""))}
         fields["tags"] = {"key": "tags", "name": "标签", "kind": "tags", "value": list(first.get("tags", []))}
         fields["memo"] = {"key": "memo", "name": "备注", "kind": "memo", "value": plan.get("note", "")}
@@ -459,9 +435,12 @@ def _infer_field_map(target: JsonRecord, scope: str) -> dict[str, JsonRecord]:
             }
     if scope == "one":
         defaults = (
+            ("place", "地点", "place", ""),
             ("event", "事件", "event", ""),
             ("what", "画面", "what", ""),
-            ("place", "地点", "place", ""),
+            ("date", "拍摄日期", "date", ""),
+            ("time", "拍摄时间", "time", ""),
+            ("seq", "序号", "seq", None),
             ("scene", "场景", "scene", ""),
             ("tags", "标签", "tags", []),
             ("memo", "备注", "memo", ""),
@@ -475,8 +454,11 @@ def _infer_field_map(target: JsonRecord, scope: str) -> dict[str, JsonRecord]:
             bid = str(batch["id"])
             label = str(batch.get("label") or bid)
             out.setdefault(f"{bid}:to", {"key": f"{bid}:to", "name": f"{label}去向", "kind": "to", "value": str(batch.get("to", ""))})
-            out.setdefault(f"{bid}:event", {"key": f"{bid}:event", "name": f"{label}事件", "kind": "event", "value": str(batch.get("event") or "")})
             out.setdefault(f"{bid}:place", {"key": f"{bid}:place", "name": f"{label}地点", "kind": "place", "value": str(batch.get("place", ""))})
+            out.setdefault(f"{bid}:event", {"key": f"{bid}:event", "name": f"{label}事件", "kind": "event", "value": str(batch.get("event") or "")})
+            out.setdefault(f"{bid}:date", {"key": f"{bid}:date", "name": f"{label}拍摄日期", "kind": "date", "value": str(batch.get("date") or "")})
+            out.setdefault(f"{bid}:time", {"key": f"{bid}:time", "name": f"{label}拍摄时间", "kind": "time", "value": str(batch.get("time") or "")})
+            out.setdefault(f"{bid}:seq", {"key": f"{bid}:seq", "name": f"{label}从几号排起", "kind": "seq", "value": batch.get("seqStart")})
             out.setdefault(f"{bid}:memo", {"key": f"{bid}:memo", "name": f"{label}备注", "kind": "memo", "value": str(batch.get("memo", ""))})
     return out
 
@@ -615,61 +597,25 @@ def _parse_ask_clause(
     return None, None
 
 
-def _parse_put_clause(
-    clause: str,
-    batches: list[JsonRecord],
+def _parse_put_desk_only(
+    remainder: str,
+    batch: JsonRecord,
     options: JsonRecord,
-    now_fn: Callable[[str], JsonValue],
-    last_batch: JsonRecord | None,
-) -> tuple[JsonRecord | None, str | None, JsonRecord | None, bool]:
-    """Return (updates, miss, new_last_batch, needs_fallback)."""
-    batch, remainder = _match_batch(clause, batches) if batches else (None, clause)
-    if batch is None:
-        if last_batch is None:
-            return None, f"「{clause}」没说是哪一批", None, False
-        batch = last_batch
-        remainder = clause
-
+) -> JsonRecord | None:
+    """Match desk-specific put-only clauses (放进… / 只入库) before shared rules."""
     bid = str(batch["id"])
-    if not remainder:
-        return None, f"「{clause}」没听懂要改什么", batch, False
-
-    naming = _naming_clause(remainder)
-    if naming:
-        return {f"{bid}:{key}": val for key, val in naming.items()}, None, batch, False
-
     batch_opts = list(batch.get("options") or options.get("projects") or [])
     m_to = _PUT_TO_RE.match(remainder)
     if m_to:
         raw_target = _clean(m_to.group("val"))
         picked = _pick_option(batch_opts, raw_target) or raw_target
-        return {f"{bid}:to": picked}, None, batch, False
+        return {f"{bid}:to": picked}
 
     if _PUT_ARCHIVE_ONLY_RE.match(remainder):
         picked = next((o for o in batch_opts if "只入库" in o or "只归档" in o), "只入库，不放进作品")
-        return {f"{bid}:to": picked}, None, batch, False
+        return {f"{bid}:to": picked}
 
-    m_place = _PLACE_EXPLICIT_RE.match(remainder)
-    if m_place:
-        return {f"{bid}:place": _norm_place(m_place.group("place"))}, None, batch, False
-
-    m_place = _PLACE_RE.match(remainder)
-    if m_place and not (m_place.group("rest") or "").strip():
-        return {f"{bid}:place": _norm_place(m_place.group("place"))}, None, batch, False
-
-    if not batches:
-        if remainder.startswith("在") and remainder[1:] in (batch.get("place"), now_fn(f"{bid}:place"), *(options.get("places") or [])):
-            return {f"{bid}:place": remainder[1:]}, None, batch, False
-        return None, None, batch, True
-
-    m_place_simple = _PLACE_SIMPLE_RE.match(remainder)
-    if m_place_simple:
-        return {f"{bid}:place": _norm_place(m_place_simple.group("place"))}, None, batch, False
-
-    # Batch identified, action not structurally recognized → memo + unheard note (and allow fallback)
-    current_memo = str(now_fn(f"{bid}:memo") or "")
-    merged = "，".join(dict.fromkeys(p for p in (current_memo, remainder) if p))
-    return {f"{bid}:memo": merged}, None, batch, True
+    return None
 
 
 def _apply_tag_op(current_tags: list[str], op_word: str, items_raw: str) -> list[str]:
@@ -684,66 +630,32 @@ def _apply_tag_op(current_tags: list[str], op_word: str, items_raw: str) -> list
     return [t for t in current_tags if t not in remove_set]
 
 
-def _naming_clause(clause: str) -> JsonRecord | None:
-    event = re.fullmatch(r"事件(?:是|叫|：|:)\s*(.+)", clause)
-    if event:
-        return {"event": _clean(event[1])}
-    action = re.fullmatch(r"在(.+?)(做了?|帮|参加|举行|举办|庆祝|练习|修理|骑行|跑步|散步|玩)(.+|$)", clause)
-    if action and not _PLACE_RE.match(clause):
-        return {"place": _norm_place(action[1]), "event": _clean(action[2] + action[3])}
-    return None
-
-
-def _parse_one_clause(
+def _parse_one_desk_only(
     clause: str,
     fields: dict[str, JsonRecord],
     options: JsonRecord,
     now_fn: Callable[[str], JsonValue],
-) -> tuple[JsonRecord | None, str | None]:
-    naming = _naming_clause(clause)
-    if naming:
-        return naming, None
-    if re.match(r"^\d+\s*号\s*\S+", clause):
-        return {"what": clause}, None
-    if re.fullmatch(r".*(?:运动会|校运会|比赛|锦标赛).*", clause):
-        return {"event": clause}, None
+    *,
+    rules: desk_naming.CompiledRules,
+) -> JsonRecord | None:
+    """Match desk-specific one-only clauses (场景 / 标签) before shared rules."""
+    if desk_naming.is_explicit_non_fallback_clause(clause, rules=rules):
+        return None
 
     m_scene = _ONE_SCENE_RE.match(clause)
     if m_scene:
         scene_opts = list(fields.get("scene", {}).get("options") or options.get("scenes") or [])
         raw_val = _clean(m_scene.group("val"))
         picked = _pick_option(scene_opts, raw_val) or raw_val
-        return {"scene": picked}, None
+        return {"scene": picked}
 
     m_tag = _TAG_OP_RE.match(clause)
     if m_tag:
         current = now_fn("tags")
         base_tags = list(current) if isinstance(current, list) else []
-        return {"tags": _apply_tag_op(base_tags, m_tag.group("op"), m_tag.group("items"))}, None
+        return {"tags": _apply_tag_op(base_tags, m_tag.group("op"), m_tag.group("items"))}
 
-    m_place_exp = _PLACE_EXPLICIT_RE.match(clause)
-    if m_place_exp:
-        return {"place": _norm_place(m_place_exp.group("place"))}, None
-
-    m_place = _PLACE_RE.match(clause)
-    if m_place:
-        updates = {"place": _norm_place(m_place.group("place"))}
-        tail = _clean(m_place.group("rest") or "")
-        if tail:
-            updates["what"] = tail
-        return updates, None
-
-    if clause.startswith("在"):
-        known = [now_fn("place"), *(fields.get("place", {}).get("options") or []), *(options.get("places") or [])]
-        if clause[1:] in known:
-            return {"place": clause[1:]}, None
-        return None, None
-
-    m_what = _ONE_WHAT_RE.match(clause)
-    if m_what:
-        return {"what": _clean(m_what.group("val"))}, None
-
-    return None, None
+    return None
 
 
 def _parse_tags_clause(
@@ -842,6 +754,10 @@ def _call_text_model(
         if expected_kind == "tags":
             if isinstance(val, list) and all(isinstance(x, str) for x in val):
                 updates[key] = list(dict.fromkeys(x.strip() for x in val if x.strip()))
+        elif expected_kind in ("date", "time", "seq"):
+            ok, normalized = desk_naming.validate_field(expected_kind, val)
+            if ok:
+                updates[key] = normalized
         elif isinstance(val, str):
             updates[key] = val.strip()
     extra_unheard = [
@@ -849,6 +765,29 @@ def _call_text_model(
         if isinstance(x, str) and x.strip()
     ]
     return updates, extra_unheard, "ok"
+
+
+def _split_spans(text: str, split_re: re.Pattern[str]) -> list[tuple[str, int, int]]:
+    out: list[tuple[str, int, int]] = []
+    pos = 0
+    for m in split_re.finditer(text):
+        seg = text[pos:m.start()]
+        stripped = seg.strip()
+        if stripped:
+            lead = seg.find(stripped)
+            out.append((stripped, pos + lead, pos + lead + len(stripped)))
+        pos = m.end()
+    tail = text[pos:]
+    stripped = tail.strip()
+    if stripped:
+        lead = tail.find(stripped)
+        out.append((stripped, pos + lead, pos + lead + len(stripped)))
+    return out
+
+
+def _is_clearable_key(key: str) -> bool:
+    sub = key.rsplit(":", 1)[-1]
+    return sub in _CLEARABLE_SUBKEYS
 
 
 def hear_sentence(
@@ -860,6 +799,7 @@ def hear_sentence(
     target: JsonRecord | None = None,
     text_model: Callable[..., JsonValue] | None = None,
     allow_model: bool = False,
+    today: Any = None,
     state_dir: Path | str | None = None,
     ctx: RequestContext | None = None,
 ) -> JsonRecord:
@@ -869,8 +809,16 @@ def hear_sentence(
     if not isinstance(text, str):
         raise DeskError(422, "nothing_heard", "没听到要改的内容，请先说一句。")
 
-    clauses = [(m.group(0).strip(), m.start(), m.end()) for m in _CLAUSE_SPLIT_RE.finditer(text)]
-    clauses = [(c, s, e) for c, s, e in clauses if c]
+    shared_rules: desk_naming.CompiledRules | None = None
+    if canonical in ("one", "put"):
+        try:
+            shared_rules = desk_naming.get_rules()
+        except DeskNamingRulesError as exc:
+            raise DeskError(503, exc.code, exc.message) from exc
+        clauses = _split_spans(text, shared_rules.split_re)
+    else:
+        clauses = [(m.group(0).strip(), m.start(), m.end()) for m in _CLAUSE_SPLIT_RE.finditer(text)]
+        clauses = [(c, s, e) for c, s, e in clauses if c]
     if not clauses:
         raise DeskError(422, "nothing_heard", "没听到要改的内容，请先说一句。")
 
@@ -899,6 +847,7 @@ def hear_sentence(
     if selected and last_batch is None:
         raise DeskError(404, "target_missing", "找不到这本相册。")
     memo_batch_keys: dict[int, str] = {}
+    fallback_picture_candidates: dict[int, tuple[str, tuple[int, int], str]] = {}
 
     def now_fn(key: str) -> JsonValue:
         if key in next_values:
@@ -907,53 +856,181 @@ def hear_sentence(
             return fields[key]["value"]
         return ""
 
-    for idx, (clause, start, end) in enumerate(clauses):
-        updates: JsonRecord | None = None
-        miss: str | None = None
-        needs_fallback = False
-
-        if canonical == "ask":
-            updates, miss = _parse_ask_clause(clause, fields, default_month)
-        elif canonical == "put":
-            updates, miss, last_batch, needs_fallback = _parse_put_clause(
-                clause, [] if selected else batches, options, now_fn, last_batch
-            )
-            if needs_fallback and updates:
-                memo_key = next(iter(updates))
-                memo_batch_keys[idx] = memo_key
-        elif canonical == "one":
-            updates, miss = _parse_one_clause(clause, fields, options, now_fn)
-        elif canonical == "tags":
-            updates, miss = _parse_tags_clause(clause, options, now_fn)
-
-        if miss:
-            unheard.append(miss)
-            continue
-        if updates is None:
-            leftover.append((idx, clause, (start, end)))
-            continue
-        if needs_fallback:
-            leftover.append((idx, clause, (start, end)))
-
-        if not needs_fallback:
-            matched_spans.append([start, end])
+    def _record_updates(
+        updates: JsonRecord,
+        *,
+        order: int,
+        clause_text: str,
+        span: tuple[int, int],
+        is_fallback_memo: bool = False,
+    ) -> None:
+        if not is_fallback_memo:
+            matched_spans.append([span[0], span[1]])
         for key, new_val in updates.items():
             if key in next_values and not _same_value(next_values[key], new_val):
                 conflicts.append({"key": key, "previous": deepcopy(next_values[key]), "winner": deepcopy(new_val)})
             next_values[key] = new_val
             value_meta[key] = {
-                "order": idx,
+                "order": order,
                 "source": "local",
-                "clause": clause,
-                "span": [start, end],
-                "isFallbackMemo": needs_fallback,
+                "clause": clause_text,
+                "span": [span[0], span[1]],
+                "isFallbackMemo": is_fallback_memo,
             }
+
+    if canonical in ("ask", "tags"):
+        for idx, (clause, start, end) in enumerate(clauses):
+            if canonical == "ask":
+                updates, miss = _parse_ask_clause(clause, fields, default_month)
+            else:
+                updates, miss = _parse_tags_clause(clause, options, now_fn)
+            if miss:
+                unheard.append(miss)
+                continue
+            if updates is None:
+                leftover.append((idx, clause, (start, end)))
+                continue
+            _record_updates(updates, order=idx, clause_text=clause, span=(start, end))
+    elif canonical == "one":
+        assert shared_rules is not None
+        shared_items: list[tuple[int, str, tuple[int, int]]] = []
+        for idx, (clause, start, end) in enumerate(clauses):
+            desk_updates = _parse_one_desk_only(clause, fields, options, now_fn, rules=shared_rules)
+            if desk_updates is not None:
+                _record_updates(desk_updates, order=idx, clause_text=clause, span=(start, end))
+            else:
+                shared_items.append((idx, clause, (start, end)))
+        if shared_items:
+            base_date = str(fields.get("date", {}).get("value") or "")
+            shared_text = "，".join(c for _, c, _ in shared_items)
+            parsed = desk_naming.parse_sentence(
+                shared_text,
+                today=today,
+                base={"date": base_date} if base_date else {},
+                rules=shared_rules,
+            )
+            fb_clauses = parsed["fallback_clauses"]
+            fb_clause_texts = {fc["clause"] for fc in fb_clauses}
+            span_by_clause = {c: (idx, (s, e)) for idx, c, (s, e) in shared_items}
+            default_idx, default_span = shared_items[-1][0], shared_items[-1][2]
+
+            for mc in parsed["matched_clauses"]:
+                if mc["fallback"]:
+                    continue
+                c_idx, c_span = span_by_clause.get(mc["clause"], (default_idx, default_span))
+                mapped = {("what" if k == "picture" else k): v for k, v in mc["set"].items()}
+                _record_updates(mapped, order=c_idx, clause_text=mc["clause"], span=c_span)
+
+            if fb_clauses:
+                fb = fb_clauses[-1]
+                fb_idx, fb_span = span_by_clause.get(fb["clause"], (default_idx, default_span))
+                fb_val = fb["set"].get("picture")
+                if isinstance(fb_val, str) and fb_val:
+                    fallback_picture_candidates[fb_idx] = (fb["clause"], fb_span, fb_val)
+                    leftover.append((fb_idx, fb["clause"], fb_span))
+
+            for inv in parsed["invalid_clauses"]:
+                unheard.append(inv)
+            for extra in parsed["extra_fallback_clauses"]:
+                if extra in fb_clause_texts:
+                    continue
+                e_idx, e_span = span_by_clause.get(extra, (default_idx, default_span))
+                leftover.append((e_idx, extra, e_span))
+    elif canonical == "put":
+        assert shared_rules is not None
+        shared_runs: list[tuple[JsonRecord, list[tuple[int, str, tuple[int, int]]]]] = []
+        for idx, (clause, start, end) in enumerate(clauses):
+            if selected:
+                batch = last_batch
+                remainder = clause
+            else:
+                batch, remainder = _match_batch(clause, batches) if batches else (None, clause)
+                if batch is None:
+                    if last_batch is None:
+                        unheard.append(f"「{clause}」没说是哪一批")
+                        continue
+                    batch = last_batch
+                    remainder = clause
+                else:
+                    last_batch = batch
+            assert batch is not None
+            if not remainder:
+                unheard.append(f"「{clause}」没听懂要改什么")
+                continue
+            if not desk_naming.is_explicit_non_fallback_clause(remainder, rules=shared_rules):
+                desk_updates = _parse_put_desk_only(remainder, batch, options)
+                if desk_updates is not None:
+                    _record_updates(desk_updates, order=idx, clause_text=clause, span=(start, end))
+                    continue
+            if shared_runs and str(shared_runs[-1][0]["id"]) == str(batch["id"]):
+                shared_runs[-1][1].append((idx, remainder, (start, end)))
+            else:
+                shared_runs.append((batch, [(idx, remainder, (start, end))]))
+
+        for batch, run_items in shared_runs:
+            bid = str(batch["id"])
+            base_date = str(batch.get("date") or fields.get(f"{bid}:date", {}).get("value") or "")
+            run_text = "，".join(c for _, c, _ in run_items)
+            parsed = desk_naming.parse_sentence(
+                run_text,
+                today=today,
+                base={"date": base_date} if base_date else {},
+                rules=shared_rules,
+            )
+            span_by_clause = {c: (idx, (s, e)) for idx, c, (s, e) in run_items}
+            default_idx, default_span = run_items[-1][0], run_items[-1][2]
+
+            for mc in parsed["matched_clauses"]:
+                c_idx, c_span = span_by_clause.get(mc["clause"], (default_idx, default_span))
+                if mc["fallback"]:
+                    if selected:
+                        leftover.append((c_idx, mc["clause"], c_span))
+                    else:
+                        memo_key = f"{bid}:memo"
+                        current_memo = str(now_fn(memo_key) or "")
+                        merged = "，".join(dict.fromkeys(p for p in (current_memo, mc["clause"]) if p))
+                        _record_updates({memo_key: merged}, order=c_idx, clause_text=mc["clause"], span=c_span, is_fallback_memo=True)
+                        memo_batch_keys[c_idx] = memo_key
+                        leftover.append((c_idx, mc["clause"], c_span))
+                    continue
+                valid_put: JsonRecord = {}
+                for k, v in mc["set"].items():
+                    if k in ("place", "event", "date", "time", "seq"):
+                        valid_put[f"{bid}:{k}"] = v
+                    else:
+                        unheard.append(mc["clause"])
+                if valid_put:
+                    _record_updates(valid_put, order=c_idx, clause_text=mc["clause"], span=c_span)
+
+            for inv in parsed["invalid_clauses"]:
+                unheard.append(inv)
+            for extra in parsed["extra_fallback_clauses"]:
+                e_idx, e_span = span_by_clause.get(extra, (default_idx, default_span))
+                if selected:
+                    leftover.append((e_idx, extra, e_span))
+                else:
+                    memo_key = f"{bid}:memo"
+                    current_memo = str(now_fn(memo_key) or "")
+                    merged = "，".join(dict.fromkeys(p for p in (current_memo, extra) if p))
+                    _record_updates({memo_key: merged}, order=e_idx, clause_text=extra, span=e_span, is_fallback_memo=True)
+                    memo_batch_keys[e_idx] = memo_key
+                    leftover.append((e_idx, extra, e_span))
 
     model_calls = 0
     model_state = "not_called"
     needs_model = False
     reported_leftover: list[str] = []
     model = text_model if text_model is not None else getattr(getattr(ctx, "app", None), "footage_text_model", None)
+
+    def _apply_fallback_picture(idx: int) -> bool:
+        cand = fallback_picture_candidates.get(idx)
+        if cand is None:
+            return False
+        clause_text, span, val = cand
+        if "what" not in next_values:
+            _record_updates({"what": val}, order=idx, clause_text=clause_text, span=span)
+            return True
+        return False
 
     if leftover:
         leftover_clauses = [c for _, c, _ in leftover]
@@ -990,6 +1067,8 @@ def hear_sentence(
                 unheard.extend(model_unheard)
             elif not model_updates:
                 for idx, clause, _ in leftover:
+                    if idx in fallback_picture_candidates and _apply_fallback_picture(idx):
+                        continue
                     if idx not in memo_batch_keys:
                         if canonical == "one" and not clause.startswith("在"):
                             memo_parts.append(clause)
@@ -1000,6 +1079,8 @@ def hear_sentence(
                 needs_model = True
                 reported_leftover = leftover_clauses
             for idx, clause, _ in leftover:
+                if idx in fallback_picture_candidates and _apply_fallback_picture(idx):
+                    continue
                 if idx not in memo_batch_keys:
                     if canonical == "one" and not clause.startswith("在"):
                         memo_parts.append(clause)
@@ -1031,7 +1112,8 @@ def hear_sentence(
         if meta is None:
             continue
         old_val = meta.get("value")
-        if _same_value(old_val, new_val):
+        is_explicit_clear = new_val is None and _is_clearable_key(key)
+        if not is_explicit_clear and _same_value(old_val, new_val):
             continue
         out_fields.append({
             "key": key,
@@ -1129,6 +1211,12 @@ def _apply_to_linked_name_plan(
             elif key == "place":
                 by_entry["place"] = "human"
                 manual_edits.append({"assetId": asset_id, "place": new_val, "by": by_entry})
+            elif key == "event":
+                by_entry["event"] = "human"
+                manual_edits.append({"assetId": asset_id, "event": new_val, "by": by_entry})
+            elif key in ("date", "time", "seq"):
+                by_entry[key] = "human"
+                manual_edits.append({"assetId": asset_id, key: new_val, "by": by_entry})
             elif key == "scene":
                 by_entry["scene"] = "human"
                 manual_edits.append({"assetId": asset_id, "scene": new_val, "by": by_entry})
@@ -1280,11 +1368,32 @@ def apply_sentence(
                 raise DeskError(422, "unknown_field", f"没有「{fkey}」这一格。")
             meta = deepcopy(field_map[fkey])
             old_val = deepcopy(meta.get("value"))
-            if meta.get("kind") == "tags":
+            fkind = meta.get("kind")
+            subkey = fkey.rsplit(":", 1)[-1]
+            if fkind == "tags":
                 if not isinstance(new_val, list) or not all(isinstance(x, str) for x in new_val):
                     raise DeskError(422, "invalid_fields", "标签格式不对。")
                 new_val = list(dict.fromkeys(x.strip() for x in new_val if x.strip()))
-            if _same_value(old_val, new_val):
+            elif subkey in ("date", "time", "seq") and canonical in ("one", "put"):
+                ok, normalized = desk_naming.validate_field(subkey, new_val)
+                if not ok:
+                    raise DeskError(422, "invalid_fields", str(normalized))
+                new_val = normalized
+            elif subkey in ("place", "event", "what") and canonical in ("one", "put"):
+                if new_val is None:
+                    new_val = ""
+                elif isinstance(new_val, str):
+                    if new_val.strip():
+                        ok, normalized = desk_naming.validate_field(subkey, new_val)
+                        if not ok:
+                            raise DeskError(422, "invalid_fields", str(normalized))
+                        new_val = normalized
+                    else:
+                        new_val = ""
+                else:
+                    raise DeskError(422, "invalid_fields", "确认的内容格式不对。")
+            is_clear_action = new_val is None and subkey in _CLEARABLE_SUBKEYS and canonical in ("one", "put")
+            if not is_clear_action and _same_value(old_val, new_val):
                 continue
             meta["value"] = deepcopy(new_val)
             meta["by"] = "human"
@@ -1495,6 +1604,8 @@ def _handle_op(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, Js
         else:
             return 404, {"ok": False, "error": {"code": "route_not_found", "message": "接口不存在"}}
         return 200, {"ok": True, "data": data}
+    except DeskNamingRulesError as exc:
+        return 503, {"ok": False, "error": {"code": exc.code, "message": exc.message}}
     except DeskError as exc:
         return exc.status, {"ok": False, "error": {"code": exc.code, "message": str(exc)}}
     except PermissionError:

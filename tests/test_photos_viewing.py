@@ -2757,6 +2757,10 @@ class PhotosViewingEvalVersionTests(unittest.TestCase):
         eval_dir.mkdir(parents=True, mode=0o700)
         active_path = eval_dir / "active-version.json"
 
+        active_path.write_text(json.dumps({"schemaVersion": 1, "version": "r5"}), encoding="utf-8")
+        self.assertEqual(photos_viewing._rulebook_version(), "r6")
+        self.assertEqual(photos_viewing.resolve_active_prompt_version(self.media_root), ("r5", None))
+
         # Valid active-version.json selects v1.1 on a new run.
         active_path.write_text(json.dumps({"schemaVersion": 1, "version": "v1.1"}), encoding="utf-8")
         bdir = self._make_batch("b-active-v11")
@@ -2837,12 +2841,40 @@ class PhotosViewingEvalVersionTests(unittest.TestCase):
 class TestJudgeRulebookSingleSource(unittest.TestCase):
     """Ruling 1 & 8: single rulebook generates HTML + photo/video r4 prompts; defaults stay v1.3 / v1."""
 
+    def test_frozen_prompts_and_unreadable_video(self) -> None:
+        from intake import video_triage
+
+        mod = photos_viewing._load_rulebook_module()
+        photo = photos_viewing._read_judge_prompt("r5")
+        video, digest, error = video_triage._read_prompt_template("r5")
+        self.assertIsNone(error)
+        self.assertIsNotNone(video)
+        self.assertEqual(hashlib.sha256(photo.encode()).hexdigest(), "00cad2e9479e5c14058881f27fc71bc30c5508194b8754417dea3e8961a91cc9")
+        self.assertEqual(digest, "8f9e9c2c4d03bb6b53c4b04a446880b495567193547034fdc23fb004da6b4b48")
+        for kind in ("photo", "video"):
+            for rule in ("信1", "信2", "删6", "冷4"):
+                self.assertFalse(photos_viewing._valid_r4_rule(rule, kind=kind, version="r5"))
+        with tempfile.TemporaryDirectory() as td:
+            current = Path(td) / "rules.json"
+            current.write_bytes(mod.RULES_PATH.read_bytes())
+            frozen = current.with_name("rules-r5.json")
+            with mock.patch.object(mod, "RULES_PATH", current):
+                for linked in (False, True):
+                    if linked:
+                        frozen.symlink_to(current)
+                    with self.assertRaises(FileNotFoundError):
+                        photos_viewing._read_judge_prompt("r5")
+                    self.assertEqual(video_triage._read_prompt_template("r5")[2], "prompt_unreadable")
+                    self.assertIn("[信1]", photos_viewing._read_judge_prompt("r6"))
+                with mock.patch.object(mod, "RULES_PATH", frozen):
+                    self.assertEqual(video_triage._read_prompt_template("r6")[2], "prompt_unreadable")
+
     def test_webpage_and_prompts_match_every_rule_id_and_text_exactly(self) -> None:
         from intake import video_triage
 
         mod = photos_viewing._load_rulebook_module()
         book = mod.load_rulebook()
-        self.assertEqual(mod.rulebook_version(book), "r5")
+        self.assertEqual(mod.rulebook_version(book), "r6")
         self.assertEqual(photos_viewing.JUDGE_PROMPT_VERSION, "v1.3")
         self.assertEqual(video_triage.DEFAULT_PROMPT_VERSION, "v1")
 
@@ -2857,7 +2889,17 @@ class TestJudgeRulebookSingleSource(unittest.TestCase):
                 self.assertIn(tier["how"], doc)
                 self.assertIn(tier["to"], doc)
 
-        human_only_ids = ("总1", "总2", "总4", "总6", "总7", "完2", "好3", "片5", "选1", "选2")
+        self.assertIn("照片里的人", book["log"][0]["text"])
+        self.assertIn("第 6 版", book["log"][1]["text"])
+        people = next(group for group in book["groups"] if group["id"] == "people")
+        people_ids = tuple(f"人{i}" for i in range(1, 14))
+        self.assertEqual([rule["id"] for rule in people["rules"]], list(people_ids))
+        for rule in people["rules"]:
+            self.assertIs(rule["forAI"], False, rule["id"])
+        self.assertNotIn("照片里的人", photo_prompt)
+        self.assertNotIn("照片里的人", video_prompt)
+
+        human_only_ids = ("总1", "总2", "总4", "总6", "总7", "完2", "好3", "片5", "冷3", "选1", "选2", *people_ids)
 
         # Every rule ID, title, and body is shown on the webpage; prompts include ONLY forAI rules.
         for kind, prompt in (("photo", photo_prompt), ("video", video_prompt)):
@@ -2889,9 +2931,9 @@ class TestJudgeRulebookSingleSource(unittest.TestCase):
         self.assertIn("完2", full_all)
         self.assertIn("好3", full_all)
 
-        # photos_viewing and video_triage load current rulebook (r5) directly from render.build_prompt.
-        self.assertEqual(photos_viewing._read_judge_prompt("r5"), photo_prompt)
-        v_prompt, v_sha, v_err = video_triage._read_prompt_template("r5")
+        # photos_viewing and video_triage load current rulebook (r6) directly from render.build_prompt.
+        self.assertEqual(photos_viewing._read_judge_prompt("r6"), photo_prompt)
+        v_prompt, v_sha, v_err = video_triage._read_prompt_template("r6")
         self.assertIsNone(v_err)
         self.assertEqual(v_prompt, video_prompt)
         self.assertEqual(v_sha, hashlib.sha256(video_prompt.encode("utf-8")).hexdigest())
@@ -2933,8 +2975,8 @@ class TestJudgeRulebookSingleSource(unittest.TestCase):
             sym.symlink_to(rules_copy)
             with mock.patch.object(mod, "RULES_PATH", sym):
                 with self.assertRaises(FileNotFoundError):
-                    photos_viewing._read_judge_prompt("r5")
-                vt, vs, verr = video_triage._read_prompt_template("r5")
+                    photos_viewing._read_judge_prompt("r6")
+                vt, vs, verr = video_triage._read_prompt_template("r6")
                 self.assertIsNone(vt)
                 self.assertIsNone(vs)
                 self.assertEqual(verr, "prompt_unreadable")
@@ -3191,7 +3233,7 @@ class TestJudgeRulebookSingleSource(unittest.TestCase):
                 res = photos_viewing.view_batch(
                     "b-place",
                     media_root=media_root,
-                    prompt_version="r5",
+                    prompt_version="r6",
                     rules=[],
                     cli_command=[sys.executable, str(fake_cli)],
                     real_home=fake_home,
@@ -3211,10 +3253,10 @@ class TestJudgeRulebookSingleSource(unittest.TestCase):
                 self.assertNotIn(forbidden, csv_text)
                 self.assertNotIn(forbidden, calls[0]["task"])
             run_doc = json.loads((batch_dir / "viewing" / "run.json").read_text(encoding="utf-8"))
-            self.assertEqual(run_doc["promptVersion"], "r5")
+            self.assertEqual(run_doc["promptVersion"], "r6")
             self.assertEqual(
                 run_doc["promptSha256"],
-                hashlib.sha256(photos_viewing._read_judge_prompt("r5").encode("utf-8")).hexdigest(),
+                hashlib.sha256(photos_viewing._read_judge_prompt("r6").encode("utf-8")).hexdigest(),
             )
 
     def test_r5_rulebook_prompt_and_info_validation_with_truncation(self) -> None:
@@ -3222,8 +3264,8 @@ class TestJudgeRulebookSingleSource(unittest.TestCase):
 
         mod = photos_viewing._load_rulebook_module()
         book = mod.load_rulebook()
-        self.assertEqual(book["edition"], 5)
-        self.assertEqual(mod.rulebook_version(book), "r5")
+        self.assertEqual(book["edition"], 6)
+        self.assertEqual(mod.rulebook_version(book), "r6")
         self.assertEqual(photos_viewing.JUDGE_PROMPT_VERSION, "v1.3")
         self.assertEqual(video_triage.DEFAULT_PROMPT_VERSION, "v1")
 
@@ -3235,10 +3277,9 @@ class TestJudgeRulebookSingleSource(unittest.TestCase):
         )
         self.assertEqual(rules_by_id["总5"]["by"], "user")
         self.assertEqual(rules_by_id["总5"]["date"], "2026-12-31")
-        self.assertIn("第 5 版", book["log"][0]["text"])
 
-        photo_prompt = photos_viewing._read_judge_prompt("r5")
-        video_prompt, v_sha, v_err = video_triage._read_prompt_template("r5")
+        photo_prompt = photos_viewing._read_judge_prompt("r6")
+        video_prompt, v_sha, v_err = video_triage._read_prompt_template("r6")
         self.assertIsNone(v_err)
         self.assertIsNotNone(video_prompt)
         assert video_prompt is not None
@@ -3299,6 +3340,26 @@ class TestJudgeRulebookSingleSource(unittest.TestCase):
         assert parsed is not None
         self.assertEqual(parsed["001"]["info"]["event"], "校园春季田径赛")
         self.assertNotIn("infoTruncated", parsed["001"])
+
+        for version in ("r4", "r5"):
+            row = dict(base_r5, rule="冷3", tier="冷处理", hit="无")
+            if version == "r4":
+                del row["info"]
+            _, error = photos_viewing._parse_main_results(version, [row], ["001"], {})
+            self.assertIsNone(error)
+        for kind in ("photo", "video"):
+            prompt = mod.build_prompt(kind)
+            self.assertNotIn("冷3", prompt)
+            for rule in ("信1", "信2", "删6", "冷4"):
+                self.assertIn(f"[{rule}]", prompt)
+                self.assertIn(rule, mod.valid_rule_ids(kind))
+        for rule in ("信1", "删6"):
+            _, error = photos_viewing._parse_main_results(
+                "r6", [dict(base_r5, tier="删除", rule=rule, flaw="无", fix="无", hit="无")], ["001"], {}
+            )
+            self.assertIsNone(error)
+        self.assertFalse(photos_viewing.is_four_tier_version("r7"))
+        self.assertFalse(photos_viewing.requires_info_version("r7"))
 
         # r4 without info continues to parse cleanly.
         r4_row = {k: v for k, v in base_r5.items() if k != "info"}

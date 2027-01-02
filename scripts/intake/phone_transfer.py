@@ -598,9 +598,12 @@ def send_pack(
                         )
                     if pending.get("op") == "send":
                         if pending.get("digest") != batch_digest:
-                            legacy_pack, legacy_digest = phone_port.validate_photo_batch_payload(
-                                phone_port._legacy_photo_batch(normalized_pack)
-                            )
+                            prior_pack = phone_port._strip_naming_fields(normalized_pack)
+                            legacy_pack, legacy_digest = phone_port.validate_photo_batch_payload(prior_pack)
+                            if pending.get("digest") != legacy_digest:
+                                legacy_pack, legacy_digest = phone_port.validate_photo_batch_payload(
+                                    phone_port._legacy_photo_batch(prior_pack)
+                                )
                             if pending.get("digest") != legacy_digest:
                                 raise PhoneTransferError(
                                     "上一次发送结果未知，必须使用同一批次与同一摘要重试对账。",

@@ -43,6 +43,20 @@ def test_inbox_put_static_contracts_and_css_hygiene():
 
     # Typography contract primitives
     assert "splitForm:" in js
+    # Frontend must NOT assemble filenames locally from sampleParts and must share naming-fields.js
+    assert "sampleParts" not in js, "inbox-put.js must get preview name from backend instead of assembling sampleParts"
+    assert "footage.desk.preview" in js, "inbox-put.js must request backend preview"
+    assert "from '/ui/naming-fields.js'" in js, "inbox-put.js must import shared naming-fields.js"
+    for dup_fn in ("function formatIsoDate", "function validateDateInput", "function validateTimeInput", "function validateSeqInput"):
+        assert dup_fn not in js, f"duplicate helper left in inbox-put.js: {dup_fn}"
+    peek_js = (PAGE_JS.parent / "inbox-peek.js").read_text(encoding="utf-8")
+    assert "from '/ui/naming-fields.js'" in peek_js, "inbox-peek.js must import shared naming-fields.js"
+    for dup_fn in ("function formatIsoDate", "function validateDateInput", "function validateTimeInput", "function validateSeqInput"):
+        assert dup_fn not in peek_js, f"duplicate helper left in inbox-peek.js: {dup_fn}"
+    assert "从几号排起" in js and "拍摄日期" in js and "拍摄时间" in js
+    assert "YYYY-MM-DD" not in js and "YYYY-MM-DD" not in peek_js
+    naming_js = (PAGE_JS.parents[1] / "ui/naming-fields.js").read_text(encoding="utf-8")
+    assert "YYYY-MM-DD" not in naming_js and "HH:MM" not in naming_js
     assert "field-label" in (PAGE_JS.parents[1] / "ui/sayline.js").read_text()
     assert "data-typo-role" in js
     assert "sec-title" in js
@@ -572,6 +586,31 @@ try {
             window.__desk.revision += 1;
             return {data: structuredClone(window.__desk)};
           }
+          if (op === 'footage.desk.preview') {
+            if (window.__previewMode === 'fail') {
+              throw new Error('backend preview failed');
+            }
+            if (window.__previewMode === 'offline') {
+              const err = new Error('offline');
+              err.state = 'offline';
+              throw err;
+            }
+            if (window.__previewMode === 'abort') {
+              const err = new Error('aborted');
+              err.name = 'AbortError';
+              throw err;
+            }
+            const alb = window.__desk.albums.find(a => a.id === args.albumId);
+            const f = args.fields || {};
+            const p = alb?.sampleParts || {date: '20260515', picture: '山脊背影', number: '02', extension: '.mov'};
+            const dt = (f.date ? String(f.date).replace(/-/g, '') : p.date);
+            const pl = (f.place || '').trim() || '？';
+            const ev = (f.event || '').trim() || '？';
+            const seqNum = f.seq != null ? String(f.seq).padStart(2, '0') : p.number;
+            const seqNotices = f.seq === 2 ? [{assetId: 'r1', message: '02 已经有了，排到 03'}] : [];
+            const effSeq = f.seq === 2 ? '03' : seqNum;
+            return {data: {name: `${dt}_${pl}_${ev}_${p.picture}_${effSeq}${p.extension}`, names: [], seqNotices}};
+          }
           if (op === 'footage.tell' && args.targetRef.endsWith('/b2')) {
             return {data: {fields: [{key: 'b2:place', to: '北山'}]}};
           }
@@ -814,11 +853,27 @@ try {
   await split.locator('[data-saytext]').fill('地点是北山');
   await split.locator('[data-saygo]').click();
   assert.equal(await split.locator('[data-key="place"] input').inputValue(), '北山');
+  assert.equal(await split.locator('[data-key="date"] input').inputValue(), '2026-05-15');
+  const albumDatePh = await split.locator('[data-key="date"] input').getAttribute('placeholder');
+  assert.ok(albumDatePh && !albumDatePh.includes('YYYY'), `date placeholder must not contain YYYY, got ${albumDatePh}`);
+  assert.equal(await split.locator('[data-key="time"] input').getAttribute('placeholder'), '可以不填');
+  assert.equal(await split.locator('[data-key="seq"] input').getAttribute('placeholder'), '不填就按顺序排，这组从 01 起');
   assert.equal(await split.locator('[data-aiyes]').isDisabled(), true);
   assert.ok(await split.getByText('还差事件，补上才能入库').isVisible());
-  assert.ok((await split.innerText()).includes('20260515_北山_？_山脊背影_02.mov'));
+  await page.waitForFunction(() => document.querySelector('[data-album="b2"] [data-sepbox]')?.innerText.includes('20260515_北山_？_山脊背影_02.mov'));
   await split.locator('[data-key="event"] input').fill('登山');
-  assert.ok((await split.innerText()).includes('20260515_北山_登山_山脊背影_02.mov'));
+  await page.waitForFunction(() => document.querySelector('[data-album="b2"] [data-sepbox]')?.innerText.includes('20260515_北山_登山_山脊背影_02.mov'));
+  // Fill three fields: date, time, seq (and test shift notice + validation)
+  await split.locator('[data-key="date"] input').fill('2026-06-01');
+  await split.locator('[data-key="time"] input').fill('06:30');
+  await split.locator('[data-key="seq"] input').fill('2');
+  await page.waitForFunction(() => document.querySelector('[data-album="b2"] [data-sepbox]')?.innerText.includes('20260601_北山_登山_山脊背影_03.mov'));
+  assert.ok(await split.getByText('02 已经有了，排到 03').isVisible());
+  // Clear three fields back to auto
+  await split.locator('[data-key="seq"] input').fill('');
+  await split.locator('[data-key="time"] input').fill('');
+  await split.locator('[data-key="date"] input').fill('2026-05-15');
+  await page.waitForFunction(() => document.querySelector('[data-album="b2"] [data-sepbox]')?.innerText.includes('20260515_北山_登山_山脊背影_02.mov'));
   assert.equal(await split.locator('[data-aiyes]').isEnabled(), true);
   assert.equal(await page.evaluate(() => window.__calls.some(c => c.op === 'footage.tell.apply')), false);
   for (const [width, height, suffix] of [[1440, 900, 'pc'], [390, 844, 'm']]) {
@@ -861,15 +916,128 @@ try {
     await shot(`inbox-apart-${suffix}-overlap`);
     await page.evaluate(() => window.scrollTo(0, 0));
     await shot(`inbox-apart-${suffix}`, true);
+    if (width === 390) {
+      const halfGeom = await split.evaluate(host => {
+        const dRow = host.querySelector('[data-key="date"]');
+        const tRow = host.querySelector('[data-key="time"]');
+        const dRect = dRow.getBoundingClientRect();
+        const tRect = tRow.getBoundingClientRect();
+        return {
+          topDiff: Math.abs(dRect.top - tRect.top),
+          widthDiff: Math.abs(dRect.width - tRect.width),
+          dOverflow: dRow.scrollWidth - dRow.clientWidth,
+          tOverflow: tRow.scrollWidth - tRow.clientWidth,
+          dPlaceholder: dRow.querySelector('input').getAttribute('placeholder') || '',
+        };
+      });
+      assert.ok(halfGeom.topDiff <= 1, `390px album date/time top diff > 1px: ${JSON.stringify(halfGeom)}`);
+      assert.ok(halfGeom.widthDiff <= 1, `390px album date/time width diff > 1px: ${JSON.stringify(halfGeom)}`);
+      assert.ok(halfGeom.dOverflow <= 1 && halfGeom.tOverflow <= 1, `390px album date/time overflow: ${JSON.stringify(halfGeom)}`);
+      assert.ok(halfGeom.dPlaceholder && !halfGeom.dPlaceholder.includes('YYYY'), `390px album date placeholder must not contain YYYY: ${halfGeom.dPlaceholder}`);
+
+      const dateInput = split.locator('[data-key="date"] input');
+      await dateInput.fill('2026/05/15');
+      const errCheck = await split.evaluate(host => {
+        const dRow = host.querySelector('[data-key="date"]');
+        const input = dRow.querySelector('input');
+        const note = dRow.querySelector('.airn');
+        const desc = note.querySelector('[data-air-desc]');
+        const inputRect = input.getBoundingClientRect();
+        const noteRect = note.getBoundingClientRect();
+        const rowRect = dRow.getBoundingClientRect();
+        const cs = getComputedStyle(note);
+        return {
+          hidden: note.hidden,
+          text: desc.textContent.trim(),
+          noteTop: noteRect.top,
+          inputBottom: inputRect.bottom,
+          noteWidth: noteRect.width,
+          noteHeight: noteRect.height,
+          clippedX: note.scrollWidth > note.clientWidth + 1,
+          clippedY: note.scrollHeight > note.clientHeight + 1,
+          textOverflow: cs.textOverflow,
+          insideRow: noteRect.right <= rowRect.right + 1,
+        };
+      });
+      assert.equal(errCheck.hidden, false, `390px album date error must be visible: ${JSON.stringify(errCheck)}`);
+      assert.equal(errCheck.text, '写成 2026-05-15 这样');
+      assert.ok(errCheck.noteTop >= errCheck.inputBottom - 1, `390px album date error must sit below input: ${JSON.stringify(errCheck)}`);
+      assert.ok(errCheck.noteWidth > 0 && errCheck.noteHeight > 0 && !errCheck.clippedX && !errCheck.clippedY && errCheck.insideRow && errCheck.textOverflow !== 'ellipsis',
+        `390px album date error must not be truncated: ${JSON.stringify(errCheck)}`);
+      await dateInput.fill('2026-05-15');
+      assert.equal(await split.locator('[data-aiyes]').isEnabled(), true);
+    }
   }
   await split.locator('[data-aiyes]').click();
   await page.waitForFunction(() => window.__calls.some(c => c.op === 'footage.desk.commit'));
-  const saved = await page.evaluate(() => window.__calls.filter(c => c.op.startsWith('footage.')));
+  const saved = await page.evaluate(() => window.__calls.filter(c => c.op.startsWith('footage.') && c.op !== 'footage.desk.preview'));
   assert.deepEqual(saved.map(c => c.op), ['footage.tell', 'footage.tell.apply', 'footage.desk.commit']);
+  assert.ok(await page.evaluate(() => window.__calls.some(c => c.op === 'footage.desk.preview')));
   assert.equal(saved[0].args.allowModel, true);
   assert.equal(saved[2].args.albumId, 'b2');
   assert.ok(saved[1].args.fields.some(f => f.key === 'b2:event' && f.to === '登山'));
   assert.ok(saved[1].args.fields.some(f => f.key === 'b2:place' && f.to === '北山'));
+
+  // 6b. Debounce (8 fast chars <= 2 preview calls), timer cleared on collapse, preview error vs abort vs offline
+  await mountFresh(partialDesk);
+  await page.evaluate(() => { window.__previewMode = null; });
+  await page.locator('[data-album="b2"] [data-sep]').click();
+  const split2 = b2.locator('[data-sepbox]');
+  await split2.locator('[data-saytext]').fill('地点是北山');
+  await split2.locator('[data-saygo]').click();
+  await page.waitForFunction(() => document.querySelector('[data-album="b2"] [data-sepbox]')?.innerText.includes('20260515_北山_？_山脊背影_02.mov'));
+  const beforeTypeCount = await page.evaluate(() => window.__calls.filter(c => c.op === 'footage.desk.preview').length);
+  const eventInput2 = split2.locator('[data-key="event"] input');
+  await eventInput2.click();
+  for (const ch of '一二三四五六七八') {
+    await page.keyboard.type(ch, {delay: 15});
+  }
+  await page.waitForTimeout(350);
+  const afterTypeCount = await page.evaluate(() => window.__calls.filter(c => c.op === 'footage.desk.preview').length);
+  assert.ok(afterTypeCount - beforeTypeCount >= 1 && afterTypeCount - beforeTypeCount <= 2,
+    `expected <= 2 debounced preview calls for 8 chars, got ${afterTypeCount - beforeTypeCount}`);
+  assert.ok((await split2.innerText()).includes('20260515_北山_一二三四五六七八_山脊背影_02.mov'));
+
+  // Preview failure shows honest error message instead of stale sampleName, and does NOT block save
+  await page.evaluate(() => { window.__previewMode = 'fail'; });
+  await eventInput2.fill('改失败测试');
+  await page.waitForTimeout(350);
+  const failPreviewText = await split2.locator('.name-preview').innerText();
+  assert.ok(failPreviewText.includes('名字没算出来，再改一下试试'), `expected preview error, got ${failPreviewText}`);
+  assert.ok(!failPreviewText.includes('20260515_山路_山脊背影_02.mov'), 'must not silently show stale sampleName on failure');
+  assert.equal(await split2.locator('[data-aiyes]').isEnabled(), true, 'preview error must not block saving');
+
+  // Recover on next edit, then verify AbortError does NOT show failure text
+  await page.evaluate(() => { window.__previewMode = null; });
+  await eventInput2.fill('登山');
+  await page.waitForTimeout(350);
+  assert.ok((await split2.locator('.name-preview').innerText()).includes('20260515_北山_登山_山脊背影_02.mov'));
+  await page.evaluate(() => { window.__previewMode = 'abort'; });
+  await eventInput2.fill('取消不算错');
+  await page.waitForTimeout(350);
+  assert.ok(!(await split2.locator('.name-preview').innerText()).includes('名字没算出来，再改一下试试'),
+    'aborted preview request must not be treated as error');
+
+  // Collapsing clears pending debounce timer so no extra preview fires
+  await page.evaluate(() => { window.__previewMode = null; });
+  const beforeCollapseCount = await page.evaluate(() => window.__calls.filter(c => c.op === 'footage.desk.preview').length);
+  await eventInput2.fill('收起前未发');
+  await b2.locator('[data-sep]').click();
+  await page.waitForTimeout(350);
+  const afterCollapseCount = await page.evaluate(() => window.__calls.filter(c => c.op === 'footage.desk.preview').length);
+  assert.equal(afterCollapseCount, beforeCollapseCount, 'collapsing editor must cancel pending preview timer');
+
+  // Offline keeps existing fallback behavior (sampleName, not preview error text)
+  await mountFresh(partialDesk);
+  await page.evaluate(() => { window.__previewMode = 'offline'; });
+  await page.locator('[data-album="b2"] [data-sep]').click();
+  const splitOff = b2.locator('[data-sepbox]');
+  await splitOff.locator('[data-saytext]').fill('地点是北山');
+  await splitOff.locator('[data-saygo]').click();
+  await page.waitForFunction(() => document.querySelector('[data-album="b2"] [data-sepbox] .name-preview')?.innerText.includes('20260515_山路_山脊背影_02.mov'));
+  assert.ok(!(await splitOff.locator('.name-preview').innerText()).includes('名字没算出来，再改一下试试'),
+    'offline preview must keep existing sampleName behavior');
+  await page.evaluate(() => { window.__previewMode = null; });
 
   // 7. 起名规则 (rules) PC & Mobile: fresh mounts
   await page.setViewportSize({width: 1440, height: 900});

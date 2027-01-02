@@ -743,6 +743,8 @@ class _SyncHarness:
         self.external_disk.mkdir(parents=True, exist_ok=True)
         self.originals_state_dir = tmp_path / "originals_state"
         self.originals_state_dir.mkdir(parents=True, exist_ok=True)
+        self.studio_state_dir = tmp_path / "studio_state"
+        self.studio_state_dir.mkdir(parents=True, exist_ok=True)
 
         self.desk_state_path = tmp_path / "fake_desk_state.json"
         self.helper_state_path = tmp_path / "fake_helper_state.json"
@@ -943,6 +945,7 @@ class _SyncHarness:
             "port": self.make_port(),
             "media_root": self.media_root,
             "originals_state_dir": self.originals_state_dir,
+            "archive_state_dir": self.studio_state_dir,
             "launcher": self.launcher,
             "volume_probe_fn": self.volume_probe,
             "free_bytes_fn": self.free_bytes,
@@ -2009,7 +2012,7 @@ def test_emitted_result_payloads_conform_to_desk_phone_contract(tmp_path: Path) 
     assert limits["maxReasonTextLength"] == phone_pack.MAX_REASON_TEXT_LENGTH
     web_get_resp = contract["webApi"]["getBatch"]["response"]
     expected_pack_item_fields = set(web_get_resp["items"][0].keys()) | {"thumbJpeg", "largeJpeg"}
-    assert expected_pack_item_fields == phone_port._ITEM_KEYS | phone_port._ITEM_OPTIONAL_KEYS
+    assert expected_pack_item_fields == phone_port._ITEM_KEYS | phone_port._ITEM_OPTIONAL_KEYS | phone_port._NAMING_KEYS
     assert set(web_get_resp["counts"].keys()) == set(enums["tier"]) | {"total"}
 
     h = _SyncHarness(tmp_path)
@@ -2127,8 +2130,8 @@ def test_unit_b_folder_sync_records_decisions_skips_albums_and_originals_idempot
         decision_id=dec_id,
         revision=2,
         items=[
-            {"itemId": iids[0], "tier": "good", "reason": "构图好", "reviewed": "viewed", "toEdit": True},
-            {"itemId": iids[1], "tier": "cut", "reason": "手抖", "reviewed": "viewed", "toEdit": False},
+            {"itemId": iids[0], "tier": "good", "reason": "构图好", "naming": {"place": "操场", "event": None}, "reviewed": "viewed", "toEdit": True},
+            {"itemId": iids[1], "tier": "cut", "reason": "手抖", "naming": {"place": "操场", "event": None}, "reviewed": "viewed", "toEdit": False},
         ],
     )
 
@@ -2148,6 +2151,10 @@ def test_unit_b_folder_sync_records_decisions_skips_albums_and_originals_idempot
     receipt_path = h.media_root / ".desk-state" / "phone-sync" / "decisions" / f"{send_res['batchId']}-{dec_id}.json"
     rec_mid = json.loads(receipt_path.read_text(encoding="utf-8"))
     assert rec_mid["stages"]["decisionsRecorded"] is True
+    from intake import photo_judgment
+    records = photo_judgment.load_judgments(h.media_root)["bySha256"]
+    assert len(records) == 2
+    assert all(r["humanNaming"] == {"place": "操场", "event": None} for r in records.values())
     assert rec_mid["stages"]["albumsApplied"] is False
     assert rec_mid["stages"]["albumGoodDone"] is False
     assert rec_mid["stages"]["albumCutDone"] is False
@@ -2196,8 +2203,8 @@ def test_unit_b_folder_sync_records_decisions_skips_albums_and_originals_idempot
         decision_id=dec_id,
         revision=2,
         items=[
-            {"itemId": iids[0], "tier": "good", "reason": "构图好", "reviewed": "viewed", "toEdit": True},
-            {"itemId": iids[1], "tier": "cut", "reason": "手抖", "reviewed": "viewed", "toEdit": False},
+            {"itemId": iids[0], "tier": "good", "reason": "构图好", "naming": {"place": "操场", "event": None}, "reviewed": "viewed", "toEdit": True},
+            {"itemId": iids[1], "tier": "cut", "reason": "手抖", "naming": {"place": "操场", "event": None}, "reviewed": "viewed", "toEdit": False},
         ],
     )
     res_repeat = h.sync_once()
@@ -2224,12 +2231,14 @@ def test_unit_b_folder_sync_records_decisions_skips_albums_and_originals_idempot
     stale_out = next(b for b in res_stale["batches"] if b["decisionId"] == stale_dec_id)
     assert stale_out["status"] == "rejected"
     assert stale_out["code"] == "stale_revision"
+    assert photo_judgment.load_judgments(h.media_root)["bySha256"] == records
 
 
 def test_old_submission_retry(tmp_path):
     path = tmp_path / "old.json"
     row = {"localIdentifier": "old", "humanTier": "可能有用"}
     path.write_text(json.dumps({"decisions": [row]}))
+    assert not phone_sync._verify_existing_submission_matches(path, [dict(row, naming={"event": None})])
     assert phone_sync._verify_existing_submission_matches(path, [dict(row, shownTier="特别好", toEdit=True)])
 
 
@@ -2274,7 +2283,11 @@ def test_r4_four_tier_phone_sync_roundtrip_and_rejects_keep(tmp_path):
     bpath.write_text(json.dumps(bdoc, ensure_ascii=False), encoding="utf-8")
 
     pack_res, send_res = h.scan_pack_and_send(triage_batch_id="triage-r4-sync")
-    for p_item in pack_res["pack"]["items"]:
+    # The frozen fixture describes the CLI without the naming capability.
+    legacy_pack = phone_port._strip_naming_fields(pack_res["pack"])
+    for current, p_item in zip(pack_res["pack"]["items"], legacy_pack["items"], strict=True):
+        assert current.keys() - p_item.keys() == {"naming", "dest", "info"}
+        assert all(current[key] == value for key, value in p_item.items())
         assert set(p_item.keys()) <= allowed_pack_item_keys
         assert p_item["tier"] in enums["tier"]
         assert 1 <= len(p_item["ruleId"]) <= limits["maxRuleIdLength"]
@@ -2434,9 +2447,19 @@ def test_r4_capability_negotiation_and_refusal_passthrough(tmp_path):
         sent1_item = st1["sentPayloads"][0]["items"][0]
         assert sent1_item["tier"] == "fine"
         assert sent1_item["ruleId"] == "好1"
+        assert not {"naming", "dest", "info"}.intersection(sent1_item)
         assert sent1_item["ruleEdition"] == 5
         assert "ruleText" in sent1_item
         assert sent1_item["event"] == "10 月 3 日 大鹏"
+
+        modern, modern_state = _make_cli("cli_naming", {
+            "capabilities": [PHOTOS_CAPABILITY, PHOTO_SOURCE_CAPABILITY, PHOTO_FOUR_TIERS_CAPABILITY,
+                             phone_port.PHOTO_NAMING_CAPABILITY],
+            "sentPayloads": [],
+        })
+        modern.send_photo_batch(pack_four["pack"], expected_digest=pack_four["digest"])
+        sent = json.loads(modern_state.read_text(encoding="utf-8"))["sentPayloads"][0]
+        assert sent["items"] == pack_four["pack"]["items"]
 
         # Case 2: No PHOTO_FOUR_TIERS_CAPABILITY + has fine/cold -> never invokes send, raises SERVER_FOUR_TIER_UNSUPPORTED_CODE.
         port2, st2_path = _make_cli("cli_no_cap_four", {
@@ -2488,3 +2511,57 @@ def test_r4_capability_negotiation_and_refusal_passthrough(tmp_path):
             os.environ.pop("CAP_TEST_STATE", None)
         else:
             os.environ["CAP_TEST_STATE"] = old_env
+
+
+def test_naming_decision_replay_and_invalid_group():
+    row = {"itemId": "1" * 32, "tier": "good", "reason": None, "reviewed": "viewed", "toEdit": False}
+    edited = dict(row, itemId="2" * 32, naming={"place": " 赛场 ", "seq": 12})
+    batch = {"batchId": "3" * 32, "decisionId": "4" * 32, "revision": 1, "items": [row, edited]}
+    rows = phone_port.validate_decisions_payload({"batches": [batch]})[0]["items"]
+    assert rows[1]["naming"] == {"place": "赛场", "seq": 12}
+    digest = phone_sync._compute_decision_digest(rows)
+    assert phone_sync._compute_decision_digest(rows[::-1]) == digest
+    assert phone_sync._compute_decision_digest([row, dict(edited, naming={"place": None})]) != digest
+    edited["naming"] = {"date": "2026-02-29"}
+    with pytest.raises(phone_port.DeskUnreadable, match="拍摄日期"):
+        phone_port.validate_decisions_payload({"batches": [batch]})
+
+
+def test_receipt_state_digest_includes_archive_stages_only_when_present():
+    base_stages = {
+        "decisionsRecorded": True,
+        "albumsApplied": False,
+        "albumGoodDone": False,
+        "albumCutDone": False,
+        "originalsQueued": False,
+        "originalsDrained": False,
+    }
+    legacy = {
+        "stages": dict(base_stages),
+        "albumGood": None,
+        "albumCut": None,
+        "cutExpectedCount": None,
+        "skipped": [],
+        "originals": [],
+        "lastErrorCode": None,
+    }
+    expected_legacy = hashlib.sha256(
+        phone_pack._canonical_json_bytes({
+            "stages": base_stages,
+            "albumGood": None,
+            "albumCut": None,
+            "cutExpectedCount": None,
+            "skipped": [],
+            "originals": [],
+            "lastErrorCode": None,
+        })
+    ).hexdigest()
+    assert phone_sync._receipt_state_digest(legacy) == expected_legacy
+
+    with_new_false = {**legacy, "stages": {**base_stages, "infoStored": False, "archived": False}}
+    with_info_true = {**legacy, "stages": {**base_stages, "infoStored": True, "archived": False}}
+    with_both_true = {**legacy, "stages": {**base_stages, "infoStored": True, "archived": True}}
+    d_false = phone_sync._receipt_state_digest(with_new_false)
+    d_info = phone_sync._receipt_state_digest(with_info_true)
+    d_both = phone_sync._receipt_state_digest(with_both_true)
+    assert len({expected_legacy, d_false, d_info, d_both}) == 4

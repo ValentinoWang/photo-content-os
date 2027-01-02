@@ -717,13 +717,14 @@ def _item_bytes(row: JsonRecord) -> int:
     return 0
 
 
-def _item_date(row: JsonRecord, name_entry: JsonRecord | None = None) -> str:
-    if isinstance(name_entry, dict):
-        nd = name_entry.get("date")
-        if isinstance(nd, str) and nd.strip():
-            digits = re.sub(r"[^0-9]", "", nd.strip())
-            if len(digits) >= 8:
-                return digits[:8]
+def _format_iso_date(ymd: str) -> str:
+    digits = re.sub(r"[^0-9]", "", str(ymd or "").strip())
+    if len(digits) == 8:
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return ""
+
+
+def _item_auto_date(row: JsonRecord) -> str:
     for key in ("capturedDate", "captured_date", "date"):
         val = row.get(key)
         if isinstance(val, str) and val.strip():
@@ -740,6 +741,16 @@ def _item_date(row: JsonRecord, name_entry: JsonRecord | None = None) -> str:
             if len(digits) == 8:
                 return digits
     return ""
+
+
+def _item_date(row: JsonRecord, name_entry: JsonRecord | None = None) -> str:
+    if isinstance(name_entry, dict):
+        nd = name_entry.get("date")
+        if isinstance(nd, str) and nd.strip():
+            digits = re.sub(r"[^0-9]", "", nd.strip())
+            if len(digits) >= 8:
+                return digits[:8]
+    return _item_auto_date(row)
 
 
 def _parse_cn_num(token: str) -> int | None:
@@ -1768,11 +1779,18 @@ def _build_albums(
                     "place": _item_place(r, entry),
                     "event": str(entry.get("event") or ""),
                     "what": what,
+                    "date": _format_iso_date(_item_date(r, entry)),
+                    "autoDate": _format_iso_date(_item_auto_date(r)),
+                    "time": str(entry.get("time") or (ed.get("time") if isinstance(ed.get("time"), str) else "")),
+                    "seq": entry.get("manualSeq"),
+                    "autoSeq": str(entry.get("autoSeq") or entry.get("seq") or "01"),
                     "scene": s_name,
                     "tags": list(ed.get("tags") or entry.get("tags") or []),
                     "frame": _frame_url(scan_id, aid, sha),
                     "clipUrl": _clip_url(scan_id, aid),
                 }
+                if entry.get("seqNotice"):
+                    s_item["seqNotice"] = str(entry["seqNotice"])
                 if eff_tier in footage_tiers.VALID_TIERS:
                     s_item["tier"] = eff_tier
                     s_item["tierReason"] = str(eff_reason or "")
@@ -1807,16 +1825,31 @@ def _build_albums(
         if _is_pending_new_work(to_work) and not any(o["id"] == to_work["id"] for o in to_options):
             to_options.insert(0, dict(to_work))
         events = [str((name_lookup.get(_item_asset_id(r)) or {}).get("event") or "").strip() for r in items]
+        times = [str((name_lookup.get(_item_asset_id(r)) or {}).get("time") or "").strip() for r in items]
         sample = str(first_entry.get("name") or first_entry.get("fileName") or first.get("filename") or f"{first_id}.{_item_ext(first)}")
         number = re.search(r"_(G\d+-\d+|\d+)$", Path(sample).stem)
         mixed = len(set(events)) > 1
         missing_places = sum(not _item_place(r, name_lookup.get(_item_asset_id(r))) for r in items)
+        eff_ymd = str(ov.get("date") or _item_date(first, first_entry) or (ymd if ymd != "unknown" else ""))
+        auto_ymd = _item_auto_date(first)
+        album_time = str(ov.get("time") or (times[0] if times and len(set(times)) == 1 else ""))
+        album_seq_start = ov.get("seqStart") if isinstance(ov.get("seqStart"), int) and not isinstance(ov.get("seqStart"), bool) else None
+        seq_notices = [
+            {"assetId": _item_asset_id(r), "message": str((name_lookup.get(_item_asset_id(r)) or {})["seqNotice"])}
+            for r in items
+            if (name_lookup.get(_item_asset_id(r)) or {}).get("seqNotice")
+        ]
         albums.append({
             "id": album_id,
-            "date": ymd if ymd != "unknown" else "",
-            "dayLabel": _date_label(ymd),
+            "date": eff_ymd if eff_ymd != "unknown" else "",
+            "autoDate": auto_ymd,
+            "dayLabel": _date_label(eff_ymd or ymd),
             "place": effective_place,
             "event": "" if mixed else events[0],
+            "time": album_time,
+            "seqStart": album_seq_start,
+            "autoSeqStart": str(first_entry.get("autoSeq") or (number[1] if number else "01")),
+            "seqNotices": seq_notices,
             "eventMixed": mixed,
             "missingEvent": "" in events,
             "missingEventCount": events.count(""),
@@ -1832,7 +1865,7 @@ def _build_albums(
             "memo": str(ov.get("memo") or ""),
             "sampleName": sample,
             "sampleParts": {
-                "date": str(first_entry.get("date") or ymd).replace("-", ""),
+                "date": str(first_entry.get("date") or eff_ymd or ymd).replace("-", ""),
                 "place": _part(effective_place),
                 "event": events[0],
                 "picture": _part(str(first_entry.get("picture") or "")),
@@ -2620,10 +2653,14 @@ def read_desk(
             "frame": _frame_url(resolved_scan_id, aid, sha),
             "clipUrl": _clip_url(resolved_scan_id, aid),
             "date": _item_date(row, entry),
+            "autoDate": _format_iso_date(_item_auto_date(row)),
+            "time": str(entry.get("time") or ""),
             "place": _item_place(row, entry),
             "event": str(entry.get("event") or ""),
             "what": str(entry.get("picture") or (judgment or {}).get("picture") or row.get("what") or aid),
             "seq": str(entry.get("seq") or "01"),
+            "manualSeq": entry.get("manualSeq"),
+            "autoSeq": str(entry.get("autoSeq") or entry.get("seq") or "01"),
             "ext": _item_ext(row),
             "scene": str(entry.get("scene") or ""),
             "tags": list(entry.get("tags") or []),
@@ -3642,6 +3679,65 @@ def _register_questions(state: JsonRecord, questions: list[JsonRecord]) -> None:
     state["nextQuestionNo"] = max(int(state.get("nextQuestionNo") or 1), max_no + 1)
 
 
+def _naming_unit_key(row: JsonRecord) -> str:
+    group = str(row.get("group_id") or _item_asset_id(row))
+    if group.startswith("recording:"):
+        group += ":" + str(row.get("part"))
+    return group
+
+
+def _group_member_units(member_ids: list[str], scan_rows: list[JsonRecord]) -> list[JsonRecord]:
+    """Group album memberIds into naming units in order, matching rename_media_file._units."""
+    row_by_id = {_item_asset_id(r): r for r in scan_rows if isinstance(r, dict)}
+    units: list[JsonRecord] = []
+    by_key: dict[str, JsonRecord] = {}
+    for aid in member_ids:
+        row = row_by_id.get(aid)
+        ukey = _naming_unit_key(row) if row is not None else aid
+        unit = by_key.get(ukey)
+        if unit is None:
+            unit = {"key": ukey, "memberIds": [], "rows": []}
+            by_key[ukey] = unit
+            units.append(unit)
+        unit["memberIds"].append(aid)
+        if row is not None:
+            unit["rows"].append(row)
+    for unit in units:
+        if unit["rows"]:
+            owner_row = min(
+                unit["rows"],
+                key=lambda r: (r.get("media_type") == "metadata", r.get("live_photo_role") != "still"),
+            )
+            unit["owner"] = _item_asset_id(owner_row)
+        else:
+            unit["owner"] = unit["memberIds"][0]
+    return units
+
+
+def _plan_album_seq(
+    member_ids: list[str],
+    scan_rows: list[JsonRecord],
+    seq_start: int | None,
+) -> tuple[list[str], dict[str, int | None]]:
+    """Compute (unit_owners, {assetId: seq_or_None}) per naming unit.
+
+    Shared by _album_op, _preview_op, and _apply_told_fields undo snapshots so
+    Live Photo pairs and RAW+JPG pairs consume one sequence number and never skip.
+    """
+    units = _group_member_units(member_ids, scan_rows)
+    owners = [str(u["owner"]) for u in units]
+    if seq_start is None:
+        return owners, {aid: None for u in units for aid in u["memberIds"]}
+    if seq_start + max(0, len(units) - 1) > 999:
+        raise DeskError(422, "invalid_naming", "整组序号超出 999 上限。")
+    seq_by_id: dict[str, int | None] = {}
+    for idx_u, unit in enumerate(units):
+        seq_val = seq_start + idx_u
+        for aid in unit["memberIds"]:
+            seq_by_id[aid] = seq_val
+    return owners, seq_by_id
+
+
 def _snapshot_manual_fields(name_plan: JsonRecord | None, asset_ids: list[str], fields: tuple[str, ...]) -> dict[str, JsonRecord]:
     manual = (name_plan or {}).get("manual") or {}
     snap: dict[str, JsonRecord] = {}
@@ -3815,14 +3911,89 @@ def _album_op(app: StudioApplication, value: JsonRecord) -> JsonRecord:
                     ov["toWork"] = dict(matched) if matched is not None else {"id": text, "title": text}
 
         if target_album is not None:
+            from intake import desk_naming
+
             for field in ("place", "event"):
                 if not isinstance(value.get(field), str):
                     continue
+                raw_txt = value[field].strip()
+                if raw_txt:
+                    ok, cleaned = desk_naming.validate_field(field, raw_txt)
+                    if not ok:
+                        raise DeskError(422, "invalid_naming", str(cleaned))
+                    ov[field] = cleaned
+                else:
+                    ov[field] = ""
                 undo_key = f"{album_id}:{field}"
                 if undo_key not in album_undo:
                     album_undo[undo_key] = _snapshot_manual_fields(fresh_plan, target_album["memberIds"], (field,))
                 for aid in target_album["memberIds"]:
-                    manual_edits.append({"assetId": aid, field: value[field].strip()})
+                    manual_edits.append({"assetId": aid, field: ov[field]})
+
+            if "date" in value:
+                raw_d = value["date"]
+                if raw_d is None or (isinstance(raw_d, str) and not raw_d.strip()):
+                    ov.pop("date", None)
+                    undo_key = f"{album_id}:date"
+                    if undo_key not in album_undo:
+                        album_undo[undo_key] = _snapshot_manual_fields(fresh_plan, target_album["memberIds"], ("date",))
+                    for aid in target_album["memberIds"]:
+                        manual_edits.append({"assetId": aid, "date": None})
+                else:
+                    iso_in = _format_iso_date(str(raw_d)) if isinstance(raw_d, str) and re.fullmatch(r"\d{8}", raw_d.strip()) else raw_d
+                    ok, norm_d = desk_naming.validate_field("date", iso_in)
+                    if not ok or not norm_d:
+                        raise DeskError(422, "invalid_naming", str(norm_d))
+                    ymd = norm_d.replace("-", "")
+                    ov["date"] = ymd
+                    undo_key = f"{album_id}:date"
+                    if undo_key not in album_undo:
+                        album_undo[undo_key] = _snapshot_manual_fields(fresh_plan, target_album["memberIds"], ("date",))
+                    for aid in target_album["memberIds"]:
+                        manual_edits.append({"assetId": aid, "date": ymd})
+
+            if "time" in value:
+                raw_t = value["time"]
+                if raw_t is None or (isinstance(raw_t, str) and not raw_t.strip()):
+                    ov.pop("time", None)
+                    undo_key = f"{album_id}:time"
+                    if undo_key not in album_undo:
+                        album_undo[undo_key] = _snapshot_manual_fields(fresh_plan, target_album["memberIds"], ("time",))
+                    for aid in target_album["memberIds"]:
+                        manual_edits.append({"assetId": aid, "time": None})
+                else:
+                    ok, norm_t = desk_naming.validate_field("time", raw_t)
+                    if not ok or not norm_t:
+                        raise DeskError(422, "invalid_naming", str(norm_t))
+                    ov["time"] = norm_t
+                    undo_key = f"{album_id}:time"
+                    if undo_key not in album_undo:
+                        album_undo[undo_key] = _snapshot_manual_fields(fresh_plan, target_album["memberIds"], ("time",))
+                    for aid in target_album["memberIds"]:
+                        manual_edits.append({"assetId": aid, "time": norm_t})
+
+            if "seqStart" in value or "seq" in value:
+                raw_s = value["seqStart"] if "seqStart" in value else value["seq"]
+                member_ids = target_album["memberIds"]
+                if raw_s is None or (isinstance(raw_s, str) and not raw_s.strip()):
+                    ov.pop("seqStart", None)
+                    owners, seq_map = _plan_album_seq(member_ids, scan_rows, None)
+                    undo_key = f"{album_id}:seq"
+                    if undo_key not in album_undo:
+                        album_undo[undo_key] = _snapshot_manual_fields(fresh_plan, owners, ("seq",))
+                    for aid, seq_val in seq_map.items():
+                        manual_edits.append({"assetId": aid, "seq": seq_val})
+                else:
+                    ok, norm_s = desk_naming.validate_field("seq", raw_s)
+                    if not ok or not isinstance(norm_s, int):
+                        raise DeskError(422, "invalid_naming", str(norm_s))
+                    owners, seq_map = _plan_album_seq(member_ids, scan_rows, norm_s)
+                    ov["seqStart"] = norm_s
+                    undo_key = f"{album_id}:seq"
+                    if undo_key not in album_undo:
+                        album_undo[undo_key] = _snapshot_manual_fields(fresh_plan, owners, ("seq",))
+                    for aid, seq_val in seq_map.items():
+                        manual_edits.append({"assetId": aid, "seq": seq_val})
 
         if isinstance(value.get("longVideo"), dict):
             lv = value["longVideo"]
@@ -3834,39 +4005,105 @@ def _album_op(app: StudioApplication, value: JsonRecord) -> JsonRecord:
                 ov["longModes"] = long_modes
 
         if isinstance(value.get("itemEdit"), dict):
+            from intake import desk_naming
+
             edit = dict(value["itemEdit"])
             aid = str(edit.pop("assetId", ""))
             if aid:
                 item_edits = dict(ov.get("itemEdits") or {})
                 cur = dict(item_edits.get(aid) or {})
-                cur.update(edit)
-                item_edits[aid] = cur
-                ov["itemEdits"] = item_edits
                 plan_edit: JsonRecord = {"assetId": aid}
                 undo_fields: list[str] = []
                 if "what" in edit and isinstance(edit["what"], str):
-                    plan_edit["picture"] = edit["what"].strip()
+                    raw_w = edit["what"].strip()
+                    if raw_w:
+                        ok, cleaned_w = desk_naming.validate_field("picture", raw_w)
+                        if not ok:
+                            raise DeskError(422, "invalid_naming", str(cleaned_w))
+                        raw_w = cleaned_w
+                    cur["what"] = raw_w
+                    plan_edit["picture"] = raw_w
                     plan_edit["confirmed"] = True
                     undo_fields.extend(["picture", "confirmed"])
                 elif "title" in edit and isinstance(edit["title"], str):
-                    plan_edit["picture"] = edit["title"].strip()
+                    raw_t = edit["title"].strip()
+                    cur["title"] = raw_t
+                    plan_edit["picture"] = raw_t
                     plan_edit["confirmed"] = True
                     undo_fields.extend(["picture", "confirmed"])
                 for field in ("place", "event"):
                     if isinstance(edit.get(field), str):
-                        plan_edit[field] = edit[field].strip()
+                        raw_f = edit[field].strip()
+                        if raw_f:
+                            ok, cleaned_f = desk_naming.validate_field(field, raw_f)
+                            if not ok:
+                                raise DeskError(422, "invalid_naming", str(cleaned_f))
+                            raw_f = cleaned_f
+                        cur[field] = raw_f
+                        plan_edit[field] = raw_f
                         undo_fields.append(field)
                 if "scene" in edit and isinstance(edit["scene"], str):
+                    cur["scene"] = edit["scene"].strip()
                     plan_edit["scene"] = edit["scene"].strip()
                     undo_fields.append("scene")
                 if "tags" in edit and isinstance(edit["tags"], list):
+                    cur["tags"] = list(edit["tags"])
                     plan_edit["tags"] = list(edit["tags"])
                     undo_fields.append("tags")
-                if "date" in edit and isinstance(edit["date"], str):
-                    ymd = _normalize_answer_date(edit["date"], scan_rows, name_lookup)
-                    if ymd:
+                if "date" in edit:
+                    raw_d = edit["date"]
+                    if raw_d is None or (isinstance(raw_d, str) and not raw_d.strip()):
+                        cur.pop("date", None)
+                        plan_edit["date"] = None
+                        undo_fields.append("date")
+                    elif isinstance(raw_d, str):
+                        iso_in = _format_iso_date(raw_d) if re.fullmatch(r"\d{8}", raw_d.strip()) else raw_d.strip()
+                        ok, norm_d = desk_naming.validate_field("date", iso_in)
+                        if ok and norm_d:
+                            ymd = norm_d.replace("-", "")
+                        else:
+                            ymd = _normalize_answer_date(raw_d, scan_rows, name_lookup)
+                            if not ymd:
+                                raise DeskError(422, "invalid_naming", str(norm_d))
+                        cur["date"] = _format_iso_date(ymd)
                         plan_edit["date"] = ymd
                         undo_fields.append("date")
+                    else:
+                        raise DeskError(422, "invalid_naming", "拍摄日期格式不对")
+                if "time" in edit:
+                    raw_tm = edit["time"]
+                    if raw_tm is None or (isinstance(raw_tm, str) and not raw_tm.strip()):
+                        cur.pop("time", None)
+                        plan_edit["time"] = None
+                        undo_fields.append("time")
+                    else:
+                        ok, norm_tm = desk_naming.validate_field("time", raw_tm)
+                        if not ok or not norm_tm:
+                            raise DeskError(422, "invalid_naming", str(norm_tm))
+                        cur["time"] = norm_tm
+                        plan_edit["time"] = norm_tm
+                        undo_fields.append("time")
+                if "seq" in edit:
+                    raw_sq = edit["seq"]
+                    if raw_sq is None or (isinstance(raw_sq, str) and not raw_sq.strip()):
+                        cur.pop("seq", None)
+                        plan_edit["seq"] = None
+                        undo_fields.append("seq")
+                    else:
+                        ok, norm_sq = desk_naming.validate_field("seq", raw_sq)
+                        if not ok or not isinstance(norm_sq, int):
+                            raise DeskError(422, "invalid_naming", str(norm_sq))
+                        cur["seq"] = norm_sq
+                        plan_edit["seq"] = norm_sq
+                        undo_fields.append("seq")
+                for extra_k, extra_v in edit.items():
+                    if extra_k not in ("what", "title", "place", "event", "scene", "tags", "date", "time", "seq"):
+                        cur[extra_k] = extra_v
+                if cur:
+                    item_edits[aid] = cur
+                else:
+                    item_edits.pop(aid, None)
+                ov["itemEdits"] = item_edits
                 if undo_fields:
                     undo_key = f"{album_id}:item:{aid}"
                     existing_snap = dict(album_undo.get(undo_key) or {})
@@ -3926,7 +4163,6 @@ def _sync_name_plan_manual(
     if plan is None:
         return None
     cleaned: list[JsonRecord] = []
-    removals: dict[str, list[str]] = {}
     for edit in edits:
         aid = str(edit.get("assetId") or "")
         if not aid:
@@ -3935,49 +4171,18 @@ def _sync_name_plan_manual(
         for k, v in edit.items():
             if k == "assetId":
                 continue
-            if v is None:
-                removals.setdefault(aid, []).append(k)
-            else:
-                row[k] = v
-        if len(row) > 1 or aid in removals:
+            row[k] = v
+        if len(row) > 1:
             cleaned.append(row)
     if not cleaned:
         return plan
 
-    # First handle key removals directly on the plan file (so draft_names won't re-merge them).
-    if removals:
-        from studio.inbox_manifest import _cache
-
-        plan_path = _cache("names-" + plan_id + ".json")
-        with _locked(plan_path):
-            fresh = load_name_plan(plan_id)
-            if isinstance(fresh, dict):
-                manual = dict(fresh.get("manual") or {})
-                changed_rm = False
-                for aid, keys in removals.items():
-                    if aid in manual and isinstance(manual[aid], dict):
-                        entry = dict(manual[aid])
-                        for k in keys:
-                            if k in entry:
-                                entry.pop(k, None)
-                                changed_rm = True
-                        if entry:
-                            manual[aid] = entry
-                        else:
-                            manual.pop(aid, None)
-                            changed_rm = True
-                if changed_rm:
-                    fresh["manual"] = manual
-                    _save_json(plan_path, fresh)
-
-    # Rebuild derived fields via draft_names so names/directory/uncertain/tags/revision stay consistent.
-    only_sets = [r for r in cleaned if len(r) > 1]
     batch_id = plan.get("batchId")
     try:
         return draft_names(
             scan_id,
             batchId=batch_id,
-            manual=only_sets,
+            manual=cleaned,
         )
     except DeskError:
         return load_name_plan(plan_id)
@@ -5378,6 +5583,7 @@ def _told_target(app: StudioApplication, scope: str, target_ref: str) -> JsonRec
             if len(alb_date) == 8 and alb_date.isdigit():
                 b_entry["month"] = int(alb_date[4:6])
                 b_entry["day"] = int(alb_date[6:8])
+                b_entry["date"] = _format_iso_date(alb_date)
             batches.append(b_entry)
             to_val = alb.get("toWork")
             to_title = to_val.get("title", "") if isinstance(to_val, dict) else (str(to_val) if to_val else "")
@@ -5390,6 +5596,18 @@ def _told_target(app: StudioApplication, scope: str, target_ref: str) -> JsonRec
             fields[f"{bid}:event"] = {
                 "key": f"{bid}:event", "name": f"{label}事件", "kind": "event",
                 "value": str(alb.get("event") or ""),
+            }
+            fields[f"{bid}:date"] = {
+                "key": f"{bid}:date", "name": f"{label}拍摄日期", "kind": "date",
+                "value": _format_iso_date(alb_date),
+            }
+            fields[f"{bid}:time"] = {
+                "key": f"{bid}:time", "name": f"{label}拍摄时间", "kind": "time",
+                "value": str(alb.get("time") or ""),
+            }
+            fields[f"{bid}:seq"] = {
+                "key": f"{bid}:seq", "name": f"{label}从几号排起", "kind": "seq",
+                "value": alb.get("seqStart"),
             }
             fields[f"{bid}:memo"] = {
                 "key": f"{bid}:memo",
@@ -5441,9 +5659,12 @@ def _told_target(app: StudioApplication, scope: str, target_ref: str) -> JsonRec
                 if sc.get("name")
             ]
             fields = {
-                "what": {"key": "what", "name": "画面", "kind": "what", "value": str(found_item.get("what") or "")},
                 "place": {"key": "place", "name": "地点", "kind": "place", "value": str(found_item.get("place") or "")},
-                "event": {"key": "event", "name": "事件", "kind": "text", "value": str(found_item.get("event") or "")},
+                "event": {"key": "event", "name": "事件", "kind": "event", "value": str(found_item.get("event") or "")},
+                "what": {"key": "what", "name": "画面", "kind": "what", "value": str(found_item.get("what") or "")},
+                "date": {"key": "date", "name": "拍摄日期", "kind": "date", "value": str(found_item.get("date") or "")},
+                "time": {"key": "time", "name": "拍摄时间", "kind": "time", "value": str(found_item.get("time") or "")},
+                "seq": {"key": "seq", "name": "序号", "kind": "seq", "value": found_item.get("seq")},
                 "scene": {
                     "key": "scene",
                     "name": "场景",
@@ -5500,8 +5721,12 @@ def _told_target(app: StudioApplication, scope: str, target_ref: str) -> JsonRec
             scene_opts.append(scene_val)
         tags_val = list(entry.get("tags") or [])
         fields = {
-            "what": {"key": "what", "name": "画面", "kind": "what", "value": what_val},
             "place": {"key": "place", "name": "地点", "kind": "place", "value": place_val},
+            "event": {"key": "event", "name": "事件", "kind": "event", "value": str(entry.get("event") or "")},
+            "what": {"key": "what", "name": "画面", "kind": "what", "value": what_val},
+            "date": {"key": "date", "name": "拍摄日期", "kind": "date", "value": _format_iso_date(_item_date(scan_row, entry))},
+            "time": {"key": "time", "name": "拍摄时间", "kind": "time", "value": str(entry.get("time") or "")},
+            "seq": {"key": "seq", "name": "序号", "kind": "seq", "value": entry.get("manualSeq")},
             "scene": {
                 "key": "scene",
                 "name": "场景",
@@ -5585,6 +5810,8 @@ def _apply_told_fields(
         return int(desk_after["revision"]), undo_data
 
     if scope == "put":
+        _, scan_doc_put, _, _ = _resolve_scan_and_plan(app, scan_id=scan_id, plan_id=plan_id)
+        scan_rows_put = [r for r in (scan_doc_put.get("items") or []) if isinstance(r, dict) and r.get("media_type") != "metadata"]
         alb_by_id = {str(a["id"]): a for a in desk_before["albums"]}
         by_album: dict[str, JsonRecord] = {}
         undo_albums: JsonRecord = {}
@@ -5600,10 +5827,14 @@ def _apply_told_fields(
             ov_before = raw_overrides.get(bid) if isinstance(raw_overrides.get(bid), dict) else {}
             rec = undo_albums.setdefault(bid, {"fields": {}, "priorManual": {}})
             patch = by_album.setdefault(bid, {"scanId": scan_id, "planId": plan_id, "albumId": bid})
-            if sub in ("place", "event"):
-                rec["fields"][sub] = (ov_before.get(sub), sub in ov_before)
-                rec["priorManual"].update(_snapshot_manual_fields(plan_before, alb["memberIds"], (sub,)))
-                patch[sub] = item["to"]
+            if sub in ("place", "event", "date", "time", "seq"):
+                ov_key = "seqStart" if sub == "seq" else sub
+                rec["fields"][ov_key] = (ov_before.get(ov_key), ov_key in ov_before)
+                owners, _ = _plan_album_seq(alb["memberIds"], scan_rows_put, None)
+                snap = _snapshot_manual_fields(plan_before, owners, (sub,))
+                for maid, fvals in snap.items():
+                    rec["priorManual"].setdefault(maid, {}).update(fvals)
+                patch[ov_key] = item["to"]
             elif sub == "memo":
                 rec["fields"]["memo"] = (ov_before["memo"] if "memo" in ov_before else None, "memo" in ov_before)
                 patch["memo"] = item["to"]
@@ -5647,7 +5878,7 @@ def _apply_told_fields(
                 if key == "memo":
                     undo_one["priorMemo"] = (ov_before["memo"] if "memo" in ov_before else None, "memo" in ov_before)
                     patch["memo"] = item["to"]
-                elif key in ("what", "place", "event", "scene", "tags"):
+                elif key in ("what", "place", "event", "date", "time", "seq", "scene", "tags"):
                     undo_one["priorItemEdit"][key] = (
                         ie_before[key] if isinstance(ie_before, dict) and key in ie_before else None,
                         isinstance(ie_before, dict) and key in ie_before,
@@ -5704,6 +5935,20 @@ def _apply_told_fields(
             elif key == "place":
                 manual_edit["place"] = str(item["to"] or "").strip()
                 manual_fields_q.append("place")
+            elif key == "event":
+                manual_edit["event"] = str(item["to"] or "").strip()
+                manual_fields_q.append("event")
+            elif key == "date":
+                raw_d = item["to"]
+                manual_edit["date"] = str(raw_d).replace("-", "") if isinstance(raw_d, str) and raw_d.strip() else None
+                manual_fields_q.append("date")
+            elif key == "time":
+                raw_tm = item["to"]
+                manual_edit["time"] = str(raw_tm).strip() if isinstance(raw_tm, str) and raw_tm.strip() else None
+                manual_fields_q.append("time")
+            elif key == "seq":
+                manual_edit["seq"] = item["to"] if isinstance(item["to"], int) and not isinstance(item["to"], bool) else None
+                manual_fields_q.append("seq")
             elif key == "scene":
                 manual_edit["scene"] = str(item["to"] or "").strip()
                 manual_fields_q.append("scene")
@@ -5807,6 +6052,118 @@ def _restore_told_fields(app: StudioApplication, undo_data: JsonRecord) -> int:
         return int(state["revision"])
 
 
+def _preview_op(app: StudioApplication, value: JsonRecord) -> JsonRecord:
+    """Read-only name preview backed by the exact same rename_media_file renderer."""
+    from types import SimpleNamespace
+    from intake import desk_naming
+    from media_ops.rename_media_file import preview_names
+
+    scan_id, scan_doc, plan_id, name_plan = _resolve_scan_and_plan(
+        app, scan_id=value.get("scanId"), plan_id=value.get("planId")
+    )
+    scan_rows = [r for r in (scan_doc.get("items") or []) if isinstance(r, dict) and r.get("media_type") != "metadata"]
+    desk = read_desk(app, scan_id=scan_id, plan_id=plan_id)
+    fields = value.get("fields") if isinstance(value.get("fields"), dict) else {}
+    album_id = value.get("albumId")
+    asset_id = value.get("assetId")
+
+    target_ids: list[str] = []
+    if album_id:
+        alb = next((a for a in desk["albums"] if a["id"] == album_id), None)
+        if alb is None:
+            raise DeskError(404, "target_missing", "找不到这本相册。")
+        target_ids = list(alb.get("memberIds") or [])
+    elif asset_id:
+        target_ids = [str(asset_id)]
+    else:
+        raise DeskError(422, "invalid_target", "缺少预览目标。")
+
+    manual_drafts: list[JsonRecord] = []
+    seq_start: int | None = None
+    seq_cleared = False
+    if "seq" in fields:
+        raw_s = fields["seq"]
+        if raw_s is None or (isinstance(raw_s, str) and not raw_s.strip()):
+            seq_cleared = True
+        else:
+            ok, norm_s = desk_naming.validate_field("seq", raw_s)
+            if not ok or not isinstance(norm_s, int):
+                raise DeskError(422, "invalid_naming", str(norm_s))
+            seq_start = norm_s
+
+    base_edit: JsonRecord = {}
+    for src_key, dst_key in (("place", "place"), ("event", "event"), ("what", "picture"), ("picture", "picture")):
+        if src_key in fields and isinstance(fields[src_key], str):
+            raw_v = fields[src_key].strip()
+            if raw_v:
+                ok, cleaned = desk_naming.validate_field(dst_key, raw_v)
+                if not ok:
+                    raise DeskError(422, "invalid_naming", str(cleaned))
+                base_edit[dst_key] = cleaned
+            else:
+                base_edit[dst_key] = ""
+    if "date" in fields:
+        raw_d = fields["date"]
+        if raw_d is None or (isinstance(raw_d, str) and not raw_d.strip()):
+            base_edit["date"] = None
+        else:
+            iso_in = _format_iso_date(str(raw_d)) if isinstance(raw_d, str) and re.fullmatch(r"\d{8}", raw_d.strip()) else raw_d
+            ok, norm_d = desk_naming.validate_field("date", iso_in)
+            if not ok or not norm_d:
+                raise DeskError(422, "invalid_naming", str(norm_d))
+            base_edit["date"] = norm_d.replace("-", "")
+    if "time" in fields:
+        raw_t = fields["time"]
+        if raw_t is None or (isinstance(raw_t, str) and not raw_t.strip()):
+            base_edit["time"] = None
+        else:
+            ok, norm_t = desk_naming.validate_field("time", raw_t)
+            if not ok or not norm_t:
+                raise DeskError(422, "invalid_naming", str(norm_t))
+            base_edit["time"] = norm_t
+
+    seq_by_id: dict[str, int | None] = {}
+    if album_id:
+        if seq_cleared:
+            _, seq_by_id = _plan_album_seq(target_ids, scan_rows, None)
+        elif seq_start is not None:
+            _, seq_by_id = _plan_album_seq(target_ids, scan_rows, seq_start)
+    else:
+        if seq_cleared:
+            seq_by_id = {aid: None for aid in target_ids}
+        elif seq_start is not None:
+            seq_by_id = {aid: seq_start for aid in target_ids}
+
+    for aid in target_ids:
+        row_edit: JsonRecord = {"assetId": aid, **base_edit}
+        if aid in seq_by_id:
+            row_edit["seq"] = seq_by_id[aid]
+        if len(row_edit) > 1:
+            manual_drafts.append(row_edit)
+
+    batch_id = name_plan.get("batchId") if isinstance(name_plan, dict) else None
+    rendered = preview_names(
+        scan_id,
+        batchId=batch_id,
+        manual=manual_drafts,
+        ctx=SimpleNamespace(app=app),
+        show_missing=True,
+    )
+    by_id = {n["assetId"]: n for n in rendered["names"]}
+    scoped_names = [by_id[aid] for aid in target_ids if aid in by_id]
+    first_name = scoped_names[0]["name"] if scoped_names else ""
+    scoped_notices = [
+        {"assetId": n["assetId"], "message": n["seqNotice"]}
+        for n in scoped_names
+        if n.get("seqNotice")
+    ]
+    return {
+        "name": first_name,
+        "names": [{"assetId": n["assetId"], "name": n["name"], "seq": n.get("seq"), "seqNotice": n.get("seqNotice", "")} for n in scoped_names],
+        "seqNotices": scoped_notices,
+    }
+
+
 def _handle_desk(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, JsonRecord]:
     try:
         if op == "footage.desk":
@@ -5820,6 +6177,8 @@ def _handle_desk(ctx: RequestContext, op: str, value: JsonRecord) -> tuple[int, 
             data = _answer_op(ctx.app, value)
         elif op == "footage.desk.album":
             data = _album_op(ctx.app, value)
+        elif op == "footage.desk.preview":
+            data = _preview_op(ctx.app, value)
         elif op == "footage.desk.keep":
             data = _keep_op(ctx.app, value)
         elif op == "footage.desk.commit":
@@ -5946,6 +6305,10 @@ def footage_bindings():
                 "toWork": {"type": ["object", "string", "null"]},
                 "place": {"type": "string", "maxLength": 120},
                 "event": {"type": "string", "maxLength": 120},
+                "date": nullable_text,
+                "time": nullable_text,
+                "seqStart": {"type": ["integer", "string", "null"]},
+                "seq": {"type": ["integer", "string", "null"]},
                 "memo": {"type": "string", "maxLength": 1000},
                 "longMode": {"type": "string", "enum": ["cut", "whole"]},
                 "longVideo": {"type": "object"},
@@ -5953,6 +6316,25 @@ def footage_bindings():
             },
         },
         "responses": {"200": ok("scanId", "planId", "revision", "albums"), **errors},
+    }, _handle_desk
+
+    yield {
+        "op": "footage.desk.preview",
+        "authorization": "agent",
+        "cost": False,
+        "stoppable": False,
+        "resumable": False,
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                **common_ref,
+                "albumId": text,
+                "assetId": text,
+                "fields": {"type": "object"},
+            },
+        },
+        "responses": {"200": ok("name", "names", "seqNotices"), **errors},
     }, _handle_desk
 
     yield {

@@ -4810,3 +4810,15 @@ def test_shown_keep_matches_human_despite_cut_suggestion():
                                       "humanTier": "可能有用", "toEdit": True})
     assert bucket["overridden_count"] == bucket["rescued_from_delete_count"] == 0
     assert bucket["unknown_shown_count"] == 0
+
+
+def test_phone_naming_validation_and_fingerprint():
+    row = dict.fromkeys(("submissionId", "localIdentifier", "modificationDate", "modelName",
+                         "suggestedTier", "suggestedReason", "humanTier", "overrideReason", "reviewMode"), "")
+    assert triage_mod._decision_fingerprint(row) == triage_mod.stable_json_hash(row)
+    changed = dict(row, naming={"picture": "号码布2026", "seq": None})
+    assert triage_mod._valid_phone_fields(changed)
+    assert triage_mod._decision_fingerprint(changed) != triage_mod._decision_fingerprint(row)
+    for bad in ({}, {"seq": True}, {"seq": 1000}, {"time": "24:00"}, {"date": "2026-02-29"},
+                {"event": "路径/文件"}, {"place": "a@b.test"}, {"picture": "坏\n名"}, {"dest": "photo"}):
+        assert not triage_mod._valid_phone_fields({"naming": bad})

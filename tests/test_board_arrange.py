@@ -140,6 +140,12 @@ def _wait_job(service: RoughcutService, job_id: str, timeout: float = 30.0) -> d
     raise AssertionError(f"job {job_id} did not finish within {timeout}s")
 
 
+def _wait_for_removal(path: Path) -> None:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and path.exists():
+        time.sleep(0.05)
+
+
 def _call_desk(app: StudioApplication, op: str, value: dict):
     desk = getattr(app, "_test_desk_session", None)
     if desk is None:
@@ -2166,6 +2172,8 @@ def test_c3_fix12_gap_sources_cleaned_on_preview_fail_cancel_and_guide_replace(t
         rec2 = service.store.read_state(pid)
         guide2_root = workspace / next(iter(rec2["draft_published"]["artifact_index"].values()))["allowed_root"]
         assert guide2_root != guide1_root
+        # The job reports done before the worker finishes cleaning the previous guide.
+        _wait_for_removal(guide1_root / "gap-sources")
         assert not (guide1_root / "gap-sources").exists()
         assert (guide2_root / "gap-sources").is_dir()
         handoff_pack.validate(guide2_root / f"edit-handoff/{project['revision']}/manifest.json")

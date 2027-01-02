@@ -1,6 +1,15 @@
 // F32: Sorting desk inner page 2 ("看一眼就入库").
 import {mountSayline} from '/ui/sayline.js';
 import {ensureStyles as ensureHeadStyles} from '/ui/workframe.js';
+import {
+  PREVIEW_FAILED_TEXT,
+  formatAppliedFieldValue,
+  formatIsoDate,
+  isAbortedError,
+  validateDateInput,
+  validateSeqInput,
+  validateTimeInput,
+} from '/ui/naming-fields.js';
 
 const ICONS = {
   check: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
@@ -666,7 +675,10 @@ export function mount(ctx = {}) {
             const payload = {
               scope: 'put',
               targetRef: String(desk?.planId || ctx.planId || ''),
-              fields: changes.map(c => ({key: c.key, to: c.value, by: c.own ? 'human' : 'ai'})),
+              fields: changes.map(c => {
+                const subKey = String(c.key || '').split(':').pop();
+                return {key: c.key, to: formatAppliedFieldValue(subKey, c.value), by: c.own ? 'human' : 'ai'};
+              }),
               expectedRevision: safeCount(desk?.revision),
             };
             const res = await run('footage.tell.apply', payload, {signal});
@@ -1342,10 +1354,21 @@ export function mount(ctx = {}) {
 
     function mountAlbumEditor() {
       const targetRef = `${desk.planId}/${album.id}`;
+      const autoDate = formatIsoDate(album.autoDate || '');
+      const defaultDate = formatIsoDate(album.date || album.autoDate || '');
+      const autoSeqStart = String(album.autoSeqStart || '01');
       const fields = [
         {key: 'place', name: '地点', was: album.place || '', required: true},
         {key: 'event', name: '事件', was: album.event || '', required: true,
           hint: album.eventMixed ? '这本里有几件不同的事，填了就整本改成一样' : '正式活动写全名，其他写做了什么'},
+        {key: 'date', name: '拍摄日期', was: defaultDate, half: true,
+          hint: autoDate ? `自动 ${autoDate}` : '例如 2026-05-15',
+          validate: validateDateInput},
+        {key: 'time', name: '拍摄时间', was: album.time || '', half: true, hint: '可以不填', validate: validateTimeInput},
+        {key: 'seq', name: '从几号排起',
+          was: album.seqStart != null && album.seqStart !== '' ? String(album.seqStart) : '',
+          hint: `不填就按顺序排，这组从 ${autoSeqStart} 起`,
+          validate: validateSeqInput},
         {key: 'to', name: '放进', was: toWork?.title || '', choices: toOptions.map(o => o.title),
           hint: '选已有作品，或写新作品名，留空只入库'},
         {key: 'memo', name: '记一句', was: album.memo || ''},
@@ -1356,11 +1379,32 @@ export function mount(ctx = {}) {
         placeholder: '比如：在湖边村村口帮朋友修车坐垫，放进骑行周记',
         splitForm: {
           fields,
-          preview: ({place, event}) => {
-            const parts = album.sampleParts;
-            if (!parts) return album.sampleName || '';
-            const name = [parts.date, place.trim() || '？', event.trim() || '？', parts.picture, parts.number];
-            return `${name.join('_')}${parts.extension}`;
+          preview: async (values, {signal: previewSignal} = {}) => {
+            if (typeof run !== 'function' || offline) return album.sampleName || '';
+            const draftFields = {
+              place: String(values.place ?? '').trim(),
+              event: String(values.event ?? '').trim(),
+              date: formatAppliedFieldValue('date', values.date),
+              time: formatAppliedFieldValue('time', values.time),
+              seq: formatAppliedFieldValue('seq', values.seq),
+            };
+            try {
+              const res = await run('footage.desk.preview', {
+                ...deskRef(),
+                albumId: album.id,
+                fields: draftFields,
+              }, {signal: previewSignal});
+              const data = res?.data || res;
+              if (!data?.name) return {name: PREVIEW_FAILED_TEXT, seqNotice: ''};
+              return {
+                name: data.name,
+                seqNotice: data?.seqNotices?.[0]?.message || '',
+              };
+            } catch (err) {
+              if (isAbortedError(err, previewSignal)) return null;
+              if (err?.state === 'offline') return album.sampleName || '';
+              return {name: PREVIEW_FAILED_TEXT, seqNotice: ''};
+            }
           },
           action: `入库 ${album.count} 张`,
         },
@@ -1376,7 +1420,11 @@ export function mount(ctx = {}) {
           if (changes.length) {
             const res = await run('footage.tell.apply', {
               scope: 'put', targetRef, expectedRevision: revision,
-              fields: changes.map(c => ({key: `${album.id}:${c.key}`, to: c.value.trim(), by: 'human'})),
+              fields: changes.map(c => ({
+                key: `${album.id}:${c.key}`,
+                to: formatAppliedFieldValue(c.key, c.value),
+                by: 'human',
+              })),
             }, {signal});
             revision = (res?.data || res).revision;
             desk.revision = revision;

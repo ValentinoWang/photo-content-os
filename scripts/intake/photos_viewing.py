@@ -133,8 +133,6 @@ JUDGE_PROMPT_VERSION = "v1.3"
 _MAIN_REQUIRED_KEYS = {
     "v1.1": _BASE_KEYS,
     "v1.3": _BASE_KEYS | {"flaw"},
-    "r4": _R4_KEYS,
-    "r5": _R5_KEYS,
 }
 
 MAX_INFO_BYTES = 6000
@@ -185,18 +183,15 @@ def _rulebook_edition_number(version: JsonValue) -> int | None:
 
 def requires_info_version(version: JsonValue) -> bool:
     ed = _rulebook_edition_number(version)
-    return ed is not None and ed >= 5
+    return ed is not None and ed >= 5 and is_four_tier_version(version)
 
 
 def is_four_tier_version(version: JsonValue) -> bool:
-    if not isinstance(version, str):
+    ed = _rulebook_edition_number(version)
+    if ed is None or ed < 4 or version != f"r{ed}":
         return False
-    if version in ("r4", "r5"):
-        return True
-    try:
-        return version == _rulebook_version()
-    except (OSError, ValueError, ImportError):
-        return False
+    current = _rulebook_edition_number(_rulebook_version())
+    return current is not None and ed <= current
 
 
 def _required_keys_for_version(version: JsonValue) -> frozenset[str] | None:
@@ -205,7 +200,7 @@ def _required_keys_for_version(version: JsonValue) -> frozenset[str] | None:
     if version in _MAIN_REQUIRED_KEYS:
         return _MAIN_REQUIRED_KEYS[version]
     if is_four_tier_version(version):
-        return _R5_KEYS if requires_info_version(version) else _R4_KEYS
+        return _R4_KEYS if version == "r4" else _R5_KEYS
     return None
 
 
@@ -328,10 +323,14 @@ def _valid_r4_hit(tier: str, hit: JsonValue) -> bool:
     return cleaned in ("无", "")
 
 
-def _valid_r4_rule(rule: JsonValue, *, kind: str | None = None) -> bool:
+def _valid_r4_rule(rule: JsonValue, *, version: str | None = None, kind: str | None = None) -> bool:
     if not isinstance(rule, str):
         return False
-    return rule.strip() in _load_rulebook_module().valid_rule_ids(kind)
+    mod = _load_rulebook_module()
+    book = mod.load_batch_rulebook(version)
+    if version == "r4" and kind == "photo" and rule.strip() == "冷3":
+        return True
+    return rule.strip() in mod.valid_rule_ids(kind, book=book)
 
 
 def _valid_opinion_for_version(version: str, opinion: Mapping[str, JsonValue]) -> bool:
@@ -340,7 +339,7 @@ def _valid_opinion_for_version(version: str, opinion: Mapping[str, JsonValue]) -
         ok = (
             tier in VALID_FOUR_TIERS
             and _valid_r4_photo_flaw(tier, opinion.get("flaw"))
-            and _valid_r4_rule(opinion.get("rule"), kind="photo")
+            and _valid_r4_rule(opinion.get("rule"), version=version, kind="photo")
             and _valid_r4_fix(tier, opinion.get("fix"))
             and _valid_r4_hit(tier, opinion.get("hit"))
         )
@@ -1214,7 +1213,7 @@ def _parse_main_results(
         if four_tier:
             if (
                 not _valid_r4_photo_flaw(tier, row["flaw"])
-                or not _valid_r4_rule(row["rule"], kind="photo")
+                or not _valid_r4_rule(row["rule"], version=version, kind="photo")
                 or not _valid_r4_fix(tier, row["fix"])
                 or not _valid_r4_hit(tier, row["hit"])
             ):
@@ -1374,9 +1373,7 @@ def _read_judge_prompt(version: str) -> str:
         raise ValueError("invalid prompt version")
     if is_four_tier_version(version):
         mod = _load_rulebook_module()
-        if version != mod.rulebook_version():
-            raise ValueError("invalid prompt version")
-        prompt = mod.build_prompt("photo")
+        prompt = mod.build_prompt("photo", version=version)
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("empty prompt")
         return prompt

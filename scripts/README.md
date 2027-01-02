@@ -211,7 +211,8 @@ pending-review/
 - `plan_additions_merge.py`：扫描二筛 `additions` 大杂烩目录，生成合并到正式项目的证据包和机械计划；文件名缺少线索的视频会先抽关键帧，图片会生成预览图，同时输出 LLM 判读 prompt，不用视觉启发式硬判语义，也不自动创建固定内容目录。
 - `apply_additions_merge.py`：读取已确认的合并计划，移动/改名素材，追加素材整理记录，并可自动重跑正式项目分析。
 - `run_additions_merge.sh`：日常一键入口；默认直接执行合并、重跑分析并清空 `additions`，加 `--plan` 时只生成计划。
-- `rename_media_file.py`：项目内单独重命名执行入口；先抽帧/生成图片预览并写入重命名计划，语义基名由 LLM/人工通过 `--override-stem` 给出，脚本负责 Live Photo / 原始关联组整组改名、同名冲突避让、整理记录和重跑分析。
+- `rename_media_file.py`：项目内单独重命名执行入口；先抽帧/生成图片预览并写入重命名计划，语义基名由 LLM/人工通过 `--override-stem` 给出，脚本负责 Live Photo / 原始关联组整组改名、同名冲突避让、整理记录和重跑分析。`content_decision` 与 `_render_names` 负责整理台四层起名优先级（整理台手填 ＞ 手机 `humanNaming` ＞ 照片判断 ＞ 补标签模型，逐格独立比；`null` 表示清空改回自动）、拍摄日期/拍摄时间/序号三格（拍摄时间仅存条目不进文件名）、人填序号冲突顺延（返回「NN 已经有了，排到 NN」，连拍单张填号改用两位号不再用 G 号，未填号跳过人填走的号）以及无副作用只读 `preview_names`（与实际入库名同源）。
+- `intake/desk_naming.py`：加载并校验共用规则文件 `intake/desk_naming_rules.json`（启动时核对 `schemaVersion == "desk-naming-v1"`，文件缺失、损坏或版本不符直接报错不回退旧规则），提供名字校验与拆句解释器；`intake/told_sentence.py` 在 `one`/`put` 范围先走整理台专有规则，其余小句走共用拆句规则，命中 `fallback` 时允许用模型先走模型路，模型不可用或不允许再写进画面。
 - `select_repeat_photo_groups.py`：重复照片/合照补充包专用入口；先生成联系表和合并计划，按计划把照片并入 L3 主题目录，待确认或待修复的照片放 Raw。
 - `ensure_project_structure.py`：补齐正式项目标准工作流目录，并按项目名创建项目级 WorkCache；只允许作用于 `projects` 下的正式项目，直接指向 `inbox` 会拒绝并提示先运行 `ensure_project_from_inbox_batch.py`。项目根内只创建 80、90、91、92、additions等常驻目录和基础记录文件。内容 L3 目录只能来自 LLM/人工确认的结构计划，可用 `--apply-l3-plan` 执行。
 - `distribute_group_photos_by_name.py`：按需创建合照发放区，读取合照发放 CSV，把同一张合照复制到多个人的姓名目录，生成可交付的按人发放副本。
@@ -603,3 +604,11 @@ python3 scripts/check_outline_contract.py "/Users/vsiyo/Desktop/照片筛选"
 - 经 `photo_viewers.run_in_dir` 调用已授权看图人（默认 `ags-4`，未开放入口直接拒绝且失败不换家），单次最多 40 张拼图并混入 1 张程序生成的假拼图核对；24 分钟及以上的视频按时间顺序拆成多轮再在接缝处合并。
 - 读取 `scripts/prompt-templates/video-segment-judge/v1.md`，严格校验每段 `startMs`、`endMs`、`line`、`tier`、`reason`、`flaw`（`误拍`、`糊`、`挡住`、`朝地`、`无`，仅非「无」可判 `建议删`）、`bestMs`，保证首尾相接、不重不漏、都在时长内且每段不超过 120 秒；不合格整个视频最多重看 1 次，仍不行记「没看懂在哪切」且不补假均分段；连续 3 个视频失败停止该批次并列出失败编号和错误码。
 - 结果写入 `<素材根>/.desk-state/video-triage/<批次>/batch.json`（目录 0700、文件 0600、原子写），带说明版本与内容摘要 `promptSha256`、模型与看图人编号，运行期间以 `photos_album_pull.acquire_file_lock` 加批次锁防并发写入（冲突返回 `busy`，不影响 `status`/`export`）。续跑核对说明版本与 `promptSha256`，保留 `unparsed`/`failed`（仅 `--retry-failed` 重看，连续失败计数从 0 起算），复核 `done` 视频的大小与 `sha256`（变动则作废重看并计 `invalidatedCount`，读不到则保留旧结果并标 `sourceMissing: true`），新清单删去的旧条目保留并标 `inCurrentList: false`；`--rerun` 先将旧 `batch.json` 留档为 `batch.<时间>.json`。`export` 导出不含本机绝对路径的批卷 JSON（带 `exportedBy` 标记），禁止覆盖非本工具导出文件、原片、`batch.json` 或素材根内非本批次 `export*.json`。
+
+## 照片信息库
+
+`scripts/intake/info_archive.py`（公共函数 `store_info`、`search_info`）把拍到文字、号码或地址的照片信息存到 `<素材根>/.desk-state/info-archive.json`（目录 0700、文件 0600，复用 `atomic_write.write_json_atomic` 与 `photos_album_pull.acquire_file_lock`）：
+
+- 以原件 SHA-256 为键保存信息条目、地点、事件、画面、拍摄日期、去处、来源批次与存入时间；敏感内容复用 `phone_pack.clean_info` 存成「没有抄录」，写完立即读回核对。
+- 同内容重放不重复写入、不增历史；内容变化时原地更新并保留旧版在 `history`；文件损坏或为符号链接时直接停下且不覆盖原文件。
+- 命令行提供 `list` 与 `search <词>`，仅输出中文摘要，不暴露内部编号与本机路径。

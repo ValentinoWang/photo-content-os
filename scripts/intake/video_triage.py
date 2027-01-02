@@ -139,15 +139,16 @@ def _is_cloud_drive_source(source: str) -> bool:
 def _read_prompt_template(version: str) -> tuple[str | None, str | None, str | None]:
     if not isinstance(version, str):
         return None, None, "invalid_prompt_version"
-    is_rulebook = photos_viewing.is_four_tier_version(version)
+    try:
+        is_rulebook = photos_viewing.is_four_tier_version(version)
+    except (OSError, ValueError, ImportError):
+        return None, None, "prompt_unreadable"
     if version not in SUPPORTED_PROMPT_VERSIONS and not is_rulebook:
         return None, None, "invalid_prompt_version"
     if is_rulebook:
         try:
             mod = photos_viewing._load_rulebook_module()
-            if version != mod.rulebook_version():
-                return None, None, "invalid_prompt_version"
-            text = mod.build_prompt("video")
+            text = mod.build_prompt("video", version=version)
         except (OSError, UnicodeDecodeError, ValueError, KeyError, ImportError):
             return None, None, "prompt_unreadable"
         if not isinstance(text, str) or not text.strip():
@@ -729,7 +730,7 @@ def _validate_segments(
             rule = raw_item.get("rule")
             fix = raw_item.get("fix")
             hit = raw_item.get("hit")
-            if not photos_viewing._valid_r4_rule(rule, kind="video"):
+            if not photos_viewing._valid_r4_rule(rule, kind="video", version=prompt_version):
                 return None, "segment_schema_invalid"
             if not photos_viewing._valid_r4_fix(tier, fix):
                 return None, "segment_invalid_flaw_tier" if (tier == "删除" and isinstance(fix, str) and fix.strip() and fix.strip() != "无") else "segment_schema_invalid"

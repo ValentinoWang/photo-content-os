@@ -4,6 +4,15 @@
 import {withFrameWidth} from '/ui/desk.js';
 import {openClipView} from '/ui/clipview.js';
 import {mountSayline} from '/ui/sayline.js';
+import {
+  PREVIEW_FAILED_TEXT,
+  formatAppliedFieldValue,
+  formatIsoDate,
+  isAbortedError,
+  validateDateInput,
+  validateSeqInput,
+  validateTimeInput,
+} from '/ui/naming-fields.js';
 
 const CSS = `
 .inbox-peek-dlg .shz,
@@ -156,6 +165,13 @@ function normalizeClipItem(raw, fallback = {}) {
   const what = String(raw?.what ?? fallback.what ?? '');
   const place = String(raw?.place ?? fallback.place ?? '');
   const scene = String(raw?.scene ?? fallback.scene ?? '');
+  const date = formatIsoDate(raw?.date ?? fallback.date ?? '');
+  const autoDate = formatIsoDate(raw?.autoDate ?? fallback.autoDate ?? date);
+  const time = String(raw?.time ?? fallback.time ?? '');
+  const rawSeq = raw?.seq !== undefined ? raw.seq : fallback.manualSeq;
+  const seq = rawSeq != null && rawSeq !== '' ? String(rawSeq) : '';
+  const autoSeq = String(raw?.autoSeq ?? fallback.autoSeq ?? '01');
+  const seqNotice = String(raw?.seqNotice ?? fallback.seqNotice ?? '');
   const title = String(raw?.title ?? (what || fallback.title || raw?.assetId || fallback.assetId || ''));
   const fileName = String(raw?.fileName ?? fallback.fileName ?? '');
   const frame = String(raw?.frame ?? fallback.frame ?? '');
@@ -168,6 +184,12 @@ function normalizeClipItem(raw, fallback = {}) {
     what,
     place,
     event: raw?.event ?? fallback.event ?? '',
+    date,
+    autoDate,
+    time,
+    seq,
+    autoSeq,
+    seqNotice,
     scene,
     tags,
     fileName,
@@ -188,7 +210,7 @@ function buildBatch(desk, assetId) {
     const flat = [];
     for (const sc of alb?.scenes || []) {
       for (const it of sc?.items || []) {
-        flat.push(normalizeClipItem(it, {scene: sc?.name || ''}));
+        flat.push(normalizeClipItem(it, {scene: sc?.name || '', date: alb?.date || '', autoDate: alb?.autoDate || ''}));
       }
     }
     const idx = flat.findIndex(it => it.assetId === target);
@@ -383,6 +405,22 @@ export function openPeek(ctx = {}, {assetId} = {}) {
       {key: 'place', name: '地点', was: item.place || ''},
       {key: 'event', name: '事件', was: item.event || ''},
       {key: 'what', name: '画面', was: item.what || ''},
+      {
+        key: 'date',
+        name: '拍摄日期',
+        was: item.date || item.autoDate || '',
+        half: true,
+        hint: item.autoDate ? `自动 ${item.autoDate}` : '例如 2026-05-15',
+        validate: validateDateInput,
+      },
+      {key: 'time', name: '拍摄时间', was: item.time || '', half: true, hint: '可以不填', validate: validateTimeInput},
+      {
+        key: 'seq',
+        name: '序号',
+        was: item.seq || '',
+        hint: `不填就按顺序排，这张是 ${item.autoSeq || '01'}`,
+        validate: validateSeqInput,
+      },
       {key: 'scene', name: '场景', was: item.scene || '', choices: batch.sceneOptions},
       {key: 'tags', name: '标签', was: splitTags(item.tags).join('、')},
     ];
@@ -420,6 +458,36 @@ export function openPeek(ctx = {}, {assetId} = {}) {
       placeholder: '比如：校运会一百米，02 号冲线，加上夜景',
       splitForm: {
         fields: namingFields(item),
+        previewLabel: '入库后的名字',
+        preview: async (values, {signal: previewSignal} = {}) => {
+          if (typeof run !== 'function') return item.fileName || '';
+          const draftFields = {
+            place: String(values.place ?? '').trim(),
+            event: String(values.event ?? '').trim(),
+            what: String(values.what ?? '').trim(),
+            date: formatAppliedFieldValue('date', values.date),
+            time: formatAppliedFieldValue('time', values.time),
+            seq: formatAppliedFieldValue('seq', values.seq),
+          };
+          try {
+            const res = await run('footage.desk.preview', {
+              scanId: desk.scanId,
+              planId: desk.planId,
+              assetId: item.assetId,
+              fields: draftFields,
+            }, {signal: previewSignal});
+            const data = unwrapRunData(res);
+            if (!data?.name) return {name: PREVIEW_FAILED_TEXT, seqNotice: ''};
+            return {
+              name: data.name,
+              seqNotice: data?.seqNotices?.[0]?.message || '',
+            };
+          } catch (err) {
+            if (isAbortedError(err, previewSignal)) return null;
+            if (err?.state === 'offline') return item.fileName || '';
+            return {name: PREVIEW_FAILED_TEXT, seqNotice: ''};
+          }
+        },
         action: '就这样',
         onSaved: () => cv.close(),
       },
@@ -455,7 +523,7 @@ export function openPeek(ctx = {}, {assetId} = {}) {
     if (!changes.length) return;
     const fields = changes.map(c => ({
       key: c.key,
-      to: c.key === 'tags' ? splitTags(c.value) : c.value.trim(),
+      to: c.key === 'tags' ? splitTags(c.value) : formatAppliedFieldValue(c.key, c.value),
       by: 'human',
     }));
     const result = await run('footage.tell.apply', {
@@ -464,7 +532,8 @@ export function openPeek(ctx = {}, {assetId} = {}) {
     });
     await refreshDesk();
     updateModalHeader();
-    onNotice?.('改好了');
+    const curNotice = currentItem()?.seqNotice;
+    onNotice?.(curNotice ? `改好了（${curNotice}）` : '改好了');
     const token = unwrapRunData(result)?.undoToken;
     if (token) {
       document.querySelector('body > [data-heard]')?.remove();

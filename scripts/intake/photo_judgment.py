@@ -19,7 +19,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
-from intake import photos_album_pull, photos_triage
+from intake import phone_pack, photos_album_pull, photos_triage
 from runtime_paths import local_media_root
 
 
@@ -164,8 +164,15 @@ def _build_judgment_record(
         field: info[field] for field in ("place", "event")
         if isinstance(info.get(field), str) and info[field].strip()
     }
+    wire = phone_pack._TIER4_CN_TO_WIRE
+    rules = {}
+    if "dest" not in item and item.get("rule") and photos_triage.is_four_tier_batch(batch):
+        rules = phone_pack._load_rulebook_index()[1]
+    dest = phone_pack._resolve_dest(item, wire.get(item.get("suggestedTier")), rules)
+    choices = phone_pack._naming_rules()["destByTier"][dest]
     return {
         "sha256": sha256,
+        "dest": choices.get(wire.get(raw_tier), choices["*"]),
         **naming_fields,
         "tier": tier,
         "tier4": tier4,
@@ -267,6 +274,7 @@ def load_judgments(
         }
 
     best: dict[str, dict[str, Any]] = {}
+    corrections = {}
     scanned_batches = 0
     ledger_loaded = False
     ledger_map: dict[str, tuple[str, ...]] = {}
@@ -321,9 +329,18 @@ def load_judgments(
                 rec = _build_judgment_record(batch, item, human_row, sha)
                 if rec is None:
                     continue
+                rank = _candidate_rank(rec)
+                if lid in history.naming:
+                    fields = corrections.setdefault(sha, {})
+                    for key, value in history.naming[lid].items():
+                        if key not in fields or rank > fields[key][0]:
+                            fields[key] = (rank, value)
                 existing = best.get(sha)
                 if existing is None or _candidate_rank(rec) > _candidate_rank(existing):
                     best[sha] = rec
+
+    for sha, fields in corrections.items():
+        best[sha]["humanNaming"] = {key: pair[1] for key, pair in fields.items()}
 
     unreadable_count = len(unreadable_batches)
     status = "degraded" if unreadable_count else ("ok" if scanned_batches > 0 else "empty")

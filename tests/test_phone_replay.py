@@ -1593,6 +1593,7 @@ class _ReplayEnv:
             "port": self.make_port(),
             "media_root": self.media_root,
             "originals_state_dir": self.originals_state_dir,
+            "archive_state_dir": self.root / "studio_state",
             "launcher": self.launcher,
             "volume_probe_fn": self.volume_probe,
             "free_bytes_fn": self.free_bytes,

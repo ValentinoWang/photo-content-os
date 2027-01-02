@@ -25,6 +25,7 @@ def test_inbox_peek_static_hygiene():
     assert '内容有变化，已刷新' in text
     assert '还没存，要存吗' in text
     assert '存好再关' in text
+    assert 'YYYY-MM-DD' not in text
     m = re.search(r'const CSS = `(.*?)`;', text, re.S)
     assert m, 'CSS block missing in inbox-peek.js'
     css = m.group(1)
@@ -451,7 +452,8 @@ try {
       noteToRowsGap: Math.round(rowsRect.top - noteRect.bottom),
     };
   });
-  assert.equal(formCheck.count, 5, `expected 5 rows in AI form, got ${JSON.stringify(formCheck)}`);
+  assert.equal(formCheck.count, 8, `expected 8 rows in AI form, got ${JSON.stringify(formCheck)}`);
+  assert.deepEqual(formCheck.labels.slice(0, 6), ['地点', '事件', '画面', '拍摄日期', '拍摄时间', '序号']);
   assert.equal(formCheck.placeTagHidden, true, 'unchanged place row must not show AI 已填');
   assert.ok(formCheck.noteToRowsGap >= 12, `expected note-to-rows gap >= 12px, got ${formCheck.noteToRowsGap}px`);
   await snap('inbox-one-said-pc');
@@ -497,6 +499,55 @@ try {
   await dlg.locator('[data-aiform]:not([hidden])').waitFor();
   await snap('inbox-one-said-m');
   await snap('inbox-one-said-m-cut', 'dialog.clipd .sayl');
+
+  const peekHalfGeom = await dlg.evaluate(dialogEl => {
+    const dRow = dialogEl.querySelector('[data-key="date"]');
+    const tRow = dialogEl.querySelector('[data-key="time"]');
+    const dRect = dRow.getBoundingClientRect();
+    const tRect = tRow.getBoundingClientRect();
+    return {
+      topDiff: Math.abs(dRect.top - tRect.top),
+      widthDiff: Math.abs(dRect.width - tRect.width),
+      dOverflow: dRow.scrollWidth - dRow.clientWidth,
+      tOverflow: tRow.scrollWidth - tRow.clientWidth,
+      dPlaceholder: dRow.querySelector('input').getAttribute('placeholder') || '',
+    };
+  });
+  assert.ok(peekHalfGeom.topDiff <= 1, `390px peek date/time top diff > 1px: ${JSON.stringify(peekHalfGeom)}`);
+  assert.ok(peekHalfGeom.widthDiff <= 1, `390px peek date/time width diff > 1px: ${JSON.stringify(peekHalfGeom)}`);
+  assert.ok(peekHalfGeom.dOverflow <= 1 && peekHalfGeom.tOverflow <= 1, `390px peek date/time overflow: ${JSON.stringify(peekHalfGeom)}`);
+  assert.ok(peekHalfGeom.dPlaceholder && !peekHalfGeom.dPlaceholder.includes('YYYY'), `390px peek date placeholder must not contain YYYY: ${peekHalfGeom.dPlaceholder}`);
+
+  const peekDateInput = dlg.locator('[data-key="date"] input');
+  await peekDateInput.fill('2026/05/15');
+  const peekErrCheck = await dlg.evaluate(dialogEl => {
+    const dRow = dialogEl.querySelector('[data-key="date"]');
+    const input = dRow.querySelector('input');
+    const note = dRow.querySelector('.airn');
+    const desc = note.querySelector('[data-air-desc]');
+    const inputRect = input.getBoundingClientRect();
+    const noteRect = note.getBoundingClientRect();
+    const rowRect = dRow.getBoundingClientRect();
+    const cs = getComputedStyle(note);
+    return {
+      hidden: note.hidden,
+      text: desc.textContent.trim(),
+      noteTop: noteRect.top,
+      inputBottom: inputRect.bottom,
+      noteWidth: noteRect.width,
+      noteHeight: noteRect.height,
+      clippedX: note.scrollWidth > note.clientWidth + 1,
+      clippedY: note.scrollHeight > note.clientHeight + 1,
+      textOverflow: cs.textOverflow,
+      insideRow: noteRect.right <= rowRect.right + 1,
+    };
+  });
+  assert.equal(peekErrCheck.hidden, false, `390px peek date error must be visible: ${JSON.stringify(peekErrCheck)}`);
+  assert.equal(peekErrCheck.text, '写成 2026-05-15 这样');
+  assert.ok(peekErrCheck.noteTop >= peekErrCheck.inputBottom - 1, `390px peek date error must sit below input: ${JSON.stringify(peekErrCheck)}`);
+  assert.ok(peekErrCheck.noteWidth > 0 && peekErrCheck.noteHeight > 0 && !peekErrCheck.clippedX && !peekErrCheck.clippedY && peekErrCheck.insideRow && peekErrCheck.textOverflow !== 'ellipsis',
+    `390px peek date error must not be truncated: ${JSON.stringify(peekErrCheck)}`);
+  await peekDateInput.fill('');
 
   async function reveal() {
     await dlg.locator('[data-saytext]').fill('是隧道口');
@@ -633,6 +684,17 @@ try {
   await dlg.locator('[data-aiyes]').click();
   await page.waitForFunction(() => !document.querySelector('dialog.clipd'));
   assert.equal(server.desk.questions[0].answer, '隧道口');
+
+  // 7) Peek preview failure shows honest message without blocking save (never silently shows old fileName)
+  await openFor('clip-1');
+  await reveal();
+  await page.waitForFunction(() => document.querySelector('dialog.clipd .name-preview')?.innerText.includes('名字没算出来，再改一下试试'));
+  const peekPreviewTxt = await dlg.locator('.name-preview').innerText();
+  assert.ok(!peekPreviewTxt.includes('20260515_山路_林间路_02.mp4'), 'peek preview failure must not silently show stale fileName');
+  assert.equal(await dlg.locator('[data-aiyes]').isEnabled(), true, 'peek preview failure must not block save');
+  await dlg.locator('[data-close]').click();
+  await dlg.locator('[data-unsaved-discard]').click();
+  await page.waitForFunction(() => !document.querySelector('dialog.clipd'));
 
   console.log('REPORT ' + JSON.stringify({errors, unexpected404, tyBodySize, stageGaps, typoCheck, formCheck}));
 } finally {

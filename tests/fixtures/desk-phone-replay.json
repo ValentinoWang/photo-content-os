@@ -2,7 +2,7 @@
   "schemaVersion": "desk-phone-replay-v1",
   "contractSchemaVersion": "desk-phone-v1",
   "contractSource": "apps/media/web/contracts/desk-phone.json",
-  "contractMirrorSha256": "89e847bd3d573bf2507cf9830d8c13af9136c5538173237561852e8751c0f6f5",
+  "contractMirrorSha256": "4cf48e9f956084e5dbffa1903a410bbb756bab52027346ec4e5052b18b77d911",
   "contractChecks": {
     "sendStandardDigest": "fc5291d28ab8ff3f0ba6b9e4fbeb7ccb67b3b984ec8402f4387ad80205171ca5",
     "sendEmptyDigest": "43026dbd0a8e34d3eb345d0ac1af7f8160a003a77596c00733c6637ec032dd3e",
@@ -470,7 +470,7 @@
           "reasonText": "光影层次丰富",
           "ruleId": "完1",
           "ruleEdition": 4,
-          "ruleText": "六条里占一条就行：场景佳、故事感佳、难以复刻、表情自然、光影好看、模特好看。理由里写明占了哪一条。",
+          "ruleText": "场景佳、故事感佳等六条，占一条就行：场景佳、故事感佳、难以复刻、表情自然、光影好看、模特好看。理由里写明占了哪一条。",
           "event": "12 月 28 日 大鹏",
           "judge": "gemini-helium-high",
           "unsure": false,

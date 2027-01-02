@@ -45,6 +45,7 @@ from typing import Any
 
 from intake import (
     footage_tiers,
+    phone_archive,
     phone_originals,
     phone_pack,
     phone_port,
@@ -164,6 +165,22 @@ _SAFE_CODE_MESSAGES: Mapping[str, str] = {
     "not_found": "策划台找不到对应批次或决定记录。",
     "desk_photo_stale": "远端批次版本已变化，已停止本次执行。",
     "idempotency_conflict": "远端报告请求编号冲突，已停止本次执行。",
+    "info_archive_unreadable": "本机信息库文件损坏或不可读，已停止且未覆盖原文件。",
+    "info_archive_write_failed": "本机信息库写入失败，已停止执行。",
+    "index_unreadable": "本机素材索引损坏或不可读，已停止归档。",
+    "file_corrupted": "原件内容和扫描时不一致，已停在当前步骤。",
+    "source_missing": "找不到原件文件，已停在当前步骤。",
+    "source_unreadable": "原件暂时读不到，已停在当前步骤。",
+    "target_unreadable": "归档目标位置暂时读不到，已停在当前步骤。",
+    "location_unreadable": "已登记的归档盘配置损坏或不可读，已停止归档。",
+    "location_not_found": "找不到指定的归档盘位置，已停止归档。",
+    "journal_unreadable": "归档进度记录损坏或不可读，已停止归档。",
+    "receipt_unreadable": "归档回执损坏或不可读，已停止归档。",
+    "publish_failed": "发布归档目录未完成，可稍后重试。",
+    "copy_failed": "复制原件到归档目录未完成，可稍后重试。",
+    "target_occupied": "目标归档目录已存在，已停在当前步骤。",
+    "verify_failed": "归档读回核对未通过，未发布目录。",
+    "permission_denied": "没有读写权限，已停在当前步骤。",
 }
 
 _inflight_lock = threading.Lock()
@@ -335,7 +352,8 @@ def _load_pack_mapping_by_batch(media_root: Path, batch_id: str) -> tuple[JsonRe
 def _compute_decision_digest(items: Sequence[Mapping[str, JsonValue]]) -> str:
     ordered = sorted(
         (
-            {"itemId": r["itemId"], "tier": r["tier"], "reason": r["reason"], "reviewed": r["reviewed"], "toEdit": bool(r["toEdit"])}
+            {"itemId": r["itemId"], "tier": r["tier"], "reason": r["reason"], "reviewed": r["reviewed"], "toEdit": bool(r["toEdit"]),
+             **({"naming": r["naming"]} if "naming" in r else {})}
             for r in items
         ),
         key=lambda x: x["itemId"],
@@ -345,10 +363,23 @@ def _compute_decision_digest(items: Sequence[Mapping[str, JsonValue]]) -> str:
 
 def _receipt_state_digest(receipt: Mapping[str, JsonValue]) -> str:
     """Canonical digest of stage progress & reportable outputs; any change invalidates prior delivery."""
+    raw_stages = receipt["stages"]
+    stages_snap = {
+        k: bool(raw_stages.get(k, False))
+        for k in (
+            "decisionsRecorded",
+            "albumsApplied",
+            "albumGoodDone",
+            "albumCutDone",
+            "originalsQueued",
+            "originalsDrained",
+        )
+    }
+    for opt_stage in ("infoStored", "archived"):
+        if opt_stage in raw_stages:
+            stages_snap[opt_stage] = bool(raw_stages[opt_stage])
     snap = {
-        "stages": {k: bool(receipt["stages"].get(k, False)) for k in (
-            "decisionsRecorded", "albumsApplied", "albumGoodDone", "albumCutDone", "originalsQueued", "originalsDrained"
-        )},
+        "stages": stages_snap,
         "albumGood": receipt.get("albumGood"),
         "albumCut": receipt.get("albumCut"),
         "cutExpectedCount": receipt.get("cutExpectedCount"),
@@ -388,7 +419,7 @@ def _build_result_payload(receipt: Mapping[str, JsonValue], *, status_override: 
 
 def _public_stage_view(receipt: Mapping[str, JsonValue] | None) -> dict[str, bool]:
     st = receipt["stages"] if receipt is not None else {}
-    return {
+    view = {
         "decisionsRecorded": bool(st.get("decisionsRecorded", False)),
         "albumsApplied": bool(st.get("albumsApplied", False)),
         "albumGoodDone": bool(st.get("albumGoodDone", False)),
@@ -398,6 +429,10 @@ def _public_stage_view(receipt: Mapping[str, JsonValue] | None) -> dict[str, boo
         "reportDelivered": bool(receipt.get("lastReportDelivered", False)) if receipt is not None else False,
         "doneReported": bool(receipt.get("doneReported", False)) if receipt is not None else False,
     }
+    if "infoStored" in st or "archived" in st:
+        view["infoStored"] = bool(st.get("infoStored", False))
+        view["archived"] = bool(st.get("archived", False))
+    return view
 
 
 def _public_snapshot(receipt: Mapping[str, JsonValue]) -> JsonRecord:
@@ -409,6 +444,48 @@ def _public_snapshot(receipt: Mapping[str, JsonValue]) -> JsonRecord:
         "stages": _public_stage_view(receipt),
         "result": _build_result_payload(receipt),
     }
+
+
+def _public_archive_view(receipt: Mapping[str, JsonValue]) -> JsonRecord | None:
+    """Allowlisted external archive summary: counts, pendingOriginals, skippedAsk, infoIncomplete only."""
+    arch = receipt.get("archive")
+    if not isinstance(arch, Mapping):
+        return None
+    return {
+        "infoStoredCount": int(arch.get("infoStoredCount") or 0),
+        "infoUpdatedCount": int(arch.get("infoUpdatedCount") or 0),
+        "infoUnchangedCount": int(arch.get("infoUnchangedCount") or 0),
+        "archivedCount": int(arch.get("archivedCount") or 0),
+        "alreadyArchivedCount": int(arch.get("alreadyArchivedCount") or 0),
+        "infoIncompleteCount": int(arch.get("infoIncompleteCount") or 0),
+        "pendingOriginals": [
+            {"itemId": str(row["itemId"]), "reason": str(row["reason"])}
+            for row in (arch.get("pendingOriginals") or ())
+            if isinstance(row, Mapping) and isinstance(row.get("itemId"), str) and isinstance(row.get("reason"), str)
+        ],
+        "skippedAsk": [
+            {"itemId": str(row["itemId"]), "reason": str(row.get("reason") or "去处是问你，先不归档")}
+            for row in (arch.get("skippedAsk") or ())
+            if isinstance(row, Mapping) and isinstance(row.get("itemId"), str)
+        ],
+        "infoIncomplete": [
+            {"itemId": str(row["itemId"]), "reason": str(row.get("reason") or phone_archive.INFO_INCOMPLETE_REASON)}
+            for row in (arch.get("infoIncomplete") or ())
+            if isinstance(row, Mapping) and isinstance(row.get("itemId"), str)
+        ],
+    }
+
+
+def _public_deletable_view(receipt: Mapping[str, JsonValue]) -> list[JsonRecord] | None:
+    """Allowlisted external deletable list: itemId and infoStored only."""
+    raw = receipt.get("deletable")
+    if not isinstance(raw, list):
+        return None
+    return [
+        {"itemId": str(row["itemId"]), "infoStored": bool(row.get("infoStored", False))}
+        for row in raw
+        if isinstance(row, Mapping) and isinstance(row.get("itemId"), str)
+    ]
 
 
 def _batch_outcome(
@@ -433,6 +510,13 @@ def _batch_outcome(
         "result": _build_result_payload(receipt) if receipt is not None else None,
         "message": _safe_message(code),
     }
+    if receipt is not None:
+        pub_archive = _public_archive_view(receipt)
+        if pub_archive is not None:
+            out["archive"] = pub_archive
+        pub_deletable = _public_deletable_view(receipt)
+        if pub_deletable is not None:
+            out["deletable"] = pub_deletable
     if error_type is not None:
         out["errorType"] = error_type
     return out
@@ -449,8 +533,10 @@ def _verify_existing_submission_matches(existing_path: Path, expected_rows: Sequ
     by_id = {r.get("localIdentifier"): r for r in rows if isinstance(r, dict)}
     for expected in expected_rows:
         saved = by_id.get(expected["localIdentifier"])
-        if saved is None or any(saved.get(k) != v for k, v in expected.items()
-                                if k in saved or k not in ("shownTier", "toEdit")):
+        if saved is None or saved.get("naming") != expected.get("naming"):
+            return False
+        if any(saved.get(k) != v for k, v in expected.items()
+               if k in saved or k not in ("shownTier", "toEdit")):
             return False
     return True
 
@@ -476,6 +562,21 @@ def _extract_album_summary(album_raw: Mapping[str, JsonValue]) -> dict[str, int]
     }
 
 
+def _has_auto_archive_stages(receipt: Mapping[str, JsonValue]) -> bool:
+    st = receipt.get("stages")
+    return isinstance(st, Mapping) and ("infoStored" in st or "archived" in st)
+
+
+def _pending_originals_list(receipt: Mapping[str, JsonValue] | None) -> list[JsonRecord]:
+    if not isinstance(receipt, Mapping):
+        return []
+    arch = receipt.get("archive")
+    if not isinstance(arch, Mapping):
+        return []
+    pending = arch.get("pendingOriginals")
+    return [row for row in pending if isinstance(row, Mapping)] if isinstance(pending, list) else []
+
+
 def _compute_final_status(
     receipt: Mapping[str, JsonValue],
     *,
@@ -485,9 +586,15 @@ def _compute_final_status(
     source_kind: str = photos_triage.SOURCE_KIND_ICLOUD,
 ) -> str:
     stages = receipt["stages"]
+    has_auto_archive = _has_auto_archive_stages(receipt)
+    archive_ok = (bool(stages.get("infoStored", False)) and bool(stages.get("archived", False))) if has_auto_archive else True
+
     if source_kind == photos_triage.SOURCE_KIND_FOLDER:
-        if bool(stages.get("decisionsRecorded", False)) and not receipt.get("skipped"):
+        dec_ok = bool(stages.get("decisionsRecorded", False))
+        if dec_ok and archive_ok and not receipt.get("skipped"):
             return "done"
+        if dec_ok and has_auto_archive:
+            return "partial"
         return "failed"
 
     albums_ok = bool(stages.get("albumsApplied", False))
@@ -499,7 +606,7 @@ def _compute_final_status(
     )
     unreadable_orig = receipt.get("lastErrorCode") in _UNREADABLE_ORIGINALS_CODES
 
-    if albums_ok and orig_ok and not receipt.get("skipped") and not unreadable_orig:
+    if albums_ok and orig_ok and archive_ok and not receipt.get("skipped") and not unreadable_orig:
         return "done"
 
     good_landed = isinstance(receipt.get("albumGood"), dict) and (receipt["albumGood"]["added"] + receipt["albumGood"]["skippedExisting"]) > 0
@@ -676,6 +783,12 @@ def _process_single_decision(
     now_fn: Callable[[], datetime],
     on_stage: Callable[[str, JsonRecord], None] | None,
     on_before_ledger_write: Callable[[], None] | None,
+    archive_state_dir: Path | None = None,
+    archive_target_root: Path | None = None,
+    archive_location_id: str | None = None,
+    _archive_copy_hook: Callable[[str, Path], None] | None = None,
+    _archive_publish_hook: Callable[[Path, Path], None] | None = None,
+    _archive_disk_usage: Callable[[Path], Any] | None = None,
 ) -> JsonRecord:
     batch_id = str(decision["batchId"])
     decision_id = str(decision["decisionId"])
@@ -726,7 +839,11 @@ def _process_single_decision(
             return _reject("revision_conflict")
         if receipt["decisionDigest"] != decision_digest:
             return _reject("decision_conflict")
-        if receipt.get("doneReported") is True and receipt.get("lastReportedStateDigest") == _receipt_state_digest(receipt):
+        if (
+            receipt.get("doneReported") is True
+            and receipt.get("lastReportedStateDigest") == _receipt_state_digest(receipt)
+            and not _pending_originals_list(receipt)
+        ):
             return _batch_outcome(
                 batch_id=batch_id,
                 decision_id=decision_id,
@@ -856,12 +973,16 @@ def _process_single_decision(
                         "albumCutDone": False,
                         "originalsQueued": False,
                         "originalsDrained": False,
+                        "infoStored": False,
+                        "archived": False,
                     },
                     "albumGood": None,
                     "albumCut": None,
                     "cutExpectedCount": None,
                     "skipped": [],
                     "originals": [],
+                    "archive": None,
+                    "deletable": [],
                     "lastErrorCode": None,
                     "lastReportStatus": None,
                     "lastReportDigest": None,
@@ -901,10 +1022,33 @@ def _process_single_decision(
                     on_stage(stage_name, _public_snapshot(receipt))
 
             # Fast-path when all retryable local stages already completed.
+            has_auto_archive = _has_auto_archive_stages(receipt)
+            archive_stages_done = (
+                bool(stages.get("infoStored") and stages.get("archived"))
+                if has_auto_archive
+                else True
+            )
+            pending_arrived = (
+                has_auto_archive
+                and not is_folder_source
+                and phone_archive._has_newly_arrived_originals(
+                    _pending_originals_list(receipt),
+                    items_by_item_id=items_by_item_id,
+                    batch_items_by_lid=batch_items_by_lid,
+                    root=root,
+                    originals_media_root=originals_media_root,
+                    originals_state_dir=originals_state_dir,
+                    volume_probe_fn=volume_probe_fn,
+                )
+            )
             local_stages_done = (
-                bool(stages.get("decisionsRecorded"))
-                if is_folder_source
-                else bool(stages.get("decisionsRecorded") and stages.get("albumsApplied") and stages.get("originalsDrained"))
+                (
+                    bool(stages.get("decisionsRecorded"))
+                    if is_folder_source
+                    else bool(stages.get("decisionsRecorded") and stages.get("albumsApplied") and stages.get("originalsDrained"))
+                )
+                and archive_stages_done
+                and not pending_arrived
             )
             if local_stages_done:
                 already_reported_current = (
@@ -926,6 +1070,62 @@ def _process_single_decision(
                 # recompute final status and deliver directly without re-running helpers or flickering to running.
                 return _deliver_final_report(receipt, batch_index, **report_ctx)
 
+            def _run_auto_archive_stages() -> None:
+                if not has_auto_archive:
+                    return
+                if bool(stages.get("infoStored")) and bool(stages.get("archived")) and not pending_arrived:
+                    return
+
+                def _on_info_stored(info_snap: JsonRecord) -> None:
+                    receipt["archive"] = info_snap
+                    stages["infoStored"] = True
+                    receipt["lastErrorCode"] = None
+                    _persist_stage("info_stored")
+
+                def _on_archive_progress(arch_snap: JsonRecord) -> None:
+                    receipt["archive"] = arch_snap
+                    receipt["deletable"] = list(arch_snap.get("deletable") or [])
+                    _persist_stage()
+
+                arch_res = phone_archive.archive_phone_decision(
+                    batch_id=batch_id,
+                    decision_id=decision_id,
+                    triage_batch_id=triage_batch_id,
+                    mapped_decisions=mapped_decisions,
+                    batch_doc=batch_doc,
+                    media_root=root,
+                    archive_state_dir=archive_state_dir,
+                    target_root=archive_target_root,
+                    location_id=archive_location_id,
+                    originals_media_root=originals_media_root,
+                    originals_state_dir=originals_state_dir,
+                    volume_probe_fn=volume_probe_fn,
+                    already_info_stored=bool(stages.get("infoStored")) and not pending_arrived,
+                    prior_archive_state=receipt.get("archive") if isinstance(receipt.get("archive"), Mapping) else None,
+                    on_info_stored=_on_info_stored,
+                    on_archive_progress=_on_archive_progress,
+                    now_fn=now_fn,
+                    _copy_hook=_archive_copy_hook,
+                    _publish_hook=_archive_publish_hook,
+                    _disk_usage=_archive_disk_usage,
+                )
+                if isinstance(arch_res.get("archive"), Mapping):
+                    receipt["archive"] = dict(arch_res["archive"])
+                if isinstance(arch_res.get("deletable"), list):
+                    receipt["deletable"] = list(arch_res["deletable"])
+
+                if arch_res.get("ok") is True:
+                    stages["infoStored"] = True
+                    stages["archived"] = True
+                    receipt["lastErrorCode"] = None
+                    _persist_stage("archived")
+                else:
+                    if arch_res.get("stage") == "infoStored":
+                        stages["infoStored"] = False
+                    stages["archived"] = False
+                    receipt["lastErrorCode"] = str(arch_res.get("code") or "archive_failed")
+                    _persist_stage(mark_undelivered=True)
+
             # Stage 1: Record human decisions into one-file-per-submission triage history.
             if not stages.get("decisionsRecorded"):
                 history = photos_triage._read_history(batch_dir, batch_doc)
@@ -937,6 +1137,7 @@ def _process_single_decision(
                         "modificationDate": m.get("modificationDate"),
                         "humanTier": dec_tier_map[d["tier"]],
                         "toEdit": d["toEdit"],
+                        **({"naming": d["naming"]} if "naming" in d else {}),
                         **({"shownTier": pack_tier_map[m["packTier"]]} if "packTier" in m else {}),
                         "reviewMode": d["reviewed"],
                         "overrideReason": (d["reason"] or "").strip(),
@@ -963,13 +1164,13 @@ def _process_single_decision(
                     stages["decisionsRecorded"] = True
                 _persist_stage("decisions_recorded")
 
-            # Folder source stops after recording decisions: never queue/drain originals, never touch Photos albums,
-            # never forge albumsApplied=True; report status=done with null album fields and empty originals.
+            # Folder source never touches Photos albums or queues originals; runs infoStored -> archived -> report.
             if is_folder_source:
                 receipt["albumGood"] = None
                 receipt["albumCut"] = None
                 receipt["cutExpectedCount"] = None
                 receipt["originals"] = []
+                _run_auto_archive_stages()
                 return _deliver_final_report(receipt, batch_index, **report_ctx)
 
             # Stage 2: Enqueue ONLY toEdit=True items into P02 resumable originals queue.
@@ -1005,23 +1206,27 @@ def _process_single_decision(
                 _persist_stage("originals_queued")
 
             # Stage 3: Report running status before mutating albums / pulling originals.
-            try:
-                phone_transfer.report_result(
-                    _build_result_payload(receipt, status_override="running"),
-                    port=port,
-                    media_root=root,
-                    timeout=timeout,
-                    now_fn=now_fn,
-                )
-                receipt["lastReportStatus"] = "running"
-                _persist_stage("running_reported", mark_undelivered=True)
-            except (DeskDenied, DeskNotFound, DeskChanged, DeskRefused) as exc:
-                receipt["lastErrorCode"] = exc.code
-                _persist_stage(mark_undelivered=True)
-                logger.warning("phone_sync.running_rejected batchId=%s decisionId=%s code=%s", batch_id, decision_id, exc.code)
-                return _reject(exc.code, receipt_obj=receipt, error_type=type(exc).__name__)
-            except DeskPortError as exc:
-                logger.warning("phone_sync.running_report_transient batchId=%s decisionId=%s code=%s", batch_id, decision_id, exc.code)
+            need_photos_or_originals = not stages.get("albumsApplied") or (
+                bool(to_edit_specs) and not stages.get("originalsDrained")
+            )
+            if need_photos_or_originals:
+                try:
+                    phone_transfer.report_result(
+                        _build_result_payload(receipt, status_override="running"),
+                        port=port,
+                        media_root=root,
+                        timeout=timeout,
+                        now_fn=now_fn,
+                    )
+                    receipt["lastReportStatus"] = "running"
+                    _persist_stage("running_reported", mark_undelivered=True)
+                except (DeskDenied, DeskNotFound, DeskChanged, DeskRefused) as exc:
+                    receipt["lastErrorCode"] = exc.code
+                    _persist_stage(mark_undelivered=True)
+                    logger.warning("phone_sync.running_rejected batchId=%s decisionId=%s code=%s", batch_id, decision_id, exc.code)
+                    return _reject(exc.code, receipt_obj=receipt, error_type=type(exc).__name__)
+                except DeskPortError as exc:
+                    logger.warning("phone_sync.running_report_transient batchId=%s decisionId=%s code=%s", batch_id, decision_id, exc.code)
 
             # Stage 4: Apply confirmed trip ONLY to the two albums via photos_triage.apply_batch.
             photos_auth_failed = False
@@ -1113,6 +1318,15 @@ def _process_single_decision(
                         receipt["lastErrorCode"] = d_code
                 _persist_stage("originals_drained")
 
+            # Stage 5.5: Auto-store info and archive locally-available originals once albums & originals are done.
+            if (
+                has_auto_archive
+                and bool(stages.get("albumsApplied"))
+                and (not to_edit_specs or bool(stages.get("originalsDrained")))
+                and not photos_auth_failed
+            ):
+                _run_auto_archive_stages()
+
             # Stage 6: Recompute final status and deliver reportPhotoResult.
             return _deliver_final_report(receipt, batch_index, **report_ctx)
 
@@ -1170,6 +1384,12 @@ def sync_once(
     now_fn: Callable[[], datetime] = photos_triage._now_local,
     on_stage: Callable[[str, JsonRecord], None] | None = None,
     on_before_ledger_write: Callable[[], None] | None = None,
+    archive_state_dir: Path | None = None,
+    archive_target_root: Path | None = None,
+    archive_location_id: str | None = None,
+    _archive_copy_hook: Callable[[str, Path], None] | None = None,
+    _archive_publish_hook: Callable[[Path, Path], None] | None = None,
+    _archive_disk_usage: Callable[[Path], Any] | None = None,
 ) -> JsonRecord:
     """Run one serialized Mac sync pass: fetch confirmed decisions, apply albums, drain toEdit originals, and report."""
     root = local_media_root(media_root)
@@ -1235,6 +1455,12 @@ def sync_once(
                     now_fn=now_fn,
                     on_stage=on_stage,
                     on_before_ledger_write=on_before_ledger_write,
+                    archive_state_dir=archive_state_dir,
+                    archive_target_root=archive_target_root,
+                    archive_location_id=archive_location_id,
+                    _archive_copy_hook=_archive_copy_hook,
+                    _archive_publish_hook=_archive_publish_hook,
+                    _archive_disk_usage=_archive_disk_usage,
                 )
                 for entry in pending_batches
             ]

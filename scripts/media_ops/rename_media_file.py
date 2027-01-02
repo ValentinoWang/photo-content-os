@@ -1632,7 +1632,17 @@ def _numbering(existing):
     return counts
 
 
-def _allocate(counts, base, burst=None, group_numbers=None):
+def _occupied_numbers(existing):
+    occupied = {}
+    for name in existing:
+        match = re.fullmatch(r"(?:(.+)_)?(G?)(\d+)(?:-\d+)?(?:_已修)?", Path(name).stem.casefold(), re.I)
+        if match:
+            key = (match[1] or "", bool(match[2]))
+            occupied.setdefault(key, set()).add(int(match[3]))
+    return occupied
+
+
+def _allocate(counts, base, burst=None, group_numbers=None, *, reserved=None):
     key = (base.casefold(), bool(burst))
     if burst:
         burst = (burst, key)
@@ -1643,9 +1653,44 @@ def _allocate(counts, base, burst=None, group_numbers=None):
         group, index = group_numbers[burst]
         number = f"G{group:02d}-{index:02d}"
     else:
+        taken = (reserved or {}).get(key, ())
         counts[key] += 1
+        while counts[key] in taken:
+            counts[key] += 1
         number = f"{counts[key]:02d}"
     return "_".join(filter(None, (base, number)))
+
+
+def _normalize_date_digits(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    digits = re.sub(r"[^0-9]", "", raw.strip())
+    if len(digits) == 8:
+        return digits
+    return ""
+
+
+def _normalize_time_str(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    m = re.fullmatch(r"([0-9]{1,2}):([0-9]{2})", raw.strip())
+    if not m:
+        return ""
+    hh, mm = int(m.group(1)), int(m.group(2))
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return f"{hh:02d}:{mm:02d}"
+    return ""
+
+
+def _normalize_seq_int(raw):
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if 1 <= raw <= 999 else None
+    if isinstance(raw, str) and raw.strip().isdigit():
+        val = int(raw.strip())
+        return val if 1 <= val <= 999 else None
+    return None
 
 
 def _load_judgments_for_rows(rows):
@@ -1717,10 +1762,10 @@ def _locked_tier_asset_ids(units, edits, judgments_by_sha):
 def content_decision(unit, manual, analysis, place, scene, judgment=None):
     """Merge a representative’s visual evidence and per-field corrections.
 
-    Precedence per field (tier, tierReason, picture):
+    Precedence per field (place, event, picture, date, time, seq, tier, tierReason):
       1. desk manual edit (manual)
-      2. phone human override (judgment with decidedBy == 'human')
-      3. photo judge (judgment with decidedBy == 'photo_judge')
+      2. phone human override (judgment.humanNaming / judgment with decidedBy == 'human')
+      3. photo judge (judgment)
       4. retagging vision model (analysis)
     """
     from intake.photos_viewing import _clean_place_name
@@ -1730,24 +1775,73 @@ def content_decision(unit, manual, analysis, place, scene, judgment=None):
     auto = analysis.get(unit["leader"], {})
     user = manual.get(row["assetId"], {})
     judge = judgment if isinstance(judgment, Mapping) else None
+    human_naming = judge.get("humanNaming") if (judge and isinstance(judge.get("humanNaming"), Mapping)) else {}
     judge_picture = judge.get("picture", "") if judge else ""
     if not isinstance(judge_picture, str):
         judge_picture = ""
-    if "picture" in user:
+
+    hn_picture = human_naming.get("picture") if isinstance(human_naming.get("picture"), str) else ""
+    hn_place = human_naming.get("place") if isinstance(human_naming.get("place"), str) else ""
+    hn_event = human_naming.get("event") if isinstance(human_naming.get("event"), str) else ""
+
+    if "picture" in user and user["picture"] is not None:
         picture = user["picture"]
+    elif hn_picture.strip():
+        picture = hn_picture.strip()
     elif judge_picture.strip():
         picture = judge_picture.strip()
     else:
         picture = auto.get("picture", "")
-    location = user.get("place", row.get("place") or place
-                        or _clean_place_name((judge or {}).get("place")) or _clean_place_name(auto.get("place")))
-    event = _event_part(user.get("event", _event_part((judge or {}).get("event")) or auto.get("event")))
-    day = unit["stamp"].strftime("%Y%m%d") if unit["stamp"] else ""
-    raw_user_date = user.get("date")
-    if isinstance(raw_user_date, str) and raw_user_date.strip():
-        digits = re.sub(r"[^0-9]", "", raw_user_date.strip())
-        if len(digits) == 8:
-            day = digits
+
+    if "place" in user and user["place"] is not None:
+        location = user["place"]
+        place_by = "manual"
+    elif hn_place.strip():
+        location = hn_place.strip()
+        place_by = "human"
+    else:
+        location = (
+            row.get("place") or place
+            or _clean_place_name((judge or {}).get("place"))
+            or _clean_place_name(auto.get("place"))
+        )
+        place_by = "batch"
+
+    if "event" in user and user["event"] is not None:
+        event = _event_part(user["event"])
+    elif hn_event.strip():
+        event = _event_part(hn_event.strip())
+    else:
+        event = _event_part(_event_part((judge or {}).get("event")) or auto.get("event"))
+
+    auto_day = unit["stamp"].strftime("%Y%m%d") if unit["stamp"] else ""
+    if not auto_day:
+        for date_key in ("capturedDate", "captured_date", "date"):
+            auto_day = _normalize_date_digits(row.get(date_key))
+            if auto_day:
+                break
+    day = auto_day
+    if "date" in user:
+        norm_u_date = _normalize_date_digits(user.get("date"))
+        if norm_u_date:
+            day = norm_u_date
+    elif "date" in human_naming:
+        norm_h_date = _normalize_date_digits(human_naming.get("date"))
+        if norm_h_date:
+            day = norm_h_date
+
+    time_val = ""
+    if "time" in user:
+        time_val = _normalize_time_str(user.get("time"))
+    elif "time" in human_naming:
+        time_val = _normalize_time_str(human_naming.get("time"))
+
+    manual_seq = None
+    if "seq" in user:
+        manual_seq = _normalize_seq_int(user.get("seq"))
+    elif "seq" in human_naming:
+        manual_seq = _normalize_seq_int(human_naming.get("seq"))
+
     tags = user.get("tags", auto.get("tags", []))
     if not isinstance(picture, str) or not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
         raise ValueError("标签读不到")
@@ -1766,7 +1860,11 @@ def content_decision(unit, manual, analysis, place, scene, judgment=None):
         tags.append("缺事件")
     if not picture and not unit["raw"]:
         tags.append("缺画面")
-    confidence = "high" if user.get("picture") or user.get("confirmed") else auto.get("confidence", "low")
+    confidence = (
+        "high"
+        if user.get("picture") or user.get("confirmed") or bool(hn_picture.strip())
+        else auto.get("confidence", "low")
+    )
     uncertain = not unit["raw"] and (not picture or confidence != "high")
     fields = {k: user.get(k, auto.get(k, "")) for k in ("facts", "story", "fit")}
     auto_tier_reason = auto.get("tierReason", "")
@@ -1809,8 +1907,9 @@ def content_decision(unit, manual, analysis, place, scene, judgment=None):
         tier_reason = auto.get("tierReason")
 
     result = dict(
-        assetId=row["assetId"], original=row["filename"], picture=picture, date=day, place=location, event=event,
-        placeBy="manual" if "place" in user else "batch",
+        assetId=row["assetId"], original=row["filename"], picture=picture, date=day, autoDate=auto_day,
+        time=time_val, manualSeq=manual_seq, place=location, event=event,
+        placeBy=place_by,
         scene=user.get("scene", scene or auto.get("scene", "")), tags=list(dict.fromkeys(tags)),
         confidence=confidence, uncertain=uncertain, reason=auto.get("reason") or "还没说画面是什么",
         tier=tier_val, tierReason=tier_reason, tierBy=tier_by, motion=auto.get("motion", []),
@@ -1830,21 +1929,77 @@ def content_decision(unit, manual, analysis, place, scene, judgment=None):
     return result
 
 
-def _render_names(units, records, analysis, existing):
+def _render_names(units, records, analysis, existing, *, show_missing=False):
     from studio.desk.sessions import DeskError
     from intake.select_repeat_photo_groups import assign_tiers
 
+    missing_mark = "？"
+    if show_missing:
+        try:
+            from intake import desk_naming
+            missing_mark = str(desk_naming.get_rules().file_name.get("missing") or "？")
+        except Exception:
+            missing_mark = "？"
+
     counts = _numbering(existing)
-    numbers, used = {}, set()
+    auto_counts = _numbering(existing)
+    occupied = _occupied_numbers(existing)
+    reserved_manual = {}
+    numbers, auto_numbers, used = {}, {}, set()
     names = []
     assign_tiers(records)
+
+    unit_bases = []
     for unit, record in zip(units, records):
-        day, location = record["date"], _part(record["place"])
-        folder = "_".join(filter(None, (day, location, record["event"])))
+        day = record["date"]
+        location = _part(record["place"])
+        event = record["event"]
+        if show_missing:
+            folder_parts = [p for p in (day, location or missing_mark, event or missing_mark) if p]
+            folder = "_".join(folder_parts)
+        else:
+            folder = "_".join(filter(None, (day, location, event)))
         directory = "/".join(filter(None, (day[:4], folder)))
+        picture = record["picture"]
+        base = "_".join(filter(None, (folder, _part(picture))))
+        unit_bases.append((folder, directory, base))
+
+    # First pass: reserve and allocate all human-specified sequence numbers (two-digit, non-burst).
+    manual_assigned = {}
+    for idx, (unit, record) in enumerate(zip(units, records)):
+        req = _normalize_seq_int(record.get("manualSeq"))
+        if req is None:
+            continue
+        _, _, base = unit_bases[idx]
+        key = (base.casefold(), False)
+        taken = occupied.setdefault(key, set())
+        chosen = req
+        while chosen in taken:
+            chosen += 1
+        taken.add(chosen)
+        reserved_manual.setdefault(key, set()).add(chosen)
+        notice = f"{req:02d} 已经有了，排到 {chosen:02d}" if chosen != req else ""
+        manual_assigned[idx] = (chosen, notice)
+
+    # Second pass: compute final names and automatic baseline sequence numbers.
+    for idx, (unit, record) in enumerate(zip(units, records)):
+        folder, directory, base = unit_bases[idx]
         burst = unit["burst"]
         picture = record["picture"]
-        stem = _allocate(counts, "_".join(filter(None, (folder, _part(picture)))), burst, numbers)
+        auto_stem = _allocate(auto_counts, base, burst, auto_numbers)
+        auto_seq_match = re.search(r"(?:^|_)(G\d+-\d+|\d+)$", auto_stem)
+        auto_seq_str = auto_seq_match.group(1) if auto_seq_match else "01"
+
+        if idx in manual_assigned:
+            chosen, seq_notice = manual_assigned[idx]
+            seq_str = f"{chosen:02d}"
+            stem = "_".join(filter(None, (base, seq_str)))
+        else:
+            stem = _allocate(counts, base, burst, numbers, reserved=reserved_manual)
+            seq_match = re.search(r"(?:^|_)(G\d+-\d+|\d+)$", stem)
+            seq_str = seq_match.group(1) if seq_match else "01"
+            seq_notice = ""
+
         if unit["raw"]:
             directory = "/".join(filter(None, (directory, stem)))
         auto = analysis.get(unit["leader"], {})
@@ -1874,8 +2029,8 @@ def _render_names(units, records, analysis, existing):
                 segment_reason = LONG_VIDEO_PENDING_SPLIT_REASON
             for index, section in enumerate(raw_segs):
                 desc = section.get("description") or section.get("line") or picture or f"第 {index+1} 段，画面待核对"
-                base = "_".join(filter(None, (folder, _part(desc))))
-                seg_name = _allocate(counts, base) + unit["row"]["extension"]
+                seg_base = "_".join(filter(None, (folder, _part(desc))))
+                seg_name = _allocate(counts, seg_base, reserved=reserved_manual) + unit["row"]["extension"]
                 seg_out = dict(no=index + 1, startMs=section["startMs"], endMs=section["endMs"],
                                description=desc, name=seg_name)
                 if "startFrame" in section:
@@ -1891,11 +2046,71 @@ def _render_names(units, records, analysis, existing):
             if key in used:
                 raise DeskError(409, "name_collision", "有两个名字相同，请核对这一组。")
             used.add(key)
-            names.append(dict(record, assetId=row["assetId"], sha256=row["sha256"], original=row["filename"],
-                              name=name, directory=directory, directoryOnly=unit["raw"], segments=segments,
-                              segmentReason=segment_reason, splitMode=split_mode,
-                              representative=record["assetId"], analysisRef=unit["leader"]))
+            item_out = dict(
+                record, assetId=row["assetId"], sha256=row["sha256"], original=row["filename"],
+                name=name, directory=directory, directoryOnly=unit["raw"], segments=segments,
+                segmentReason=segment_reason, splitMode=split_mode,
+                seq=seq_str, autoSeq=auto_seq_str,
+                representative=record["assetId"], analysisRef=unit["leader"],
+            )
+            if seq_notice:
+                item_out["seqNotice"] = seq_notice
+            names.append(item_out)
     return names
+
+
+def preview_names(scanId, *, place=None, scene=None, manual=(), batchId=None,
+                  splitByTime=False, ctx=None, existing=(), show_missing=True):
+    """Read-only in-memory preview sharing content_decision + _render_names. Zero disk writes."""
+    from studio.desk.sessions import DeskError
+    from studio.inbox_manifest import load_scan
+
+    scan = load_scan(scanId)
+    if scan is None:
+        raise DeskError(404, "scan_missing", "请先重新读取这一批。")
+    rows = _batch_rows(scan, batchId)
+    plan_id = stable_json_hash([scanId, batchId, sorted((r["assetId"], r["sha256"]) for r in rows)])
+    old = load_name_plan(plan_id) or dict(revision=0, manual={}, analysis={}, scene="")
+    units = _units(rows, split_by_time=bool(splitByTime))
+    eff_place = place if place is not None else old.get("place", next((r["place"] for r in rows if r.get("place")), ""))
+    eff_scene = scene if scene is not None else old.get("scene", "")
+    edits = {k: dict(v) for k, v in (old.get("manual") or {}).items()}
+    analysis = dict(old.get("analysis") or {})
+    if not int(old.get("revision") or 0):
+        _carry_forward(scanId, rows, edits, analysis)
+    owners = {r["assetId"]: u["row"]["assetId"] for u in units for r in u["files"]}
+    for edit in manual:
+        aid = edit.get("assetId")
+        if aid not in owners:
+            continue
+        owner = owners[aid]
+        target = edits.setdefault(owner, {})
+        for k, v in edit.items():
+            if k == "assetId":
+                continue
+            if v is None:
+                target.pop(k, None)
+            else:
+                target[k] = v
+        if not target:
+            edits.pop(owner, None)
+    by_id = {u["row"]["assetId"]: u for u in units}
+    judgments_by_sha, _ = _load_judgments_for_rows(rows)
+    effective = {k: {**edits.get(u["leader"], {}), **edits.get(k, {})} for k, u in by_id.items()}
+    records = [
+        content_decision(u, effective, analysis, eff_place, eff_scene, judgment=_unit_judgment(u, judgments_by_sha))
+        for u in units
+    ]
+    _propagate_burst_pictures(units, records, edits, judgments_by_sha)
+    names = _render_names(
+        units, records, analysis, [*existing, *_existing_names(ctx)], show_missing=show_missing
+    )
+    seq_notices = [
+        {"assetId": n["assetId"], "message": n["seqNotice"]}
+        for n in names
+        if n.get("seqNotice")
+    ]
+    return {"names": names, "seqNotices": seq_notices}
 
 
 def _existing_names(ctx):
@@ -1948,6 +2163,8 @@ def _carry_forward(scan_id, rows, edits, analysis, *, save=False):
             if save:
                 if key in edits or key in analysis:
                     saved[key] = dict(sha256=row["sha256"], manual=edits.get(key), analysis=analysis.get(key))
+                elif key in saved:
+                    saved[key] = dict(sha256=row["sha256"], manual=None, analysis=None)
                 continue
             entry = saved.get(key)
             if entry is not None and entry["sha256"] == row["sha256"]:
@@ -2022,8 +2239,17 @@ def draft_names(scanId, place=None, note=None, scene=None, manual=(), quote=None
             for edit in manual:
                 if edit["assetId"] not in owners:
                     raise DeskError(409, "stale_batch", "这份素材不在当前这批里。")
-                target = prep_edits.setdefault(owners[edit["assetId"]], {})
-                target.update({k:v for k,v in edit.items() if k != "assetId"})
+                owner = owners[edit["assetId"]]
+                target = prep_edits.setdefault(owner, {})
+                for k, v in edit.items():
+                    if k == "assetId":
+                        continue
+                    if v is None:
+                        target.pop(k, None)
+                    else:
+                        target[k] = v
+                if not target:
+                    prep_edits.pop(owner, None)
             pending = {}
             for unit in units:
                 row = unit["row"]
@@ -2058,8 +2284,17 @@ def draft_names(scanId, place=None, note=None, scene=None, manual=(), quote=None
         for edit in manual:
             if edit["assetId"] not in owners:
                 raise DeskError(409, "stale_batch", "这份素材不在当前这批里。")
-            target = edits.setdefault(owners[edit["assetId"]], {})
-            target.update({k:v for k,v in edit.items() if k != "assetId"})
+            owner = owners[edit["assetId"]]
+            target = edits.setdefault(owner, {})
+            for k, v in edit.items():
+                if k == "assetId":
+                    continue
+                if v is None:
+                    target.pop(k, None)
+                else:
+                    target[k] = v
+            if not target:
+                edits.pop(owner, None)
         pending = {}
         for unit in units:
             row = unit["row"]
@@ -2100,7 +2335,7 @@ def draft_names(scanId, place=None, note=None, scene=None, manual=(), quote=None
             old, changed=changed, author=author, has_user_edit=has_user_edit,
         )
         plan.update(revision=new_rev, manualRevision=new_manual_rev, changedBy=new_author)
-        if changed and (manual or analysis != old["analysis"]):
+        if changed and (manual or edits != old.get("manual") or analysis != old["analysis"]):
             _carry_forward(scanId, rows, edits, analysis, save=True)
         if changed:
             write_json_atomic(path, plan, random_temp=True, allow_nan=False)
@@ -2146,8 +2381,17 @@ def _compute_draft_state(scan_id, batch_id, place=None, note=None, scene=None, m
     for edit in manual:
         if edit["assetId"] not in owners:
             raise DeskError(409, "stale_batch", "这份素材不在当前这批里。")
-        target = edits.setdefault(owners[edit["assetId"]], {})
-        target.update({k: v for k, v in edit.items() if k != "assetId"})
+        owner = owners[edit["assetId"]]
+        target = edits.setdefault(owner, {})
+        for k, v in edit.items():
+            if k == "assetId":
+                continue
+            if v is None:
+                target.pop(k, None)
+            else:
+                target[k] = v
+        if not target:
+            edits.pop(owner, None)
     pending = {}
     for unit in units:
         row = unit["row"]
@@ -2614,8 +2858,11 @@ _draft.quote = _quote_draft
 
 def footage_bindings():
     text = {"type": "string", "maxLength": 1000}
+    nullable_text = {"type": ["string", "null"], "maxLength": 1000}
     manual = {"type": "object", "additionalProperties": False, "required": ["assetId"], "properties": {
-        **dict.fromkeys(("assetId", "place", "event", "picture", "scene", "facts", "story", "fit", "date"), text),
+        **dict.fromkeys(("assetId", "place", "event", "picture", "scene", "facts", "story", "fit"), text),
+        "date": nullable_text, "time": nullable_text,
+        "seq": {"type": ["integer", "null"], "minimum": 1, "maximum": 999},
         "tags": {"type": "array", "items": text}, "confirmed": {"type": "boolean"}}}
     quote = {
         "type": "object",

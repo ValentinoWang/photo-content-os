@@ -1566,6 +1566,16 @@ class TestPhonePack(unittest.TestCase):
         mapping = json.loads(Path(f_pack["mappingFile"]).read_text(encoding="utf-8"))
         self.assertEqual(mapping["sourceKind"], photos_triage.SOURCE_KIND_FOLDER)
 
+    def test_clean_info_relative_paths(self):
+        phone_pack = self._import_mod()
+        allowed = ["2026/12/31", "2/14", "和/或", "km/h", "www.example.com"]
+        self.assertEqual(phone_pack.clean_info(allowed), allowed)
+        self.assertEqual(phone_pack.clean_info(["https://example.com", "https://example.com/a/b"]), [])
+        for value in ("路/私有/文件", "相册/IMG_1.jpg", "2026/私有/31"):
+            with self.subTest(value=value):
+                self.assertEqual(phone_pack.clean_info(["文字：前面 " + value + " 后面"]),
+                                 ["文字：没有抄录"])
+
     def test_r4_four_tier_wire_mapping_never_emits_keep(self) -> None:
         """Ruling 3: four-tier batch packs good/fine/cold/cut and uses cold (never keep) for unreadable/screenshot."""
         phone_pack = self._import_mod()
@@ -1577,6 +1587,8 @@ class TestPhonePack(unittest.TestCase):
             _make_batch_item("R4-UNREAD", trip_id="trip-r4", preview_filename="preview_0005.jpg", suggested_tier="删除", preview_ok=False),
             _make_batch_item("R4-FAV", trip_id="trip-r4", preview_filename="preview_0006.jpg", suggested_tier="完美", detail="你收藏过"),
         ]
+        items[3].update(dest="info_del", info={"place": "操场", "event": "运动会",
+                          "text": ["密码：秘密", "路/私有/文件", "123456789012345"], "numbers": ["2026"]})
         items[5]["priorSource"] = "你收藏过"
         bdir = _write_synthetic_batch(
             self.media_root,
@@ -1603,6 +1615,60 @@ class TestPhonePack(unittest.TestCase):
         self.assertEqual([it["tier"] for it in norm_pack["items"]], tiers)
         mapping = json.loads(Path(res["mappingFile"]).read_text(encoding="utf-8"))
         self.assertEqual(mapping["tierMode"], "four")
+        row = norm_pack["items"][3]
+        self.assertIsNone(row["naming"]["seq"])
+        self.assertEqual(phone_pack.clean_info(["密码：测试", "文字：/tmp/demo", "号码：" + "1" * 15]),
+                         ["密码：没有抄录", "号码：没有抄录"])
+        self.assertEqual(phone_pack.clean_info(["字" * 201]), ["字" * 200, "字"])
+        self.assertEqual(len(phone_pack.clean_info(["项目：内容"] * 41)), 40)
+        self.assertEqual(row["naming"]["place"], "操场")
+        self.assertEqual(row["naming"]["event"], "运动会")
+        self.assertEqual(row["dest"], "info_del")
+        self.assertEqual(row["info"], ["文字：没有抄录", "文字：没有抄录", "文字：没有抄录", "号码：2026"])
+        self.assertEqual(phone_port.validate_photo_batch_payload(res["pack"])[1], res["digest"])
+        legacy = phone_port._strip_naming_fields(norm_pack)
+        self.assertTrue(all(not {"info", "dest", "naming"}.intersection(i) for i in legacy["items"]))
+        self.assertNotEqual(phone_port.validate_photo_batch_payload(legacy)[1], res["digest"])
+
+    def test_r3_pack_missing_and_corrupt_archive(self) -> None:
+        from unittest.mock import patch
+        from intake import photos_viewing
+
+        phone_pack = self._import_mod()
+        mod = photos_viewing._load_rulebook_module()
+        current = self.media_root / "rules.json"
+        current.write_bytes(mod.RULES_PATH.read_bytes())
+        item = _make_batch_item(
+            "R4-FULL",
+            trip_id="trip-meta",
+            creation_date="2026-10-02T16:30:00Z",
+            preview_filename="preview_0001.jpg",
+            suggested_tier="完美",
+            detail="光影好看",
+        )
+        item["rule"] = "完1"
+        bdir_old_ed = _write_synthetic_batch(
+            self.media_root,
+            "triage-r3-meta",
+            items=[item],
+            trips=[{"trip_id": "trip-meta", "kind": "trip", "asset_ids": ["R4-FULL"]}],
+            model_name="gemini-helium-high",
+            previews={"preview_0001.jpg": b"preview"},
+        )
+        bjson_r3 = json.loads((bdir_old_ed / "batch.json").read_text(encoding="utf-8"))
+        bjson_r3["judgePromptVersion"] = "r3"
+        (bdir_old_ed / "batch.json").write_text(json.dumps(bjson_r3, ensure_ascii=False), encoding="utf-8")
+        with patch.object(mod, "RULES_PATH", current):
+            res_r3 = phone_pack.build_pack("triage-r3-meta", trip_id="trip-meta", media_root=self.media_root)
+            self.assertTrue(res_r3["ok"], res_r3)
+            r3_item = res_r3["pack"]["items"][0]
+            self.assertEqual(r3_item["ruleId"], "完1")
+            self.assertEqual(r3_item["ruleEdition"], 3)
+            self.assertNotIn("ruleText", r3_item)
+
+            current.with_name("rules-r3.json").write_text("{", encoding="utf-8")
+            with self.assertRaises(json.JSONDecodeError):
+                phone_pack.build_pack("triage-r3-meta", trip_id="trip-meta", media_root=self.media_root)
 
     def test_r4_rule_and_event_fields_and_three_tier_unchanged(self) -> None:
         phone_pack = self._import_mod()
@@ -1742,25 +1808,6 @@ class TestPhonePack(unittest.TestCase):
         self.assertNotIn("ruleEdition", p_items[5])
         self.assertNotIn("ruleText", p_items[5])
         self.assertEqual(p_items[5]["event"], "10 月 3 日 操场")
-
-        # 2. Edition mismatch (batch r3 vs current r4): keeps ruleId & ruleEdition=3, omits ruleText!
-        bdir_old_ed = _write_synthetic_batch(
-            self.media_root,
-            "triage-r3-meta",
-            items=[items[0]],
-            trips=[{"trip_id": "trip-meta", "kind": "trip", "asset_ids": ["R4-FULL"]}],
-            model_name="gemini-helium-high",
-            previews={"preview_0001.jpg": previews["preview_0001.jpg"]},
-        )
-        bjson_r3 = json.loads((bdir_old_ed / "batch.json").read_text(encoding="utf-8"))
-        bjson_r3["judgePromptVersion"] = "r3"
-        (bdir_old_ed / "batch.json").write_text(json.dumps(bjson_r3, ensure_ascii=False), encoding="utf-8")
-        res_r3 = phone_pack.build_pack("triage-r3-meta", trip_id="trip-meta", media_root=self.media_root)
-        self.assertTrue(res_r3["ok"], res_r3)
-        r3_item = res_r3["pack"]["items"][0]
-        self.assertEqual(r3_item["ruleId"], "完1")
-        self.assertEqual(r3_item["ruleEdition"], 3)
-        self.assertNotIn("ruleText", r3_item)
 
         # 3. Overlong ruleText (>120 chars): falls back to title only!
         long_book = json.loads(json.dumps(book, ensure_ascii=False))

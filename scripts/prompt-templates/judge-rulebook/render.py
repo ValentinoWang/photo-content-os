@@ -34,8 +34,8 @@ R4_PHOTO_FLAWS = ("误拍", "糊", "闭眼", "没拍到人", "挡住", "表情�
 R4_VIDEO_FLAWS = ("误拍", "糊", "闭眼", "没拍到人", "挡住", "朝地", "表情差", "构图差", "跑焦", "什么都体现不了", "无")
 
 PROMPT_GROUPS_BY_KIND: Mapping[str, tuple[str, ...]] = {
-    "photo": ("common", "best", "good", "cold", "cut", "live"),
-    "video": ("common", "best", "good", "cold", "cut", "video"),
+    "photo": ("common", "best", "good", "cold", "cut", "info", "live"),
+    "video": ("common", "best", "good", "cold", "cut", "info", "video"),
 }
 
 _CSS = """
@@ -64,9 +64,19 @@ section{margin-top:36px}h2{display:flex;justify-content:space-between;align-item
 """
 
 
-def load_rulebook(rules_path: Path | None = None) -> Rulebook:
+def load_rulebook(rules_path: Path | None = None, *, version: str | None = None) -> Rulebook:
     path = Path(rules_path) if rules_path is not None else RULES_PATH
-    if path.is_symlink() or not path.is_file():
+    if version is not None:
+        current = load_rulebook(path)
+        if version == rulebook_version(current):
+            return current
+        if not version.startswith("r") or not version[1:].isdigit() or int(version[1:]) >= current["edition"]:
+            raise ValueError("invalid rulebook version")
+        frozen = load_rulebook(path.with_name(f"rules-{version}.json"))
+        if rulebook_version(frozen) != version:
+            raise ValueError("frozen rulebook edition mismatch")
+        return frozen
+    if path.is_symlink():
         raise FileNotFoundError(path)
     book = json.loads(path.read_bytes().decode("utf-8"))
     if not isinstance(book, dict):
@@ -85,8 +95,21 @@ def load_rulebook(rules_path: Path | None = None) -> Rulebook:
     return book
 
 
-def rulebook_version(book: Rulebook | None = None, *, rules_path: Path | None = None) -> str:
-    loaded = book if book is not None else load_rulebook(rules_path)
+def load_batch_rulebook(version: str | None) -> Rulebook:
+    """Allow pre-archive batches to display the current catalog without rendering an old prompt."""
+    if version and version.startswith("r") and version[1:].isdigit():
+        archive = RULES_PATH.with_name(f"rules-{version}.json")
+        try:
+            archive.lstat()
+        except FileNotFoundError:
+            current = load_rulebook()
+            if int(version[1:]) < current["edition"]:
+                return current
+    return load_rulebook(version=version if version and version.startswith("r") else None)
+
+
+def rulebook_version(book: Rulebook | None = None, *, rules_path: Path | None = None, version: str | None = None) -> str:
+    loaded = book if book is not None else load_rulebook(rules_path, version=version)
     return f"r{loaded['edition']}"
 
 
@@ -100,8 +123,9 @@ def valid_rule_ids(
     for_ai_only: bool = True,
     book: Rulebook | None = None,
     rules_path: Path | None = None,
+    version: str | None = None,
 ) -> frozenset[str]:
-    loaded = book if book is not None else load_rulebook(rules_path)
+    loaded = book if book is not None else load_rulebook(rules_path, version=version)
     allowed_groups: set[str] | None = None
     if kind is not None:
         if kind not in PROMPT_GROUPS_BY_KIND:
@@ -140,13 +164,22 @@ def _format_rules_section(book: Rulebook, kind: str) -> list[str]:
     return lines
 
 
-def build_prompt(kind: str, *, rules_path: Path | None = None) -> str:
+def build_prompt(kind: str, *, rules_path: Path | None = None, version: str | None = None) -> str:
     if kind not in PROMPT_GROUPS_BY_KIND:
         raise ValueError(f"unsupported prompt kind: {kind}")
-    book = load_rulebook(rules_path)
+    book = load_rulebook(rules_path, version=version)
     version = rulebook_version(book)
     tiers_text = "\n".join(_format_tiers_section(book))
     rules_text = "\n".join(_format_rules_section(book, kind))
+    cold_example = "冷4" if book["edition"] >= 6 else "冷3"
+    if book["edition"] >= 6:
+        rules_text += (
+            "\n命中信1、信2 时，info 的 text、numbers、address 要抄全，密码、验证码、完整卡号和证件号仍不抄。"
+            "命中信1、删6 时，flaw 可以写无。"
+        )
+        if kind == "photo":
+            rules_text += "命中冷4 时，uncertain 写 true。"
+
     hits_text = "、".join(PERFECT_HITS)
 
     place_hint = "地点写到能确认的最细一级，拿不准写到城市；截图写手机截图或电脑截图；认不出写空"
@@ -169,7 +202,7 @@ def build_prompt(kind: str, *, rules_path: Path | None = None) -> str:
             "`结果.json` 是一个数组，每张一项，不多不少，字段一个不能少：\n"
             '{"n":"编号","seen":"画面里是什么，12 字内","tier":"完美、不错、冷处理、删除 四选一",'
             '"score":0到100的整数,"reason":"为什么，20 字内，用大白话","uncertain":true或false,'
-            f'"flaw":"{flaws_text} 选一","rule":"上面规矩里存在的主要编号，如 完1、好4、冷3、删1",'
+            f'"flaw":"{flaws_text} 选一","rule":"上面规矩里存在的主要编号，如 完1、好4、{cold_example}、删1",'
             '"fix":"待修要做什么，没有写无",'
             f'"hit":"完美时必选 {hits_text} 之一，不是完美写无",'
             f'"picture":"{picture_hint}","info":{{\n'
@@ -226,7 +259,7 @@ def build_prompt(kind: str, *, rules_path: Path | None = None) -> str:
         '      "tier": "完美|不错|冷处理|删除",\n'
         '      "reason": "为什么给这一档，用大白话",\n'
         f'      "flaw": "{flaws_text}",\n'
-        '      "rule": "上面规矩里存在的主要编号，如 片3、好4、冷3、删1",\n'
+        f'      "rule": "上面规矩里存在的主要编号，如 片3、好4、{cold_example}、删1",\n'
         '      "fix": "待修要做什么，没有写无",\n'
         f'      "hit": "完美时必选 {hits_text} 之一，不是完美写无",\n'
         '      "bestMs": 14000,\n'
