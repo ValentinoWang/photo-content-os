@@ -379,6 +379,60 @@ class PhotosAlbumPullTests(unittest.TestCase):
 
         return violations
 
+    def test_people_album_write_boundary(self):
+        import re
+
+        def safe(source):
+            forbidden = ("deleteAssets", "deleteAssetCollections", "removeAssetCollections",
+                         "replaceAssets", "insertAssets", "PHCollectionListChangeRequest",
+                         "PHAssetChangeRequest", "PHAssetCreationRequest", "PHAssetResourceCreationOptions",
+                         "addResource", "creationRequestForAssetFrom", "setTitle", "setValue(")
+            if re.search(r"\bmoveAssets\b", source) or any(token in source for token in forbidden):
+                return False
+            code = self._strip_swift_comments(source)
+            block = """
+                try PHPhotoLibrary.shared().performChangesAndWait {
+                    if let album = album {
+                        guard let change = PHAssetCollectionChangeRequest(for: album) else { return }
+                        change.title = title
+                        if !add.isEmpty { change.addAssets(add as NSArray) }
+                        if !remove.isEmpty { change.removeAssets(remove as NSArray) }
+                    } else {
+                        let change = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+                        if !add.isEmpty { change.addAssets(add as NSArray) }
+                    }
+                }
+            """
+            start = code.find("private func commitPeopleAlbum(")
+            if start < 0:
+                return False
+            end = code.index("\n}", start)
+            if " ".join(block.split()) not in " ".join(code[start:end].split()):
+                return False
+            return (code.count("performChanges") == 1 and code.count("PHAssetCollectionChangeRequest") == 2
+                    and code.count("removeAssets") == 1 and code.count("addAssets") == 2
+                    and len(re.findall(r"\.title\s*=(?!=)", code)) == 1)
+
+        source = SWIFT_SOURCE.with_name("PeopleAlbum.swift").read_text()
+        self.assertTrue(safe(source))
+        for extra in ("PHAssetChangeRequest(for: asset)", "PHAssetCollectionChangeRequest.deleteAssetCollections([])",
+                      "change.moveAssets([])", "change.removeAssets([])", "change.title = name", "change.addAssets([])",
+                      "PHPhotoLibrary.shared().performChanges {}", "PHAssetCreationRequest.forAsset()"):
+            self.assertFalse(safe(source + "\n" + extra), extra)
+        self.assertFalse(safe(source.replace("change.title = title", "change.title = other")))
+        self.assertIn('case "people-album":', SWIFT_SOURCE.read_text())
+        for guard in ('hasPrefix("人物·")', "add.count + remove.count <= 500", ".localIdentifier == id",
+                      "authorizationStatus(for: .readWrite) == .authorized", "includeHiddenAssets"):
+            self.assertIn(guard, source)
+
+    def test_people_album_build_hash_tracks_both_sources(self):
+        other = self.tmp_dir / "PeopleAlbum.swift"
+        other.write_text("first")
+        with patch.object(pull_mod, "PEOPLE_SWIFT_SOURCE", other):
+            first = pull_mod._compute_build_hash(SWIFT_SOURCE, INFO_PLIST, "key")
+            other.write_text("second")
+            self.assertNotEqual(first, pull_mod._compute_build_hash(SWIFT_SOURCE, INFO_PLIST, "key"))
+
     def test_swift_source_allows_only_album_create_and_add_writes(self) -> None:
         source = SWIFT_SOURCE.read_text(encoding="utf-8")
         self.assertEqual(self._check_swift_photokit_write_policy(source), [])

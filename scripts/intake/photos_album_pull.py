@@ -73,6 +73,7 @@ BUILD_FLAGS = (
 
 SOURCE_DIR = Path(__file__).resolve().parent / "photos_album"
 SWIFT_SOURCE = SOURCE_DIR / "PhotosAlbumExport.swift"
+PEOPLE_SWIFT_SOURCE = SOURCE_DIR / "PeopleAlbum.swift"
 INFO_PLIST_SOURCE = SOURCE_DIR / "Info.plist"
 
 ORIGINAL_RESOURCE_TYPES = frozenset({"photo", "video", "pairedVideo"})
@@ -357,6 +358,8 @@ def _compute_build_hash(
     digest.update(b"\0")
     digest.update(swift_path.read_bytes())
     digest.update(b"\0")
+    digest.update(PEOPLE_SWIFT_SOURCE.read_bytes())
+    digest.update(b"\0")
     digest.update(plist_path.read_bytes())
     digest.update(b"\0")
     digest.update(json.dumps(list(BUILD_FLAGS), ensure_ascii=False).encode("utf-8"))
@@ -392,7 +395,7 @@ def build_app(
         }
 
     root = (build_root or default_build_root()).expanduser().resolve()
-    if not swift_source.is_file() or not info_plist.is_file():
+    if not swift_source.is_file() or not PEOPLE_SWIFT_SOURCE.is_file() or not info_plist.is_file():
         return {
             "ok": False,
             "code": "source_missing",
@@ -467,6 +470,7 @@ def build_app(
             swiftc,
             *BUILD_FLAGS,
             str(swift_source),
+            str(PEOPLE_SWIFT_SOURCE),
             "-o",
             str(staged_binary),
         ]

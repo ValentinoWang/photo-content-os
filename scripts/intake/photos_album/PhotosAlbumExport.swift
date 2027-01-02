@@ -10,8 +10,8 @@ private func posixFlock(_ fd: Int32, _ operation: Int32) -> Int32
 // PhotoKit helper for exporting album assets, generating 1080px previews,
 // creating/adding to the two allowed triage albums ("特别好", "建议删"),
 // and importing a single finalized video file into the Photos library.
-// Never deletes or edits photos, never removes assets from any album,
-// and never creates any third album.
+// PeopleAlbum.swift separately handles membership in managed people albums.
+// Neither mode deletes or edits photos.
 
 private let defaultFloorBytes: Int64 = 8 * 1024 * 1024 * 1024
 private let authPromptTimeoutSeconds: TimeInterval = 120.0
@@ -238,7 +238,7 @@ private func parseArguments(_ argv: [String]) -> Result<CLIOptions, SimpleError>
     if opts.resultPath.isEmpty {
         return .failure(SimpleError(message: "missing required --result"))
     }
-    if !["status", "list", "export", "preview", "album-add", "film-import", "film-check"].contains(opts.mode) {
+    if !["status", "list", "export", "preview", "album-add", "film-import", "film-check", "people-album"].contains(opts.mode) {
         return .failure(SimpleError(message: "invalid or missing --mode: \(opts.mode)"))
     }
     return .success(opts)
@@ -2433,7 +2433,7 @@ private func handleFilmImport(_ opts: CLIOptions) -> [String: Any] {
     ]
 }
 
-private func main() -> Int32 {
+private func runHelper() -> Int32 {
     let parsed = parseArguments(CommandLine.arguments)
     switch parsed {
     case .failure(let err):
@@ -2459,6 +2459,14 @@ private func main() -> Int32 {
             payload = handlePreview(opts)
         case "album-add":
             payload = handleAlbumAdd(opts)
+        case "people-album":
+            guard URL(fileURLWithPath: opts.appLockPath).lastPathComponent == ".people-albums.app.lock",
+                  case .success(let fd) = acquireFileLock(at: opts.appLockPath) else {
+                payload = ["ok": false, "code": "album_busy"]
+                break
+            }
+            defer { releaseDirLock(fd) }
+            payload = handlePeopleAlbum(path: opts.idsFilePath, deadline: opts.deadline)
         case "film-import":
             payload = handleFilmImport(opts)
         case "film-check":
@@ -2479,5 +2487,10 @@ private func main() -> Int32 {
 }
 
 // PHImageManager 固定在主线程回调；主线程必须空着，否则等图时互相卡死。
-DispatchQueue.global(qos: .userInitiated).async { exit(main()) }
-dispatchMain()
+@main
+private enum PhotosAlbumApp {
+    static func main() {
+        DispatchQueue.global(qos: .userInitiated).async { exit(runHelper()) }
+        dispatchMain()
+    }
+}
